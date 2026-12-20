@@ -18,12 +18,15 @@ internal class PrimaryState(
     private val scope: CoroutineScope,
     private val readPublished: () -> AppState,
     private val publish: (AppState, Boolean) -> Unit,
+    private val clearLoadError: (String) -> Unit = {},
     private val reportError: (String) -> Unit,
 ) {
+    private data class LoadFailure(val message: String, val retryable: Boolean)
+
     private val stateLock = Any()
     private val startupLock = Any()
-    private var started = false
-    private val initialLoad = CompletableDeferred<String?>()
+    private var onReady: (suspend () -> Unit)? = null
+    private var loadAttempt = CompletableDeferred<LoadFailure?>()
 
     /** Whether the initial record has been loaded and published. */
     @Volatile
@@ -32,12 +35,20 @@ internal class PrimaryState(
 
     val state: AppState get() = readPublished()
 
-    /** Starts one initial load and calls [onReady] after successful publication. */
+    /** Starts the initial load and registers [onReady] for the first successful publication. */
     fun start(onReady: suspend () -> Unit) {
         synchronized(startupLock) {
-            if (started) return
-            started = true
+            if (this.onReady != null) return
+            this.onReady = onReady
+            launchLoad(loadAttempt, onReady)
         }
+    }
+
+    private fun launchLoad(
+        attempt: CompletableDeferred<LoadFailure?>,
+        onReady: suspend () -> Unit,
+        previousError: String? = null,
+    ) {
         val job = scope.launch {
             val initial = try {
                 store.loadOrSeed(
@@ -52,23 +63,39 @@ internal class PrimaryState(
                     else -> "读取或初始化 ${AppStateStore.FILE_NAME} 失败：${failure.describe()}"
                 }
                 reportError(message)
-                initialLoad.complete(message)
+                attempt.complete(LoadFailure(message, retryable = failure !is InvalidAppStateRecord))
                 return@launch
             }
             synchronized(stateLock) {
                 publish(initial, true)
+                previousError?.let(clearLoadError)
                 loaded = true
             }
-            initialLoad.complete(null)
+            attempt.complete(null)
             onReady()
         }
         job.invokeOnCompletion { cause ->
-            if (cause != null) initialLoad.completeExceptionally(cause)
+            if (cause != null) attempt.completeExceptionally(cause)
         }
     }
 
-    /** Returns the load error, if any, after the initial load finishes. */
-    suspend fun awaitLoad(): String? = initialLoad.await()
+    /** Waits for the current load attempt and returns its error, if any. */
+    suspend fun awaitLoad(): String? = synchronized(startupLock) { loadAttempt }.await()?.message
+
+    /** Settings can retry a transient load failure that was already complete when it arrived. */
+    suspend fun awaitSettingsLoad(): String? {
+        val (attempt, wasCompleted) = synchronized(startupLock) { loadAttempt to loadAttempt.isCompleted }
+        val failure = attempt.await() ?: return null
+        if (!wasCompleted || !failure.retryable) return failure.message
+        coroutineContext.ensureActive()
+        return synchronized(startupLock) {
+            if (loadAttempt === attempt) {
+                loadAttempt = CompletableDeferred()
+                launchLoad(loadAttempt, checkNotNull(onReady), previousError = failure.message)
+            }
+            loadAttempt
+        }.await()?.message
+    }
 
     /**
      * On the caller's I/O context, settles a pending config and returns whether a payload was used.

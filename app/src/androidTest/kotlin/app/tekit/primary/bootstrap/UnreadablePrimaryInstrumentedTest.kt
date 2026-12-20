@@ -7,20 +7,26 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import app.tekit.BuildConfig
 import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.PrimaryStartupRequest
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
+import app.tekit.state.toSharedPrimaryPreferences
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
@@ -39,12 +45,18 @@ class UnreadablePrimaryInstrumentedTest {
     @get:Rule
     val timeout: Timeout = Timeout.seconds(30)
 
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+
     @Test
     fun settingsKeepsUnreadableRecordAndWithholdsPreferences() {
         val arguments = InstrumentationRegistry.getArguments()
         val mode = arguments.getString(UnreadablePrimaryFixture.ARGUMENT)
         assumeTrue(mode != null)
-        require(mode == "verify") { "Unknown unreadablePrimary verification mode: $mode" }
+        require(mode == "verify" || mode == "retry") { "Unknown unreadablePrimary verification mode: $mode" }
+        val stageTransientRead = arguments.getString("stageTransientRead")
+        require(stageTransientRead == null || (mode == "verify" && stageTransientRead == "true")) {
+            "Staging a transient read failure requires unreadablePrimary=verify and stageTransientRead=true"
+        }
         val profileUser = checkNotNull(arguments.getString("managedProfileUser")?.toIntOrNull()) {
             "Unreadable Primary smoke requires an integer managedProfileUser argument"
         }
@@ -57,7 +69,6 @@ class UnreadablePrimaryInstrumentedTest {
                 (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"),
         )
 
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as TekitApplication
         assertTrue(
             "Unreadable Primary smoke requires a debug APK",
@@ -76,30 +87,99 @@ class UnreadablePrimaryInstrumentedTest {
 
         val fixture = UnreadablePrimaryFixture(app)
         val saved = fixture.readBackup()
+        val status = Bundle()
+        if (mode == "verify") {
+            verifyMalformedRecord(app, fixture, saved)
+            status.putString(UnreadablePrimaryFixture.STATUS, "preserved")
+            if (stageTransientRead == "true") {
+                fixture.stageTransientRead(saved)
+                status.putString(TRANSIENT_READ_STATUS, "staged")
+            }
+        } else {
+            verifyTransientReadRecovery(app, fixture, saved)
+            status.putString(TRANSIENT_READ_STATUS, "recovered")
+        }
+        instrumentation.sendStatus(2, status)
+    }
+
+    private fun verifyMalformedRecord(app: TekitApplication, fixture: UnreadablePrimaryFixture, saved: ByteArray) {
         try {
             fixture.assertMalformedRecord()
-            val runtime = app.primaryRuntime
-            val settings = instrumentation.startActivitySync(
-                Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            ) as SettingsActivity
-            try {
-                val device = UiDevice.getInstance(instrumentation)
-                val selector = By.pkg(app.packageName).textStartsWith("无法解析 ${AppStateStore.FILE_NAME}")
-                val error = checkNotNull(device.wait(Until.findObject(selector), 8_000)) {
-                    "Primary Settings did not show the preparation failure. Foreground package was ${device.currentPackageName}"
-                }
-                assertTrue("Settings must explain preservation", error.text.contains("原文件已保留"))
-                assertFalse("Settings must omit the parser input", error.text.contains("tekitUnreadablePrimary"))
-                assertFalse("Primary must leave the product record unready", runtime.configLoaded)
-                assertNull("An unready Primary must withhold shared preferences", runtime.sharedPrimaryPreferences)
+            withSettings(app) {
+                val error = settingsError(app, "无法解析 ${AppStateStore.FILE_NAME}")
+                assertTrue("Settings must explain preservation", error.contains("原文件已保留"))
+                assertFalse("Settings must omit the parser input", error.contains("tekitUnreadablePrimary"))
+                assertUnready(app)
                 fixture.assertMalformedRecord()
-            } finally {
-                instrumentation.runOnMainSync { settings.finish() }
             }
         } finally {
             fixture.restore(saved)
         }
-        instrumentation.sendStatus(2, Bundle().apply { putString(UnreadablePrimaryFixture.STATUS, "preserved") })
+    }
+
+    private fun verifyTransientReadRecovery(app: TekitApplication, fixture: UnreadablePrimaryFixture, saved: ByteArray) {
+        val runtime = app.primaryRuntime
+        val failedRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+        val readErrorPrefix = "读取或初始化 ${AppStateStore.FILE_NAME} 失败"
+        try {
+            fixture.assertTransientReadBlock()
+            withSettings(app, failedRequest) {
+                val error = settingsError(app, readErrorPrefix)
+                assertTrue("Settings must report the read failure", error.contains("cannot read app state"))
+                assertEquals("Primary must publish the read failure", error, runtime.lastError)
+                assertUnready(app)
+                assertNull("The failed Settings request must withhold its receipt", readReceipt(failedRequest))
+            }
+        } finally {
+            fixture.restoreTransientRead(saved)
+        }
+
+        val expected = AppStateCodec.decodeCurrentRecord(saved)
+        val expectedPreferences = checkNotNull(expected.toSharedPrimaryPreferences())
+        val readyRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+        withSettings(app, readyRequest) {
+            val deadline = SystemClock.elapsedRealtime() + SETTINGS_TIMEOUT_MS
+            while (readReceipt(readyRequest) == null && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(100)
+            }
+            assertEquals("Recovered Settings must acknowledge its request", readyRequest, readReceipt(readyRequest))
+            assertTrue("Primary must publish the loaded record", runtime.configLoaded)
+            assertEquals(expectedPreferences, runtime.sharedPrimaryPreferences)
+            assertFalse("Primary must clear the load error", runtime.lastError.orEmpty().startsWith(readErrorPrefix))
+            fixture.assertRestoredRecord(saved)
+        }
+    }
+
+    private fun assertUnready(app: TekitApplication) {
+        assertFalse("Primary must leave the product record unready", app.primaryRuntime.configLoaded)
+        assertNull("An unready Primary must withhold shared preferences", app.primaryRuntime.sharedPrimaryPreferences)
+    }
+
+    private fun settingsError(app: TekitApplication, prefix: String): String {
+        val device = UiDevice.getInstance(instrumentation)
+        val selector = By.pkg(app.packageName).textStartsWith(prefix)
+        return checkNotNull(device.wait(Until.findObject(selector), SETTINGS_TIMEOUT_MS)) {
+            "Primary Settings did not show the preparation failure. Foreground package was ${device.currentPackageName}"
+        }.text
+    }
+
+    private fun withSettings(app: TekitApplication, request: String? = null, verify: () -> Unit) {
+        val intent = Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (request != null) intent.putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
+        val settings = instrumentation.startActivitySync(intent) as SettingsActivity
+        try {
+            verify()
+        } finally {
+            instrumentation.runOnMainSync { settings.finish() }
+        }
+    }
+
+    private fun readReceipt(request: String): String? =
+        PrimaryStartupReceipt.read(request, currentUserId(), BuildConfig.VERSION_CODE, SystemClock.elapsedRealtime())
+
+    private companion object {
+        const val SETTINGS_TIMEOUT_MS = 8_000L
+        const val TRANSIENT_READ_STATUS = "tekitTransientRead"
     }
 }
 
@@ -109,9 +189,18 @@ internal class UnreadablePrimaryFixture(context: Context) {
 
     fun stage() {
         readFixtureRecord(record)
+        stageRecord { Files.write(record, MALFORMED_RECORD, CREATE_NEW, WRITE) }
+    }
+
+    fun stageTransientRead(saved: ByteArray) {
+        assertRestoredRecord(saved)
+        stageRecord { Files.createDirectory(record) }
+    }
+
+    private fun stageRecord(createBlock: () -> Unit) {
         Files.move(record, backup)
         try {
-            Files.write(record, MALFORMED_RECORD, CREATE_NEW, WRITE)
+            createBlock()
         } catch (failure: IOException) {
             try {
                 Files.move(backup, record)
@@ -128,6 +217,13 @@ internal class UnreadablePrimaryFixture(context: Context) {
         assertArrayEquals("Primary must preserve the malformed fixture bytes", MALFORMED_RECORD, Files.readAllBytes(record))
     }
 
+    fun assertTransientReadBlock() {
+        check(Files.isDirectory(record, NOFOLLOW_LINKS)) { "Expected the transient read fixture directory at $record" }
+        Files.newDirectoryStream(record).use {
+            check(!it.iterator().hasNext()) { "The transient read fixture directory must be empty: $record" }
+        }
+    }
+
     fun restore(saved: ByteArray) {
         val current = try {
             Files.readAllBytes(record)
@@ -141,12 +237,24 @@ internal class UnreadablePrimaryFixture(context: Context) {
             Files.delete(record)
         }
         Files.move(backup, record)
+        assertRestoredRecord(saved)
+    }
+
+    fun restoreTransientRead(saved: ByteArray) {
+        assertTransientReadBlock()
+        Files.delete(record)
+        Files.move(backup, record)
+        assertRestoredRecord(saved)
+    }
+
+    fun assertRestoredRecord(saved: ByteArray) {
         assertArrayEquals("The restored fixture must match the saved bytes", saved, Files.readAllBytes(record))
     }
 
     private fun readFixtureRecord(path: Path): ByteArray {
         val bytes = Files.readAllBytes(path)
         val state = AppStateCodec.decodeCurrentRecord(bytes)
+        assertFalse("The fixture must have a settled installer configuration", state.installerConfigPending)
         assertFalse("The fixture must have the saved automatic Activation preference off", state.config.autoActivation)
         return bytes
     }

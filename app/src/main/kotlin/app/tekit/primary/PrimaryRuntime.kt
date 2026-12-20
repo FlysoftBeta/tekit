@@ -72,6 +72,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         scope = scope,
         readPublished = { snapshot.state },
         publish = ::publishState,
+        clearLoadError = { error -> publish { if (it.lastError == error) it.copy(lastError = null) else it } },
         reportError = { reportError(it) },
     )
     private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
@@ -142,7 +143,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     /** Loads the record and processes the optional installer appConfig before displaying settings. */
     internal suspend fun prepareSettings(encoded: String?): String? =
         withContext(Dispatchers.IO) {
-            record.awaitLoad()?.let { return@withContext it }
+            record.awaitSettingsLoad()?.let { return@withContext it }
             val applied = try {
                 record.settleInstallerConfig {
                     if (encoded.isNullOrEmpty()) return@settleInstallerConfig null

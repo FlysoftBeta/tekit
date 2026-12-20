@@ -756,14 +756,19 @@ async function runManagedProfileSmoke(adb, target, testApk, {
             await requireAdb(['shell', 'am', 'force-stop', '--user', profileUser, 'app.tekit']);
             const rejected = await runFixture('Unreadable Primary record', '--unreadable-state');
             requireDeploymentRejection(rejected, `MANAGED_PROFILE_UNREADY_OK user=${profileUser}`);
-            const verified = await requireAdb([
-                'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-                '-e', 'managedProfileUser', profileUser, '-e', 'unreadablePrimary', 'verify',
-                '-e', 'class', 'app.tekit.primary.bootstrap.UnreadablePrimaryInstrumentedTest',
-                appInstrumentationRunner,
-            ], testTimeout);
-            console.log(verified);
-            requireInstrumentationReports(verified, 'Primary record', ['tekitUnreadablePrimary=preserved']);
+            const checkRecord = async (mode, reports) => {
+                const output = await requireAdb([
+                    'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                    '-e', 'managedProfileUser', profileUser, '-e', 'unreadablePrimary', mode,
+                    ...(mode === 'verify' ? ['-e', 'stageTransientRead', 'true'] : []),
+                    '-e', 'class', 'app.tekit.primary.bootstrap.UnreadablePrimaryInstrumentedTest',
+                    appInstrumentationRunner,
+                ], testTimeout);
+                console.log(output);
+                requireInstrumentationReports(output, 'Primary record', reports);
+            };
+            await checkRecord('verify', ['tekitUnreadablePrimary=preserved', 'tekitTransientRead=staged']);
+            await checkRecord('retry', ['tekitTransientRead=recovered']);
         }
         if (confirmedInstall) {
             const profilePackages = await requireAdb(['shell', 'pm', 'list', 'packages', '--user', profileUser]);

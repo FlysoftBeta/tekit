@@ -116,11 +116,82 @@ class PrimaryStateTest {
         val failure = record.awaitLoad()
 
         assertFalse(record.loaded)
+        assertEquals(failure, record.awaitSettingsLoad())
         assertFalse(record.settleInstallerConfig { error("decoded installer config for an unreadable record") })
         assertEquals(errors.single(), failure)
         assertTrue(errors.single().contains("app-state.json"))
         assertFalse("The startup page must not include record contents", errors.single().contains("private.fixture.app"))
         assertEquals(original, file.readText())
+    }
+
+    @Test(timeout = 5_000)
+    fun settingsShareLoadRetriesAndSettleInstallerConfigOnceAfterSeedRecovers() = runBlocking {
+        val blockedWrite = temp.newFolder("${stateFile.name}.tmp")
+        val blocker = blockedWrite.resolve("blocker").apply { writeText("occupied") }
+        val published = MutableStateFlow(AppState())
+        val publications = mutableListOf<AppState>()
+        val errors = mutableListOf<String>()
+        val clearedErrors = mutableListOf<String>()
+        val configured = CompletableDeferred<AppState>()
+        val record = PrimaryState(
+            store = AppStateStore(stateFile),
+            scope = this,
+            readPublished = { published.value },
+            publish = { next, _ ->
+                assertEquals(next, AppStateCodec.decode(stateFile.readText()))
+                publications.add(next)
+                published.value = next
+            },
+            clearLoadError = { clearedErrors.add(it) },
+            reportError = { errors.add(it) },
+        )
+        record.startWhenConfigured(published) { assertTrue(configured.complete(published.value)) }
+        val first = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
+        assertFalse(first.isCompleted)
+        val failure = checkNotNull(first.await())
+        assertTrue(failure.contains("cannot write app state"))
+        assertEquals(listOf(failure), errors)
+        assertFalse(stateFile.exists())
+
+        val retry = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
+        val concurrentRetry = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
+        assertFalse(retry.isCompleted)
+        assertFalse(concurrentRetry.isCompleted)
+        assertEquals(failure, retry.await())
+        assertEquals(failure, concurrentRetry.await())
+        assertEquals(listOf(failure, failure), errors)
+        assertFalse(record.loaded)
+        assertFalse(configured.isCompleted)
+        assertTrue(publications.isEmpty())
+        assertTrue(clearedErrors.isEmpty())
+
+        assertTrue(blocker.delete())
+        assertTrue(blockedWrite.delete())
+        assertEquals(failure, record.awaitLoad())
+        record.start { error("started again after the seed failed") }
+        val config = AppConfig(usbDebugging = true)
+        var decoded = 0
+        val settings = List(2) {
+            async(start = CoroutineStart.UNDISPATCHED) {
+                assertNull(record.awaitSettingsLoad())
+                record.settleInstallerConfig {
+                    decoded++
+                    config
+                }
+            }
+        }
+        assertTrue(settings.none { it.isCompleted })
+        assertFalse(record.loaded)
+        assertFalse(configured.isCompleted)
+        assertEquals(1, settings.count { it.await() })
+        assertEquals(1, decoded)
+        assertEquals(listOf(failure), clearedErrors)
+        val seeded = AppState(companionSetupIntent = CompanionSetupIntent.PENDING, installerConfigPending = true)
+        val expected = seeded.copy(config = config, installerConfigPending = false)
+        assertEquals(listOf(seeded, expected), publications)
+        assertEquals(expected, configured.await())
+        assertTrue(record.loaded)
+        assertNull(record.awaitSettingsLoad())
     }
 
     @Test(timeout = 5_000)
