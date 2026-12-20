@@ -654,8 +654,11 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const commonReports = [reader, vpnPointer, liveSync, connection, dock].join('\r\n');
     const profileSession = [profileReport, pointerReport].join('\r\n');
     const duringSync = 'INSTRUMENTATION_STATUS: tekitSaveDuringSync=passed';
+    const homeGesture = 'INSTRUMENTATION_STATUS: tekitHomeGesture=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileSession}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitSaveDuringSync=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        `${profileSession}\r\n${duringSync}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitHomeGesture=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
@@ -664,7 +667,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnTraffic=passed/);
     for (const [vpn, scenario] of [
-        [false, `${profileSession}\r\n${duringSync}`],
+        [false, `${profileSession}\r\n${duringSync}\r\n${homeGesture}`],
         [true, `${vpnSession}\r\n${vpnTraffic}`],
     ]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),

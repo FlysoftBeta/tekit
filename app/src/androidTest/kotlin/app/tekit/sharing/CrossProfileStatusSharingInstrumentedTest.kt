@@ -16,6 +16,10 @@ import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
 import android.provider.Settings
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
@@ -249,23 +253,16 @@ class CrossProfileStatusSharingInstrumentedTest {
         val dockNonce = dockConnection.nonce
         assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
         saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SELECT_DOCK_HOME)
-        val primaryForeground = resumedActivity(profileUser, ProfileStatusSharingActivity::class.java)
 
-        startAssistantDock()
-        findText(R.string.dock_all_apps)
-        findText(R.string.dock_console)
-        assertFalse(device.hasObject(exactText(R.string.dock_unavailable)))
-        assertFalse(device.hasObject(exactText(R.string.dock_close_all)))
-        resumedActivity(profileUser, DockActivity::class.java)
-
-        assertTrue(device.pressBack())
-        assertTrue("Primary Dock did not close", device.wait(
-            Until.gone(exactText(R.string.dock_all_apps)), UI_TIMEOUT_MS,
-        ) == true)
-        findText(R.string.status_sharing_shared)
-        device.waitForIdle()
-        assertEquals(primaryForeground, resumedActivity(profileUser, ProfileStatusSharingActivity::class.java))
+        if (profileAvailabilitySmokeEnabled) {
+            withDockAssistant { verifyForwardedDock(profileUser, useHomeGesture = true) }
+        } else {
+            verifyForwardedDock(profileUser, useHomeGesture = false)
+        }
         assertSame(dockConnection, primaryPreferenceSync.liveConnection())
+        if (profileAvailabilitySmokeEnabled) {
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitHomeGesture", "passed") })
+        }
 
         val companionSharing = CompanionStatusSharing(app)
         assertTrue(runBlocking { companionSharing.savedGrantPresence().first() })
@@ -299,6 +296,96 @@ class CrossProfileStatusSharingInstrumentedTest {
         })
     }
 
+    private fun withDockAssistant(verify: () -> Unit) {
+        val original = Settings.Secure.getString(resolver, ASSISTANT_SETTING)
+        val dock = ComponentName(app, DockActivity::class.java).flattenToString()
+        var failure: Throwable? = null
+        try {
+            assertTrue("Could not select Dock as the Main User Assistant",
+                Settings.Secure.putString(resolver, ASSISTANT_SETTING, dock))
+            assertEquals("Main User did not select Dock as Assistant", dock,
+                Settings.Secure.getString(resolver, ASSISTANT_SETTING))
+            verify()
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                assertTrue("Could not restore the original Main User Assistant",
+                    Settings.Secure.putString(resolver, ASSISTANT_SETTING, original))
+                assertEquals("Main User Assistant was not restored", original,
+                    Settings.Secure.getString(resolver, ASSISTANT_SETTING))
+            } catch (cleanupFailure: Throwable) {
+                if (failure == null) throw cleanupFailure
+                failure.addSuppressed(cleanupFailure)
+            }
+        }
+    }
+
+    private fun longPressHome(): String {
+        val home = device.findObject(By.res("com.android.systemui", "home"))
+        if (home != null) {
+            // Touch and hold the navigation button without relying on its long-click metadata.
+            home.longClick()
+            return "SystemUI Home button"
+        }
+
+        val input = instrumentation.uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        fun homeKey(action: Int, repeat: Int = 0, flags: Int = 0) = KeyEvent(
+            downTime, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_HOME, repeat, 0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD,
+        )
+        val down = homeKey(KeyEvent.ACTION_DOWN)
+        assertTrue("Android rejected Home down", input.injectInputEvent(down, true))
+        try {
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong())
+            val held = homeKey(KeyEvent.ACTION_DOWN, repeat = 1, flags = KeyEvent.FLAG_LONG_PRESS)
+            assertTrue("Android rejected Home repeat", input.injectInputEvent(held, true))
+        } finally {
+            assertTrue("Android rejected Home up", input.injectInputEvent(homeKey(KeyEvent.ACTION_UP), true))
+        }
+        return "Home key (no visible SystemUI Home button)"
+    }
+
+    private fun verifyForwardedDock(profileUser: Int, useHomeGesture: Boolean) {
+        val primaryForeground = resumedActivity(profileUser, ProfileStatusSharingActivity::class.java)
+        val entry = if (useHomeGesture) {
+            longPressHome()
+        } else {
+            startAssistantDock()
+            "Explicit Assistant request"
+        }
+        val appGrid = exactText(R.string.dock_all_apps)
+        if (device.wait(Until.hasObject(appGrid), UI_TIMEOUT_MS) != true) {
+            val diagnostics = if (useHomeGesture) " (${homeGestureDiagnostics()})" else ""
+            throw AssertionError("$entry did not open the Managed Profile Dock$diagnostics")
+        }
+        findText(R.string.dock_console)
+        assertFalse(device.hasObject(exactText(R.string.dock_unavailable)))
+        assertFalse(device.hasObject(exactText(R.string.dock_close_all)))
+        resumedActivity(profileUser, DockActivity::class.java)
+
+        assertTrue(device.pressBack())
+        assertTrue("Primary Dock did not close", device.wait(Until.gone(appGrid), UI_TIMEOUT_MS) == true)
+        findText(R.string.status_sharing_shared)
+        device.waitForIdle()
+        assertEquals(primaryForeground, resumedActivity(profileUser, ProfileStatusSharingActivity::class.java))
+    }
+
+    private fun homeGestureDiagnostics(): String {
+        val resumed = resumedActivityRecords().firstNotNullOfOrNull { RESUMED_COMPONENT.find(it)?.value }
+        val windowPolicy = shell("dumpsys -t 2 window policy").lineSequence().map(String::trim)
+        val keyPolicy = windowPolicy.firstOrNull { it.startsWith("mLongPressOnHomeBehavior=") }
+            ?.substringAfter('=') ?: "unknown"
+        val navigationBarReported = windowPolicy.any { it.startsWith("mNavigationBar=") }
+        val provisioned = Settings.Global.getInt(resolver, "device_provisioned", -1)
+        val userSetup = Settings.Secure.getInt(resolver, "user_setup_complete", -1)
+        return "foreground package=${device.currentPackageName}, resumed=${resumed ?: "unknown"}, " +
+            "Home key policy=$keyPolicy, navigation bar reported=$navigationBarReported, " +
+            "device_provisioned=$provisioned, user_setup_complete=$userSetup"
+    }
+
     private fun startAssistantDock() {
         instrumentation.startActivitySync(Intent(app, DockActivity::class.java)
             .setAction(Intent.ACTION_ASSIST)
@@ -307,13 +394,17 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun resumedActivity(userId: Int, activity: Class<out Activity>): String {
         val component = ComponentName(app, activity).flattenToShortString()
-        val resumed = shell("dumpsys activity activities").lineSequence().map(String::trim)
-            .filter { it.startsWith("mResumedActivity: ActivityRecord{") }.toList()
+        val resumed = resumedActivityRecords()
         assertEquals("Expected one resumed activity, found $resumed", 1, resumed.size)
         return resumed.single().also {
             assertTrue("Expected user $userId and $component to be resumed, found $it", " u$userId $component " in it)
         }
     }
+
+    private fun resumedActivityRecords(): List<String> =
+        shell("dumpsys activity activities")
+            .lineSequence().map(String::trim)
+            .filter { it.startsWith("mResumedActivity: ActivityRecord{") }.toList()
 
     private fun assertDockOpenDenied(bridge: IPrimaryBridge, nonce: String) {
         val dispatched = try {
@@ -431,7 +522,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals("Users:", listedUsers.firstOrNull())
         assertEquals("Only the Main User and the test profile may be present", setOf(0, profileUser),
             listedUsers.drop(1).map { USER_LIST_ENTRY.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.toSet())
-        assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
+        assertEquals("The profile smoke requires the test app's existing WRITE_SECURE_SETTINGS permission",
             PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
     }
 
@@ -813,6 +904,8 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private companion object {
         val USER_LIST_ENTRY = Regex("""UserInfo\{(\d+):[^{}]+:[\da-fA-F]+\}(?: running)?""")
+        val RESUMED_COMPONENT = Regex("""\bu\d+ [\w.]+/[\w.$]+""")
+        const val ASSISTANT_SETTING = "assistant"
         const val UI_TIMEOUT_MS = 10_000L
     }
 }

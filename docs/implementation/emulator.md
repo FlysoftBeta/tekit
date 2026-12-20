@@ -187,9 +187,11 @@ In the default scenario, stopping the Managed Profile makes its preferences unav
 
 Both scenarios disconnect from Companion and from Primary. Disconnect clears the persisted URI permission and live snapshot, and reads through the old Binder fail with `SecurityException`. Connecting again issues a fresh URI and Binder.
 
-With Daemon offline, both cross-profile scenarios verify that Primary's default opening mode denies Dock requests through the live bridge. The test uses a Debug fixture to select the Home gesture, starts the Main User Assistant entry and requires a visible Dock window in the Managed Profile. The window opens directly to the local app grid with the console entry and without recent task controls. After Primary disconnects, a call on the old Binder with its session nonce must be denied, and another Main User Assistant request must leave Dock closed.
+With Daemon offline, both cross-profile scenarios verify that Primary's default opening mode denies Dock requests through the live bridge. A Debug fixture selects Home mode in Primary. The default scenario saves Main User's Android Assistant setting, selects tekit, and presses and holds the SystemUI Home button. If the button is absent, UI Automation sends a Home key down, long-press repeat and key up. The VPN scenario launches the Assistant activity explicitly.
 
-The runner requires passing instrumentation and `tekitLivePreferenceSync=passed`, `tekitStatusReader=passed`, `tekitVpnPointer=passed`, `tekitConnectCompanion=passed` and `tekitDockForwarding=passed` in both scenarios. The default scenario also requires `tekitProfileAvailabilitySmoke=passed` and `tekitPrimaryPointer=passed`.
+Both routes must open the Managed Profile Dock directly to the local app grid with the console entry and no recent task controls. Back must return to the original Primary window. The default scenario restores and checks the original Assistant setting before reporting `tekitHomeGesture=passed`. After Primary disconnects, a call on the old Binder with its session nonce must be denied, and another Main User Assistant request must leave Dock closed.
+
+The runner requires passing instrumentation and `tekitLivePreferenceSync=passed`, `tekitStatusReader=passed`, `tekitVpnPointer=passed`, `tekitConnectCompanion=passed` and `tekitDockForwarding=passed` in both scenarios. The default scenario also requires `tekitProfileAvailabilitySmoke=passed`, `tekitPrimaryPointer=passed`, `tekitSaveDuringSync=passed` and `tekitHomeGesture=passed`.
 
 <a id="android-9-双侧-vpn-策略与-tun-交接"></a>
 
