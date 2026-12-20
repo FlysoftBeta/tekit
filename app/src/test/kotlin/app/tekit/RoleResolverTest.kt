@@ -21,6 +21,9 @@ class RoleResolverTest {
             { false },
             { throw SecurityException("owner query denied") },
             { throw IllegalStateException("policy service unavailable") },
+            { throw IllegalStateException("user service unavailable") },
+            { throw SecurityException("managed profile query denied") },
+            { throw SecurityException("UID ownership query denied") },
             { throw SecurityException("VPN policy is unreadable") },
         )
         for (check in checks) {
@@ -37,6 +40,32 @@ class RoleResolverTest {
             10, { ManagementAuthority.primaryAllowed(10, { 10 }, { true }) }, ::unexpectedQuery,
         )
         assertEquals(RuntimeRole.PRIMARY, role)
+    }
+
+    @Test
+    fun `both roles require the app to be the sole package for its UID`() {
+        val packageName = "app.tekit"
+        val otherPackage = "app.other"
+        val uidPackages = listOf<Array<String>?>(
+            null, emptyArray(), arrayOf(otherPackage), arrayOf(packageName, otherPackage),
+        )
+
+        fun resolve(userId: Int, packages: Array<String>?): RuntimeRole = RoleResolver.resolve(
+            userId,
+            primaryAllowed = {
+                ManagementAuthority.primaryAllowed(userId, { 10 }) { exclusivelyOwnsUid(packageName, packages) }
+            },
+            companionAllowed = {
+                ManagementAuthority.companionAllowed(userId) { exclusivelyOwnsUid(packageName, packages) }
+            },
+        )
+
+        assertEquals(RuntimeRole.COMPANION, resolve(0, arrayOf(packageName)))
+        assertEquals(RuntimeRole.PRIMARY, resolve(10, arrayOf(packageName)))
+        for (packages in uidPackages) {
+            assertEquals(RuntimeRole.UNSUPPORTED, resolve(0, packages))
+            assertEquals(RuntimeRole.UNSUPPORTED, resolve(10, packages))
+        }
     }
 
     @Test
@@ -77,6 +106,8 @@ class RoleResolverTest {
         val checks = listOf<() -> Boolean>(
             { false },
             { throw SecurityException("profile group query denied") },
+            { throw SecurityException("managed profile query denied") },
+            { throw SecurityException("UID ownership query denied") },
             { throw IllegalStateException("user service unavailable") },
             { throw SecurityException("profile owner denied") },
             { throw SecurityException("VPN policy is unreadable") },

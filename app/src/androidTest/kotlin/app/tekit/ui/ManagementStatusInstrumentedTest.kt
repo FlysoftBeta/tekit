@@ -3,6 +3,7 @@ package app.tekit.ui
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
+import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -15,6 +16,8 @@ import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
+import app.tekit.dock.files.DockDocument
+import app.tekit.dock.files.DockDocumentActivity
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.ProfileStatusSharingActivity
@@ -128,6 +131,27 @@ class ManagementStatusInstrumentedTest {
             R.string.dock_all_apps,
             R.string.dock_console,
         )
+    }
+
+    @Test
+    fun staleDockDocumentShowsReinstallStatusWithoutLaunchingDock() {
+        val uri = DocumentsContract.buildDocumentUri(
+            DockDocument.authority(app.packageName),
+            DockDocument.DOCUMENT_ID,
+        )
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setClass(app, DockDocumentActivity::class.java)
+            .setDataAndType(uri, DockDocument.MIME_TYPE)
+        val application = app.applicationContext as TekitApplication
+        val dockLaunch = instrumentation.addMonitor(DockActivity::class.java.name, null, true)
+        try {
+            assertEquals(RuntimeRole.UNSUPPORTED, application.role)
+            assertReinstallStatus(intent, R.string.dock_all_apps, R.string.dock_console)
+            assertEquals(0, dockLaunch.hits)
+            assertEquals(RuntimeRole.UNSUPPORTED, application.role)
+        } finally {
+            instrumentation.removeMonitor(dockLaunch)
+        }
     }
 
     @Test

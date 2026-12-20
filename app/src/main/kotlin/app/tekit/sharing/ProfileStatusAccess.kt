@@ -27,12 +27,9 @@ internal class ProfileStatusAccess(private val context: Context) {
     val settings by lazy { storage.getSharedPreferences("status-sharing", Context.MODE_PRIVATE) }
     private val management = ManagementAuthority(context)
 
-    fun primaryAllowed(): Boolean = management.primaryAllowed() && ownsAppUid()
+    fun primaryAllowed(): Boolean = management.primaryAllowed()
 
-    fun companionAllowed(): Boolean = management.companionAllowed() && ownsAppUid()
-
-    fun ownsAppUid(): Boolean = context.packageManager.getPackagesForUid(uid)
-        ?.singleOrNull() == context.packageName
+    fun companionAllowed(): Boolean = management.companionAllowed()
 
     fun recordedUri(key: String): Uri? = settings.getString(key, null)?.let(Uri::parse)
 

@@ -38,8 +38,8 @@ class TekitApplication : Application() {
             RuntimeRole.COMPANION -> CompanionRuntime(this)
             RuntimeRole.UNSUPPORTED -> return
         }
-        runtime = assembled
         ProfileConnection.install(this, selectedRole)
+        runtime = assembled
         assembled.start()
     }
 

@@ -16,21 +16,32 @@ internal class ManagementAuthority(private val context: Context) {
     fun resolveRole(): RuntimeRole = RoleResolver.resolve(currentUserId(), ::primaryAllowed, ::companionAllowed)
 
     fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), ::readManagedProfileUser) {
-        sharesMainUserProfileGroup() && withPolicyManager { manager ->
-            hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
+        withLocalProfile(managedProfile = true) { users ->
+            sharesMainUserProfileGroup(users) && withPolicyManager { manager ->
+                hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
+            }
         }
     }
 
     fun companionAllowed(): Boolean = companionAllowed(currentUserId()) {
-        withPolicyManager { manager ->
-            hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
+        withLocalProfile(managedProfile = false) {
+            withPolicyManager { manager ->
+                hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
+            }
         }
     }
 
     private fun readManagedProfileUser(): Int? = ManagedProfilePointer.read(context)
 
-    private fun sharesMainUserProfileGroup(): Boolean {
-        val profiles = context.getSystemService(UserManager::class.java)?.userProfiles ?: return false
+    private inline fun withLocalProfile(managedProfile: Boolean, verify: (UserManager) -> Boolean): Boolean {
+        val users = context.getSystemService(UserManager::class.java) ?: return false
+        return exclusivelyOwnsUid(context.packageName, context.packageManager.getPackagesForUid(Process.myUid())) &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || users.isManagedProfile == managedProfile) &&
+            verify(users)
+    }
+
+    private fun sharesMainUserProfileGroup(users: UserManager): Boolean {
+        val profiles = users.userProfiles
         val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
         return Process.myUserHandle() in profiles && mainUser in profiles
     }
@@ -68,6 +79,9 @@ internal class ManagementAuthority(private val context: Context) {
         }
     }
 }
+
+internal fun exclusivelyOwnsUid(packageName: String, packagesForUid: Array<String>?): Boolean =
+    packagesForUid?.singleOrNull() == packageName
 
 internal inline fun verifyManagementAuthority(verify: () -> Boolean): Boolean =
     try {

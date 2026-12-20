@@ -19,6 +19,7 @@ one fixed Managed Profile and Main User.
 | `DaemonMain` | `:daemon`, Android system UID 1000 | Serves the fixed Managed Profile and applies device policy and package operations in Main User. Establishes a separate session for each app instance. [Daemon implementation](../implementation/daemon.md) |
 | `PrimaryRuntime` | `app.tekit.primary` in `:app`, Managed Profile | Hosts Settings, status, app management and Dock. Manages the profile's apps locally and requests device operations through its Daemon session. |
 | `CompanionRuntime` | `app.tekit.companion` in `:app`, Main User | Maintains the direct connection to Primary and observes Daemon. Uses live Primary preferences to gate Dock navigation, automatic Activation and Main User VPN. |
+| [UX entry points](../implementation/ui.md#界面入口与角色) | Activities in `:app`, with shared components in `app.tekit.ui` | `MainActivity` dispatches by local role. Primary presents Settings, app management and Dock. Companion presents Main User VPN and read-only preferences and forwards Assistant requests to Primary. |
 | Host Rewriter | Node.js in `boot/` | Serves OEM routes and the Boot Network's private API independently of the host installer and the device VPN. [Host suite](../../boot/README.md#rewriter) |
 
 The `:app` APK includes `:bootstrap` and `:daemon` through `runtimeOnly` dependencies. Android runs
@@ -33,7 +34,7 @@ the App. `:hidden-api` supplies compile-time Android framework stubs for Bootstr
 ### Runtime assembly and access
 
 `TekitApplication` checks management authority before assembling a runtime in the app's main
-process. Both roles require the designated admin to be active and local VPN policy to be readable.
+process. Both roles require an Android UID exclusive to tekit, an active admin and readable local VPN policy.
 The selected role determines which side of the shared connection the app runs and which local
 VPN mode it installs. The connection stays active with the VPN switch off.
 
@@ -42,8 +43,9 @@ VPN mode it installs. The connection stays active with the VPN switch off.
 - **Companion** requires Main User (Android user 0) and tekit as Device Owner or Profile Owner
   there. Its product functions also require live preferences from Primary.
 
-A main process that fails these checks has no runtime and reports `UNSUPPORTED`. The launcher
-shows read-only reinstall guidance for that Android user.
+A main process that fails these local checks has no runtime and reports `UNSUPPORTED`. The launcher
+shows read-only reinstall guidance for that Android user. A peer going offline leaves the local
+role intact. Primary keeps its local functions and Companion discards its live preferences.
 
 Product windows recheck authority on entry, foreground return, new requests, window focus and
 Android owner changes. Visible Primary windows also observe the work profile pointer. A pointer

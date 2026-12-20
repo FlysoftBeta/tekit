@@ -6,7 +6,9 @@ Primary owns the product record and the main UX in the selected Managed Profile.
 
 ## Runtime selection and authority
 
-[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) assembles one runtime in the app's main process. It publishes the selected runtime, installs the [profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) for that role, then starts the runtime's services. A process without a runtime reports `UNSUPPORTED`. [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) evaluates the local Android user's eligibility at startup and on each access check. The main process also requires its assembled runtime to match the current role.
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) asks [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) to select the local role. Android must report tekit as the only package for the process UID. On Android 11 and later, `UserManager.isManagedProfile` must agree with the role. If an identity or policy check fails, the process reports `UNSUPPORTED` and leaves VPN mode disabled.
+
+For a supported role, the app installs its side of the [profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) and VPN mode, publishes the runtime and then starts its services. This sequence can run before a peer connects. Product windows require the current role to match the assembled runtime.
 
 | Placement | Runtime | Startup |
 | --- | --- | --- |

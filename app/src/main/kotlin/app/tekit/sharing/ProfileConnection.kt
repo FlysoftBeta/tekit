@@ -1,11 +1,7 @@
 package app.tekit.sharing
 
 import android.content.Context
-import android.os.Build
-import android.os.UserHandle
-import android.os.UserManager
 import app.tekit.RuntimeRole
-import app.tekit.protocol.Endpoints
 import app.tekit.vpn.VpnProcessMode
 import java.io.Closeable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,12 +19,9 @@ internal object ProfileConnection {
 
     @Synchronized
     fun install(context: Context, role: RuntimeRole) {
-        if (role == RuntimeRole.UNSUPPORTED) return
         check(VpnProcessMode.current == VpnProcessMode.DISABLED)
         val appContext = context.applicationContext
-        val manager = appContext.getSystemService(UserManager::class.java)
         val access = ProfileStatusAccess(appContext)
-        if (!validLocalProfile(manager, access, role)) return
 
         when (role) {
             RuntimeRole.PRIMARY -> {
@@ -42,7 +35,7 @@ internal object ProfileConnection {
                 VpnProcessMode.installForwarder(connection)
                 connection.monitor()
             }
-            RuntimeRole.UNSUPPORTED -> return
+            RuntimeRole.UNSUPPORTED -> error("Cannot install a profile connection for an unsupported role")
         }
     }
 
@@ -52,22 +45,6 @@ internal object ProfileConnection {
 
     fun hasActiveCompanion(connectionId: String, nonce: String): Boolean =
         primary?.hasActiveCompanion(connectionId, nonce) == true
-
-    private fun validLocalProfile(
-        manager: UserManager?,
-        access: ProfileStatusAccess,
-        role: RuntimeRole,
-    ): Boolean = runCatching {
-        if (manager == null || !access.ownsAppUid()) return false
-        when (role) {
-            RuntimeRole.PRIMARY -> access.userId != Endpoints.USER_ID &&
-                UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE) in manager.userProfiles &&
-                (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || manager.isManagedProfile)
-            RuntimeRole.COMPANION ->
-                access.userId == Endpoints.USER_ID && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !manager.isManagedProfile)
-            RuntimeRole.UNSUPPORTED -> false
-        }
-    }.getOrDefault(false)
 }
 
 internal inline fun profileConnectionActive(
