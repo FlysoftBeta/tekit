@@ -1,24 +1,40 @@
 package app.tekit.companion
 
 import android.app.Application
+import android.os.SystemClock
 import app.tekit.MainProcessRuntime
 import app.tekit.RuntimeRole
 import app.tekit.companion.activation.ActivationController
-import app.tekit.sharing.primaryPreferenceSync
+import app.tekit.sharing.CompanionProfileConnection
+import app.tekit.sharing.CompanionStatusSharing
+import app.tekit.sharing.PrimaryPreferenceSync
+import app.tekit.sharing.ProfileStatusAccess
+import app.tekit.vpn.VpnProcessMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Starts Companion services and forwards Dock requests to Primary. */
+/** Owns the Companion connection and starts the services that use it. */
 internal class CompanionRuntime(private val application: Application) : MainProcessRuntime {
     override val role: RuntimeRole get() = RuntimeRole.COMPANION
 
+    private val statusAccess = ProfileStatusAccess(application)
+    private val preferenceSync = PrimaryPreferenceSync(SystemClock::elapsedRealtime)
+    val livePrimaryPreferences get() = preferenceSync.preferences
+    val statusSharing = CompanionStatusSharing(application, statusAccess, preferenceSync)
+    private val connection = CompanionProfileConnection(application, statusAccess, statusSharing)
+    val vpnStartup = CompanionVpnStartup(preferenceSync)
+
     override fun start() {
+        VpnProcessMode.installForwarder(connection)
+        connection.monitor()
         ActivationController.start(application)
-        CompanionVpnStartup.start(application)
+        vpnStartup.start(application)
     }
 
+    fun liveConnection() = preferenceSync.liveConnection()
+
     suspend fun openPrimaryDock() {
-        val connection = primaryPreferenceSync.liveConnection() ?: return
-        withContext(Dispatchers.IO) { connection.openDock() }
+        val primary = liveConnection() ?: return
+        withContext(Dispatchers.IO) { primary.openDock() }
     }
 }

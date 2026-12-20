@@ -3,7 +3,6 @@ package app.tekit
 import android.content.Intent
 import android.os.Bundle
 import app.tekit.companion.activation.ActivationController
-import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.ui.ManagementGatedActivity
 
 /** The windowless launcher checks local management authority before dispatching either role. */
@@ -15,7 +14,7 @@ class MainActivity : ManagementGatedActivity() {
         when (app.role) {
             RuntimeRole.PRIMARY ->
                 startActivity(Intent(this, SettingsActivity::class.java))
-            RuntimeRole.COMPANION -> if (primaryPreferenceSync.liveConnection() != null) {
+            RuntimeRole.COMPANION -> if (app.companionRuntime?.liveConnection() != null) {
                 ActivationController.autoActivate()
                 startActivity(
                     Intent(this, DockActivity::class.java)

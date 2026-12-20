@@ -83,7 +83,9 @@ The cursor has no data rows. `IPrimaryBridge.readPreferences()` returns a two-el
 | 0 | `0` or `1` | `config.autoActivation` |
 | 1 | `0` or `1` | `vpnWanted` |
 
-Companion publishes the authenticated sync reply through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` shared by its preference display, automatic Activation, forwarding and Dock eligibility. The snapshot is available only while its connection is live. Connection loss clears the snapshot, makes the preferences unavailable and stops forwarding. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
+Each runtime owns one `statusSharing` instance for its Android user. On Primary, the Provider, connection monitor and Settings use the same outgoing grant record and lock. On Companion, the receiving Activity, connection monitor and connection page use the same incoming grant record and pending request.
+
+`CompanionRuntime.livePrimaryPreferences` exposes the authenticated sync reply as a `StateFlow<SharedPrimaryPreferences?>` shared by its preference display, automatic Activation, forwarding and Dock eligibility. Connection loss clears the snapshot and stops forwarding. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
 
 <a id="automatic-activation-preference-read"></a>
 

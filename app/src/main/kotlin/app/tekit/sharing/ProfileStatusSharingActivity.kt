@@ -52,9 +52,10 @@ import kotlinx.coroutines.withContext
 
 class ProfileStatusSharingActivity : ManagementGatedActivity() {
     override val requiredRole: RuntimeRole? get() = null
-    private val primarySharing by lazy { PrimaryStatusSharing(applicationContext) }
-    private val companionSharing by lazy { CompanionStatusSharing(applicationContext) }
-    private val primary get() = (application as TekitApplication).role == RuntimeRole.PRIMARY
+    private val app get() = application as TekitApplication
+    private val primary get() = app.role == RuntimeRole.PRIMARY
+    private val primarySharing get() = app.primaryRuntime.statusSharing
+    private val companionRuntime get() = checkNotNull(app.companionRuntime)
     private val connectCompanion get() = intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)
     private val connection: PrimaryConnectionViewModel by viewModels {
         viewModelFactory {
@@ -176,12 +177,12 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     delay(REFRESH_MS)
                 }
             } else {
-                livePrimaryPreferences.collectLatest { preferences ->
+                companionRuntime.livePrimaryPreferences.collectLatest { preferences ->
                     if (preferences == null && companionStatus is CompanionStatusView.Ready) {
                         companionStatus = CompanionStatusView.Unavailable
                     }
                     while (foreground) {
-                        val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
+                        val next = withContext(Dispatchers.IO) { companionRuntime.statusSharing.liveView(preferences) }
                         if (!checkManagementAccess()) break
                         companionStatus = next
                         // Local profile availability can change while the synchronized values stay the same.
@@ -229,7 +230,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     DetailRow(stringResource(R.string.status_sharing_vpn_switch), preferenceLabel(status.preferences.vpnWanted))
                 }
             }
-            if (status != CompanionStatusView.Unpaired) DisconnectAction { disconnect(companionSharing::revoke) }
+            if (status != CompanionStatusView.Unpaired) DisconnectAction { disconnect(companionRuntime.statusSharing::revoke) }
         }
         if (status is CompanionStatusView.Ready) {
             // Android can drop the local service binding without a Primary preference change.
@@ -255,7 +256,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     private fun openAccessibilitySettings() {
         if (!foreground || companionStatus !is CompanionStatusView.Ready ||
-            primaryPreferenceSync.liveConnection() == null || !checkManagementAccess()
+            companionRuntime.liveConnection() == null || !checkManagementAccess()
         ) return
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

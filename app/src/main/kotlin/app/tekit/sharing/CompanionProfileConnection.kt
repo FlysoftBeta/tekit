@@ -22,9 +22,8 @@ import kotlinx.coroutines.launch
 internal class CompanionProfileConnection(
     context: Context,
     private val access: ProfileStatusAccess,
+    private val sharing: CompanionStatusSharing,
 ) : ForwarderBackhaul {
-    private val sharing by lazy { CompanionStatusSharing(context) }
-
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val lease = PublishedTun<ParcelFileDescriptor, ConnectionOwners>(

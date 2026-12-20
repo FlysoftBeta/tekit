@@ -1,18 +1,13 @@
 package app.tekit.sharing
 
 import android.os.IBinder
-import android.os.SystemClock
 import app.tekit.state.SharedPrimaryPreferences
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-
-internal val primaryPreferenceSync = PrimaryPreferenceSync(SystemClock::elapsedRealtime)
-internal val livePrimaryPreferences: StateFlow<SharedPrimaryPreferences?> = primaryPreferenceSync.preferences
 
 /** Owns Companion's current Primary Binder and its synchronized preferences. */
 internal class PrimaryPreferenceSync(private val now: () -> Long) {

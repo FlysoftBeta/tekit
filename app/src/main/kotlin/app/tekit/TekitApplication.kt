@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
-import app.tekit.sharing.ProfileConnection
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
@@ -32,13 +31,11 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
 
         updateMainUserVpnEntry()
-        val selectedRole = ManagementAuthority(this).resolveRole()
-        val assembled = when (selectedRole) {
+        val assembled = when (ManagementAuthority(this).resolveRole()) {
             RuntimeRole.PRIMARY -> PrimaryRuntime(this)
             RuntimeRole.COMPANION -> CompanionRuntime(this)
             RuntimeRole.UNSUPPORTED -> return
         }
-        ProfileConnection.install(this, selectedRole)
         runtime = assembled
         assembled.start()
     }

@@ -4,8 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.tekit.UnlockState
 import app.tekit.protocol.describe
-import app.tekit.sharing.livePrimaryPreferences
-import app.tekit.sharing.primaryPreferenceSync
+import app.tekit.sharing.PrimaryPreferenceSync
 import app.tekit.vpn.ForwarderAction
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
@@ -27,9 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Reconciles Main User VPN policy with the intent confirmed by the Primary. */
-internal object CompanionVpnStartup {
-    private const val TAG = "CompanionVpnStartup"
-
+internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreferenceSync) {
     // Watcher ticks and foreground retries serialize their policy operations here.
     private val worker = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + worker)
@@ -43,7 +40,7 @@ internal object CompanionVpnStartup {
 
     private suspend fun watchForwarder(context: Context) {
         val policy = ProfileVpnPolicy(context)
-        livePrimaryPreferences.map { it?.vpnWanted }.distinctUntilChanged().collectLatest { wanted ->
+        preferenceSync.preferences.map { it?.vpnWanted }.distinctUntilChanged().collectLatest { wanted ->
             if (wanted == null) {
                 stopDisconnectedForwarder(context)
                 return@collectLatest
@@ -60,7 +57,7 @@ internal object CompanionVpnStartup {
         // A pending start request may reach the service after the connection closes.
         VpnController.state.first(VpnStartupPolicy::isLive)
         reconcileSafely {
-            if (livePrimaryPreferences.value == null && VpnStartupPolicy.isLive(VpnController.state.value)) {
+            if (preferenceSync.preferences.value == null && VpnStartupPolicy.isLive(VpnController.state.value)) {
                 VpnController.stop(context)
             }
         }
@@ -78,13 +75,13 @@ internal object CompanionVpnStartup {
 
     /** Retries the same Companion policy and service operation from the foreground UI. */
     suspend fun retryForwarder(context: Context) = withContext(worker) {
-        if (livePrimaryPreferences.value?.vpnWanted != true) return@withContext
+        if (preferenceSync.preferences.value?.vpnWanted != true) return@withContext
         backoff.reset()
         reconcileForwarder(context, ProfileVpnPolicy(context), wanted = true)
     }
 
     private fun reconcileForwarder(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
-        val connection = primaryPreferenceSync.liveConnection() ?: return
+        val connection = preferenceSync.liveConnection() ?: return
         if (!connection.matchesVpnIntent(wanted)) return
         val stillCurrent = { connection.canApplyVpnIntent(wanted) }
         val state = VpnController.state.value
@@ -113,3 +110,5 @@ internal object CompanionVpnStartup {
         }
     }
 }
+
+private const val TAG = "CompanionVpnStartup"

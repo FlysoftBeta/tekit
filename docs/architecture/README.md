@@ -35,8 +35,10 @@ the App. `:hidden-api` supplies compile-time Android framework stubs for Bootstr
 
 `TekitApplication` checks management authority before assembling a runtime in the app's main
 process. Both roles require an Android UID exclusive to tekit, an active admin and readable local VPN policy.
-The selected role determines which side of the shared connection the app runs and which local
-VPN mode it installs. The connection stays active with the VPN switch off.
+Each runtime owns its side of the shared connection and the URI grant record for its Android user.
+Primary serves the bridge and tracks the live Companion session. Companion holds the synchronized
+preferences. Each runtime also installs its endpoint for the local VPN service. The connection
+stays active with the VPN switch off.
 
 - **Primary** requires the Managed Profile selected by the work profile pointer, membership in
   Main User's profile group and tekit as Profile Owner.

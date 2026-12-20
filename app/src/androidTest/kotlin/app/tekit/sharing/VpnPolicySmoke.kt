@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
 import app.tekit.ManagementAuthority
+import app.tekit.companion.CompanionRuntime
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_ADDRESS
@@ -31,6 +32,7 @@ import org.junit.Assert.assertTrue
 /** Checks both users' policy, TUN handoff, socket owner routing and DNS traffic. */
 internal class VpnPolicySmoke(
     private val app: Context,
+    private val companionRuntime: CompanionRuntime,
     private val profileUser: Int,
     private val shell: (String) -> String,
 ) {
@@ -81,7 +83,10 @@ internal class VpnPolicySmoke(
         return withVpnDisable {
             enable()
             awaitPrimaryDisconnected(wanted = true)
-            assertNull("$companionSide received preferences before reconnecting", livePrimaryPreferences.value)
+            assertNull(
+                "$companionSide received preferences before reconnecting",
+                companionRuntime.livePrimaryPreferences.value,
+            )
             assertEquals("$companionSide started before reconnecting", VpnState.Stopped, VpnController.state.value)
             assertFalse("$companionSide attached a TUN before reconnecting", isForwarderTunAttachedForSmoke())
             reconnect().also { awaitBoth(wanted = true, phase = "after reconnecting") }
@@ -186,7 +191,7 @@ internal class VpnPolicySmoke(
             if (primaryExpected != null) {
                 primary = readPrimaryState()
             }
-            preferences = livePrimaryPreferences.value
+            preferences = companionRuntime.livePrimaryPreferences.value
             companion = readVpnPolicySmokeState(app, preferences?.vpnWanted)
             attached = isForwarderTunAttachedForSmoke()
             if (expected.wanted == null) {

@@ -1,8 +1,8 @@
 package app.tekit.sharing
 
-import android.content.Context
 import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import app.tekit.protocol.Endpoints
 import app.tekit.vpn.CompanionTunLease
@@ -14,15 +14,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Serves Primary's bridge and reads the Main User TUN from the current Companion peer. */
 internal class PrimaryProfileConnection(
-    context: Context,
-    private val access: ProfileStatusAccess,
-    private val companionSessionId: MutableStateFlow<Long?>,
+    private val sharing: PrimaryStatusSharing,
 ) : CoreBackhaul {
-    private val sharing by lazy { PrimaryStatusSharing(context) }
+    private val mutableCompanionSessionId = MutableStateFlow<Long?>(null)
+
+    /** Identifies the live Companion peer, or null while disconnected. */
+    val companionSessionId: StateFlow<Long?> = mutableCompanionSessionId.asStateFlow()
 
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -48,7 +51,7 @@ internal class PrimaryProfileConnection(
 
     /** Binds or refreshes the Companion endpoint and reports the current core TUN status. */
     fun syncCompanion(connectionId: String, nonce: String, companion: ICompanionEndpoint): String? {
-        if (!matchesStatusPeer(access.uid, Binder.getCallingUid(), Endpoints.USER_ID) ||
+        if (!matchesStatusPeer(Process.myUid(), Binder.getCallingUid(), Endpoints.USER_ID) ||
             !validNonce(nonce) || !isConnectionActive(connectionId)
         ) return null
 
@@ -96,7 +99,7 @@ internal class PrimaryProfileConnection(
             previous = currentPeer
             currentPeer = peer
             lastBoundAttempt = attempt
-            companionSessionId.value = attempt
+            mutableCompanionSessionId.value = attempt
             true
         }
         if (!installed) {
@@ -166,7 +169,7 @@ internal class PrimaryProfileConnection(
 
     private fun clearPeer() {
         currentPeer = null
-        companionSessionId.value = null
+        mutableCompanionSessionId.value = null
     }
 
     private inner class CompanionPeer(

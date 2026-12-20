@@ -31,6 +31,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -253,7 +254,7 @@ class PrimaryDaemonSessionTest {
         val record = fixture.startRecord(AppStateStore(file)) { state ->
             if (state.companionSetupIntent == CompanionSetupIntent.DONE) setupSettled.complete(Unit)
         }
-        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val setup = fixture.createCompanionSetup(record)
         fixture.onReady = setup::onDaemonReady
         val daemon = FakeDaemon()
         val attachment = fixture.attach(daemon, 1)
@@ -425,7 +426,7 @@ class PrimaryDaemonSessionTest {
         val store = AppStateStore(file)
         store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY))
         val record = fixture.startRecord(store)
-        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val setup = fixture.createCompanionSetup(record)
         fixture.onReady = setup::onDaemonReady
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
@@ -470,7 +471,7 @@ class PrimaryDaemonSessionTest {
         val store = AppStateStore(file)
         store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
         val record = fixture.startRecord(store)
-        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val setup = fixture.createCompanionSetup(record)
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
         daemon.completeHandshake()
@@ -495,7 +496,7 @@ class PrimaryDaemonSessionTest {
         val store = AppStateStore(file)
         store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
         val record = fixture.startRecord(store)
-        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val setup = fixture.createCompanionSetup(record)
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
         daemon.completeHandshake()
@@ -515,7 +516,7 @@ class PrimaryDaemonSessionTest {
     fun removalIntentSurvivesASuccessfulSetupAlreadyInFlight() = withSession { fixture ->
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val record = fixture.startRecord(AppStateStore(file))
-        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val setup = fixture.createCompanionSetup(record)
         fixture.onReady = setup::onDaemonReady
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
@@ -614,6 +615,9 @@ class PrimaryDaemonSessionTest {
             assertEquals(uninstalled.copy(mdmScope = listOf(uninstallPackage)), record.state)
         }
     }
+
+    private fun PrimaryDaemonFixture.createCompanionSetup(record: PrimaryState): PrimaryCompanionSetup =
+        PrimaryCompanionSetup(scope, record, session, MutableStateFlow(null)) { message, _ -> error(message) }
 
     private fun withSession(test: suspend (PrimaryDaemonFixture) -> Unit) = runBlocking {
         withTimeout(5_000) {

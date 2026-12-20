@@ -9,14 +9,13 @@ import android.util.Log
 import app.tekit.EngineerModeActivationService
 import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
+import app.tekit.TekitApplication
 import app.tekit.UnlockState
 import app.tekit.ipc.DaemonPresence
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import app.tekit.sharing.PrimaryPreferenceSync
-import app.tekit.sharing.livePrimaryPreferences
-import app.tekit.sharing.primaryPreferenceSync
 import kotlin.concurrent.thread
 
 /**
@@ -29,6 +28,9 @@ import kotlin.concurrent.thread
  * [started] and [finished] record the activation service's progress and outcome.
  */
 object ActivationController {
+    private val companionRuntime
+        get() = (EngineerModeActivationService.current()?.application as? TekitApplication)?.companionRuntime
+
     private val inProgressLock = Any()
     private val main = Handler(Looper.getMainLooper())
 
@@ -43,7 +45,7 @@ object ActivationController {
 
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
-        val connection = primaryPreferenceSync.liveConnection() ?: return
+        val connection = companionRuntime?.liveConnection() ?: return
         autoActivate(connection)
     }
 
@@ -77,13 +79,13 @@ object ActivationController {
      * shortly after.
      */
     fun onUserPresent() {
-        val connection = primaryPreferenceSync.liveConnection() ?: return
+        val connection = companionRuntime?.liveConnection() ?: return
         if (!autoActivationEnabled(connection) || EngineerModeActivationService.current() == null) return
         USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed({ autoActivate(connection) }, delayMs) }
     }
 
     private fun autoActivationEnabled(connection: PrimaryPreferenceSync.Connection): Boolean =
-        livePrimaryPreferences.value?.autoActivation == true && connection.isLive()
+        companionRuntime?.livePrimaryPreferences?.value?.autoActivation == true && connection.isLive()
 
     /** Local conditions checked before the probe and again at dispatch. */
     private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
@@ -137,7 +139,7 @@ object ActivationController {
             requestedProfile = profile,
             selectedProfile = ManagedProfilePointer.read(service),
             mirror = readMirror(service),
-            primaryAutoActivation = livePrimaryPreferences.value?.autoActivation,
+            primaryAutoActivation = companionRuntime?.livePrimaryPreferences?.value?.autoActivation,
             primaryConnectionIsLive = connection.isLive(),
         )
         if (!authorized || DaemonRegistry.isAttaching()) return

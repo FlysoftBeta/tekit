@@ -3,17 +3,19 @@ package app.tekit.sharing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import app.tekit.RuntimeRole
-import app.tekit.TekitApplication
 import app.tekit.primary.prepareCompanionGrantIntent
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 import java.util.UUID
 
-internal class PrimaryStatusSharing(private val context: Context) {
+internal class PrimaryStatusSharing(
+    private val context: Context,
+    private val readPublishedPreferences: () -> SharedPrimaryPreferences?,
+) {
     private val access = ProfileStatusAccess(context)
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
+    private val grantLock = Any()
 
     fun prepareAuthorization(): StatusPairingLaunch? = statusOperation(null) {
         synchronized(grantLock) {
@@ -96,7 +98,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
         result: (SharedPrimaryPreferences?, String) -> T,
     ): T = synchronized(grantLock) {
         val outgoing = requireAuthorization(uri, callerPackage, uid, pid, allowPending)
-        val preferences = publishedPreferences()
+        val preferences = readPublishedPreferences()
         if (preferences != null && !outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
             revokeRecordedGrant(uri)
             throw IllegalStateException("Cannot confirm status sharing")
@@ -109,13 +111,8 @@ internal class PrimaryStatusSharing(private val context: Context) {
         if (!settings.getBoolean(CONFIRMED, false) || access.recordedUri(GRANT)?.let(access::localUri) != uri) {
             return@synchronized null
         }
-        publishedPreferences()
+        readPublishedPreferences()
     }
-
-    private fun publishedPreferences(): SharedPrimaryPreferences? = (context.applicationContext as? TekitApplication)
-        ?.takeIf { it.role == RuntimeRole.PRIMARY }
-        ?.primaryRuntime
-        ?.sharedPrimaryPreferences
 
     /** Reads the local grant state without contacting Companion. */
     fun connectionId(): String? = statusOperation(null) {
@@ -158,7 +155,6 @@ internal class PrimaryStatusSharing(private val context: Context) {
         const val GRANT = "outgoing"
         const val CONFIRMED = "outgoing_confirmed"
         const val DEADLINE = "outgoing_deadline"
-        val grantLock = Any()
     }
 }
 

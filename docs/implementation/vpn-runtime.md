@@ -23,7 +23,7 @@ Each user's VPN page offers Android recovery actions while that user's VPN inten
 
 ## Service entry and state
 
-[ProfileConnection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) checks the local user and app identity before installing one side of the [Companion connection](bridge.md#grant-and-endpoint-exchange). The installed [interface](../../vpn/src/main/kotlin/app/tekit/vpn/VpnBackhaul.kt) determines the [VPN process mode](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt). A process without a valid installation stays `DISABLED`.
+After [role selection](app.md#runtime-selection-and-authority), Primary installs its core endpoint and Companion installs its forwarding endpoint in their respective processes. The [VPN process mode](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt) follows the installed [interface](../../vpn/src/main/kotlin/app/tekit/vpn/VpnBackhaul.kt). A process without a runtime stays `DISABLED`.
 
 | App endpoint | Service interface | Responsibility |
 | --- | --- | --- |

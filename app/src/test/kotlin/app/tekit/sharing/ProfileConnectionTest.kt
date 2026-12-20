@@ -14,8 +14,7 @@ import org.junit.Test
 
 class ProfileConnectionTest {
     @Test
-    fun uninstalledConnectionIsDisconnectedWithVpnDisabled() {
-        assertNull(ProfileConnection.companionSessionId.value)
+    fun vpnModeIsDisabledWithoutAnInstalledBackhaul() {
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
     }
 

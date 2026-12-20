@@ -18,6 +18,8 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
+import app.tekit.sharing.PrimaryProfileConnection
+import app.tekit.sharing.PrimaryStatusSharing
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
@@ -26,6 +28,7 @@ import app.tekit.state.InstallerAppConfig
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -80,7 +83,10 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         readPolicy = { state.toDevicePolicy() },
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
-    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, reportError = ::reportError)
+    val statusSharing = PrimaryStatusSharing(application) { sharedPrimaryPreferences }
+    val profileConnection = PrimaryProfileConnection(statusSharing)
+    val companionSessionId: StateFlow<Long?> get() = profileConnection.companionSessionId
+    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, companionSessionId, ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     val vpn = PrimaryVpn(
         scope = scope,
@@ -122,6 +128,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
 
     /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */
     override fun start() {
+        VpnProcessMode.installCore(profileConnection)
+        profileConnection.monitor()
         record.startWhenConfigured(snapshotFlow.map { it.state }) {
             companionSetup.observeConnection()
             FloatingDock.start(application, snapshotFlow.map { it.state })

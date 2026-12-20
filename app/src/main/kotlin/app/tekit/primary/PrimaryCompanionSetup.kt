@@ -8,7 +8,6 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileConnection
 import app.tekit.state.AppState
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
@@ -29,7 +28,7 @@ internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
     private val daemonSession: PrimaryDaemonSession,
-    private val companionSessionId: StateFlow<Long?> = ProfileConnection.companionSessionId,
+    private val companionSessionId: StateFlow<Long?>,
     private val reportError: (String, Attachment?) -> Unit,
 ) {
     // The record lock covers operation admission and connection observations.

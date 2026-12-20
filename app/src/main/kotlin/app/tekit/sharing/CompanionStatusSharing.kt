@@ -21,8 +21,13 @@ import kotlinx.coroutines.flow.map
 
 private const val GRANT = "incoming"
 
-internal class CompanionStatusSharing(private val context: Context) {
-    private val access = ProfileStatusAccess(context)
+internal class CompanionStatusSharing(
+    private val context: Context,
+    private val access: ProfileStatusAccess,
+    private val preferenceSync: PrimaryPreferenceSync,
+) {
+    private val grantLock = Any()
+    private var approval: IncomingStatusApproval? = null
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
 
@@ -124,7 +129,7 @@ internal class CompanionStatusSharing(private val context: Context) {
             if (!attempt.isOpening()) return@companionStatusOperation null
             val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
             withActiveGrant(uri, grant) {
-                primaryPreferenceSync.open(uri.toString(), grant, bridge, attempt) {
+                preferenceSync.open(uri.toString(), grant, bridge, attempt) {
                     withLocalStatusIdentity { isActive(uri, grant) }
                 }
             }
@@ -192,7 +197,7 @@ internal class CompanionStatusSharing(private val context: Context) {
     private fun revokeRecordedGrant(uri: Uri): Boolean = revokeStatusGrant(
         blockReads = {
             settings.edit().putString(REVOKING, uri.toString()).remove(GRANT).commit().also { blocked ->
-                if (blocked) primaryPreferenceSync.revoke(uri.toString())
+                if (blocked) preferenceSync.revoke(uri.toString())
             }
         },
         release = { releaseGrant(uri) },
@@ -213,8 +218,6 @@ internal class CompanionStatusSharing(private val context: Context) {
     private companion object {
         const val FORBIDDEN_FLAGS = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         const val REVOKING = "incoming_revoking"
-        val grantLock = Any()
-        var approval: IncomingStatusApproval? = null
     }
 }
 

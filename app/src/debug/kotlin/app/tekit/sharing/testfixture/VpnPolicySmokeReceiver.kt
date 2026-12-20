@@ -9,7 +9,6 @@ import android.os.Build
 import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.sharing.ProfileConnection
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
@@ -114,7 +113,7 @@ internal fun readVpnPolicySmokeState(context: Context, wanted: Boolean?): VpnPol
             is VpnState.Failed -> "Failed"
         },
         connected = if (VpnProcessMode.current == VpnProcessMode.CORE) {
-            ProfileConnection.companionSessionId.value != null
+            (context.applicationContext as TekitApplication).primaryRuntime.companionSessionId.value != null
         } else {
             wanted != null
         },

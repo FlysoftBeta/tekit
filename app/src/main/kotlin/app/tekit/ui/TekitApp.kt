@@ -57,7 +57,6 @@ import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileConnection
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,7 +79,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val vpn = runtime.vpn
     val vpnState by vpn.state.collectAsStateWithLifecycle()
     val kernelReload by vpn.kernelReload.collectAsStateWithLifecycle()
-    val companionSessionId by ProfileConnection.companionSessionId.collectAsStateWithLifecycle()
+    val companionSessionId by runtime.companionSessionId.collectAsStateWithLifecycle()
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
@@ -225,6 +224,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
                     kernelReload = kernelReload,
+                    statusSharing = runtime.statusSharing,
                     companionConnected = companionSessionId != null,
                     companionInstalled = snapshot.state.companionInstalled,
                     companionOperation = companionOperation,

@@ -32,6 +32,7 @@ internal fun NetworkScreen(
     vpnEnabled: Boolean,
     vpnState: VpnState,
     kernelReload: KernelReloadState,
+    statusSharing: PrimaryStatusSharing,
     companionConnected: Boolean,
     companionInstalled: Boolean,
     companionOperation: CompanionOperation?,
@@ -82,6 +83,7 @@ internal fun NetworkScreen(
             onOpenAdvanced = onOpenAdvanced,
         )
         CompanionConnectionSection(
+            statusSharing = statusSharing,
             companionConnected = companionConnected,
             companionInstalled = companionInstalled,
             companionOperation = companionOperation,
@@ -132,6 +134,7 @@ internal fun NetworkScreen(
 
 @Composable
 private fun CompanionConnectionSection(
+    statusSharing: PrimaryStatusSharing,
     companionConnected: Boolean,
     companionInstalled: Boolean,
     companionOperation: CompanionOperation?,
@@ -143,8 +146,7 @@ private fun CompanionConnectionSection(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val sharing by produceState(PrimarySharingView.Unavailable, context, lifecycle) {
-        val statusSharing = PrimaryStatusSharing(context.applicationContext)
+    val sharing by produceState(PrimarySharingView.Unavailable, statusSharing, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 value = withContext(Dispatchers.IO) { statusSharing.view() }

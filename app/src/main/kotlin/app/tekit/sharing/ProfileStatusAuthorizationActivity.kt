@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withResumed
 import app.tekit.R
 import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
 import app.tekit.ui.ManagementGatedActivity
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,7 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
     private val grantModel: ProfileStatusGrantViewModel by viewModels()
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
-        val sharing = CompanionStatusSharing(applicationContext)
+        val sharing = checkNotNull((application as TekitApplication).companionRuntime).statusSharing
         val request = intent
         val caller = callingActivity
         val acceptance = grantModel.accept { stillAccepting ->

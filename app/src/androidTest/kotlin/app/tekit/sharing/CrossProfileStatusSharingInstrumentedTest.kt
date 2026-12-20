@@ -104,6 +104,7 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext
+    private val companionRuntime get() = checkNotNull((app.applicationContext as TekitApplication).companionRuntime)
     private val resolver get() = app.contentResolver
     private val device by lazy { UiDevice.getInstance(instrumentation) }
 
@@ -115,7 +116,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals(Endpoints.USER_ID, currentUserId())
         val application = app.applicationContext as TekitApplication
         assertEquals(RuntimeRole.COMPANION, application.role)
-        checkNotNull(application.companionRuntime)
+        val companion = checkNotNull(application.companionRuntime)
         assertEquals(VpnProcessMode.FORWARDER, VpnProcessMode.current)
         assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
@@ -123,7 +124,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertFalse(vpnSmokeEnabled && profileAvailabilitySmokeEnabled)
         val profileSmoke = if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
             assertIsolatedProfileSmoke(profileUser, profile)
-            VpnPolicySmoke(app, profileUser, ::shell)
+            VpnPolicySmoke(app, companion, profileUser, ::shell)
         } else {
             null
         }
@@ -137,7 +138,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val firstPermission = connectCompanion(profileUser, initialPreferences)
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
         val firstBridge = assertProviderBridge(firstUri)
-        val firstConnection = checkNotNull(primaryPreferenceSync.liveConnection())
+        val firstConnection = checkNotNull(companion.liveConnection())
         assertBridgePreferences(firstBridge, initialPreferences)
         openCompanionStatusSharing(connected = true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
@@ -154,7 +155,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
         val savedPreferences = SharedPrimaryPreferences(false, false)
         awaitStoppedWithPreferences(savedPreferences)
-        assertSame(firstConnection, primaryPreferenceSync.liveConnection())
+        assertSame(firstConnection, companion.liveConnection())
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
         assertBridgePreferences(firstBridge, savedPreferences)
         if (vpnSmokeEnabled) {
@@ -215,7 +216,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
             assertBridgePreferences(activeBridge, expected)
             assertProviderBridge(firstUri)
-            assertEquals(expected, livePrimaryPreferences.value)
+            assertEquals(expected, companion.livePrimaryPreferences.value)
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
         }
         click(R.string.status_sharing_revoke)
@@ -248,7 +249,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.status_sharing_shared)
         assertFalse("Dock forwarding smoke requires Daemon to be offline",
             DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
-        val dockConnection = checkNotNull(primaryPreferenceSync.liveConnection())
+        val dockConnection = checkNotNull(companion.liveConnection())
         assertEquals(secondBridge.asBinder(), dockConnection.binder)
         val dockNonce = dockConnection.nonce
         assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
@@ -259,12 +260,12 @@ class CrossProfileStatusSharingInstrumentedTest {
         } else {
             verifyForwardedDock(profileUser, useHomeGesture = false)
         }
-        assertSame(dockConnection, primaryPreferenceSync.liveConnection())
+        assertSame(dockConnection, companion.liveConnection())
         if (profileAvailabilitySmokeEnabled) {
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitHomeGesture", "passed") })
         }
 
-        val companionSharing = CompanionStatusSharing(app)
+        val companionSharing = companion.statusSharing
         assertTrue(runBlocking { companionSharing.savedGrantPresence().first() })
         click(R.string.status_sharing_revoke)
         findText(R.string.status_sharing_unpaired)
@@ -277,7 +278,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgeDenied(secondBridge)
         assertVpnDisconnected()
 
-        assertNull(primaryPreferenceSync.liveConnection())
+        assertNull(companion.liveConnection())
         val companionForeground = resumedActivity(Endpoints.USER_ID, ProfileStatusSharingActivity::class.java)
         assertDockOpenDenied(secondBridge, dockNonce)
         assertDockIdle(companionForeground)
@@ -561,7 +562,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val restoredBridge = assertProviderBridge(uri)
         assertNotEquals(bridge.asBinder(), restoredBridge.asBinder())
         assertBridgePreferences(restoredBridge, expected)
-        assertEquals(expected, livePrimaryPreferences.value)
+        assertEquals(expected, companionRuntime.livePrimaryPreferences.value)
         return restoredBridge
     }
 
@@ -761,7 +762,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertEquals(0, cursor.columnCount)
             assertEquals(0, cursor.count)
             val bridge = checkNotNull(readPrimaryBridge(cursor)) { "Provider did not return the Primary bridge" }
-            val connection = primaryPreferenceSync.liveConnection()
+            val connection = companionRuntime.liveConnection()
             assertEquals(bridge.asBinder(), connection?.binder)
             assertEquals(uri.toString(), connection?.uri)
             bridge
@@ -833,7 +834,9 @@ class CrossProfileStatusSharingInstrumentedTest {
         openPrimaryNetwork(profileUser)
         clickPageLink(R.string.connect_companion_action)
         if (expected.vpnWanted) {
-            runBlocking { withTimeout(UI_TIMEOUT_MS) { livePrimaryPreferences.first { it == expected } } }
+            runBlocking {
+                withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it == expected } }
+            }
         } else {
             awaitStoppedWithPreferences(expected)
         }
@@ -852,16 +855,17 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun assertVpnDisconnected() = awaitStoppedWithPreferences(null)
 
     private fun awaitStoppedWithPreferences(expected: SharedPrimaryPreferences?) {
+        val preferences = companionRuntime.livePrimaryPreferences
         val reached = runBlocking {
             withTimeoutOrNull(UI_TIMEOUT_MS) {
-                combine(livePrimaryPreferences, VpnController.state) { preferences, service ->
-                    preferences == expected && service == VpnState.Stopped
+                combine(preferences, VpnController.state) { saved, service ->
+                    saved == expected && service == VpnState.Stopped
                 }.first { it }
             }
         }
         assertTrue(
             "Companion expected preferences=$expected and a stopped VPN service. " +
-                "preferences=${livePrimaryPreferences.value} and service=${VpnController.state.value}.",
+                "preferences=${preferences.value} and service=${VpnController.state.value}.",
             reached == true,
         )
     }

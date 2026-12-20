@@ -22,7 +22,6 @@ import app.tekit.ManagementAuthority
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
@@ -108,7 +107,7 @@ private fun recoveryAllowed(context: Context, authority: ManagementAuthority): B
         RuntimeRole.PRIMARY -> authority.primaryAllowed() && app.primaryRuntime.configLoaded &&
             app.primaryRuntime.state.vpnWanted
         RuntimeRole.COMPANION -> authority.companionAllowed() &&
-            primaryPreferenceSync.liveConnection()?.canApplyVpnIntent(true) == true
+            app.companionRuntime?.liveConnection()?.canApplyVpnIntent(true) == true
         RuntimeRole.UNSUPPORTED -> false
     }
 }

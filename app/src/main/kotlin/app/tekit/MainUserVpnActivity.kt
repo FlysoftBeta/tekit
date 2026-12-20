@@ -12,10 +12,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.tekit.companion.CompanionVpnStartup
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusSharingActivity
-import app.tekit.sharing.livePrimaryPreferences
 import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
@@ -38,19 +36,20 @@ class MainUserVpnActivity : ManagementGatedActivity() {
     override val requiredRole get() = RuntimeRole.COMPANION
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
+        val companion = checkNotNull((application as TekitApplication).companionRuntime)
         enableEdgeToEdge()
         setContent {
             TekitTheme {
                 Scaffold { insets ->
                     Box(Modifier.padding(insets)) {
-                        val preferences by livePrimaryPreferences.collectAsStateWithLifecycle()
+                        val preferences by companion.livePrimaryPreferences.collectAsStateWithLifecycle()
                         val wanted = preferences?.vpnWanted
                         val scope = rememberCoroutineScope()
                         val retryForwarder: () -> Unit = retry@{
                             if (!checkManagementAccess()) return@retry
                             scope.launch {
                                 try {
-                                    CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
+                                    companion.vpnStartup.retryForwarder(this@MainUserVpnActivity)
                                 } catch (failure: CancellationException) {
                                     throw failure
                                 } catch (failure: Exception) {
