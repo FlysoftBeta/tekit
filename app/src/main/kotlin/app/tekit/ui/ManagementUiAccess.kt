@@ -4,8 +4,14 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.Process
+import android.os.UserHandle
+import android.os.UserManager
+import app.tekit.RoleResolver
 import app.tekit.RuntimeRole
+import app.tekit.currentUserId
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.protocol.Endpoints
 import app.tekit.verifyManagementAuthority
 
 internal enum class ManagementUiAccess {
@@ -18,7 +24,11 @@ internal enum class ManagementUiAccess {
 internal enum class ProductUiEntry {
     PRIMARY,
     DOCK,
-    COMPANION_VPN;
+    COMPANION_VPN,
+    STATUS_SHARING,
+    STATUS_SHARING_CONSENT;
+
+    val checksSharingAuthority: Boolean get() = this == STATUS_SHARING || this == STATUS_SHARING_CONSENT
 
     fun access(
         role: RuntimeRole,
@@ -27,7 +37,7 @@ internal enum class ProductUiEntry {
     ): ManagementUiAccess = when (role) {
         RuntimeRole.PRIMARY -> when {
             !primaryAllowed() -> ManagementUiAccess.REINSTALL_PRIMARY
-            this == COMPANION_VPN -> ManagementUiAccess.CLOSE
+            this == COMPANION_VPN || this == STATUS_SHARING_CONSENT -> ManagementUiAccess.CLOSE
             else -> ManagementUiAccess.ALLOWED
         }
         RuntimeRole.COMPANION -> when {
@@ -56,6 +66,23 @@ internal class ManagementUiAuthority(private val context: Context) {
             manager.isAdminActive(admin) &&
             canReadOwnVpnPolicy(manager)
     }
+
+    fun primarySharingAllowed(): Boolean = verifyManagementAuthority {
+        val manager = checkNotNull(context.getSystemService(DevicePolicyManager::class.java))
+        manager.isProfileOwnerApp(context.packageName) && manager.isAdminActive(admin) && manager.isManagedProfile(admin)
+    }
+
+    fun mainUserSharingAllowed(): Boolean = verifyManagementAuthority {
+        val manager = checkNotNull(context.getSystemService(DevicePolicyManager::class.java))
+        (manager.isDeviceOwnerApp(context.packageName) || manager.isProfileOwnerApp(context.packageName)) &&
+            manager.isAdminActive(admin)
+    }
+
+    fun sharingRole(): RuntimeRole = RoleResolver.resolve(currentUserId(), {
+        val profiles = context.getSystemService(UserManager::class.java)?.userProfiles.orEmpty()
+        val main = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
+        Process.myUserHandle() in profiles && main in profiles
+    }, ::primarySharingAllowed)
 
     private fun canReadOwnVpnPolicy(manager: DevicePolicyManager): Boolean {
         // The owner-only getters check authority for this exact receiver. An unset VPN is valid.

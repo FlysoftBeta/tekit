@@ -40,8 +40,26 @@ object AppStateCodec {
         val record = decodeRecord(text)
         val version = versionOf(record)
         val upgraded = upgrade(record, version)
+        return decodeState(upgraded)
+    }
+
+    internal fun decodeSharedPreferences(text: String): SharedPrimaryPreferences {
+        val record = decodeRecord(text)
+        require(versionOf(record) == CURRENT_VERSION)
+        val config = record["config"] as? JsonObject ?: throw IllegalArgumentException("missing config")
+        requireExplicitBoolean(config["autoActivation"] as? JsonPrimitive)
+        requireExplicitBoolean(record["vpnWanted"] as? JsonPrimitive)
+        val state = decodeState(record)
+        return SharedPrimaryPreferences(state.config.autoActivation, state.vpnWanted)
+    }
+
+    private fun requireExplicitBoolean(value: JsonPrimitive?) {
+        require(value != null && !value.isString && (value.content == "true" || value.content == "false"))
+    }
+
+    private fun decodeState(record: JsonObject): AppState {
         return try {
-            json.decodeFromJsonElement(AppState.serializer(), upgraded)
+            json.decodeFromJsonElement(AppState.serializer(), record)
         } catch (e: SerializationException) {
             throw IllegalArgumentException("invalid app state: ${e.message}", e)
         }

@@ -1,0 +1,284 @@
+package app.tekit.sharing
+
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.lifecycleScope
+import app.tekit.R
+import app.tekit.currentUserId
+import app.tekit.protocol.Endpoints
+import app.tekit.ui.DetailRow
+import app.tekit.ui.Hint
+import app.tekit.ui.LinkItem
+import app.tekit.ui.ManagementGatedActivity
+import app.tekit.ui.PageContent
+import app.tekit.ui.PageTopBar
+import app.tekit.ui.ProductUiEntry
+import app.tekit.ui.SectionRow
+import app.tekit.ui.SettingsSection
+import app.tekit.ui.TekitTheme
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class ProfileStatusSharingActivity : ManagementGatedActivity() {
+    override val productEntry get() = ProductUiEntry.STATUS_SHARING
+    private val sharing by lazy { ProfileStatusSharing(applicationContext) }
+    private val primary get() = currentUserId() != Endpoints.USER_ID
+    private var refresh: Job? = null
+    private var expiry: Job? = null
+    private var revocation: Job? = null
+    private var companionStatus by mutableStateOf<CompanionStatusView>(CompanionStatusView.Unavailable)
+    private var primaryStatus by mutableStateOf(PrimarySharingView.Unavailable)
+    private var mutating by mutableStateOf(false)
+    private var foreground = false
+    private var pairingReceipt by mutableStateOf<StatusPairingReceipt?>(null)
+    private var lastRequestCode = 0
+    private var pairingDialog: AlertDialog? = null
+    private var pairingPreparation: Job? = null
+
+    override fun onProductCreate(savedInstanceState: Bundle?) {
+        lastRequestCode = savedInstanceState?.getInt(PAIRING_REQUEST_CODE) ?: 0
+        pairingReceipt = savedInstanceState?.getString(PAIRING_TOKEN)?.let {
+            StatusPairingReceipt(lastRequestCode, it)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        enableEdgeToEdge()
+        setContent {
+            TekitTheme {
+                Scaffold(topBar = {
+                    PageTopBar(title = R.string.status_sharing_title, onBack = ::finish)
+                }) { insets ->
+                    Box(Modifier.padding(insets)) {
+                        PageContent {
+                            if (primary) SharingControls() else SharedPreferencesView()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onProductResume() {
+        foreground = true
+        startRefresh()
+    }
+
+    override fun onPause() {
+        foreground = false
+        stopRefresh()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(PAIRING_REQUEST_CODE, lastRequestCode)
+        outState.putString(PAIRING_TOKEN, pairingReceipt?.token)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val token = pairingReceipt?.tokenFor(requestCode) ?: return
+        pairingReceipt = null
+        finishPairing(token)
+    }
+
+    override fun onProductAccessLost() {
+        foreground = false
+        stopRefresh()
+        revocation?.cancel()
+        pairingDialog?.dismiss()
+        pairingPreparation?.cancel()
+        pairingReceipt?.token?.let(::finishPairing)
+        pairingReceipt = null
+    }
+
+    private fun stopRefresh() {
+        refresh?.cancel()
+        refresh = null
+        expiry?.cancel()
+        expiry = null
+        companionStatus = CompanionStatusView.Unavailable
+        primaryStatus = PrimarySharingView.Unavailable
+    }
+
+    private fun startRefresh() {
+        stopRefresh()
+        if (!foreground || mutating || !checkManagementAccess()) return
+        refresh = lifecycleScope.launch {
+            while (foreground && checkManagementAccess()) {
+                if (primary) {
+                    val next = withContext(Dispatchers.IO) { sharing.primarySharingState() }
+                    if (!checkManagementAccess()) break
+                    primaryStatus = next
+                    if (next == PrimarySharingView.Inactive) pairingReceipt = null
+                } else {
+                    val next = withContext(Dispatchers.IO) { sharing.companionView() }
+                    if (!checkManagementAccess()) break
+                    companionStatus = next
+                    expiry?.cancel()
+                    expiry = if (next is CompanionStatusView.Ready) launch {
+                        delay(DISPLAY_LIFETIME_MS)
+                        companionStatus = CompanionStatusView.Unavailable
+                    } else null
+                }
+                delay(REFRESH_MS)
+            }
+        }
+    }
+
+    @Composable
+    private fun SharingControls() {
+        SettingsSection(stringResource(R.string.status_sharing_outgoing)) {
+            SectionRow { Hint(stringResource(R.string.status_sharing_explanation)) }
+            SectionRow {
+                Hint(stringResource(when (primaryStatus) {
+                    PrimarySharingView.Unavailable -> R.string.status_sharing_authorization_unavailable
+                    PrimarySharingView.Inactive -> R.string.status_sharing_unpaired
+                    PrimarySharingView.Pending -> R.string.status_sharing_waiting
+                    PrimarySharingView.Shared -> R.string.status_sharing_shared
+                }))
+            }
+            when (primaryStatus) {
+                PrimarySharingView.Inactive -> LinkItem(
+                    title = stringResource(R.string.status_sharing_pair_action),
+                    enabled = !mutating && pairingReceipt == null,
+                    onClick = ::confirmPairing,
+                )
+                PrimarySharingView.Pending, PrimarySharingView.Shared, PrimarySharingView.Unavailable -> RevokeAction()
+            }
+        }
+    }
+
+    @Composable
+    private fun SharedPreferencesView() {
+        SettingsSection(stringResource(R.string.status_sharing_incoming)) {
+            when (val status = companionStatus) {
+                CompanionStatusView.Unpaired -> SectionRow {
+                    Hint(stringResource(R.string.status_sharing_pair_instructions))
+                }
+                CompanionStatusView.Unavailable -> {
+                    SectionRow { Hint(stringResource(R.string.status_sharing_unavailable)) }
+                    RevokeAction()
+                }
+                is CompanionStatusView.Ready -> {
+                    SectionRow { Hint(stringResource(R.string.status_sharing_saved_explanation)) }
+                    DetailRow(stringResource(R.string.status_sharing_auto_activation), preferenceLabel(status.preferences.autoActivation))
+                    DetailRow(stringResource(R.string.status_sharing_vpn_switch), preferenceLabel(status.preferences.vpnWanted))
+                    RevokeAction()
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun preferenceLabel(enabled: Boolean): String = stringResource(
+        if (enabled) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off,
+    )
+
+    @Composable
+    private fun RevokeAction() {
+        LinkItem(
+            title = stringResource(R.string.status_sharing_revoke),
+            enabled = !mutating,
+            destructive = true,
+            onClick = ::revoke,
+        )
+    }
+
+    private fun confirmPairing() {
+        if (mutating || pairingReceipt != null || !checkManagementAccess()) return
+        pairingDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.status_sharing_outgoing)
+            .setMessage(R.string.status_sharing_explanation)
+            .setPositiveButton(R.string.status_sharing_pair_action) { _, _ ->
+                beginPairing()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun beginPairing() {
+        if (!foreground || mutating || pairingReceipt != null || !checkManagementAccess()) return
+        mutating = true
+        stopRefresh()
+        pairingPreparation = lifecycleScope.launch {
+            var prepared: StatusPairingLaunch? = null
+            var launched = false
+            try {
+                withContext(Dispatchers.IO) { prepared = sharing.prepareAuthorization() }
+                if (!foreground || !checkManagementAccess()) return@launch
+                val pairing = prepared
+                if (pairing != null) {
+                    lastRequestCode = lastRequestCode % 0xffff + 1
+                    pairingReceipt = StatusPairingReceipt(lastRequestCode, pairing.token)
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(pairing.intent, lastRequestCode)
+                        launched = true
+                    } catch (_: RuntimeException) {
+                        pairingReceipt = null
+                    }
+                }
+                if (!launched) {
+                    Toast.makeText(this@ProfileStatusSharingActivity, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG)
+                        .show()
+                }
+            } finally {
+                if (!launched) prepared?.let { pairing ->
+                    withContext(NonCancellable + Dispatchers.IO) { sharing.finishAuthorization(pairing.token) }
+                }
+                mutating = false
+                if (foreground) startRefresh()
+            }
+        }
+    }
+
+    private fun finishPairing(token: String) {
+        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) { sharing.finishAuthorization(token) }
+        }
+    }
+
+    private fun revoke() {
+        if (mutating || !checkManagementAccess()) return
+        mutating = true
+        stopRefresh()
+        revocation = lifecycleScope.launch {
+            val revoked = withContext(Dispatchers.IO) { sharing.revoke() }
+            mutating = false
+            if (!checkManagementAccess()) return@launch
+            if (revoked) pairingReceipt = null
+            if (!revoked) Toast.makeText(this@ProfileStatusSharingActivity, R.string.status_sharing_revoke_failed, Toast.LENGTH_LONG).show()
+            startRefresh()
+        }
+    }
+
+    companion object {
+        private const val PAIRING_REQUEST_CODE = "statusSharingRequestCode"
+        private const val PAIRING_TOKEN = "statusSharingPairingToken"
+        private const val REFRESH_MS = 1_000L
+        private const val DISPLAY_LIFETIME_MS = 2_000L
+
+        internal fun intent(context: Context): Intent = Intent(context, ProfileStatusSharingActivity::class.java)
+    }
+}

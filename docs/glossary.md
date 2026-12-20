@@ -18,6 +18,7 @@
 | Profile Owner（资料所有者） | Android 托管注册赋予工作资料内管理应用的系统身份。Primary 的产品页要求 tekit 持有该身份、已启用指定管理员组件并能读取本侧 VPN 策略。 |
 | Device Owner（设备所有者） | Android 赋予设备管理应用的系统身份。主侧产品入口和 VPN 转发要求本包在 Main User 拥有 Device Owner 或 Profile Owner 身份、已激活指定管理员组件并能读取本侧 VPN 策略。 |
 | 跨资料 VPN 会话 | 由 Primary 发起、经用户在 Main User 确认建立的连接，发布 VPN 意图和核心状态，传递 Main User 的 TUN 租约与连接归属请求。 |
+| 状态共享 | 用户在 Primary 发起并在 Companion 确认的只读授权。Companion 直接查询 Primary 保存的自动激活和 VPN 开关偏好，任一侧可撤销。 |
 | Product State（产品状态） | 由 Primary 持久化的配置、意图与业务记录，例如 Companion 设置意图、VPN 开关和安装认领。 |
 | Device State（设备状态） | 由 Android 系统服务、系统设置及 OEM Provider 提供的设备事实，例如资料是否存在、包是否已安装、VPN 如何配置和目录行是否存在。 |
 | Runtime State（运行时状态） | 进程内的当前状态，例如 Daemon 会话、收到的策略、密度试调计时器和 TUN 租约。由各进程持有，随进程退出结束。 |

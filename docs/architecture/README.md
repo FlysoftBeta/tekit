@@ -14,9 +14,9 @@
 | Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
 | 其他用户、资料归属未知，或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
 
-工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。安装过程、Daemon 会话和跨资料 VPN 授权各自提供独立的系统事实。角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
+主进程用于确定 Primary 角色的工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧 VPN 管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。状态共享使用各自当前的 Android 管理身份和独立的 URI 读授权。主进程角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
 
-Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
+Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 转发和状态共享各由用户授权。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的作用域。
 
 ```mermaid
 flowchart LR
@@ -28,12 +28,13 @@ flowchart LR
     Outputs["Main User 设置与系统服务"]
   end
   Primary <-->|"用户授权的 VPN 会话"| Companion
+  Companion -->|"用户授权的只读偏好查询"| Primary
   Primary ---|"Primary 会话"| Daemon["Daemon｜固定资料目标"]
   Companion ---|"Companion 会话"| Daemon
   Daemon -->|"固定 Main User 作用域"| Outputs
 ```
 
-> **思路** 两个 Android 用户分别拥有自己的包和 VPN 状态，跨用户设备管理与 VPN 转发使用各自的会话。
+> **思路** 两个 Android 用户分别拥有自己的包和 VPN 状态，设备管理、VPN 转发和偏好查询各有独立的跨用户入口。
 
 <a id="daemon-dependencies"></a>
 
@@ -53,7 +54,8 @@ flowchart LR
 | tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
 | 首次部署与手动或自动激活 | 无需已在线 | 正式部署先由 Android 托管注册，Bootstrap 接续并启动 Daemon。激活负责启动 Daemon，用回连确认结果。 |
 | 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
-| 读取自动激活设置 | 否 | Companion 读取上次成功写入的域外设置。缺失或无效时禁止自动尝试。跨资料 VPN 配对只传输 VPN 相关信息。 |
+| 判断是否启用自动激活 | 否 | Companion 读取上次成功写入的 Main User 镜像。缺失或无效时禁止自动尝试。 |
+| 在 Companion 查看 Primary 保存的自动激活和 VPN 开关偏好 | 否 | 用户确认状态共享后，Companion 向已解锁且可用的 Primary 查询。该查询使用独立的 Android URI 读授权。 |
 
 <a id="ownership"></a>
 
@@ -62,6 +64,7 @@ flowchart LR
 | 状态 | 权威来源与写入边界 |
 | --- | --- |
 | Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
+| 状态共享 | Primary 保存发出的授权并提供两项已保存偏好的查询。Companion 保存授权 URI，前台显示查询结果。Android 管理 URI 访问权限，任一侧可撤销共享。 |
 | Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
 | Android 用户与安装状态 | Android 托管注册建立资料并赋予 Profile Owner 身份。用户服务与包服务提供当前事实，Bootstrap 校验资料并记录目标，Daemon 执行资料删除并清理标记。 |
 | MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
@@ -72,7 +75,7 @@ flowchart LR
 | Primary 的 Daemon 就绪状态 | App 的 Binder 注册表管理代次与死亡，Primary 会话管理同次接入的握手与可用性。 |
 | Daemon 运行时 | 目标、会话、已接收的设备策略、策略收敛循环和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
 
-固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一读写方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)
+固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一写入方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)
 
 <a id="primitive-composition"></a>
 
@@ -85,6 +88,7 @@ flowchart LR
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
 | 资料与跨用户会话 | Android 注册 Profile Owner，Bootstrap 校验并记录资料目标，Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
+| 状态共享 | Android 转交单条 URI 的读授权，Companion 直接查询 Primary 的只读 Provider | [跨资料 Intent 与 URI 读授权](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>

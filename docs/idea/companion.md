@@ -27,3 +27,11 @@ Daemon 在一次临时保护窗口内登记 tekit 自身的目录记录、补齐
 临时修改前，Daemon 记录恢复所需的设备值。开启新窗口前必须完成现有操作日志的恢复。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
 
 相关职责见 [首次安装](first-install.md) 与 [架构](../architecture/README.md)。设置完成后的主侧功能见 [Activation](activation.md) 和 [VPN](vpn.md)。
+
+## 查看域内保存的偏好
+
+> 构想 → Intent 让用户在域外核对 Primary 保存的自动激活和 VPN 开关偏好，包括 Daemon 离线时。
+
+用户在 Primary 状态页发起状态共享，再在 Companion 确认接收。通过授权后，Companion 直接读取两个保存值，双方均可撤销。资料暂时不可读时显示不可用。偏好由 Primary 修改。
+
+两个值反映用户在 Primary 保存的选择。自动激活是否会执行取决于 Main User 的激活镜像及启动条件，VPN 是否生效取决于 Android 策略、两侧服务和独立的跨资料 VPN 授权。界面见[状态共享](../implementation/ui.md#profile-status-sharing-ui)。

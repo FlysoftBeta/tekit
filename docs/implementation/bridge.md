@@ -90,6 +90,25 @@ Companion 以 `connect-vpn-session` 调用 Provider，参数为本次会话的 U
 
 Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副本。token 由会话 nonce 与 TUN UUID 组成。同 token 重复发布复用会话持有的副本，替换和撤回会关闭该副本。会话结束、Core 停止或开启意图失效时，Companion 清理发布。Primary 负责接收的副本，未挂载的副本由服务关闭，已移交的副本由原生监听器负责关闭。Main User 的 owner 查询要求当前会话有已发布的租约。启动、确认和失效处理见 [VPN 运行时](vpn-runtime.md)。
 
+<a id="profile-status-sharing"></a>
+
+## 跨资料状态共享
+
+Primary 通过 Android 的 Managed Profile 到父用户 Intent 转发发起 `app.tekit.status.AUTHORIZE_COMPANION`。发起方要求系统解析得到唯一的 Android 父用户转发组件。Intent 携带 `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>` 单条 URI 的可持久化读授权。确认 Activity 要求签名权限 `app.tekit.permission.CONFIRM_STATUS_SHARING`，并核对发起组件、来源资料、当前角色、授权标志和 URI。用户在 Companion 确认后，Companion 持久化该 URI 与 Android 读授权并发起首次查询。Primary 在有效授权下完成首次查询时确认配对，空游标也可完成确认。未确认的申请在两分钟后失效，页面收到本次 Activity 结果时清理对应的未确认申请。
+
+Companion 用 `ContentResolver.query` 直接读取 Primary 的 `ProfileStatusProvider`。Provider 为未导出、非 Direct Boot aware，URI 读授权限定在对应路径。每次查询读取产品记录前后，Primary 核对 Main User 中同包同 app ID 的调用方、当前资料归属及管理权限、解锁状态、匹配的配对 URI 和 Android 读授权。Companion 在返回值发布前复查授权与资料可用性。状态共享独立于 Daemon 接入和跨资料 VPN 会话。
+
+调用使用空 projection 与查询条件，响应为固定列顺序的游标。
+
+| 列 | 值 | 来源 |
+| --- | --- | --- |
+| `auto_activation_preference` | 整数 `0` 或 `1` | `config.autoActivation` |
+| `vpn_switch_preference` | 整数 `0` 或 `1` | `vpnWanted` |
+
+有效响应包含一行，两列分别用 `0` 表示偏好设为关闭、`1` 表示设为开启。已授权但产品记录不可用时返回空游标。授权校验失败会拒绝查询。来源资料暂停、锁定或不可访问、查询出错或响应格式不符时，Companion 显示暂时无法读取偏好。缺少记录的授权 URI 或持久化授权已经消失时，Companion 显示配对指引。保存值的读取和校验见[已共享偏好的读取](state.md#shared-preference-record)。
+
+Primary 撤销时调用 `revokeUriPermission` 并清理发出的授权记录。Companion 撤销时释放持久读授权并清理本地记录。未完成的 Companion 确认尝试清理本次申请的记录及授权。对端在下次刷新时核对授权。授权记录保存在两侧各自的设备保护 `status-sharing` SharedPreferences 中。
+
 ## 升级与代码入口
 
 - AIDL 新事务追加到接口末尾。同步描述符调用保留长度为 1 的数组。
@@ -104,4 +123,5 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 | [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
 | [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
 | [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)、[IPrimaryVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl)、[ICompanionVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl) | 跨资料 VPN 会话与事务 |
+| [ProfileStatusSharing.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharing.kt)、[ProfileStatusProvider.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt)、[ProfileStatusContract.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt) | 状态共享授权、两项偏好的查询及响应校验 |
 | [IDaemonService.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl)、[IDaemonCallback.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) | Binder 事务 |

@@ -50,7 +50,7 @@ class TekitApplication : Application() {
                 VpnProcessMode.current = VpnProcessMode.CORE
                 CrossProfileVpnSession.install(this, CrossProfileVpnRole.PRIMARY)
                 val runtime = ProductRuntime(
-                    store = AppStateStore(File(deviceProtected.filesDir, "app-state.json")),
+                    store = AppStateStore(File(deviceProtected.filesDir, AppStateStore.FILE_NAME)),
                     appContext = deviceProtected,
                     logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
                 )

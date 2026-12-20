@@ -76,10 +76,11 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
         val app = application as TekitApplication
+        val sharing = productEntry.checksSharingAuthority
         val access = productEntry.access(
-            role = app.role,
-            primaryAllowed = authority::primaryAllowed,
-            mainUserVpnAllowed = authority::mainUserVpnAllowed,
+            role = if (sharing) authority.sharingRole() else app.role,
+            primaryAllowed = if (sharing) authority::primarySharingAllowed else authority::primaryAllowed,
+            mainUserVpnAllowed = if (sharing) authority::mainUserSharingAllowed else authority::mainUserVpnAllowed,
         )
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)

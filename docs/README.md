@@ -18,6 +18,7 @@
 | Android 如何托管注册，首次安装如何校验目标资料？ | [首次安装](idea/first-install.md) · [资料归属](idea/profile.md) | [设备端部署](implementation/bootstrap-helper.md) | [用户与系统接口](primitives/07-hidden-api.md) |
 | Primary 和 Companion 分别提供什么？ | [Companion 配置](idea/companion.md) | [App 入口](implementation/app.md) · [UX](implementation/ui.md) | [设备设置](primitives/05-state.md) |
 | 自动激活如何读取设置？ | [激活](idea/activation.md) | [状态](implementation/state.md) · [进程连接](implementation/bridge.md) | [Binder](primitives/10-bridge.md) |
+| Companion 如何查看 Primary 保存的自动激活和 VPN 开关偏好？ | [查看域内保存的偏好](idea/companion.md#查看域内保存的偏好) | [状态共享界面](implementation/ui.md#profile-status-sharing-ui) · [跨资料查询](implementation/bridge.md#profile-status-sharing) | [跨资料 Intent 与 URI 读授权](primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 | 域内与域外如何分别安装、卸载和核对状态？ | [应用管理](idea/mdm.md) | [安装](implementation/installation.md) · [目录](implementation/mdm.md) | [安装接口](primitives/03-install.md) · [数据提供方](primitives/01-provider.md) |
 | 两个用户如何共用一个 VPN 核心？ | [VPN](idea/vpn.md) | [VPN 运行时](implementation/vpn-runtime.md) · [Rewriter](implementation/rewriter-runtime.md) | [响应资产](primitives/08-rules.md) · [传输](primitives/11-rewriter.md) |
 | 更新如何影响运行中的进程？ | [更新](idea/update.md) | [安装与更新](implementation/installation.md) · [通信协议](implementation/protocol.md) | [服务连接](primitives/10-bridge.md) |

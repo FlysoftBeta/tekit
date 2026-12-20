@@ -42,6 +42,16 @@ class AppStateStore(
      */
     fun load(): AppState = synchronized(lock) { loadLocked() }
 
+    internal fun readSharedPreferences(): SharedPrimaryPreferences? = synchronized(lock) {
+        try {
+            AppStateCodec.decodeSharedPreferences(file.readText())
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
     /**
      * Loads the record, or writes [initial] and returns it when no record exists.
      *
@@ -176,5 +186,9 @@ class AppStateStore(
             index += 1
         }
         return candidate
+    }
+
+    internal companion object {
+        const val FILE_NAME = "app-state.json"
     }
 }

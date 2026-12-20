@@ -1,0 +1,55 @@
+package app.tekit.sharing
+
+import app.tekit.protocol.Endpoints
+import app.tekit.state.SharedPrimaryPreferences
+
+internal const val PATH_PREFIX = "/preferences/"
+internal val STATUS_COLUMNS = arrayOf("auto_activation_preference", "vpn_switch_preference")
+
+internal data class StatusGrant(val userId: Int, val token: String)
+
+internal const val PAIRING_WINDOW_MS = 120_000L
+
+internal enum class PrimarySharingView { Unavailable, Inactive, Pending, Shared }
+
+internal data class OutgoingStatusGrant(val token: String, val deadlineMs: Long, val confirmed: Boolean) {
+    fun acceptsQuery(nowMs: Long): Boolean = confirmed ||
+        (deadlineMs >= nowMs && deadlineMs - nowMs in 1..PAIRING_WINDOW_MS)
+
+    fun view(nowMs: Long, hasGrant: Boolean): PrimarySharingView = when {
+        confirmed && hasGrant -> PrimarySharingView.Shared
+        !confirmed && acceptsQuery(nowMs) -> PrimarySharingView.Pending
+        else -> PrimarySharingView.Inactive
+    }
+
+    fun canDiscard(attemptToken: String): Boolean = token == attemptToken && !confirmed
+}
+
+internal class IncomingStatusApproval(private val token: String) {
+    fun canComplete(current: IncomingStatusApproval?, recordedToken: String?): Boolean =
+        current === this && recordedToken == token
+}
+
+internal data class StatusPairingReceipt(val requestCode: Int, val token: String) {
+    fun tokenFor(receivedRequestCode: Int): String? = token.takeIf { receivedRequestCode == requestCode }
+}
+
+private val grantPath = Regex("${PATH_PREFIX}([1-9][0-9]{0,4})/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+
+internal fun parseStatusGrantPath(encodedPath: String): StatusGrant? {
+    val (user, token) = grantPath.matchEntire(encodedPath)?.destructured ?: return null
+    val userId = user.toInt()
+    return StatusGrant(userId, token).takeIf { validStatusUser(userId) }
+}
+
+internal fun validStatusUser(userId: Int): Boolean = userId in 0..(Int.MAX_VALUE / Endpoints.USER_ID_RANGE)
+
+internal fun matchesStatusPeer(localUid: Int, callerUid: Int, expectedUser: Int): Boolean =
+    localUid >= 0 && callerUid >= 0 && localUid / Endpoints.USER_ID_RANGE != expectedUser &&
+        callerUid / Endpoints.USER_ID_RANGE == expectedUser &&
+        callerUid % Endpoints.USER_ID_RANGE == localUid % Endpoints.USER_ID_RANGE
+
+internal fun decodeStatusValues(autoActivation: Long, vpnWanted: Long): SharedPrimaryPreferences? {
+    if (autoActivation !in 0L..1L || vpnWanted !in 0L..1L) return null
+    return SharedPrimaryPreferences(autoActivation == 1L, vpnWanted == 1L)
+}

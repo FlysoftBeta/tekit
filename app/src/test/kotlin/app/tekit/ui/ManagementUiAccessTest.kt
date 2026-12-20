@@ -9,7 +9,7 @@ import org.junit.Test
 class ManagementUiAccessTest {
     @Test
     fun `every Primary product entry moves to reinstall status when authority is lost`() {
-        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
+        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK, ProductUiEntry.STATUS_SHARING)) {
             var authorized = true
             fun access() = entry.access(RuntimeRole.PRIMARY, { authorized }, ::unexpectedQuery)
 
@@ -31,7 +31,10 @@ class ManagementUiAccessTest {
 
     @Test
     fun `Companion product entry moves to reinstall status when local authority is lost`() {
-        for (entry in listOf(ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN)) {
+        for (entry in listOf(
+            ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN, ProductUiEntry.STATUS_SHARING,
+            ProductUiEntry.STATUS_SHARING_CONSENT,
+        )) {
             assertEquals(
                 ManagementUiAccess.REINSTALL_COMPANION,
                 entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { false }),
@@ -70,6 +73,10 @@ class ManagementUiAccessTest {
         assertEquals(
             ManagementUiAccess.CLOSE,
             ProductUiEntry.COMPANION_VPN.access(RuntimeRole.PRIMARY, { true }, ::unexpectedQuery),
+        )
+        assertEquals(
+            ManagementUiAccess.CLOSE,
+            ProductUiEntry.STATUS_SHARING_CONSENT.access(RuntimeRole.PRIMARY, { true }, ::unexpectedQuery),
         )
         for (entry in ProductUiEntry.entries) {
             assertEquals(

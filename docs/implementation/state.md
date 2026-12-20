@@ -1,6 +1,6 @@
 # 状态与持久化
 
-Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt) 是产品记录。`ProductRuntime` 串行修改记录，并通过 `Snapshot` 发布最新值。跨进程使用 [协议 DTO](protocol.md)。Daemon 根据会话和 `system.policy` 重建设备策略，Companion (Main User) 读取它需要的系统设置镜像。
+Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt) 是产品记录。`ProductRuntime` 串行修改记录，并通过 `Snapshot` 发布最新值。Daemon 根据会话和 `system.policy` 重建设备策略。Companion (Main User) 从系统设置读取激活镜像，并在[状态共享](bridge.md#profile-status-sharing)授权下直接查询 Primary 保存的两项偏好。
 
 ## 记录与恢复
 
@@ -37,6 +37,14 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 `logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
 会话握手与配置提交串行推送最新已保存的策略。`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
+
+<a id="shared-preference-record"></a>
+
+## 已共享偏好的读取
+
+Primary 的状态共享 Provider 通过 `AppStateStore.readSharedPreferences()` 读取 `app-state.json`，提取 `config.autoActivation` 和 `vpnWanted`。每次从同一个已持久化记录解码两项。`AppStateCodec.decodeSharedPreferences()` 要求当前 schema、可成功解码的产品记录和两项显式的 JSON 布尔值。
+
+文件缺失、读取失败、格式或版本不符、任一偏好缺失或类型无效时，已授权查询返回空结果。读取路径只打开产品记录的正式文件，初始化、迁移与写入归 Primary 主进程的产品运行时。Companion 持久化授权 URI，页面使用前台刷新得到的值。自动激活使用 Main User 镜像，VPN 转发使用跨资料 VPN 会话接收的意图。
 
 ## 业务写入边界
 

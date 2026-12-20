@@ -1,6 +1,6 @@
 # UX 实现
 
-Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页中的“域内”指该工作资料，“域外”指 Main User。Companion 接收 Main User 的 Assistant 请求，经 Daemon 唤起 Primary 的 Dock，并提供独立的主用户 VPN 界面。产品状态和设备操作由 [App 运行时](app.md) 提供，持久化见 [状态](state.md)。
+Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页中的“域内”指该工作资料，“域外”指 Main User。Companion 接收 Main User 的 Assistant 请求，经 Daemon 唤起 Primary 的 Dock，并提供主用户 VPN 界面与状态共享入口。产品状态和设备操作由 [App 运行时](app.md) 提供，持久化见 [状态](state.md)。
 
 ## 界面入口与角色
 
@@ -12,6 +12,8 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 | [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
 | [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧权限状态页。 |
 | [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion 的跨资料 VPN 确认入口。收到授权 Intent 后检查主用户管理权限和授权数据。用户确认后，在持久化授权前再次检查管理权限。 |
+| [`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) | 状态共享页。Primary 发起共享，Companion 查看已保存的偏好，两侧均可撤销。 |
+| [`ProfileStatusAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) | Companion 的状态共享确认入口。核对传入的单条 URI 读授权和当前管理权限，用户选择“允许查看”后接收授权。 |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
@@ -40,6 +42,16 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 [`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 按 Daemon 未就绪、VPN 意图已开启但服务未启动、权限不完整的顺序显示首个问题。对应的操作可启动 VPN、修复权限或进入状态页。存在 Daemon 或运行时错误时显示错误信息。
 
 [`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态，以及无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
+
+<a id="profile-status-sharing-ui"></a>
+
+### 状态共享
+
+Primary 在状态页的“状态共享”区打开“向域外共享状态”。在未共享时选择并确认“配对域外状态共享”，随后在 Companion 的确认框选择“允许查看”。Primary 区分未共享、等待 Companion 确认、已授权和暂时无法读取共享授权。等待、已授权或授权状态不可读时提供“撤销状态共享”。
+
+Companion 从主用户 VPN 页的“状态共享”区打开“查看域内状态”，也可在确认成功且确认窗口位于前台时直接进入。授权可用且读取成功时，“域内保存的偏好”区显示“自动激活偏好”和“VPN 开关偏好”，每项显示“设为开启”或“设为关闭”。缺少配对时显示域内配对指引。有授权但暂时无法查询时显示“暂时无法读取域内偏好”。成功读取和暂时不可用时均提供“撤销状态共享”。实际 VPN 状态在 VPN 页查看，自动激活由 Main User 镜像和启动条件决定。
+
+状态共享页回到前台时立即查询，完成查询后间隔 1 秒再查。成功读到的偏好最多显示 2 秒，由后续有效读数续期。离开前台、开始配对或撤销、失去入口管理权限时清空显示并停止刷新。配对或撤销失败通过 Toast 报告。授权与查询见[跨资料状态共享](bridge.md#profile-status-sharing)。
 
 ### 应用页
 
