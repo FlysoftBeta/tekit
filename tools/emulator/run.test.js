@@ -6,7 +6,7 @@ const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
-    requireNoMainUserTestPackages, requireOnlyMainUser, waitForBoot,
+    requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 } = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
@@ -406,6 +406,16 @@ test('requires the install result and the corresponding uninstall or offline UI 
             `INSTRUMENTATION_STATUS: ${additional}\r\n${installOnly}`, confirmed));
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);
     }
+});
+
+test('single-user App instrumentation must complete the remote handshake', () => {
+    const appRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
+    const passed = `${status(0)}\r\n${summary}`;
+    const marker = 'INSTRUMENTATION_STATUS: tekitDaemonHandshake=passed';
+    assert.equal(standaloneInstrumentationCount(passed, runner), 1);
+    assert.throws(() => standaloneInstrumentationCount(passed, appRunner), /tekitDaemonHandshake/);
+    assert.throws(() => standaloneInstrumentationCount(`${marker}\n${summary}`, appRunner), /at least one/);
+    assert.equal(standaloneInstrumentationCount(`${marker}\r\r\n${passed}`, appRunner), 1);
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

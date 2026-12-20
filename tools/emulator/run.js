@@ -466,13 +466,20 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
 }
 
 function requireInstrumentationReports(output, scenario, reports) {
-    instrumentationCount(output);
+    const count = instrumentationCount(output);
     const lines = adbLines(output);
     for (const report of reports) {
         if (!lines.includes(`INSTRUMENTATION_STATUS: ${report}`)) {
             throw new Error(`${scenario} instrumentation did not report ${report}`);
         }
     }
+    return count;
+}
+
+function standaloneInstrumentationCount(output, runner) {
+    return runner === appInstrumentationRunner
+        ? requireInstrumentationReports(output, 'Single-user App', ['tekitDaemonHandshake=passed'])
+        : instrumentationCount(output);
 }
 
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
@@ -669,7 +676,7 @@ async function run(options, controller) {
             process.stdout.write(result.stdout);
             process.stderr.write(result.stderr);
             if (result.code !== 0) throw new Error(`Instrumentation command exited with ${result.code}`);
-            const count = instrumentationCount(result.stdout);
+            const count = standaloneInstrumentationCount(result.stdout, options.runner);
             outcome = `Instrumentation passed on ${serial} (${count} passing test(s))`;
         } else {
             outcome = `Smoke passed on ${serial} (API ${options.api})`;
@@ -718,7 +725,7 @@ module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
-    requireNoMainUserTestPackages, requireOnlyMainUser, waitForBoot,
+    requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 };
 
 if (require.main === module) void main();
