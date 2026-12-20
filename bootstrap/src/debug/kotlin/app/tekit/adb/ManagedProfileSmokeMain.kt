@@ -1,7 +1,8 @@
 package app.tekit.adb
 
-import android.Manifest
+import android.app.AppOpsManager
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
@@ -11,6 +12,8 @@ import android.os.Looper
 import android.os.Process
 import android.os.ServiceManager
 import android.os.SystemProperties
+import android.os.UserHandle
+import android.os.UserManager
 import app.tekit.protocol.Endpoints
 import java.io.File
 import java.util.Base64
@@ -80,8 +83,7 @@ object ManagedProfileSmokeMain {
                 installedSourceDir(packages, fixture, userId)
             }
             requireWakeLock()
-            ShellPermissions.grantStorage(created.userId)
-            checkStoragePermissions(packages, created.userId)
+            applyPrimaryPermissions(shell, packages, created)
             awaitPrimaryStartup(created.userId, versionCode, statusSharing)
 
             val reused = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
@@ -96,8 +98,7 @@ object ManagedProfileSmokeMain {
             }
             if (!statusSharing) {
                 requireWakeLock()
-                ShellPermissions.grantStorage(reused.userId)
-                checkStoragePermissions(packages, reused.userId)
+                applyPrimaryPermissions(shell, packages, reused)
                 awaitPrimaryStartup(reused.userId, versionCode, statusSharing)
             }
             checkInstalledSystemPackages(packages, reused.userId, retained, expected)
@@ -134,21 +135,26 @@ object ManagedProfileSmokeMain {
         startup.awaitReceipt()
     }
 
-    private fun checkStoragePermissions(packages: IPackageManager, userId: Int) {
-        val installed = checkNotNull(
-            packages.getPackageInfo(Endpoints.APP_PACKAGE, PackageManager.GET_PERMISSIONS, userId),
-        ) { "tekit is missing for work profile user $userId" }
-        val requestedPermissions = checkNotNull(installed.requestedPermissions) {
-            "tekit has no requested permissions for work profile user $userId"
+    private fun applyPrimaryPermissions(shell: Context, packages: IPackageManager, installed: InstalledPrimary) {
+        val uid = packages.getPackageUid(Endpoints.APP_PACKAGE, 0, installed.userId)
+        check(uid > 0) { "tekit is missing for work profile user ${installed.userId}" }
+        val user = UserHandle.getUserHandleForUid(uid)
+        val users = checkNotNull(shell.getSystemService(UserManager::class.java))
+        val appOps = checkNotNull(shell.getSystemService(AppOpsManager::class.java))
+        val restriction = UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
+        val installSource = "android:request_install_packages"
+        check(users.getUserRestrictions(user).getBoolean(restriction)) {
+            "The test requires Android's default work profile restriction on external app installation"
         }
-        val permissionFlags = checkNotNull(installed.requestedPermissionsFlags) {
-            "tekit has no permission flags for work profile user $userId"
+        val modeBefore = appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE)
+
+        ShellPermissions.applyToPrimary(shell, installed)
+
+        check(users.getUserRestrictions(user).getBoolean(restriction)) {
+            "The work profile external app installation restriction changed"
         }
-        for (permission in listOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-            val index = requestedPermissions.indexOf(permission)
-            check(index >= 0 && (permissionFlags[index] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) {
-                "tekit was not granted $permission for work profile user $userId"
-            }
+        check(appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE) == modeBefore) {
+            "The restricted work profile's installation source AppOp changed"
         }
     }
 

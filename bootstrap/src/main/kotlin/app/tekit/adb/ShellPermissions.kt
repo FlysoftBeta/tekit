@@ -1,6 +1,11 @@
 package app.tekit.adb
 
+import android.Manifest
+import android.content.Context
 import android.content.pm.IPackageManager
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.util.Log
@@ -9,35 +14,52 @@ import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 
-/**
- * Runtime permission grants for the shell bootstrap.
- *
- * The App runs as its own uid and owns `/sdcard/tekit/logbuffer` and picks install sources from
- * shared storage, so both storage permissions are granted to it in the managed profile where the
- * bootstrap installs it. The grant goes through
- * the package service: the shell uid (2000) holds `GRANT_RUNTIME_PERMISSIONS`, and
- * `grantRuntimePermission` is what a `pm grant` would call, without a `pm` process.
- *
- * `grantRuntimePermission` is not part of the compile-time [IPackageManager] subset, so the
- * interface method is looked up on the runtime class. The package service treats a repeated grant
- * as a no-op, so a bootstrap rerun is idempotent.
- */
+/** Applies and verifies the shell grants before starting the installed work profile Primary. */
 internal object ShellPermissions {
-    /**
-     * Grants both storage permissions to [Endpoints.APP_PACKAGE] in [userId]. The caller passes
-     * the target user explicitly; the bootstrap passes the managed profile.
-     */
-    fun grantStorage(userId: Int) {
-        requireValidUserId(userId)
+    fun applyToPrimary(shellContext: Context, installed: InstalledPrimary) {
+        val userId = installed.userId
+        if (userId !in 1..Endpoints.MAX_USER_ID) {
+            throw BootstrapFailure("Primary permissions require a work profile user, got $userId")
+        }
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")
+
         val grant = grantRuntimePermission()
-        for (permission in STORAGE_PERMISSIONS) {
+        for (permission in PERMISSION_GRANTS) {
             invoke(grant, packageManager, permission, userId)
-            Log.i(TAG, "granted $permission to ${Endpoints.APP_PACKAGE} for user $userId")
         }
+        val packageInfo = primaryPackageInfo(packageManager, userId)
+        for (permission in PERMISSION_GRANTS) {
+            val index = packageInfo.requestedPermissions?.indexOf(permission) ?: -1
+            val flags = packageInfo.requestedPermissionsFlags?.getOrNull(index) ?: 0
+            if (flags and PackageInfo.REQUESTED_PERMISSION_GRANTED == 0) {
+                throw BootstrapFailure("${Endpoints.APP_PACKAGE} was not granted $permission for user $userId")
+            }
+            Log.i(TAG, "verified $permission for ${Endpoints.APP_PACKAGE} in user $userId")
+        }
+        val application = packageInfo.applicationInfo
+            ?: throw BootstrapFailure("${Endpoints.APP_PACKAGE} has no application info for user $userId")
+        ShellAppOps.applyToPrimary(shellContext, application.uid, userId)
     }
 
+    private fun primaryPackageInfo(packageManager: IPackageManager, userId: Int): PackageInfo {
+        val info = try {
+            val flags = PackageManager.GET_PERMISSIONS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(Endpoints.APP_PACKAGE, flags.toLong(), userId)
+            } else {
+                packageManager.getPackageInfo(Endpoints.APP_PACKAGE, flags, userId)
+            }
+        } catch (failure: Exception) {
+            throw BootstrapFailure(
+                "could not read Primary permission grants for user $userId: ${failure.describe()}",
+                failure,
+            )
+        }
+        return info ?: throw BootstrapFailure("${Endpoints.APP_PACKAGE} is not installed for user $userId")
+    }
+
+    /** The package service grant entry is outside the compile-time IPackageManager subset. */
     private fun grantRuntimePermission(): Method = try {
         IPackageManager::class.java.getMethod(
             GRANT_RUNTIME_PERMISSION,
@@ -64,14 +86,14 @@ internal object ShellPermissions {
             throw mapFailure(permission, userId, failure.targetException ?: failure)
         } catch (failure: SecurityException) {
             throw mapFailure(permission, userId, failure)
-        } catch (failure: RemoteException) {
+        } catch (failure: ReflectiveOperationException) {
             throw mapFailure(permission, userId, failure)
         } catch (failure: IllegalArgumentException) {
             throw mapFailure(permission, userId, failure)
         }
     }
 
-    /** Keeps the permission name in every message: the two grants fail independently. */
+    /** Keeps the permission name in errors reported by the package service. */
     private fun mapFailure(permission: String, userId: Int, failure: Throwable): BootstrapFailure {
         if (failure is BootstrapFailure) {
             return failure
@@ -94,8 +116,10 @@ internal object ShellPermissions {
     private const val TAG = "tekit-adb"
     private const val GRANT_RUNTIME_PERMISSION = "grantRuntimePermission"
 
-    private val STORAGE_PERMISSIONS = listOf(
-        "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE",
+    private val PERMISSION_GRANTS = listOf(
+        Manifest.permission.READ_EXTERNAL_STORAGE,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        // Android 9 stores the development grant as package-wide install permission state.
+        Manifest.permission.WRITE_SECURE_SETTINGS,
     )
 }

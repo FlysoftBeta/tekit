@@ -20,6 +20,19 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 创建资料时，[ManagedProfilePackagePolicy.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt) 根据系统包清单和 14 个保留包计算初始排除列表。包名见 [工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)。安装契约见 [安装实现](installation.md)。`managedProfile.delete` 在删除匹配的资料后清理指针。删除规则见 [移除实现](removal.md)。
 
+## 部署授权
+
+初装和重跑 Bootstrap 使用同一个授权步骤。安装并核对 Primary、登记或确认 Profile Owner 后，Bootstrap 以已获用户授权的 ADB shell 身份调用 Android 服务。必需授权写入失败或读回不符时，部署报错并在启动 Primary 前结束。
+
+| Android 9 授权项 | 接口与作用域 |
+| --- | --- |
+| `READ_EXTERNAL_STORAGE`、`WRITE_EXTERNAL_STORAGE` | [包服务](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellPermissions.kt)向工作资料中的 tekit 授予运行时权限，用于文件选择与共享存储。 |
+| `WRITE_SECURE_SETTINGS` | 包服务按 development 权限授予。[AOSP 9](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/permission/PermissionManagerService.java#L1343-L1354) 按包保存这项授权，同包在其他用户中的安装也会受影响。 |
+| `WRITE_SETTINGS`、VPN 预授权 | [AppOps](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellAppOps.kt) 按工作资料中 tekit 的 UID 和包名设置 `android:write_settings` 与 `android:activate_vpn`。两侧的 Always-on 与 Lockdown 由各自的 VPN 策略管理。 |
+| 安装来源 | 在 Android 9 上，Bootstrap 检查目标资料的 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 和 `DISALLOW_INSTALL_APPS`。两项均未设置时为 tekit 配置 `android:request_install_packages`。任一限制生效时，Bootstrap 报告限制，保留当前模式并继续启动 Primary。见[域内安装与卸载](installation.md#域内安装与卸载)。 |
+
+安装来源授权允许发起安装请求。静默安装资格由 Android 的安装会话判定。[`INSTALL_PACKAGES`](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/res/AndroidManifest.xml#L2660-L2661) 属于签名或特权权限，ADB 的运行时授权接口无法授予它。
+
 ## Primary 就绪
 
 接收安装配置的 `SettingsActivity` 要求外部调用方持有 `android.permission.DUMP`。ADB shell 可携带安装参数直接启动该页面。普通启动器通过 `MainActivity` 打开应用，Primary 使用新的显式 Intent 进入设置页。
@@ -36,7 +49,7 @@ Bootstrap 输出 `primary-ready` 后，使用工程模式尝试启动面向该�
 
 ## 管理入口权限
 
-Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。校验实现见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
+Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。身份校验见 [ManagementAuthority.kt](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt)，窗口访问规则见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
 
 ## 诊断与代码位置
 

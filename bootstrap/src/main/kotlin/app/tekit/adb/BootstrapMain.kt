@@ -1,7 +1,6 @@
 package app.tekit.adb
 
 import android.content.ComponentName
-import android.content.Context
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
 import android.net.LocalServerSocket
@@ -213,8 +212,7 @@ private object Bootstrap {
                     verifyManagedInstalled(userId, metadata.versionCode)
                 }
                 requireWakeLock()
-                grantStoragePermissions(installed.userId)
-                allowVpnAppOp(shellContext, installed.userId)
+                ShellPermissions.applyToPrimary(shellContext, installed)
                 requireMainUserUnlocked(shellContext)
                 requireWakeLock()
                 val startup = PrimaryStartup(installed.userId, metadata.versionCode)
@@ -416,17 +414,6 @@ private object Bootstrap {
             )
         }
         return sourceDir
-    }
-
-    private fun grantStoragePermissions(userId: Int) {
-        ShellPermissions.grantStorage(userId)
-        Log.i(TAG, "granted the storage permissions to ${Endpoints.APP_PACKAGE} in user $userId")
-    }
-
-    /** Sets the App's VPN AppOp in [userId]; the App obtains its own `VpnService.prepare` consent. */
-    private fun allowVpnAppOp(shellContext: Context, userId: Int) {
-        ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE, userId)
-        Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE} in user $userId")
     }
 
     /** Starts the managed Primary with the installer extra; its launch is part of the bootstrap. */

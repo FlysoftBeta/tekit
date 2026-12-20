@@ -7,7 +7,7 @@ import org.junit.Test
 class ShellPrimitivesTest {
     @Test
     fun shellAppOpsTakesTheTargetUserExplicitly() {
-        assertExplicitTargetUser(ShellAppOps::class.java, "allowVpn")
+        assertExplicitTargetUser(ShellAppOps::class.java, "applyToPrimary")
     }
 
     private fun assertExplicitTargetUser(type: Class<*>, name: String) {

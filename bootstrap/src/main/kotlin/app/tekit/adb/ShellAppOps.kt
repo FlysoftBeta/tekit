@@ -2,85 +2,63 @@ package app.tekit.adb
 
 import android.app.AppOpsManager
 import android.content.Context
-import android.content.pm.IPackageManager
 import android.os.Build
-import android.os.RemoteException
-import android.os.ServiceManager
+import android.os.UserHandle
+import android.os.UserManager
+import android.util.Log
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 
 /**
  * AppOps writes for the shell bootstrap.
  *
- * [AppOpsManager.setMode] is hidden, so both of its shapes are resolved reflectively: the
- * string-operation method on releases that have it, and the int-operation method on older ones.
+ * The shell package Context supplies the AppOps manager. Its hidden `setMode` is resolved as
+ * the string-operation method on releases that have it and the int-operation method otherwise.
  *
- * The manager comes from the `com.android.shell` package Context. [AppOpsManager.setMode] is
- * authorized by the shell uid's grants; a refusal is reported as a failure and never falls back
- * to the `appops` CLI.
- *
- * The write sets the AppOp for the package's UID in the requested user. The package UID is read
- * from the package service for that user, so the package does not need an installation in the
- * main user. The App's own `VpnService.prepare` consent is separate from the AppOp: this object
- * grants the AppOp and the App obtains its consent.
+ * The AppOps use the installed Primary's UID. Primary handles `VpnService.prepare` and Android
+ * handles installer confirmation when the corresponding features are used.
  */
 internal object ShellAppOps {
-    /**
-     * Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName] in [userId]. The caller
-     * passes the target user explicitly; the bootstrap passes the managed profile. The App's
-     * `VpnService.prepare` consent is not part of this write.
-     */
-    fun allowVpn(
-        shellContext: Context,
-        packageName: String,
-        userId: Int,
-    ) {
-        requireValidUserId(userId)
+    fun applyToPrimary(shellContext: Context, uid: Int, userId: Int) {
         val manager = shellContext.getSystemService(AppOpsManager::class.java)
             ?: throw BootstrapFailure("the app ops manager is unavailable")
-        val uid = packageUid(packageName, userId)
-        setMode(manager, OP_ACTIVATE_VPN, uid, packageName, AppOpsManager.MODE_ALLOWED)
+        allowAndVerify(manager, AppOpsManager.OPSTR_WRITE_SETTINGS, uid, userId)
+        allowAndVerify(manager, OP_ACTIVATE_VPN, uid, userId)
+
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            val users = shellContext.getSystemService(UserManager::class.java)
+                ?: throw BootstrapFailure("the user service is unavailable")
+            val restrictions = users.getUserRestrictions(UserHandle.getUserHandleForUid(uid))
+            if (restrictions.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) ||
+                restrictions.getBoolean(UserManager.DISALLOW_INSTALL_APPS)
+            ) {
+                val message = "Android policy blocks external app installation in work profile user $userId"
+                Log.i(TAG, message)
+                System.err.println("$TAG: $message")
+            } else {
+                allowAndVerify(manager, OP_REQUEST_INSTALL_PACKAGES, uid, userId)
+            }
+        }
     }
 
-    private fun packageUid(packageName: String, userId: Int): Int {
-        val packageManager = try {
-            IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+    private fun allowAndVerify(manager: AppOpsManager, operation: String, uid: Int, userId: Int) {
+        val packageName = Endpoints.APP_PACKAGE
+        setMode(manager, operation, uid, packageName, AppOpsManager.MODE_ALLOWED)
+        val observed = try {
+            manager.checkOpNoThrow(operation, uid, packageName)
         } catch (failure: RuntimeException) {
             throw BootstrapFailure(
-                "could not get the package service: ${failure.describe()}",
-                failure,
-            )
-        } ?: throw BootstrapFailure("the package service is unavailable")
-        val uid = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageUid(packageName, 0L, userId)
-            } else {
-                packageManager.getPackageUid(packageName, 0, userId)
-            }
-        } catch (failure: RemoteException) {
-            throw BootstrapFailure(
-                "the package service failed while looking up $packageName in user $userId: " +
-                    failure.describe(),
-                failure,
-            )
-        } catch (failure: SecurityException) {
-            throw BootstrapFailure(
-                "the shell uid is not allowed to look up $packageName in user $userId: " +
-                    failure.describe(),
-                failure,
-            )
-        } catch (failure: RuntimeException) {
-            throw BootstrapFailure(
-                "could not look up $packageName in user $userId: ${failure.describe()}",
+                "could not verify $operation for $packageName in user $userId: ${failure.describe()}",
                 failure,
             )
         }
-        if (uid <= 0) {
+        if (observed != AppOpsManager.MODE_ALLOWED) {
             throw BootstrapFailure(
-                "$packageName is not installed for user $userId, so its app op cannot be set",
+                "Android did not allow $operation for $packageName in user $userId (AppOps mode $observed)",
             )
         }
-        return uid
+        Log.i(TAG, "verified $operation for $packageName in user $userId")
     }
 
     private fun setMode(
@@ -137,7 +115,9 @@ internal object ShellAppOps {
         return BootstrapFailure(detail, failure)
     }
 
+    private const val TAG = "tekit-adb"
     private const val OP_ACTIVATE_VPN = "android:activate_vpn"
+    private const val OP_REQUEST_INSTALL_PACKAGES = "android:request_install_packages"
 
     private val STRING_SET_MODE: Array<Class<*>> = arrayOf(
         String::class.java,
