@@ -84,22 +84,27 @@ internal fun <T> holdDeploymentWakeLock(
         power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tekit:primary-deployment").apply {
             setReferenceCounted(false)
             acquire(DEPLOYMENT_WAKE_LOCK_TIMEOUT_MS)
-            check(isHeld) { "PowerManager did not acquire the deployment WakeLock" }
         }
     } catch (failure: RuntimeException) {
         throw BootstrapFailure("Could not acquire the deployment WakeLock (${failure.describe()})", failure)
     }
-    return deployWithWakeLock(DEPLOYMENT_WAKE_LOCK_TIMEOUT_MS, release = {
-        try {
-            if (lock.isHeld) lock.release()
-        } catch (failure: RuntimeException) {
-            warn("Could not release the deployment WakeLock (${failure.describe()})")
-        }
-    }, deploy = deploy)
+    return deployWithWakeLock(
+        DEPLOYMENT_WAKE_LOCK_TIMEOUT_MS,
+        isHeld = { lock.isHeld },
+        release = {
+            try {
+                lock.release()
+            } catch (failure: RuntimeException) {
+                warn("Could not release the deployment WakeLock (${failure.describe()})")
+            }
+        },
+        deploy = deploy,
+    )
 }
 
 internal fun <T> deployWithWakeLock(
     timeoutMs: Long,
+    isHeld: () -> Boolean,
     release: () -> Unit,
     deploy: (requireWakeLock: () -> Unit) -> T,
 ): T {
@@ -113,6 +118,14 @@ internal fun <T> deployWithWakeLock(
             if (released || System.nanoTime() - deadline >= 0) {
                 throw BootstrapFailure("The deployment WakeLock expired after $timeoutMs ms")
             }
+            val held = try {
+                isHeld()
+            } catch (failure: RuntimeException) {
+                throw BootstrapFailure(
+                    "Could not confirm the deployment WakeLock is held (${failure.describe()})", failure,
+                )
+            }
+            if (!held) throw BootstrapFailure("The deployment WakeLock is no longer held")
         }
     }
     fun releaseOnce() {
@@ -127,6 +140,7 @@ internal fun <T> deployWithWakeLock(
     }
     try {
         timeoutWorker.schedule(Runnable(::releaseOnce), timeoutMs, TimeUnit.MILLISECONDS)
+        requireHeld()
         return deploy(::requireHeld).also { requireHeld() }
     } finally {
         releaseOnce()

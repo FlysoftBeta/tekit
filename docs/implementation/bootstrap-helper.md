@@ -4,9 +4,9 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 ## 前检
 
-设备使用者解锁 Main User、关闭锁屏并授权 ADB 连接。设备端要求 Android ADB shell 身份，以及 Main User 在前台、已运行且解锁，锁屏已关闭。
+Bootstrap requires an authorized ADB shell connection. Main User must be in the foreground, running and unlocked with the keyguard dismissed.
 
-[`PrimaryDeployment`](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) 负责从 APK 核对到 Primary 就绪回执的部署流程。安装期间持有设备级独占锁及最长 180 秒的部分 WakeLock。获取失败或 WakeLock 超时会终止正式部署。
+[`PrimaryDeployment`](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) checks the APK and holds an exclusive device lock and a partial WakeLock during deployment. [Bootstrap preflight](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapPreflight.kt) checks both the 180-second deadline and `WakeLock.isHeld` before profile work, at deployment checkpoints and after the matching Primary receipt. If the WakeLock expires, is lost or cannot be verified, deployment fails and Bootstrap withholds `primary-ready`.
 
 ## 输入与安装结果
 
