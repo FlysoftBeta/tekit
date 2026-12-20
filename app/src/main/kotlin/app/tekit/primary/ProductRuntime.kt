@@ -46,7 +46,6 @@ import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import java.io.File
 import java.util.concurrent.CancellationException
-import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -90,32 +89,27 @@ class ProductRuntime internal constructor(
         val lastError: String? = null,
     )
 
-    fun interface Listener {
-        fun onRuntimeChanged(snapshot: Snapshot)
-    }
-
     private val appListSync = AppListSync()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val listeners = CopyOnWriteArraySet<Listener>()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
 
     private var updateSettleJob: Job? = null
 
-    @Volatile
-    var snapshot: Snapshot = Snapshot(
-        state = AppState(),
-        daemonGeneration = null,
-        daemonAttached = false,
-        daemonStatus = null,
-        permissions = null,
-        statusText = STATUS_DISCONNECTED,
-        lastError = null,
+    private val mutableSnapshot = MutableStateFlow(
+        Snapshot(
+            state = AppState(),
+            daemonGeneration = null,
+            daemonAttached = false,
+            daemonStatus = null,
+            permissions = null,
+            statusText = STATUS_DISCONNECTED,
+            lastError = null,
+        ),
     )
-        private set
-
-    private val mutableSnapshot = MutableStateFlow(snapshot)
+    val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
+    val snapshot: Snapshot get() = snapshotFlow.value
 
     private val record = PrimaryState(
         store = store,
@@ -136,9 +130,6 @@ class ProductRuntime internal constructor(
     internal val daemonClient: DaemonClient get() = daemonSession.client
 
     internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
-
-    /** The published [Snapshot] as a flow. */
-    val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
 
     /** The capture state; the log screen collects this. */
     val logs: StateFlow<LogsState> get() = logCapture.state
@@ -197,16 +188,6 @@ class ProductRuntime internal constructor(
             scope.launch { logCapture.applyConfig() }
         }
         return true
-    }
-
-    fun addListener(listener: Listener) {
-        listeners.add(listener)
-        val current = synchronized(publishLock) { snapshot }
-        listener.onRuntimeChanged(current)
-    }
-
-    fun removeListener(listener: Listener) {
-        listeners.remove(listener)
     }
 
     /**
@@ -701,7 +682,7 @@ class ProductRuntime internal constructor(
                             ) -> ready.refreshError ?: ready.status.lastError
                         else -> snapshot.lastError
                     }
-                    val next = snapshot.copy(
+                    mutableSnapshot.value = snapshot.copy(
                         daemonGeneration = generation,
                         daemonAttached = current.attachment != null,
                         daemonStatus = ready?.status,
@@ -709,8 +690,6 @@ class ProductRuntime internal constructor(
                         statusText = current.statusText,
                         lastError = lastError,
                     )
-                    updateSnapshot(next)
-                    notifyListeners(next)
                     current
                 }
                 val ready = session as? PrimaryDaemonSession.State.Ready
@@ -802,34 +781,14 @@ class ProductRuntime internal constructor(
     private fun publishState(state: AppState, initial: Boolean) {
         synchronized(publishLock) {
             val previous = snapshot.state
-            val next = snapshot.copy(state = state)
-            updateSnapshot(next)
+            mutableSnapshot.value = snapshot.copy(state = state)
             vpn.onStatePublished(previous, state, initial)
-            notifyListeners(next)
         }
     }
 
-    /** Serializes concurrent snapshot changes and listener delivery. */
     private fun publish(transform: (Snapshot) -> Snapshot) {
         synchronized(publishLock) {
-            val next = transform(snapshot)
-            updateSnapshot(next)
-            notifyListeners(next)
-        }
-    }
-
-    private fun updateSnapshot(next: Snapshot) {
-        snapshot = next
-        mutableSnapshot.value = next
-    }
-
-    private fun notifyListeners(next: Snapshot) {
-        listeners.forEach { listener ->
-            try {
-                listener.onRuntimeChanged(next)
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "a runtime listener failed: ${failure.describe()}")
-            }
+            mutableSnapshot.value = transform(snapshot)
         }
     }
 

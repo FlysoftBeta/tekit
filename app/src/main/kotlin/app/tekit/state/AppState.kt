@@ -19,8 +19,8 @@ enum class CompanionSetupIntent {
 }
 
 /**
- * The Primary's product state. It is the only persisted product state; the daemon keeps a derived
- * copy and never reads this file. The Companion holds the same type as an in-memory default.
+ * Primary owns the product record. Daemon receives [DevicePolicy] and an authorized
+ * Companion can query [SharedPrimaryPreferences].
  */
 @Serializable
 data class AppState(
