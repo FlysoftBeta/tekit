@@ -11,14 +11,20 @@ import java.nio.file.StandardCopyOption
 class AppStateStore(
     private val file: File,
 ) {
+    data class InitialRecord(val state: AppState, val created: Boolean)
+
     private val lock = Any()
 
-    /** The Primary checks for an installed record at startup to gate the installer appConfig. */
-    fun exists(): Boolean = synchronized(lock) { file.exists() }
-
-    /** Loads the record or persists [initial] when the file is missing. Read failures preserve the file. */
-    fun loadOrSeed(initial: AppState): AppState =
-        synchronized(lock) { loadLocked() ?: initial.also(::saveLocked) }
+    /** Loads the record or persists [initial] when missing, reporting whether this call created it. */
+    fun loadOrSeed(initial: AppState): InitialRecord = synchronized(lock) {
+        val saved = loadLocked()
+        if (saved != null) {
+            InitialRecord(saved, created = false)
+        } else {
+            saveLocked(initial)
+            InitialRecord(initial, created = true)
+        }
+    }
 
     /** Updates an existing readable record and returns the new persisted state. */
     fun update(block: (AppState) -> AppState): AppState =

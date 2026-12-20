@@ -4,6 +4,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallerAppConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +44,8 @@ internal class PrimaryState(
                 val initial = loadOrReportError()
                 if (initial != null) {
                     synchronized(stateLock) {
-                        publish(initial, true)
+                        stateExistedAtStart = !initial.created
+                        publish(initial.state, true)
                         loaded = true
                     }
                 }
@@ -54,10 +56,9 @@ internal class PrimaryState(
         }
     }
 
-    private fun loadOrReportError(): AppState? =
+    private fun loadOrReportError(): AppStateStore.InitialRecord? =
         try {
-            stateExistedAtStart = store.exists()
-            CompanionSetupTrigger.loadOrSeedFreshInstall(store)
+            store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
         } catch (failure: RuntimeException) {
             reportError("读取或初始化 app-state.json 失败：${failure.describe()}")
             null

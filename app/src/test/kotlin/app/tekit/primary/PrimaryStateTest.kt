@@ -2,7 +2,9 @@ package app.tekit.primary
 
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -17,10 +19,24 @@ class PrimaryStateTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test
-    fun startupPublishesSavedStateBeforeReportingLoaded() {
+    fun startupPreservesSavedStateMatchingFreshDefaultsAndIgnoresInstallerConfig() {
+        assertExistingRecordPreserved(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+    }
+
+    @Test
+    fun reinstallPreservesUserPreferencesAndManualSetup() {
+        assertExistingRecordPreserved(
+            AppState(
+                config = AppConfig(autoActivation = false),
+                vpnWanted = false,
+                companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
+            ),
+        )
+    }
+
+    private fun assertExistingRecordPreserved(saved: AppState) {
         runBlocking {
-            val saved = AppState(vpnWanted = false)
-            val store = AppStateStore(temp.root.resolve("app-state.json"))
+            val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
             store.loadOrSeed(saved)
             var published = AppState()
             lateinit var record: PrimaryState
@@ -41,6 +57,7 @@ class PrimaryStateTest {
             assertTrue(record.loaded)
             assertEquals(saved, record.state)
             assertFalse(record.saveInstallerConfigIfEligible { error("existing state accepts no installer config") })
+            assertEquals(saved, AppStateCodec.decode(temp.root.resolve(AppStateStore.FILE_NAME).readText()))
         }
     }
 
@@ -69,7 +86,8 @@ class PrimaryStateTest {
 
     @Test(timeout = 5_000)
     fun installerConfigSuspendsWhileLoadingAndACancelledRequestCannotSave() = runBlocking {
-        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
         var published = AppState()
         val record = PrimaryState(
             store = store,
@@ -88,13 +106,19 @@ class PrimaryStateTest {
         cancelled.cancel()
         val config = AppConfig(usbDebugging = true)
         val current = async(start = CoroutineStart.UNDISPATCHED) {
-            record.saveInstallerConfigIfEligible { config }
+            record.saveInstallerConfigIfEligible {
+                val initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING)
+                assertEquals(initial, record.state)
+                assertEquals(initial, AppStateCodec.decode(file.readText()))
+                config
+            }
         }
 
         assertTrue(current.await())
         assertTrue(cancelled.isCancelled)
-        assertEquals(config, record.state.config)
-        assertEquals(config, store.loadOrSeed(AppState()).config)
+        val expected = AppState(config = config, companionSetupIntent = CompanionSetupIntent.PENDING)
+        assertEquals(expected, record.state)
+        assertEquals(expected, AppStateCodec.decode(file.readText()))
     }
 
     @Test
@@ -114,7 +138,7 @@ class PrimaryStateTest {
 
         assertFalse(record.saveInstallerConfigIfEligible { error("user config accepts no installer config") })
         assertEquals(edited, record.state)
-        assertEquals(edited, store.loadOrSeed(AppState()))
+        assertEquals(edited, store.loadOrSeed(AppState()).state)
     }
 
     @Test
@@ -150,7 +174,7 @@ class PrimaryStateTest {
         assertTrue(record.saveInstallerConfigIfEligible { config })
         assertFalse(record.saveInstallerConfigIfEligible { AppConfig(allowBluetooth = true) })
         val expected = initial.copy(config = config)
-        assertEquals(expected, store.loadOrSeed(AppState()))
+        assertEquals(expected, store.loadOrSeed(AppState()).state)
         assertEquals(listOf(initial, expected), published)
     }
 }

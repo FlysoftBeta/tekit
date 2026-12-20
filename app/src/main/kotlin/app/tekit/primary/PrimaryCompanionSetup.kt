@@ -9,7 +9,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
-import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,14 +125,9 @@ internal class PrimaryCompanionSetup(
  * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
  * can request setup automatically after a successful handshake if this process has yet to request
  * setup. An empty failure list records DONE, while a failed or uncertain reply keeps PENDING for
- * the next process or an explicit retry. A fresh install is seeded PENDING. The current schema
- * supplies DONE when the field is absent.
+ * the next process or an explicit retry.
  */
 internal object CompanionSetupTrigger {
-    /** Loads the Primary's record, seeding PENDING on first install before installer appConfig. */
-    fun loadOrSeedFreshInstall(store: AppStateStore): AppState =
-        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
-
     fun shouldRequest(
         intent: CompanionSetupIntent,
         alreadyRequested: Boolean,

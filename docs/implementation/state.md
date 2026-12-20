@@ -6,7 +6,7 @@ Primary owns the product record in the Managed Profile. [`PrimaryState`](../../a
 
 ## Record loading and saves
 
-[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) serializes loading, seeding, and updating `app-state.json` in Primary's device-protected `files/` directory. At startup Primary checks whether the file exists to determine [installer configuration eligibility](#installer-configuration). When the file is missing, `loadOrSeed` saves the initial record with `companionSetupIntent=PENDING` before publishing it. An existing record must decode successfully. Primary reports read and decode failures, preserves the source file, and leaves the record unready for that process.
+[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) serializes loading, seeding, and updating `app-state.json` in Primary's device-protected `files/` directory. At startup [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) determines [installer configuration eligibility](#installer-configuration) from the same read that loads the product record. If the file is missing, Primary creates the record with `companionSetupIntent=PENDING` and saves it before publication. An existing record must decode successfully. Primary reports read and decode failures, preserves the source file, and leaves the record unready for that process.
 
 Successful initial loading enables product writes, publication of the saved VPN intent, and policy submission to Daemon. Each update loads the committed record and requires it to be present and decodable. The store writes the new record as UTF-8 to `app-state.json.tmp`, calls `fsync` on the file, and replaces the destination using `ATOMIC_MOVE` and `REPLACE_EXISTING`. An I/O failure during that write attempts to remove the temporary file and reports the error. Primary publishes the saved state only after the store succeeds.
 
@@ -56,7 +56,7 @@ Schema `3` is the supported version and the upgrade table is empty. The upgrade 
 
 ### Installer configuration
 
-Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. Primary waits for initial loading. It considers the payload only when the record was absent at process start and no installer configuration or user configuration edit has been saved in that process.
+Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. Primary waits for initial loading. It considers the payload only when this process created the record and has yet to save an installer configuration or user configuration edit. An existing record with the default values counts as an existing installation.
 
 [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. An absent or empty payload leaves the current configuration in use. Primary logs invalid input and ignores the whole payload. A valid payload replaces `config` in the current record, with default values for omitted fields.
 

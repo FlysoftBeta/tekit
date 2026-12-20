@@ -61,7 +61,7 @@ class UpdateRecoveryTest {
         recovery.recover()
 
         assertEquals(retry, published.update)
-        assertEquals(retry, store.loadOrSeed(AppState()).update)
+        assertEquals(retry, store.loadOrSeed(AppState()).state.update)
     }
 
     @Test

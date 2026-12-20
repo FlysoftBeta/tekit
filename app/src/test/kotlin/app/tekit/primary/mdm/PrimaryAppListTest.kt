@@ -69,7 +69,7 @@ class PrimaryAppListTest {
         appList.updateBlocklist(setOf(" com.example.z ", " ", "com.example.a", "com.example.z"))
 
         val expected = initial.copy(appListBlocklist = listOf("com.example.a", "com.example.z"))
-        assertEquals(expected, store.loadOrSeed(AppState()))
+        assertEquals(expected, store.loadOrSeed(AppState()).state)
         assertEquals(expected, record.state)
     }
 

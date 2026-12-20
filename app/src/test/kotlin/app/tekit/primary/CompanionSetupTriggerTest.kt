@@ -5,21 +5,14 @@ import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcError
 import app.tekit.state.AppState
-import app.tekit.state.AppStateCodec
-import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class CompanionSetupTriggerTest {
-    @get:Rule val temp = TemporaryFolder()
-
     @Test
     fun `a pending intent requests the setup`() {
         assertTrue(
@@ -51,25 +44,6 @@ class CompanionSetupTriggerTest {
                 alreadyRequested = true,
             ),
         )
-    }
-
-    @Test
-    fun `a fresh install is seeded pending before a later write`() {
-        val file = File(temp.root, "app-state.json")
-        val store = AppStateStore(file)
-        assertFalse(file.exists())
-
-        val seeded = CompanionSetupTrigger.loadOrSeedFreshInstall(store)
-
-        assertEquals(CompanionSetupIntent.PENDING, seeded.companionSetupIntent)
-        assertTrue(file.exists())
-        assertEquals(
-            CompanionSetupIntent.PENDING,
-            AppStateCodec.decode(file.readText()).companionSetupIntent,
-        )
-        val configured = store.update { it.copy(config = it.config.copy(usbDebugging = true)) }
-        assertEquals(CompanionSetupIntent.PENDING, configured.companionSetupIntent)
-        assertTrue(configured.config.usbDebugging)
     }
 
     @Test
