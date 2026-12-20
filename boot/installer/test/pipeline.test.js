@@ -141,6 +141,11 @@ function createFakeAdb(options = {}) {
                 if (state.bootstrap === 'fail') {
                     return failure({ stdout: 'partial stdout', stderr: 'bootstrap exploded' });
                 }
+                if (state.bootstrap === 'preparation-failed') {
+                    return failure({
+                        stderr: 'tekit-adb: bootstrap failed: Primary in user 10 could not prepare its product record\n',
+                    });
+                }
                 if (state.bootstrap === 'timeout') {
                     return failure({ timedOut: true, code: null });
                 }
@@ -493,6 +498,17 @@ test('fails without exactly one valid Primary readiness result on helper stdout'
         assert.equal(error.run.profileUserId, null, bootstrap);
         assert.match(error.message, /Primary readiness/);
     }
+});
+
+test('reports a Primary preparation failure without claiming deployment or timing out', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ bootstrap: 'preparation-failed' });
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+    assert.equal(error.run.failedPhase, 'bootstrap');
+    assert.equal(error.run.profileUserId, null);
+    assert.match(error.message, /Primary in user 10 could not prepare its product record/);
+    assert.doesNotMatch(error.message, /within \d+s/);
+    assert.match(formatFailureReport(error.run), /Primary in user 10 could not prepare its product record/);
 });
 
 test('fails when the helper exits nonzero after printing readiness', async (t) => {

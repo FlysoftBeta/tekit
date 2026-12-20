@@ -847,7 +847,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
             await requireAdb(['push', target, managedProfileFixture], installTimeout);
             await requireAdb(['shell', 'am', 'force-stop', '--user', profileUser, 'app.tekit']);
             const rejected = await runFixture('Unreadable Primary record', '--unreadable-state');
-            requireDeploymentRejection(rejected, `MANAGED_PROFILE_UNREADY_OK user=${profileUser}`);
+            requireDeploymentRejection(rejected, `MANAGED_PROFILE_PREPARATION_FAILED_OK user=${profileUser}`);
             const checkRecord = async (mode, reports) => {
                 const output = await requireAdb([
                     'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',

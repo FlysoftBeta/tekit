@@ -119,6 +119,9 @@ class SettingsActivity : ManagementGatedActivity() {
         if (token != null) settingsReady = false
         preparation = lifecycleScope.launch {
             val error = runtime.prepareSettings(installerConfig)
+            if (error != null && request != null) {
+                PrimaryStartupReceipt.failPreparation(request, SystemClock.elapsedRealtime())
+            }
             preparationError = error
             settingsReady = error == null
             if (settingsReady) readyRequest = request

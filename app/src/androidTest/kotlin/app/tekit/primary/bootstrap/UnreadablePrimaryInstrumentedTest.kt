@@ -19,6 +19,8 @@ import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.primary.bootstrap.PrimaryStartupReceipt.Outcome.PREPARATION_FAILED
+import app.tekit.primary.bootstrap.PrimaryStartupReceipt.Outcome.READY
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PrimaryStartupRequest
 import app.tekit.state.AppStateCodec
@@ -106,11 +108,13 @@ class UnreadablePrimaryInstrumentedTest {
     private fun verifyMalformedRecord(app: TekitApplication, fixture: UnreadablePrimaryFixture, saved: ByteArray) {
         try {
             fixture.assertMalformedRecord()
-            withSettings(app) {
+            val request = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+            withSettings(app, request) {
                 val error = settingsError(app, "无法解析 ${AppStateStore.FILE_NAME}")
                 assertTrue("Settings must explain preservation", error.contains("原文件已保留"))
                 assertFalse("Settings must omit the parser input", error.contains("tekitUnreadablePrimary"))
                 assertUnready(app)
+                assertEquals(PREPARATION_FAILED, readOutcome(request))
                 fixture.assertMalformedRecord()
             }
         } finally {
@@ -129,7 +133,7 @@ class UnreadablePrimaryInstrumentedTest {
                 assertTrue("Settings must report the read failure", error.contains("cannot read app state"))
                 assertEquals("Primary must publish the read failure", error, runtime.lastError)
                 assertUnready(app)
-                assertNull("The failed Settings request must withhold its receipt", readReceipt(failedRequest))
+                assertEquals(PREPARATION_FAILED, readOutcome(failedRequest))
             }
         } finally {
             fixture.restoreTransientRead(saved)
@@ -140,6 +144,7 @@ class UnreadablePrimaryInstrumentedTest {
         val readyRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
         withSettings(app, readyRequest) { settings ->
             awaitReceipt(readyRequest)
+            assertNull("The new request must withdraw the preparation failure", readOutcome(failedRequest))
             assertTrue("Primary must publish the loaded record", runtime.configLoaded)
             assertEquals(expectedPreferences, runtime.sharedPrimaryPreferences)
             assertFalse("Primary must clear the load error", runtime.lastError.orEmpty().startsWith(readErrorPrefix))
@@ -147,14 +152,14 @@ class UnreadablePrimaryInstrumentedTest {
             val replacement = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
             val intent = Intent(app, SettingsActivity::class.java)
                 .putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, replacement)
-            var superseded: String? = readyRequest
+            var superseded: PrimaryStartupReceipt.Outcome? = READY
             instrumentation.runOnMainSync {
                 instrumentation.callActivityOnNewIntent(settings, intent)
-                superseded = readReceipt(readyRequest)
+                superseded = readOutcome(readyRequest)
             }
             assertNull("The new request must withdraw the previous receipt immediately", superseded)
             awaitReceipt(replacement)
-            assertNull("The superseded request must stay withdrawn", readReceipt(readyRequest))
+            assertNull("The superseded request must stay withdrawn", readOutcome(readyRequest))
             assertEquals(expectedPreferences, runtime.sharedPrimaryPreferences)
             fixture.assertRestoredRecord(saved)
         }
@@ -162,10 +167,10 @@ class UnreadablePrimaryInstrumentedTest {
 
     private fun awaitReceipt(request: String) {
         val deadline = SystemClock.elapsedRealtime() + SETTINGS_TIMEOUT_MS
-        while (readReceipt(request) == null && SystemClock.elapsedRealtime() < deadline) {
+        while (readOutcome(request) == null && SystemClock.elapsedRealtime() < deadline) {
             Thread.sleep(100)
         }
-        assertEquals("Settings must acknowledge the current request", request, readReceipt(request))
+        assertEquals("Settings must acknowledge the current request", READY, readOutcome(request))
     }
 
     private fun assertUnready(app: TekitApplication) {
@@ -181,9 +186,9 @@ class UnreadablePrimaryInstrumentedTest {
         }.text
     }
 
-    private fun withSettings(app: TekitApplication, request: String? = null, verify: (SettingsActivity) -> Unit) {
+    private fun withSettings(app: TekitApplication, request: String, verify: (SettingsActivity) -> Unit) {
         val intent = Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (request != null) intent.putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
+            .putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
         val settings = instrumentation.startActivitySync(intent) as SettingsActivity
         try {
             verify(settings)
@@ -192,7 +197,7 @@ class UnreadablePrimaryInstrumentedTest {
         }
     }
 
-    private fun readReceipt(request: String): String? =
+    private fun readOutcome(request: String): PrimaryStartupReceipt.Outcome? =
         PrimaryStartupReceipt.read(request, currentUserId(), BuildConfig.VERSION_CODE, SystemClock.elapsedRealtime())
 
     private companion object {

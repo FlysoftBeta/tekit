@@ -8,7 +8,7 @@ Primary owns the product record in the Managed Profile. [`PrimaryState`](../../a
 
 [`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) serializes loading, seeding, and updating `app-state.json` in Primary's device-protected `files/` directory. At startup, if the file is missing, [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) creates the record with `companionSetupIntent=PENDING` and `installerConfigPending=true` and saves it before publication.
 
-If the initial read or seed write fails, Primary withholds publication and the Bootstrap receipt. A later Settings request can retry in the same process. Concurrent requests share the load in progress. Successful recovery clears the matching load error. If the record fails decoding, Primary preserves the file and leaves the record unavailable for that process. Settings identifies the invalid file and omits parser output, which can include saved values.
+If the initial read or seed write fails, Primary keeps the product record unavailable. Settings reports preparation failure for the matching Bootstrap request. A later Settings request can retry in the same process. Concurrent requests share the load in progress. Successful recovery clears the matching load error. If the record fails decoding, Primary preserves the file and leaves the record unavailable for that process. Settings identifies the invalid file and omits parser output, which can include saved values.
 
 Successful loading enables product writes. Primary publishes the VPN configuration and starts configuration-dependent services only when the record has `installerConfigPending=false`. Each update loads the committed record and requires it to be present and decodable. The store writes the new record as UTF-8 to `app-state.json.tmp`, calls `fsync` on the file, and replaces the destination using `ATOMIC_MOVE` and `REPLACE_EXISTING`. An I/O failure during that write attempts to remove the temporary file and reports the error. Primary publishes the saved state only after the store succeeds.
 
@@ -67,7 +67,7 @@ Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFI
 
 While installer configuration is pending, a successful Settings preparation saves the resulting configuration and clears `installerConfigPending` in the same atomic record replacement, including when it keeps the current configuration. An explicit user configuration save also clears the field in the same write. Saves for other operations preserve the field. The first settled record supplies the initial policy and log configuration. Subsequent edits schedule updates only for the affected settings.
 
-If loading or saving fails, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A failed save leaves the published record in use. If preparation ends before the save commits, a later preparation can retry the pending record, including after Primary restarts.
+If loading or saving fails, Primary reports a [preparation failure](bootstrap-helper.md#primary-就绪) for that startup request. The Provider returns the request token alone under `preparationFailed`. The record contents and error details stay local. A failed save leaves the published record in use. If preparation ends before the save commits, a later preparation can retry the pending record, including after Primary restarts.
 
 <a id="已共享偏好的读取"></a>
 <a id="shared-preference-record"></a>

@@ -29,6 +29,8 @@ Primary loads its settings and confirms readiness when its Settings page has foc
 
 Bootstrap reports a deployment failure if Android rejects profile creation or the selected profile cannot complete setup. Retrying uses the saved pointer once it exists. Rerun Bootstrap if Primary asks to restore a deployment grant.
 
+If the installer says Primary could not prepare its product record, check Settings in the work profile for the read or save error. Primary preserves a malformed record so you can recover its contents.
+
 After Primary is ready, Bootstrap attempts to start Daemon and reports a separate warning if the attempt fails. Primary's status page shows when Daemon has connected and offers [manual Activation](activation.md). [Companion setup](companion.md) uses a ready Daemon connection to configure Main User.
 
 [Work profile lifecycle](profile.md) · [Bootstrap implementation](../implementation/bootstrap-helper.md)

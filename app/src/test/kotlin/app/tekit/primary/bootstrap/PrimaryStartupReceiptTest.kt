@@ -1,5 +1,7 @@
 package app.tekit.primary.bootstrap
 
+import app.tekit.primary.bootstrap.PrimaryStartupReceipt.Outcome.PREPARATION_FAILED
+import app.tekit.primary.bootstrap.PrimaryStartupReceipt.Outcome.READY
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PrimaryStartupRequest
 import org.junit.Assert.assertEquals
@@ -16,7 +18,8 @@ class PrimaryStartupReceiptTest {
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 99))
 
         PrimaryStartupReceipt.publish(owner, 100)
-        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 101))
+        PrimaryStartupReceipt.failPreparation(owner, 101)
+        assertEquals(READY, PrimaryStartupReceipt.read(request, 10, 110, 101))
         assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 0, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 11, 110, 101))
@@ -29,31 +32,34 @@ class PrimaryStartupReceiptTest {
     fun aNewRequestSupersedesTheReadyWindowBeforePreparation() {
         val first = PrimaryStartupReceipt.begin(request, 100)
         PrimaryStartupReceipt.publish(first, 110)
-        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 111))
+        assertEquals(READY, PrimaryStartupReceipt.read(request, 10, 110, 111))
 
         val second = PrimaryStartupReceipt.begin(otherRequest, 120)
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 120))
         assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 120))
         PrimaryStartupReceipt.publish(first, 125)
+        PrimaryStartupReceipt.failPreparation(first, 125)
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 125))
 
         PrimaryStartupReceipt.publish(second, 130)
         val restored = PrimaryStartupReceipt.begin(request, 140, first.deadline)
         PrimaryStartupReceipt.publish(restored, 140)
+        PrimaryStartupReceipt.failPreparation(restored, 140)
         PrimaryStartupReceipt.release(first)
         PrimaryStartupReceipt.release(restored)
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 140))
-        assertEquals(otherRequest, PrimaryStartupReceipt.read(otherRequest, 10, 110, 140))
+        assertEquals(READY, PrimaryStartupReceipt.read(otherRequest, 10, 110, 140))
     }
 
     @Test
     fun releasingTheWindowRevokesItsReceiptAndPreventsLatePublication() {
         val owner = PrimaryStartupReceipt.begin(request, 100)
         PrimaryStartupReceipt.publish(owner, 110)
-        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 111))
+        assertEquals(READY, PrimaryStartupReceipt.read(request, 10, 110, 111))
 
         PrimaryStartupReceipt.release(owner)
         PrimaryStartupReceipt.publish(owner, 120)
+        PrimaryStartupReceipt.failPreparation(owner, 120)
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 121))
     }
 
@@ -68,7 +74,7 @@ class PrimaryStartupReceiptTest {
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 200))
         PrimaryStartupReceipt.publish(recreated, 210)
         PrimaryStartupReceipt.release(original)
-        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 211))
+        assertEquals(READY, PrimaryStartupReceipt.read(request, 10, 110, 211))
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 110 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
     }
 
@@ -79,6 +85,41 @@ class PrimaryStartupReceiptTest {
 
         val recreated = PrimaryStartupReceipt.begin(request, original.deadline - 1, original.deadline)
         PrimaryStartupReceipt.publish(recreated, original.deadline)
+        PrimaryStartupReceipt.failPreparation(recreated, original.deadline)
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, original.deadline))
+    }
+
+    @Test
+    fun preparationFailureIsOnlyReturnedForTheMatchingUnexpiredRequest() {
+        val owner = PrimaryStartupReceipt.begin(request, 50)
+        PrimaryStartupReceipt.failPreparation(owner, 100)
+        PrimaryStartupReceipt.publish(owner, 101)
+        PrimaryStartupReceipt.failPreparation(owner, 102)
+
+        assertEquals(PREPARATION_FAILED, PrimaryStartupReceipt.read(request, 10, 110, 102))
+        assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 102))
+        assertNull(PrimaryStartupReceipt.read(request, 11, 110, 102))
+        assertNull(PrimaryStartupReceipt.read(request, 10, 109, 102))
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 100 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
+    }
+
+    @Test
+    fun releasingFailureWithdrawsItAndRetryNeedsANewRequest() {
+        val original = PrimaryStartupReceipt.begin(request, 100)
+        PrimaryStartupReceipt.failPreparation(original, 110)
+        PrimaryStartupReceipt.release(original)
+        PrimaryStartupReceipt.failPreparation(original, 120)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 120))
+
+        val recreated = PrimaryStartupReceipt.begin(request, 130, original.deadline)
+        PrimaryStartupReceipt.publish(recreated, 140)
+        assertEquals(PREPARATION_FAILED, PrimaryStartupReceipt.read(request, 10, 110, 140))
+
+        val retry = PrimaryStartupReceipt.begin(otherRequest, 150)
+        PrimaryStartupReceipt.failPreparation(recreated, 151)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 151))
+        assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 151))
+        PrimaryStartupReceipt.publish(retry, 160)
+        assertEquals(READY, PrimaryStartupReceipt.read(otherRequest, 10, 110, 160))
     }
 }

@@ -12,7 +12,7 @@ import app.tekit.ManagementAuthority
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 
-/** Exposes the matching Primary startup receipt to the bootstrap shell. */
+/** Exposes the matching Primary startup outcome to the bootstrap shell. */
 class PrimaryStartupProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
@@ -25,13 +25,19 @@ class PrimaryStartupProvider : ContentProvider() {
         val identity = Binder.clearCallingIdentity()
         return try {
             if (!ManagementAuthority(requireNotNull(context)).primaryAllowed()) return null
-            val receipt = PrimaryStartupReceipt.read(
-                arg,
+            val request = arg ?: return null
+            val outcome = PrimaryStartupReceipt.read(
+                request,
                 currentUserId(),
                 BuildConfig.VERSION_CODE,
                 SystemClock.elapsedRealtime(),
             )
-            receipt?.let { Bundle().apply { putString(Endpoints.PRIMARY_STARTUP_RECEIPT, it) } }
+            val resultKey = when (outcome) {
+                PrimaryStartupReceipt.Outcome.READY -> Endpoints.PRIMARY_STARTUP_RECEIPT
+                PrimaryStartupReceipt.Outcome.PREPARATION_FAILED -> Endpoints.PRIMARY_STARTUP_PREPARATION_FAILED
+                null -> return null
+            }
+            Bundle().apply { putString(resultKey, request) }
         } finally {
             Binder.restoreCallingIdentity(identity)
         }

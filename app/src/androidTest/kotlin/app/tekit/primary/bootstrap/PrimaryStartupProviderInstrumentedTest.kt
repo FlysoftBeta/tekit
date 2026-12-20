@@ -42,7 +42,10 @@ class PrimaryStartupProviderInstrumentedTest {
 
         val owner = PrimaryStartupReceipt.begin(request, SystemClock.elapsedRealtime())
         PrimaryStartupReceipt.publish(owner, SystemClock.elapsedRealtime())
-        assertEquals(request, PrimaryStartupReceipt.read(request, primaryUser, version, SystemClock.elapsedRealtime()))
+        assertEquals(
+            PrimaryStartupReceipt.Outcome.READY,
+            PrimaryStartupReceipt.read(request, primaryUser, version, SystemClock.elapsedRealtime()),
+        )
         assertEquals("Result: null", shell(command))
     }
 

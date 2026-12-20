@@ -180,9 +180,10 @@ Managed Profile and immediately saves the returned user ID before installing Pri
 it as Profile Owner. Android owns profile creation and management authority. A retry uses the
 saved pointer. Android refusal or failure on the saved target fails deployment.
 
-Bootstrap opens the real Primary `SettingsActivity` in the target profile and waits for that
-launch's matching receipt. Primary prepares the product record, including eligible installer
-configuration, and acknowledges when Settings is resumed and focused in the unlocked profile
+Bootstrap opens Primary's `SettingsActivity` in the target profile and waits for that launch's
+result. Primary prepares the product record, including eligible installer configuration.
+A load or save failure stops deployment as soon as Bootstrap receives the matching failure.
+Primary acknowledges readiness when Settings is resumed and focused in the unlocked profile
 with management access. Bootstrap confirms the pointer and installed package before reporting the
 base APK's SHA-256 to the host. The host verifies the digest independently of Daemon assistance.
 Companion setup uses the ready Primary session when the saved intent calls for it.

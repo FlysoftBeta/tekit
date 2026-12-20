@@ -429,7 +429,7 @@ test('requires the fresh emulator user inventory to contain only user 0', () => 
     assert.throws(() => requireOnlyMainUser('Error: unable to get users'), /only Android user 0/);
 });
 
-for (const marker of ['MANAGED_PROFILE_LOCKED_OK user=0', 'MANAGED_PROFILE_UNREADY_OK user=10']) {
+for (const marker of ['MANAGED_PROFILE_LOCKED_OK user=0', 'MANAGED_PROFILE_PREPARATION_FAILED_OK user=10']) {
     test(`requires only ${marker} and rejects any readiness receipt`, () => {
         const verify = (stdout, stderr = '') => requireDeploymentRejection({ stdout, stderr }, marker);
         assert.doesNotThrow(() => verify(`diagnostic\r\r\n${marker}\r\r\n`, 'shell warning\n'));

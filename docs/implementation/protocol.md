@@ -37,6 +37,7 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 | `PRIMARY_STARTUP_AUTHORITY` | `app.tekit.primary-startup` |
 | `PRIMARY_STARTUP_METHOD` | `receipt` |
 | `PRIMARY_STARTUP_RECEIPT` | `receipt` |
+| `PRIMARY_STARTUP_PREPARATION_FAILED` | `preparationFailed` |
 | `PRIMARY_STARTUP_TIMEOUT_MS` | `30000` |
 
 <a id="bridge-标识"></a>
@@ -115,7 +116,14 @@ Bootstrap records the selected Managed Profile's user ID in `Settings.Global.tek
 
 Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin/app/tekit/protocol/PrimaryStartupRequest.kt) for each Settings launch. `EXTRA_PRIMARY_STARTUP_REQUEST` carries `<UUID v4>:<userId>:<versionCode>`. The UUID is canonical lowercase, the user ID follows the work profile pointer format, and the version code is a positive 32-bit integer written in decimal. Settings considers installer configuration only when the request matches the current user and compiled version code. [Primary readiness](bootstrap-helper.md#primary-readiness) · [Installer configuration](state.md#installer-configuration)
 
-In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup` with the original request string as the argument. The Provider is available after user unlock, requires `android.permission.DUMP` and checks that the Binder caller is `SHELL_UID`. It returns a Bundle with the original string under `receipt` when Primary has management authority and the in-memory receipt matches the request. A receipt expires 30 seconds after publication. The Provider returns `null` when there is no valid matching receipt. Bootstrap shares a 30-second deadline between submitting the launch and receiving the complete matching reply. [PrimaryStartupProvider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
+In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup` with the original request string as the argument. The [Provider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt) is available after user unlock, requires `android.permission.DUMP` and checks that the Binder caller is `SHELL_UID`. It returns `null` while preparation is pending, when Primary lacks management authority or when no current result matches the request.
+
+| Bundle key | Value | Bootstrap action |
+| --- | --- | --- |
+| `receipt` | Original request string | Verify the installed package, grants and selected profile before reporting readiness. |
+| `preparationFailed` | Original request string | Stop deployment and identify the affected user. Settings displays the local error. |
+
+Each response has exactly one field. Bootstrap rejects an unexpected key, extra fields or a mismatched token. Launch and polling share a 30-second deadline. A published result expires 30 seconds after its first publication. A fresh request supersedes it immediately.
 
 After verifying the selected profile and installed package, Bootstrap writes one deployment receipt to standard output.
 

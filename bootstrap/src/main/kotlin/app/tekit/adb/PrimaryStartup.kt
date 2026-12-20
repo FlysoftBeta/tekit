@@ -3,6 +3,8 @@ package app.tekit.adb
 import android.app.IActivityManager
 import android.content.ComponentName
 import android.content.Intent
+import android.os.BadParcelableException
+import android.os.Bundle
 import android.os.ServiceManager
 import android.os.SystemClock
 import app.tekit.protocol.Endpoints
@@ -14,7 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-/** Starts Primary Settings in the work profile and awaits this launch's receipt. */
+/** Starts Primary Settings in the work profile and awaits this launch's outcome. */
 internal class PrimaryStartup(private val userId: Int, private val versionCode: Int) {
     fun open(appConfigBase64: String? = null) {
         val request = PrimaryStartupRequest.newToken(userId, versionCode)
@@ -34,9 +36,7 @@ internal class PrimaryStartup(private val userId: Int, private val versionCode: 
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val reply = provider.call(Endpoints.PRIMARY_STARTUP_METHOD, request)
                     if (reply != null) {
-                        if (reply.getString(Endpoints.PRIMARY_STARTUP_RECEIPT) != request) {
-                            throw BootstrapFailure("Primary returned a mismatched startup receipt for user $userId")
-                        }
+                        requireStartupReady(reply, request)
                         if (SystemClock.elapsedRealtime() >= deadline) break
                         return@Callable Unit
                     }
@@ -58,6 +58,15 @@ internal class PrimaryStartup(private val userId: Int, private val versionCode: 
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun requireStartupReady(reply: Bundle, request: String) {
+        try {
+            requirePrimaryStartupReady(reply.keySet(), request, userId) { reply[it] as? String }
+        } catch (_: BadParcelableException) {
+            throw BootstrapFailure("Primary returned a malformed startup reply for user $userId")
+        }
+    }
+
     private fun startActivity(activityManager: IActivityManager, request: String, appConfigBase64: String?) {
         val component = ComponentName(Endpoints.APP_PACKAGE, "${Endpoints.APP_PACKAGE}.SettingsActivity")
         val intent = Intent().apply {
@@ -74,6 +83,26 @@ internal class PrimaryStartup(private val userId: Int, private val versionCode: 
 
     private companion object {
         const val RETRY_INTERVAL_MS = 200L
+    }
+}
+
+internal fun requirePrimaryStartupReady(
+    replyFields: Set<String>,
+    request: String,
+    userId: Int,
+    readToken: (String) -> String?,
+) {
+    val field = replyFields.singleOrNull()
+    if (field == null ||
+        (field != Endpoints.PRIMARY_STARTUP_RECEIPT && field != Endpoints.PRIMARY_STARTUP_PREPARATION_FAILED)
+    ) {
+        throw BootstrapFailure("Primary returned a malformed startup reply for user $userId")
+    }
+    if (readToken(field) != request) {
+        throw BootstrapFailure("Primary returned a mismatched startup reply for user $userId")
+    }
+    if (field == Endpoints.PRIMARY_STARTUP_PREPARATION_FAILED) {
+        throw BootstrapFailure("Primary in user $userId could not prepare its product record")
     }
 }
 

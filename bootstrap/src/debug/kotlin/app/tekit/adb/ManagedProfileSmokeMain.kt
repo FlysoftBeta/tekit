@@ -70,16 +70,15 @@ object ManagedProfileSmokeMain {
 
         if (scenario == UNREADABLE_STATE) {
             val userId = ProvisionedProfile(platform).requireExistingProfile()
-            val timeout = Endpoints.PRIMARY_STARTUP_TIMEOUT_MS
             try {
                 PrimaryStartup(userId, fixture.longVersionCode.toInt()).open()
                 error("Primary reported readiness with an unreadable product record")
             } catch (failure: BootstrapFailure) {
-                if (failure.message != "Primary in user $userId did not report startup readiness within $timeout ms") {
+                if (failure.message != "Primary in user $userId could not prepare its product record") {
                     throw failure
                 }
             }
-            println("MANAGED_PROFILE_UNREADY_OK user=$userId")
+            println("MANAGED_PROFILE_PREPARATION_FAILED_OK user=$userId")
             return
         }
 
