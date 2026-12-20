@@ -18,18 +18,21 @@ const installTimeout = 120_000;
 const cleanupTimeout = 5_000;
 const outputLimit = 8 * 1024 * 1024;
 const managedProfileFixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
+const profileInstallFixture = '/data/local/tmp/tekit-install-fixture.apk';
 const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
+const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
 
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk> [--vpn-smoke]]
+  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file>]]
 
 Options:
   --sdk <dir>              Android SDK directory
   --boot-timeout <seconds>  Emulator startup deadline (default 240)
   --test-timeout <seconds>  Device test deadline (default 180)
-  --vpn-smoke              Enable VPN checks in the managed profile test with both APKs`;
+  --vpn-smoke              Enable VPN checks in the managed profile test with both APKs
+  --blocked-install-apk    Stage an app.tekit.fixture APK to test work profile install policy rejection`;
 
 function seconds(value, option) {
     const number = Number(value);
@@ -48,6 +51,7 @@ function parseOptions(args) {
             smoke: { type: 'boolean' },
             'managed-profile-smoke': { type: 'boolean' },
             'vpn-smoke': { type: 'boolean' },
+            'blocked-install-apk': { type: 'string' },
             'test-apk': { type: 'string' },
             'target-apk': { type: 'string' },
             runner: { type: 'string' },
@@ -58,15 +62,22 @@ function parseOptions(args) {
     });
     if (values.help) return { help: true };
     if (!avds.has(values.avd)) throw new Error('--avd must be tekit28_test or tekit36');
-    for (const option of ['sdk', 'test-apk', 'target-apk', 'runner']) {
+    for (const option of ['sdk', 'test-apk', 'target-apk', 'runner', 'blocked-install-apk']) {
         if (values[option] !== undefined && !values[option].trim()) {
             throw new Error(`--${option} requires a nonempty value`);
         }
     }
     const managedProfileSmoke = Boolean(values['managed-profile-smoke']);
     const vpnSmoke = Boolean(values['vpn-smoke']);
+    const blockedInstallApk = values['blocked-install-apk'];
     if (vpnSmoke && (!managedProfileSmoke || !values['test-apk'])) {
         throw new Error('--vpn-smoke requires --managed-profile-smoke with --target-apk and --test-apk');
+    }
+    if (blockedInstallApk && (!managedProfileSmoke || !values['test-apk'])) {
+        throw new Error('--blocked-install-apk requires --managed-profile-smoke with --target-apk and --test-apk');
+    }
+    if (blockedInstallApk && vpnSmoke) {
+        throw new Error('--blocked-install-apk cannot be combined with --vpn-smoke');
     }
     if (values.smoke) {
         if (managedProfileSmoke || values['test-apk'] || values['target-apk'] || values.runner) {
@@ -89,6 +100,7 @@ function parseOptions(args) {
         api: avds.get(values.avd),
         managedProfileSmoke,
         vpnSmoke,
+        blockedInstallApk,
         sdk: values.sdk,
         testApk: values['test-apk'],
         targetApk: values['target-apk'],
@@ -375,7 +387,7 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
         'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
         ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : []),
         '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
-        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+        appInstrumentationRunner,
     ];
 }
 
@@ -386,7 +398,30 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     }
 }
 
-async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSmoke }) {
+function profileInstallInstrumentationArguments(profileUser) {
+    return [
+        'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r', '-e', 'managedProfileUser', profileUser,
+        '-e', 'profileInstallSmoke', 'true', '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+        appInstrumentationRunner,
+    ];
+}
+
+function requireBlockedInstallInstrumentationSuccess(output) {
+    instrumentationCount(output);
+    if (!adbLines(output).includes('INSTRUMENTATION_STATUS: tekitProfileInstall=blockedByPolicy')) {
+        throw new Error('Blocked install instrumentation did not report tekitProfileInstall=blockedByPolicy');
+    }
+}
+
+function requireNoMainUserTestPackages(output) {
+    const packages = new Set(adbLines(output.trim()));
+    if (!packages.has('package:android')) throw new Error(`Could not read the Main User package list\n${output}`);
+    for (const name of ['app.tekit', 'app.tekit.fixture']) {
+        if (packages.has(`package:${name}`)) throw new Error(`${name} is installed for Main User`);
+    }
+}
+
+async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSmoke, blockedInstallApk }) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
@@ -399,13 +434,26 @@ async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSm
     const result = await adb([
         'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
         managedProfileEntry, managedProfileFixture,
-        ...(testApk ? ['--status-sharing'] : []),
+        ...(testApk && !blockedInstallApk ? ['--status-sharing'] : []),
     ], testTimeout);
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
     const profileUser = requireManagedProfileSuccess(result.stdout);
     if (!testApk) return;
+
+    if (blockedInstallApk) {
+        const testInstall = await requireAdb(['install', '--user', profileUser, '-t', testApk], installTimeout);
+        if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the profile test APK\n${testInstall}`);
+        await requireAdb(['push', blockedInstallApk, profileInstallFixture], installTimeout);
+        const test = await adb(profileInstallInstrumentationArguments(profileUser), testTimeout);
+        process.stdout.write(test.stdout);
+        process.stderr.write(test.stderr);
+        if (test.code !== 0) throw new Error(`Blocked install instrumentation exited with ${test.code}`);
+        requireBlockedInstallInstrumentationSuccess(test.stdout);
+        requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']));
+        return;
+    }
 
     await requireAdb(['shell', 'pm', 'install-existing', '--user', '0', 'app.tekit'], installTimeout);
     const owner = await requireAdb([
@@ -435,6 +483,7 @@ async function run(options, controller) {
     const emulatorFile = requireFile(path.join(sdk, 'emulator', `emulator${exe}`));
     const target = options.targetApk && requireFile(options.targetApk);
     const testApk = options.testApk && requireFile(options.testApk);
+    const blockedInstallApk = options.blockedInstallApk && requireFile(options.blockedInstallApk);
     const env = { ...process.env, ANDROID_HOME: path.resolve(sdk), ANDROID_SDK_ROOT: path.resolve(sdk) };
     delete env.ADB_SERVER_SOCKET;
     delete env.ANDROID_ADB_SERVER_ADDRESS;
@@ -472,8 +521,11 @@ async function run(options, controller) {
         console.log(`Starting ${options.avd} on ${serial}`);
         await waitForBoot(adb, report, options, controller.signal);
         if (options.managedProfileSmoke) {
-            await runManagedProfileSmoke(adb, target, testApk, options);
-            const checks = options.vpnSmoke ? ', status sharing and VPN' : testApk ? ' and status sharing' : '';
+            await runManagedProfileSmoke(adb, target, testApk, { ...options, blockedInstallApk });
+            let checks = '';
+            if (blockedInstallApk) checks = ' and install policy rejection';
+            else if (options.vpnSmoke) checks = ', status sharing and VPN';
+            else if (testApk) checks = ' and status sharing';
             outcome = `Managed profile${checks} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
@@ -535,7 +587,9 @@ async function main() {
 
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireOnlyMainUser,
+    profileInstallInstrumentationArguments, requireBlockedInstallInstrumentationSuccess,
+    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireNoMainUserTestPackages,
+    requireOnlyMainUser,
 };
 
 if (require.main === module) void main();

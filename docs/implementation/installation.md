@@ -12,7 +12,11 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 
 ## 域内安装与卸载
 
-`ProfileApps.install` 在当前 Managed Profile 使用 `PackageInstaller.SessionParams.MODE_FULL_INSTALL` 会话。写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。系统要求用户确认时，安装 Activity 在恢复到前台后打开回执中的确认界面。安装以系统的终态回执结算。
+Primary 以当前工作资料的 Profile Owner 身份调用 [`ProfileApps.install`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt)，使用本用户的 `PackageInstaller.SessionParams.MODE_FULL_INSTALL` 会话。域内安装独立于 Daemon 和 Companion。
+
+[AOSP 9 的安装会话](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageInstallerSession.java#L307-L352) 对 Device Owner 和 affiliated Profile Owner 提供免确认安装。工作资料的[关联条件](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10729-L10756)包括设备已设置 Device Owner，且工作资料与系统用户的 affiliation ID 有交集。普通 Profile Owner 安装新 APK 时可能收到用户确认请求。
+
+Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。收到待确认或被阻止的回执时，如果 tekit 缺少安装来源授权，且 Android 报告 `DISALLOW_INSTALL_UNKNOWN_SOURCES`，Primary 结束会话并显示工作资料策略限制，隐藏安装来源设置入口。验证方式见 [Android 9 域内安装受限](emulator.md#android-9-域内安装受限)。其他情况按下表处理。
 
 | 系统回执 | 安装页结果 |
 | --- | --- |

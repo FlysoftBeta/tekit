@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.UserManager
 import app.tekit.InstallStatusReceiver
 import app.tekit.R
 import java.io.IOException
@@ -76,7 +77,15 @@ internal object ProfileApps {
                 }
                 while (true) {
                     val result = results.receive()
-                    when (profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))) {
+                    val outcome = profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))
+                    if ((outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) &&
+                        !context.packageManager.canRequestPackageInstalls() &&
+                        context.getSystemService(UserManager::class.java)
+                            ?.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) == true
+                    ) {
+                        throw ProfileInstallException(R.string.install_source_restricted)
+                    }
+                    when (outcome) {
                         ProfileInstallOutcome.CONFIRM -> {
                             val confirmation = result.confirmationIntent()
                                 ?: throw InstallPackageException(context.getString(R.string.install_confirmation_missing))

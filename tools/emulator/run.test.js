@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireOnlyMainUser,
+    profileInstallInstrumentationArguments, requireBlockedInstallInstrumentationSuccess,
+    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireNoMainUserTestPackages,
+    requireOnlyMainUser,
 } = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
@@ -64,6 +66,24 @@ test('allows VPN smoke only on Android 9 with both managed profile APKs', () => 
     ]), /requires tekit28_test/);
 });
 
+test('allows the blocked install fixture only on Android 9 with both managed profile APKs', () => {
+    const fixture = ['--blocked-install-apk', 'install fixture.apk'];
+    const args = [...api28, ...managed, ...appTestApk];
+    assert.equal(parseOptions(args).blockedInstallApk, undefined);
+    assert.equal(parseOptions([...args, ...fixture]).blockedInstallApk, 'install fixture.apk');
+    assert.throws(() => parseOptions([...args, '--vpn-smoke', ...fixture]), /cannot be combined with --vpn-smoke/);
+    assert.throws(() => parseOptions([...args, '--blocked-install-apk=']), /requires a nonempty value/);
+    assert.throws(() => parseOptions([...api28, '--smoke', ...fixture]), /--managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, ...instrumentation, ...fixture]), /--managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, ...managed, ...fixture]), /--test-apk/);
+    assert.throws(() => parseOptions([
+        ...api28, '--managed-profile-smoke', ...appTestApk, ...fixture,
+    ]), /--target-apk/);
+    assert.throws(() => parseOptions([
+        '--avd', 'tekit36', ...managed, ...appTestApk, ...fixture,
+    ]), /requires tekit28_test/);
+});
+
 test('passes vpnSmoke to cross-profile instrumentation only when explicitly enabled', () => {
     const sharingArgs = [...api28, ...managed, ...appTestApk];
     const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', '10'];
@@ -79,12 +99,31 @@ test('passes vpnSmoke to cross-profile instrumentation only when explicitly enab
     ]);
 });
 
+test('runs the blocked install instrumentation in the verified profile user', () => {
+    assert.deepEqual(profileInstallInstrumentationArguments('11'), [
+        'shell', 'am', 'instrument', '--user', '11', '-w', '-r', '-e', 'managedProfileUser', '11',
+        '-e', 'profileInstallSmoke', 'true', '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ]);
+});
+
 test('requires the fresh emulator user inventory to contain only user 0', () => {
     const main = 'Users:\r\r\n\tUserInfo{0:Owner:13} running';
     assert.doesNotThrow(() => requireOnlyMainUser(main));
     assert.throws(() => requireOnlyMainUser(`${main}\r\n\tUserInfo{10:Work:30}`), /only Android user 0/);
     assert.throws(() => requireOnlyMainUser(main.replace('{0:', '{10:')), /only Android user 0/);
     assert.throws(() => requireOnlyMainUser('Error: unable to get users'), /only Android user 0/);
+});
+
+test('checks the Main User inventory for exact Primary and fixture package names', () => {
+    const systemPackages = 'package:com.android.settings\r\r\npackage:android\r\r\n';
+    assert.doesNotThrow(() => requireNoMainUserTestPackages(systemPackages));
+    assert.doesNotThrow(() => requireNoMainUserTestPackages(`${systemPackages}package:app.tekit.fixture.extra`));
+    assert.throws(() => requireNoMainUserTestPackages(`${systemPackages}package:app.tekit`),
+        /app\.tekit is installed for Main User/);
+    assert.throws(() => requireNoMainUserTestPackages(`${systemPackages}package:app.tekit.fixture`),
+        /app\.tekit\.fixture is installed for Main User/);
+    assert.throws(() => requireNoMainUserTestPackages('Error: unable to list packages'), /Could not read/);
 });
 
 test('requires one verified managed profile and Primary version from the device', () => {
@@ -139,6 +178,17 @@ test('requires a VPN smoke completion report in addition to a passing test when 
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
     assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, true));
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
+});
+
+test('requires a blocked-by-policy report and a passing test', () => {
+    const ordinaryOutput = `${status(0)}\r\n${summary}`;
+    const report = 'INSTRUMENTATION_STATUS: tekitProfileInstall=blockedByPolicy';
+    assert.throws(() => requireBlockedInstallInstrumentationSuccess(ordinaryOutput), /tekitProfileInstall=blockedByPolicy/);
+    assert.throws(() => requireBlockedInstallInstrumentationSuccess(
+        `INSTRUMENTATION_STATUS: tekitProfileInstall=passed\r\n${ordinaryOutput}`,
+    ), /tekitProfileInstall=blockedByPolicy/);
+    assert.doesNotThrow(() => requireBlockedInstallInstrumentationSuccess(`${report}\r\r\n${ordinaryOutput}`));
+    assert.throws(() => requireBlockedInstallInstrumentationSuccess(`${report}\r\n${summary}`), /at least one/);
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

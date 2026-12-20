@@ -26,3 +26,5 @@ rootProject.name = "tekit"
 include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":bootstrap", ":okhttp", ":mihomo", ":rewriter", ":vpn", ":app")
 include(":okhttp-idna-mapping-table")
 project(":okhttp-idna-mapping-table").projectDir = file("okhttp/idna")
+include(":install-fixture")
+project(":install-fixture").projectDir = file("tools/emulator/install-fixture")
