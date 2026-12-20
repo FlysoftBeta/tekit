@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.os.IBinder
 import app.tekit.state.SharedPrimaryPreferences
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -220,6 +222,92 @@ class PrimaryPreferenceSyncTest {
         assertFalse(previous.accept(old))
         previous.close()
         assertEquals(current, live.preferences.value)
+    }
+
+    @Test
+    fun `a blocked refresh allows a replacement once its connection expires`() = runBlocking {
+        var now = 0L
+        val live = PrimaryPreferenceSync { now }
+        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+        val grant = StatusGrant(10, "grant")
+        val previous = live.open("grant", grant, bridge()) { true }
+        val old = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+        val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+        val blockedReply = CompletableDeferred<Unit>()
+        val lateAccepted = CompletableDeferred<Boolean>()
+        assertTrue(previous.accept(old))
+
+        try {
+            refreshes.tick { bind ->
+                bind(previous)
+                blockedReply.await()
+                lateAccepted.complete(previous.accept(old))
+                previous.close()
+            }
+            now = 5_999L
+            refreshes.tick { error("Only one refresh can run on a live connection") }
+            assertEquals(old, live.preferences.value)
+
+            now = 6_000L
+            refreshes.tick { bind ->
+                assertNull(live.preferences.value)
+                val replacement = live.open("grant", grant, bridge()) { true }
+                bind(replacement)
+                assertTrue(replacement.accept(current))
+            }
+            assertEquals(current, live.preferences.value)
+        } finally {
+            blockedReply.complete(Unit)
+        }
+        assertFalse(lateAccepted.await())
+        assertEquals(current, live.preferences.value)
+    }
+
+    @Test
+    fun `only two stalled refreshes can remain in flight and releasing one allows recovery`() = runBlocking {
+        var now = 0L
+        val live = PrimaryPreferenceSync { now }
+        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+        val grant = StatusGrant(10, "grant")
+        val opening = CompletableDeferred<Unit>()
+        val firstReply = CompletableDeferred<Unit>()
+        val secondReply = CompletableDeferred<Unit>()
+
+        try {
+            refreshes.tick { bind ->
+                opening.await()
+                bind(live.open("grant", grant, bridge()) { true })
+                firstReply.await()
+            }
+            now = 6_000L
+            refreshes.tick { error("A connection open must finish before another one starts") }
+            opening.complete(Unit)
+
+            now = 12_000L
+            lateinit var second: PrimaryPreferenceSync.Connection
+            refreshes.tick { bind ->
+                second = live.open("grant", grant, bridge()) { true }
+                bind(second)
+                secondReply.await()
+            }
+            assertTrue(second.isOpen())
+            now = 18_000L
+            assertNull(live.liveConnection())
+            repeat(3) { refreshes.tick { error("Both refresh slots are occupied") } }
+
+            firstReply.complete(Unit)
+            val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+            refreshes.tick { bind ->
+                val replacement = live.open("grant", grant, bridge()) { true }
+                bind(replacement)
+                assertTrue(replacement.accept(current))
+            }
+            assertEquals(current, live.preferences.value)
+        } finally {
+            opening.complete(Unit)
+            firstReply.complete(Unit)
+            secondReply.complete(Unit)
+        }
     }
 
     @Test

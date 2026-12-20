@@ -20,7 +20,6 @@ import java.net.InetSocketAddress
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +79,7 @@ private class ProfileSession(
     private var primaryPeer: PrimaryPeer? = null
     private var companionPeer: CompanionEndpoint? = null
     private var primaryAttempt = 0L
+    private var lastBoundPrimaryAttempt = 0L
     private var backhaulRetry: BackhaulRetry? = null
 
     @Volatile
@@ -106,20 +106,16 @@ private class ProfileSession(
         worker.launch {
             if (role == RuntimeRole.PRIMARY) {
                 while (true) {
-                    val peer = currentPrimaryPeer()
-                    if (peer != null && !peer.companionIsActive()) dropPrimaryPeer(peer)
+                    currentPrimaryPeer()
                     delay(REFRESH_INTERVAL_MS)
                 }
             } else {
-                // A blocked Binder refresh must not stop the monitor from expiring its peer.
-                var refresh: Job? = null
+                val refreshes = CompanionRefreshes(worker)
                 companionSharing.savedGrantPresence().collectLatest { present ->
                     currentCompanionPeer()
                     if (!present) return@collectLatest
                     while (true) {
-                        if (refresh?.isActive != true) {
-                            refresh = worker.launch { refreshCompanion() }
-                        }
+                        refreshes.tick { bind -> refreshCompanion(bind) }
                         delay(REFRESH_INTERVAL_MS)
                         currentCompanionPeer()
                     }
@@ -128,8 +124,9 @@ private class ProfileSession(
         }
     }
 
-    private fun refreshCompanion() {
+    private fun refreshCompanion(bind: (PrimaryPreferenceSync.Connection) -> Unit) {
         val peer = currentCompanionPeer() ?: openCompanionPeer() ?: return
+        bind(peer.remote)
         val reply = peer.remote.sync(peer)
         if (reply == null || !peer.isActive()) {
             dropCompanionPeer(peer)
@@ -184,7 +181,7 @@ private class ProfileSession(
             dropPrimaryPeer(peer)
             return null
         }
-        if (currentPrimaryPeer() !== peer) return null
+        if (!validatePrimaryPeer(peer, refresh = existing != null)) return null
         val tun = coreTun
         return if (tun == CORE_STOPPED || tun.startsWith("$nonce/")) tun else CORE_READY
     }
@@ -206,16 +203,16 @@ private class ProfileSession(
         attempt: Long,
     ): PrimaryPeer? {
         val peer = PrimaryPeer(companion, connectionId, nonce)
-        val started = SystemClock.elapsedRealtime()
         if (!peer.companionIsActive() || !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
         val active = isConnectionActive(connectionId)
         var previous: PrimaryPeer? = null
         val installed = synchronized(lock) {
-            if (!active || attempt != primaryAttempt || !peer.binder.isBinderAlive ||
-                !profileResponseFresh(started, SystemClock.elapsedRealtime())
+            if (!active || attempt <= lastBoundPrimaryAttempt || !peer.binder.isBinderAlive ||
+                !peer.deadline.refresh(SystemClock.elapsedRealtime())
             ) return@synchronized false
             previous = primaryPeer
             primaryPeer = peer
+            lastBoundPrimaryAttempt = attempt
             companionSessionId.value = attempt
             true
         }
@@ -301,11 +298,19 @@ private class ProfileSession(
 
     private fun currentPrimaryPeer(): PrimaryPeer? {
         val peer = synchronized(lock) { primaryPeer } ?: return null
-        if (!peer.binder.isBinderAlive || !isConnectionActive(peer.connectionId)) {
-            dropPrimaryPeer(peer)
-            return null
+        return peer.takeIf { validatePrimaryPeer(it) }
+    }
+
+    private fun validatePrimaryPeer(peer: PrimaryPeer, refresh: Boolean = false): Boolean {
+        val active = peer.binder.isBinderAlive && isConnectionActive(peer.connectionId)
+        synchronized(lock) {
+            if (primaryPeer !== peer) return false
+            val now = SystemClock.elapsedRealtime()
+            if (active && (if (refresh) peer.deadline.refresh(now) else peer.deadline.isFresh(now))) return true
+            clearPrimaryPeer()
         }
-        return synchronized(lock) { peer.takeIf { primaryPeer === it } }
+        peer.unlink()
+        return false
     }
 
     private fun currentCompanionPeer(): CompanionEndpoint? {
@@ -320,10 +325,14 @@ private class ProfileSession(
     private fun dropPrimaryPeer(peer: PrimaryPeer) {
         synchronized(lock) {
             if (primaryPeer !== peer) return
-            primaryPeer = null
-            companionSessionId.value = null
+            clearPrimaryPeer()
         }
         peer.unlink()
+    }
+
+    private fun clearPrimaryPeer() {
+        primaryPeer = null
+        companionSessionId.value = null
     }
 
     private fun dropCompanionPeer(peer: CompanionEndpoint) {
@@ -342,6 +351,7 @@ private class ProfileSession(
         val nonce: String,
     ) : IBinder.DeathRecipient {
         val binder: IBinder get() = endpoint.asBinder()
+        val deadline = ProfileSyncDeadline(SystemClock.elapsedRealtime())
         override fun binderDied() = dropPrimaryPeer(this)
         fun unlink() { binder.unlinkToDeath(this, 0) }
 
@@ -477,6 +487,17 @@ private fun closeTunDescriptor(descriptor: Closeable) {
 
 internal fun profileResponseFresh(lastResponseAt: Long, now: Long): Boolean =
     now - lastResponseAt < SESSION_TIMEOUT_MS
+
+/** A missed sync expires the peer even when the Binder remains alive. Lock at the call site. */
+internal class ProfileSyncDeadline(private var lastSyncAt: Long) {
+    fun isFresh(now: Long): Boolean = profileResponseFresh(lastSyncAt, now)
+
+    fun refresh(now: Long): Boolean {
+        if (!isFresh(now)) return false
+        lastSyncAt = now
+        return true
+    }
+}
 
 internal const val CORE_STOPPED = "stopped"
 internal const val CORE_READY = "ready"

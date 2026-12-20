@@ -4,9 +4,12 @@ import android.os.IBinder
 import android.os.SystemClock
 import app.tekit.state.SharedPrimaryPreferences
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 internal val primaryPreferenceSync = PrimaryPreferenceSync(SystemClock::elapsedRealtime)
 internal val livePrimaryPreferences: StateFlow<SharedPrimaryPreferences?> = primaryPreferenceSync.preferences
@@ -123,3 +126,23 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 }
 
 internal data class PrimarySyncReply(val preferences: SharedPrimaryPreferences, val coreTun: String)
+
+/** Allows a replacement while a detached Binder call is still in flight. Used only by the monitor. */
+internal class CompanionRefreshes(private val scope: CoroutineScope) {
+    private val attempts = mutableListOf<Attempt>()
+
+    fun tick(refresh: suspend (bind: (PrimaryPreferenceSync.Connection) -> Unit) -> Unit) {
+        attempts.removeAll { it.job.isCompleted }
+        // An attempt without a connection is still opening it and cannot be replaced.
+        if (attempts.size >= 2 || attempts.any { it.connection?.isOpen() != false }) return
+
+        val attempt = Attempt()
+        attempt.job = scope.launch { refresh { attempt.connection = it } }
+        attempts += attempt
+    }
+
+    private class Attempt {
+        lateinit var job: Job
+        @Volatile var connection: PrimaryPreferenceSync.Connection? = null
+    }
+}

@@ -168,8 +168,8 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                         val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
                         if (!checkManagementAccess()) break
                         companionStatus = next
-                        // Revoking the grant can leave the live preferences at null without a new emission.
-                        if (preferences != null || next != CompanionStatusView.Unavailable) break
+                        // Local profile availability can change while the synchronized values stay the same.
+                        if (next != CompanionStatusView.Unavailable) break
                         delay(REFRESH_MS)
                     }
                 }

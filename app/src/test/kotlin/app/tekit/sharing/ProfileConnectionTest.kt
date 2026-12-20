@@ -63,6 +63,16 @@ class ProfileConnectionTest {
     }
 
     @Test
+    fun primaryPeerExpiresWhenACompanionSyncDoesNotComplete() {
+        val deadline = ProfileSyncDeadline(1_000L)
+        assertTrue(deadline.refresh(6_999L))
+        assertTrue(deadline.isFresh(12_998L))
+        assertFalse(deadline.isFresh(12_999L))
+        assertFalse(deadline.refresh(12_999L))
+        assertFalse(deadline.isFresh(13_000L))
+    }
+
+    @Test
     fun duplicateIsIndependentWhenPublicationDisconnects() {
         val published = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
         val sessionCopy = Descriptor()
