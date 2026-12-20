@@ -34,13 +34,12 @@ internal class CompanionStatusReader {
         }
 
         val snapshot = query() ?: return null
-        val preferences = snapshot.preferences ?: return null
         connection = Connection(uri, snapshot.readPreferences)
-        return preferences
+        return snapshot.preferences
     }
 }
 
 internal data class PrimaryStatusSnapshot(
-    val preferences: SharedPrimaryPreferences?,
+    val preferences: SharedPrimaryPreferences,
     val readPreferences: () -> LongArray?,
 )

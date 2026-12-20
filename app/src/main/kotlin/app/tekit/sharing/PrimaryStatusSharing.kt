@@ -113,7 +113,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
         val preferences = readSavedPrimaryPreferences(File(access.storage.filesDir, AppStateStore.FILE_NAME))
         synchronized(grantLock) {
             val outgoing = requireAuthorization(uri, callerPackage, uid, pid)
-            if (!outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
+            if (preferences != null && !outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
                 revokeRecordedGrant(uri)
                 throw IllegalStateException("Cannot confirm status sharing")
             }

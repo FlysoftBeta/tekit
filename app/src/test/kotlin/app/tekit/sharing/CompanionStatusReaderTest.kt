@@ -119,11 +119,10 @@ class CompanionStatusReaderTest {
     }
 
     @Test
-    fun `an empty initial snapshot is unavailable and can be retried`() {
+    fun `an unavailable initial query can be retried`() {
         val reader = CompanionStatusReader()
-        assertEquals(CompanionStatusView.Unavailable, reader.poll("first") {
-            PrimaryStatusSnapshot(null) { throw AssertionError("Reader from the empty snapshot was retained") }
-        })
+        assertEquals(CompanionStatusView.Unavailable, reader.poll("first") { null })
+        assertNull(reader.uri)
         assertEquals(ready(true, false), reader.poll("first") {
             PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) { longArrayOf(1, 0) }
         })

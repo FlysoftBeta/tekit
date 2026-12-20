@@ -116,23 +116,7 @@ internal class CompanionStatusSharing(private val context: Context) {
     }
 
     private fun queryReader(uri: Uri): PrimaryStatusSnapshot? =
-        resolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (!cursor.columnNames.contentEquals(STATUS_COLUMNS)) return@use null
-            val preferences = when (cursor.count) {
-                0 -> null
-                1 -> {
-                    if (!cursor.moveToFirst() || (0..1).any { cursor.getType(it) != Cursor.FIELD_TYPE_INTEGER }) {
-                        return@use null
-                    }
-                    decodeStatusValues(cursor.getLong(0), cursor.getLong(1)) ?: return@use null
-                }
-                else -> return@use null
-            }
-            val binder = cursor.extras.getBinder(STATUS_READER) ?: return@use null
-            if (binder.interfaceDescriptor != IPrimaryStatusReader.DESCRIPTOR) return@use null
-            val reader = IPrimaryStatusReader.Stub.asInterface(binder)
-            PrimaryStatusSnapshot(preferences, reader::readPreferences)
-        }
+        resolver.query(uri, null, null, null, null)?.use(::decodePrimaryStatusSnapshot)
 
     private fun isReadable(uri: Uri, grant: StatusGrant): Boolean {
         if (grant.userId != access.managedProfileUser) return false
@@ -175,6 +159,16 @@ internal class CompanionStatusSharing(private val context: Context) {
         val grantLock = Any()
         var approval: IncomingStatusApproval? = null
     }
+}
+
+internal fun decodePrimaryStatusSnapshot(cursor: Cursor): PrimaryStatusSnapshot? {
+    if (!cursor.columnNames.contentEquals(STATUS_COLUMNS) || cursor.count != 1 || !cursor.moveToFirst()) return null
+    if (cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER || cursor.getType(1) != Cursor.FIELD_TYPE_INTEGER) return null
+    val preferences = decodeStatusValues(cursor.getLong(0), cursor.getLong(1)) ?: return null
+    val binder = cursor.extras.getBinder(STATUS_READER) ?: return null
+    if (binder.interfaceDescriptor != IPrimaryStatusReader.DESCRIPTOR) return null
+    val reader = IPrimaryStatusReader.Stub.asInterface(binder)
+    return PrimaryStatusSnapshot(preferences, reader::readPreferences)
 }
 
 internal enum class StatusGrantAcceptance { Accepted, Rejected, Failed }

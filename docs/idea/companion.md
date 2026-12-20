@@ -26,7 +26,7 @@ Restricted Main User entry points require tekit to be Device Owner or Profile Ow
 
 ## Connect Companion
 
-On Primary's Network page, tap **Connect Companion** (连接 Companion). Primary establishes status sharing or reuses its active grant, then connects the VPN channel for Main User forwarding and connection owner lookup. Companion validates and accepts each grant on arrival, so the tap in Primary is the only confirmation tekit asks for. Android may show a system chooser.
+On Primary's Network page, tap **Connect Companion** (连接 Companion). Primary establishes status sharing or reuses its active grant, then connects the VPN channel for Main User forwarding and connection owner lookup. Companion accepts a new status grant after reading both saved preferences. If that read fails, the connection stops before the VPN handoff and you can retry in Primary. The tap in Primary is the only confirmation tekit asks for. Android may show a system chooser.
 
 Both channels work while Daemon is offline and either grant can be revoked independently. A failed VPN handoff leaves accepted status sharing available. Connecting keeps Primary's saved VPN switch at its current value. Main User forwarding follows that switch and requires the Primary core, the live VPN channel and Android's local VPN policy and permission. [Network UI](../implementation/ui.md#network-ui) · [VPN](vpn.md)
 
