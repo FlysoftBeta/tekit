@@ -1,17 +1,21 @@
-# Protocol 实现
+<a id="protocol-实现"></a>
 
-`protocol` 定义 Primary (Managed Profile)、Companion (Main User)、Daemon 与安装辅助进程共享的标识和消息。Binder 传输、连接以及文件描述符归属见 [bridge.md](bridge.md)。Boot 网络帧见 [mdm.md](mdm.md)。
+# Protocol implementation
+
+The `protocol` module defines the identifiers, request and reply shapes, and error codes shared by Primary in the Managed Profile, Companion in Main User, Daemon and Bootstrap. The Bridge defines Binder transport and descriptor ownership. The Boot network has a separate HTTP contract. [Bridge](bridge.md) · [Boot network](rewriter-runtime.md#主机侧-boot-网络)
 
 ## Endpoints
 
-`Endpoints` 定义跨进程使用的标识。用户 0 是 Companion 所在的 Main User，Daemon 的目标用户是 Primary 所在的 Managed Profile。
+`Endpoints` is the source of shared identifiers. Main User is Android user 0. Daemon's target user is the selected Managed Profile.
 
-### 身份与进程
+<a id="身份与进程"></a>
 
-| 常量 | 值 |
+### Identity and processes
+
+| Constant | Value |
 | --- | --- |
 | `APP_PACKAGE` | `app.tekit` |
-| `USER_ID` | `0` （Main User） |
+| `USER_ID` | `0` (Main User) |
 | `USER_ID_RANGE` | `100000` |
 | `MAX_USER_ID` | `99999` |
 | `SYSTEM_UID` | `1000` |
@@ -19,49 +23,55 @@
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` |
 | `DAEMON_NICE_NAME` | `tekit-daemon` |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` |
-| `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` |
 | `SELF_APP_ID` | `1922656` |
 | `SELF_DOWNLOAD_PREFIX` | `https://api.changyan.com/tekit/apk/` |
 
-### Bootstrap 标识
+<a id="bootstrap-标识"></a>
 
-| 常量 | 值 |
+### Bootstrap identifiers
+
+| Constant | Value |
 | --- | --- |
+| `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` |
 | `EXTRA_PRIMARY_STARTUP_REQUEST` | `app.tekit.installer.PRIMARY_STARTUP_REQUEST` |
 | `PRIMARY_STARTUP_AUTHORITY` | `app.tekit.primary-startup` |
 | `PRIMARY_STARTUP_METHOD` | `receipt` |
 | `PRIMARY_STARTUP_RECEIPT` | `receipt` |
 | `PRIMARY_STARTUP_TIMEOUT_MS` | `30000` |
 
-### Bridge 标识
+<a id="bridge-标识"></a>
 
-| 常量 | 值 |
-| --- | --- |
-| `BRIDGE_AUTHORITY` | `app.tekit.bridge` |
-| `BRIDGE_METHOD_ATTACH` | `attach` |
-| `BRIDGE_EXTRA_DAEMON` | `daemon` |
-| `BRIDGE_EXTRA_VERSION_CODE` | `versionCode` |
-| `BRIDGE_EXTRA_PID` | `pid` |
-| `BRIDGE_EXTRA_UID` | `uid` |
-| `BRIDGE_REPLY_PACKAGE_MANAGER` | `packageManager` |
-| `BRIDGE_REPLY_PACKAGE_INSTALLER` | `packageInstaller` |
-| `BRIDGE_REPLY_WINDOW_MANAGER` | `windowManager` |
-| `BRIDGE_REPLY_ACTIVITY_TASK_MANAGER` | `activityTaskManager` |
-| `BRIDGE_REPLY_USAGE_STATS_MANAGER` | `usageStatsManager` |
-| `BRIDGE_REPLY_APP_UID` | `appUid` |
-| `BRIDGE_REPLY_APP_USER_ID` | `userId` |
-| `BRIDGE_REPLY_PACKAGE` | `packageName` |
-| `BRIDGE_REPLY_SOURCE_DIR` | `sourceDir` |
-| `BRIDGE_REPLY_PROCESS_SOURCE_DIR` | `processSourceDir` |
-| `BRIDGE_REPLY_VERSION_CODE` | `versionCode` |
-| `BRIDGE_REPLY_VERSION_NAME` | `versionName` |
-| `BRIDGE_REPLY_SIGNATURE` | `signature` |
-| `BRIDGE_REPLY_MD5` | `md5` |
-| `BRIDGE_REPLY_SIZE` | `size` |
+### Bridge identifiers
 
-### 设备与 OEM 标识
+`BRIDGE_AUTHORITY` is `app.tekit.bridge` and `BRIDGE_METHOD_ATTACH` is `attach`. The Provider verifies the caller and the running APK before checking versions. The reply to a request with a missing or mismatched Daemon version contains only the App's `versionCode`. The full reply describes the App process, its installed APK and the Android services available to the session. [Attach request and reply](bridge.md#attach-request-and-reply)
 
-| 常量 | 值 |
+| Constant | Bundle key | Type or meaning |
+| --- | --- | --- |
+| `BRIDGE_EXTRA_DAEMON` | `daemon` | `IDaemonService` Binder |
+| `BRIDGE_EXTRA_VERSION_CODE` | `versionCode` | Daemon build code (Int) |
+| `BRIDGE_EXTRA_PID` | `pid` | Caller PID (Int) |
+| `BRIDGE_EXTRA_UID` | `uid` | Caller UID (Int) |
+| `BRIDGE_REPLY_PACKAGE_MANAGER` | `packageManager` | `IPackageManager` Binder |
+| `BRIDGE_REPLY_PACKAGE_INSTALLER` | `packageInstaller` | `IPackageInstaller` Binder |
+| `BRIDGE_REPLY_WINDOW_MANAGER` | `windowManager` | `window` service Binder |
+| `BRIDGE_REPLY_ACTIVITY_TASK_MANAGER` | `activityTaskManager` | `activity_task` service Binder, optional on Android 9 |
+| `BRIDGE_REPLY_USAGE_STATS_MANAGER` | `usageStatsManager` | `usagestats` service Binder |
+| `BRIDGE_REPLY_APP_UID` | `appUid` | App UID (Int) |
+| `BRIDGE_REPLY_APP_USER_ID` | `userId` | Android user ID (Int) |
+| `BRIDGE_REPLY_PACKAGE` | `packageName` | App package name (String) |
+| `BRIDGE_REPLY_SOURCE_DIR` | `sourceDir` | Installed APK path (String) |
+| `BRIDGE_REPLY_PROCESS_SOURCE_DIR` | `processSourceDir` | Running APK path captured at Provider creation (String) |
+| `BRIDGE_REPLY_VERSION_CODE` | `versionCode` | App build code (Int) |
+| `BRIDGE_REPLY_VERSION_NAME` | `versionName` | Installed version name (String) |
+| `BRIDGE_REPLY_SIGNATURE` | `signature` | Signing certificate MD5 (String) |
+| `BRIDGE_REPLY_MD5` | `md5` | Installed APK MD5 (String) |
+| `BRIDGE_REPLY_SIZE` | `size` | Installed APK size in bytes (Long) |
+
+<a id="设备与-oem-标识"></a>
+
+### Device and OEM identifiers
+
+| Constant | Value |
 | --- | --- |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` |
@@ -78,47 +88,55 @@
 | `AUTO_ACTIVATION_SUPPRESSION_KEY` | `tekit_auto_activation_suppressed_boot` |
 | `AUTO_ACTIVATION_ENABLED_KEY` | `tekit_auto_activation_enabled` |
 
-### 工作资料指针
+<a id="工作资料指针"></a>
 
-`Settings.Global.tekit_managed_profile_user` 保存 Bootstrap 选定的工作资料用户 ID。值为 `1..99999` 范围内的 ASCII 十进制数字串，首位为 `1..9`，不含符号或空白。Android 端使用 `Endpoints.parseManagedProfileUserId` 解析。主机在 [部署复核](../../boot/README.md) 时按相同格式核对设备输出。
+### Work profile pointer
 
-| 读取位置 | 缺失或格式无效时的行为 |
+Bootstrap records the selected Managed Profile's user ID in `Settings.Global.tekit_managed_profile_user`. The value is an ASCII decimal string in `1..99999`. The first digit must be `1..9`. Signs and whitespace are invalid. Android callers use `Endpoints.parseManagedProfileUserId`, and host verification uses the same format. [Host deployment verification](../../boot/README.md)
+
+| Reader | Behavior when the pointer is unavailable or invalid |
 | --- | --- |
-| [Bootstrap](bootstrap-helper.md#资料指针) | 缺失时创建资料。已写入但格式无效时停止部署。 |
-| [Primary application](app.md#进程与角色) | [ManagedProfilePointer](../../app/src/main/kotlin/app/tekit/ManagedProfilePointer.kt) returns null. Startup cannot assemble Primary or acknowledge Bootstrap. An open Primary window shows the reinstall page when the pointer becomes unavailable or selects another user. |
-| [Daemon startup](daemon.md#进程入口与启动) | A missing, unreadable or invalid pointer stops startup before the instance lock. The target must match the pointer and be a Managed Profile of Main User. |
-| [Status sharing](bridge.md#profile-status-sharing) and Companion | Shared preferences are unavailable. Companion can revoke the existing grant and has no activation target. |
-| [VPN channel](bridge.md#跨资料-vpn-会话) | The live session ends. Companion treats `vpnWanted` as unknown and retains the persisted grant. |
-| [资料删除](removal.md) | 格式无效时拒绝删除。缺失时只允许确认资料已经不存在。 |
+| [Bootstrap](bootstrap-helper.md#work-profile-pointer-and-installation) | An absent pointer allows profile creation. A malformed value or an unusable target stops deployment. |
+| [Primary](app.md#runtime-selection-and-authority) | `ManagedProfilePointer` returns null for a missing, unreadable or malformed pointer. Startup requires a valid selection of the current user to assemble Primary and publish a startup receipt. An open Primary window shows the reinstall page if the pointer becomes unavailable or selects another user. |
+| [Daemon startup](daemon.md#process-startup-and-target-validation) | A missing, unreadable or malformed pointer stops startup before the instance lock. The target must match the pointer and be a Managed Profile of Main User. |
+| [Status sharing](bridge.md#profile-status-sharing) and Companion | Shared preferences become unavailable. Companion can revoke the existing grant. Automatic Activation requires a valid target. |
+| [Cross-profile VPN session](bridge.md#cross-profile-vpn-session) | The live session ends. Companion treats `vpnWanted` as unknown and retains the persisted grant. |
+| [Managed Profile deletion](removal.md) | A malformed value blocks deletion. With an absent pointer Daemon can only confirm that the target profile is already absent. |
 
-### Boot 网络标识
+<a id="boot-网络标识"></a>
 
-`NETWORK_HOST` 是 `api.changyan.com`，`NETWORK_PRIVATE_PORT` 是 `44752`。状态响应标识 `NETWORK_STATUS_NETWORK`、`NETWORK_STATUS_ROLE`、`NETWORK_STATUS_VERSION` 分别为 `tekit`、`boot`、`1`。Boot 网络 URL 和路由标识由 `Endpoints` 定义，状态与转发接口由 [mdm.md](mdm.md) 描述。
+### Boot network identifiers
 
-## Bootstrap 回执
+`NETWORK_HOST` is `api.changyan.com` and `NETWORK_PRIVATE_PORT` is `44752`. The status contract uses `NETWORK_STATUS_NETWORK = "tekit"`, `NETWORK_STATUS_ROLE = "boot"` and `NETWORK_STATUS_VERSION = 1`. `Endpoints` defines the status and passthrough URLs. `BootPassthroughRequest` and `BootPassthroughResponse` define the relay payloads. [Boot network](rewriter-runtime.md#主机侧-boot-网络)
 
-Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin/app/tekit/protocol/PrimaryStartupRequest.kt) for each Settings launch. `EXTRA_PRIMARY_STARTUP_REQUEST` carries `<UUID v4>:<userId>:<versionCode>` with a canonical lowercase UUID, a work profile user ID in `1..99999` and a positive 32-bit version code. Settings considers the installer configuration only when the request matches its user and version. The in-memory receipt is valid for 30 seconds after publication. [Primary readiness](bootstrap-helper.md#primary-就绪)
+<a id="bootstrap-回执"></a>
 
-请求方在目标资料向 `app.tekit.primary-startup` 调用 `receipt`，参数为原请求字符串。Provider 在用户解锁后可用，声明 `android.permission.DUMP` 并检查 Binder 调用 UID 为 `SHELL_UID`。当前资料与指针一致且请求匹配时返回 `Bundle`，其 `receipt` 值为原请求字符串。尚无匹配的有效回执时返回 `null`。Bootstrap 从提交启动任务到收到完整匹配的回执，期限为 30 秒。
+## Bootstrap receipt
 
-收到指定资料的启动回执后，设备端输出 `tekit-adb: primary-ready user=<userId> versionCode=<versionCode>`，供主机核对指针及安装结果。设备端单独输出 `tekit-adb: daemon-assist <outcome>`，其中 `outcome` 为 `process-observed` 或 `failed`。`process-observed` 表示观察到同名进程，Daemon 会话状态由 [Bridge](bridge.md) 管理。
+Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin/app/tekit/protocol/PrimaryStartupRequest.kt) for each Settings launch. `EXTRA_PRIMARY_STARTUP_REQUEST` carries `<UUID v4>:<userId>:<versionCode>`. The UUID is canonical lowercase, the user ID follows the work profile pointer format, and the version code is a positive 32-bit integer written in decimal. Settings considers installer configuration only when the request matches the current user and compiled version code. [Primary readiness](bootstrap-helper.md#primary-readiness) · [Installer configuration](state.md#installer-configuration)
 
-## 帧与错误
+In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup` with the original request string as the argument. The Provider is available after user unlock, requires `android.permission.DUMP` and checks that the Binder caller is `SHELL_UID`. It returns a Bundle with the original string under `receipt` when Primary has management authority and the in-memory receipt matches the request. A receipt expires 30 seconds after publication. The Provider returns `null` when there is no valid matching receipt. Bootstrap shares a 30-second deadline between submitting the launch and receiving the complete matching reply. [PrimaryStartupProvider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
 
-`WireJson` 使用 `classDiscriminator = "type"`、`encodeDefaults = true`、`explicitNulls = true`、`ignoreUnknownKeys = false` 和 `isLenient = false`。
+After receiving the receipt, Bootstrap emits `tekit-adb: primary-ready user=<userId> versionCode=<versionCode>` for host verification. It reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
+
+<a id="帧与错误"></a>
+
+## Frames and errors
+
+`WireJson` uses `classDiscriminator = "type"`, `encodeDefaults = true`, `explicitNulls = true`, `ignoreUnknownKeys = false` and `isLenient = false`.
 
 ~~~json
 {"type":"response","id":0,"result":null}
 {"type":"failure","id":0,"error":{"code":"bad_request","message":"..."}}
 ~~~
 
-- `Frame` 有 `Response(id, result)` 和 `Failure(id, error)`。Daemon 发出的 `id` 为 0，解码接受任意 `Long`。
-- 错误帧格式、未知 `type` 或调用方收到畸形结果时返回 `PROTOCOL`。参数畸形返回 `BAD_REQUEST`。未知字段、未知枚举值和缺少必填字段会使解码失败，声明默认值的字段可缺省。
-- `Handlers` 只转换一次错误。保留 `RpcException` 的错误码，向上抛出 `CancellationException`，其他异常由 `onUnexpected` 写入 Daemon 的 `lastError` 后封装为 `INTERNAL`。错误消息包含方法名和异常描述。`Throwable.describe()` 最多拼接四层原因消息，`RpcException` 省略类名。
+`Frame.Response` has `id` and `result`. `Frame.Failure` has `id` and `error`. Daemon sends ID `0` and the decoder accepts any `Long`. Unknown fields, unknown enum values and missing required fields fail decoding. Fields with declared defaults may be omitted.
 
-`RpcError` 包含 `code` 和 `message`。
+Malformed frames, unknown frame types and malformed method results surface as `PROTOCOL`. Malformed parameters return `BAD_REQUEST`. `Handlers` preserves the code and message of an `RpcException` and propagates `CancellationException`. For other handler failures Daemon records `lastError` through `onUnexpected`, and `Handlers` returns `INTERNAL` with the method name and exception description. `Throwable.describe()` visits up to four entries in the cause chain and uses the message without the class name for `RpcException`.
 
-| 枚举 | 线上值 | `mayHaveExecuted` | `transient` |
+`RpcError` contains `code` and `message`. App recovery retains an install claim when `mayHaveExecuted` is true and restores the previous claim state when it is false. `transient` marks errors for which the peer may serve a later call. [Install claim recovery](installation.md#main-user-file-registration-and-installation)
+
+| Enum | Wire value | `mayHaveExecuted` | `transient` |
 | --- | --- | --- | --- |
 | `UNAVAILABLE` | `unavailable` | false | true |
 | `BAD_REQUEST` | `bad_request` | false | false |
@@ -131,100 +149,105 @@ Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin
 | `IO_ERROR` | `io_error` | true | false |
 | `INTERNAL` | `internal` | true | false |
 
+<a id="通用方法"></a>
 
-App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行时保留 claim，明确拒绝时结束该请求。`transient` 标识可恢复失败。
+## Generic methods
 
-## 通用方法
+`Methods` defines each wire name and its parameter and result serializers. All three generic transports send the same JSON parameter format and return one callback frame. `callWithFile` carries one descriptor and `callWithFiles` carries the base APK before the splits. Daemon closes its received file descriptors before replying. The App closes the copies it passed to its client when the call ends. [RPC and descriptor ownership](bridge.md#rpc-and-descriptor-ownership)
 
-`Methods` 定义方法名和序列化器。普通方法使用 `call`，单描述符使用 `callWithFile`，多 APK 描述符使用 `callWithFiles` 且 base 在 splits 前。文件方法使用相同的 JSON 参数格式。目录指 OEM `APP_INFO` Provider，用户 0 操作由 `MainScope` 管理。
+The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Main User service scope. Methods listed in `MutatingMethods` wait up to five seconds to acquire exclusivity and return `UNAVAILABLE` on timeout or when Daemon is starting or stopping. Other methods dispatch without the exclusive gate. [Daemon lifecycle and dispatch](daemon.md#lifecycle-and-dispatch)
 
-`MutatingMethods` 所列方法最多等待 5 秒取得独占，超时或 Daemon 正在启动、停止时返回 `UNAVAILABLE`。表中“否”的方法直接按其会话规则调度。
-
-| 方法 | 参数 | 结果 | 传输 | 作用域 | 独占 | 会话 |
+| Method | Parameters | Result | Transport | Scope | Exclusive | Session |
 | --- | --- | --- | --- | --- | --- | --- |
-| `system.hello` | `Unit` | `HelloResult` | `call` | Daemon | 否 | 两者 |
-| `system.status` | `Unit` | `DaemonStatus` | `call` | Daemon | 否 | 两者 |
-| `system.permissions` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 否 | Primary |
-| `system.policy` | `DevicePolicy` | `Unit` | `call` | 用户 0 | 是 | Primary |
-| `system.repair` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 是 | Primary |
-| `system.startActivity` | `StartActivityParams` | `Unit` | `call` | 目标 Profile | 是 | Primary |
-| `system.reboot` | `Unit` | `Unit` | `call` | 设备 | 是 | Primary |
-| `system.stop` | `Unit` | `Unit` | `call` | 用户 0 设置和 Daemon | 是 | Primary |
-| `system.restart` | `Unit` | `Unit` | `call` | Daemon | 是 | Primary |
-| `display.baseline` | `DisplayBaselineParams` | `DisplayBaseline` | `call` | 用户 0 | 否 | Primary |
-| `display.try` | `DisplayDensityParams` | `DisplayTrial` | `call` | 用户 0 | 是 | Primary |
-| `display.confirm` | `Unit` | `Unit` | `call` | 用户 0 | 是 | Primary |
-| `display.cancel` | `Unit` | `Unit` | `call` | 用户 0 | 是 | Primary |
-| `ifly.login` | `Unit` | `IflyLoginState` | `call` | OEM 登录 Provider | 否 | Primary |
-| `mdm.apps` | `Unit` | `MdmApps` | `call` | 目录和用户 0 包服务 | 否 | Primary |
-| `mdm.rowWrite` | `MdmRow` | `Unit` | `call` | 目录 | 是 | Primary |
-| `mdm.rowDelete` | `PackageParams` | `Unit` | `call` | 目录 | 是 | Primary |
-| `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles` | 用户 0 包服务 | 是 | Primary |
-| `mdm.uninstall` | `PackageParams` | `Unit` | `call` | 用户 0 包服务 | 是 | Primary |
-| `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | 目录 | 否 | Primary |
-| `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | 目录 | 是 | Primary |
-| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | 两个用户的包服务 | 是 | Primary |
-| `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | 用户 0 | 是 | Primary |
-| `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | 用户 0 | 是 | Primary |
-| `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | 目标 Profile 和用户 0 设置 | 是 | Primary |
-| `dock.open` | `Unit` | `Unit` | `call` | 目标 Profile | 否 | Companion 专属 |
-| `tasks.recent` | `Unit` | `RecentTasks` | `call` | 目标 Profile | 否 | Primary |
-| `tasks.start` | `TaskParams` | `Unit` | `call` | 目标 Profile | 否 | Primary |
-| `tasks.remove` | `TaskParams` | `Unit` | `call` | 目标 Profile | 否 | Primary |
-| `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | `call` | 目标 Profile | 否 | Primary |
+| `system.hello` | `Unit` | `HelloResult` | `call` | Daemon | No | Both |
+| `system.status` | `Unit` | `DaemonStatus` | `call` | Daemon | No | Both |
+| `system.permissions` | `Unit` | `PermissionSnapshot` | `call` | Main User | No | Primary |
+| `system.policy` | `DevicePolicy` | `Unit` | `call` | Main User | Yes | Primary |
+| `system.repair` | `Unit` | `PermissionSnapshot` | `call` | Main User | Yes | Primary |
+| `system.startActivity` | `StartActivityParams` | `Unit` | `call` | Managed Profile | Yes | Primary |
+| `system.reboot` | `Unit` | `Unit` | `call` | Device | Yes | Primary |
+| `system.stop` | `Unit` | `Unit` | `call` | Main User settings and Daemon | Yes | Primary |
+| `system.restart` | `Unit` | `Unit` | `call` | Daemon | Yes | Primary |
+| `display.baseline` | `DisplayBaselineParams` | `DisplayBaseline` | `call` | Main User | No | Primary |
+| `display.try` | `DisplayDensityParams` | `DisplayTrial` | `call` | Main User | Yes | Primary |
+| `display.confirm` | `Unit` | `Unit` | `call` | Main User | Yes | Primary |
+| `display.cancel` | `Unit` | `Unit` | `call` | Main User | Yes | Primary |
+| `ifly.login` | `Unit` | `IflyLoginState` | `call` | OEM login Provider | No | Primary |
+| `mdm.apps` | `Unit` | `MdmApps` | `call` | Catalogue and Main User package services | No | Primary |
+| `mdm.rowWrite` | `MdmRow` | `Unit` | `call` | Catalogue | Yes | Primary |
+| `mdm.rowDelete` | `PackageParams` | `Unit` | `call` | Catalogue | Yes | Primary |
+| `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles` | Main User package services | Yes | Primary |
+| `mdm.uninstall` | `PackageParams` | `Unit` | `call` | Main User package services | Yes | Primary |
+| `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | Catalogue | No | Primary |
+| `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | Catalogue | Yes | Primary |
+| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | Package services in both users | Yes | Primary |
+| `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | Main User | Yes | Primary |
+| `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | Main User | Yes | Primary |
+| `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | Managed Profile and Main User settings | Yes | Primary |
+| `dock.open` | `Unit` | `Unit` | `call` | Managed Profile | No | Companion |
+| `tasks.recent` | `Unit` | `RecentTasks` | `call` | Managed Profile | No | Primary |
+| `tasks.start` | `TaskParams` | `Unit` | `call` | Managed Profile | No | Primary |
+| `tasks.remove` | `TaskParams` | `Unit` | `call` | Managed Profile | No | Primary |
+| `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | `call` | Managed Profile | No | Primary |
 
-### 安装、恢复和窗口操作
+<a id="安装恢复和窗口操作"></a>
 
-- `update.install` 总是安装或更新 Primary，并按调用开始时的安装状态决定是否更新 Companion。请求版本至少等于现存位置的已安装版本。Companion 存在时，Daemon 负责安装、self row、目录刷新和 Primary 安装，并从更新后的 Primary APK 安排重启。Companion 缺失时仅更新 Primary、刷新目录和安排重启。成功返回 `UpdateStatus`，其中 `phase = INSTALLED`。见 [installation.md](installation.md)。
-- `companion.setup` 由 Primary 发起并全程持有独占。Daemon 调度整个安装配置过程，返回 `CompanionSetupResult`。空失败列表表示安装和配置已完成。失败时保留已完成的安装和目录更新，恢复逻辑见 [daemon.md](daemon.md)。
-- `companion.setup`、`companion.remove`、`managedProfile.delete` 各自定义结果和失败类型。每个结果包含 `failures`，失败项包含 `error: RpcError`。移除和删除的空失败列表表示目标缺位且清理完成。Android 删除资料时能在回复前结束调用方。见 [daemon.md](daemon.md) 和 [removal.md](removal.md)。
-- `dock.open` 是 Companion 专属的固定窗口调用。Daemon 在目标 Profile 打开 `app.tekit/app.tekit.DockActivity`。`system.startActivity` 由 Primary 提交组件名并独占执行，作用域同样为目标 Profile。
+### Operation ownership
 
-### 数据结构
+- `update.install` always installs or updates Primary and updates Companion if it is installed when the call begins. The request version must meet or exceed the version at each installed location. Daemon owns package installs, catalogue refresh and the restart from the updated Primary APK. When Companion is present this also includes its own catalogue row. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
+- Daemon owns `companion.setup` from installation through configuration. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
+- `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
+- `dock.open` takes no component parameter and opens `app.tekit/app.tekit.DockActivity` in the Managed Profile. Primary supplies a component to `system.startActivity`, which also targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
 
-| DTO | 字段 |
+<a id="数据结构"></a>
+
+### Data models
+
+| Type | Fields and values |
 | --- | --- |
 | `HelloResult` | `daemonVersionCode: Int`, `pid: Int`, `uid: Int`, `state: DaemonState` |
-| `DaemonStatus` | `pid`, `uid`, `state`, `daemonVersionCode`, `appUid`, `appConnected`, `cgroupDetached`, `lastError: String?` |
+| `DaemonStatus` | `pid: Int`, `uid: Int`, `state: DaemonState`, `daemonVersionCode: Int`, `appUid: Int`, `appConnected: Boolean`, `cgroupDetached: Boolean`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
-| `DevicePolicy` | `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `autoActivation`, `alwaysRunApps: List<String>` |
-| `PermissionSnapshot` | `accessibility`, `vpnAppOp`, `alwaysOnVpn`, `lockdown` |
-| `IflyLoginState` | `userId`, `schoolId`, `classId`, `grantType` （字符串，`userId` 非空且不等于 `"0"` 时 `loggedIn` 为真） |
+| `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi`, `allowBluetooth` and `autoActivation`, plus `alwaysRunApps: List<String>` |
+| `PermissionSnapshot` | Boolean fields `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown` |
+| `IflyLoginState` | String fields `userId`, `schoolId`, `classId` and `grantType`. The derived `loggedIn` is true for a nonempty `userId` other than `"0"`. |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
-| `UpdateStatus` | `phase`, `targetVersionCode`, `detail: String?` |
+| `UpdateStatus` | `phase: UpdatePhase`, `targetVersionCode: Int`, `detail: String? = null` |
 | `CompanionSetupResult` | `failures: List<CompanionSetupFailure>` |
-| `CompanionSetupFailure` | `error: RpcError` |
+| `CompanionRemoveResult` | `failures: List<CompanionRemoveFailure>` |
+| `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
+| `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |
 
+Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted` and publishes it through the cross-profile VPN session. [Product state](state.md) · [Cross-profile VPN session](bridge.md#cross-profile-vpn-session)
 
-VPN 意图由 `AppState.vpnWanted` 持久化，经 [跨资料 VPN 会话](bridge.md#跨资料-vpn-会话) 发布。`DevicePolicy.autoActivation` 由 Ensure 写入用户 0 的 `Settings.Global` 镜像键，值为 `1` 或 `0`，由 Companion 读取。`AppState` 是 Primary 持有的产品记录，RPC 传输的是 `DevicePolicy` 与各操作的 DTO。见 [state.md](state.md)。
+`MdmRow` has `appId: Long`, `name`, `iconUrl: String? = null`, `packageName`, `downloadUrl`, `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5` and `rating: Float`. Fields without an explicit type in this list are strings. [Catalogue and application list](mdm.md) · [Main User install result](installation.md#main-user-install-result)
 
-`MdmRow` 包含 `appId: Long`、`name`、`iconUrl: String?`、`packageName`、`downloadUrl`、`type: Int`、`size: Long`、`versionCode: Int`、`versionName`、`signature`、`md5` 和 `rating: Float`。安装和目录数据结构见 [mdm.md](mdm.md) 和 [installation.md](installation.md)。
+`ForegroundSwitches(until, switches)` returns up to the newest 2,000 switches in chronological order. `RecentTask` has `taskId`, `packageName`, nullable `baseActivity`, `topActivity` and `label`, `lastActiveAt` and `running`. [Data model source](../../protocol/src/main/kotlin/app/tekit/protocol/Models.kt)
 
-`ForegroundSwitches(until, switches)` 最多包含 2000 个切换记录。`RecentTask` 包含 `taskId`、`packageName`、`baseActivity?`、`topActivity?`、`label?`、`lastActiveAt` 和 `running`。
+<a id="会话与版本"></a>
 
-## 会话与版本
+## Sessions and versions
 
-Daemon 以 Binder 调用 UID 匹配已发布的会话，UID 唯一匹配时取得对应角色。同时匹配或均未匹配时返回 `PERMISSION_DENIED`。通用调用在首次 Primary 连接前最多等待 20 秒。Companion 会话在 Primary 发布后开始建立。空方法名返回 `BAD_REQUEST`，通过权限检查但未注册的方法返回 `UNKNOWN_METHOD`。
+Daemon waits up to 20 seconds for the first Primary session before authorizing generic calls. Companion attachment starts after Primary's session is published. Daemon matches the actual Binder caller UID to exactly one published session. A UID matching both or neither receives `PERMISSION_DENIED`. An authorized caller sending a blank method name receives `BAD_REQUEST`. An authorized method name with valid parameters and no registration for the chosen transport receives `UNKNOWN_METHOD`.
 
-Primary 可调用表中除 Companion 专属项外的全部方法。Companion 的通用方法限于 `system.hello`、`system.status` 和 `dock.open`，文件调用返回 `PERMISSION_DENIED`。类型化接口各自校验会话，见 [bridge.md](bridge.md)。
+Primary can use all generic methods except `dock.open`. Companion can use `system.hello`, `system.status` and `dock.open` via `call`. Companion file calls return `PERMISSION_DENIED`. Typed Binder calls check their required role directly. `DaemonClient` reports `DISCONNECTED` for Binder death or replacement after dispatch and `TIMEOUT` when the reply deadline passes. The default generic RPC deadline is 30 seconds. [Bridge authorization and client behavior](bridge.md#rpc-and-descriptor-ownership)
 
-| 版本或标识 | 来源 | 使用位置 |
+| Version or asset | Source | Use |
 | --- | --- | --- |
-| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) read their own compiled version codes during attachment. `DaemonVersion` supplies the code for `system.hello` and `system.status`. |
-| Rewriter 证书 | `develop/release/cert/iflytek.pem` 编入 `:vpn` 的 `BuildConfig.DEFAULT_REWRITER_PEM` | 设备 Rewriter，打包见 [release.md](release.md) |
+| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile the same release identity into their own build constants. `DaemonVersion` supplies the Daemon's compiled code for attachment, `system.hello` and `system.status`. |
+| Rewriter certificate | `develop/release/cert/iflytek.pem`, embedded in `:vpn` as `BuildConfig.DEFAULT_REWRITER_PEM` | On-device Rewriter. [Release packaging](release.md#build-and-package) |
 
-App 与 Daemon 在 Bridge attach 发布绑定前分别校验对端的 `versionCode`。`system.hello` 和 `system.status` 报告 Daemon 启动 APK 的编译版本码，App 比较两者与自身 `BuildConfig.VERSION_CODE`，一致时才推送策略并读取权限。
+During Bridge attachment the App and Daemon each check the other's `versionCode` before publishing their binding. `system.hello` and `system.status` report the compiled version code of the APK Daemon started from. In Primary's handshake, both replies must match `BuildConfig.VERSION_CODE` before Primary sends policy and reads permissions. [Primary handshake](app.md#daemon-attachment-and-companion-setup)
 
-## 升级与代码入口
+<a id="升级与代码入口"></a>
 
-- App、Daemon、安装辅助进程及 AIDL 随同一个 APK 发布。调整字段、错误码、方法、事务或 Bridge 键时，需要同步更新相关端。版本检查以 APK 的 `versionCode` 为准。
-- 编解码选项、帧格式和错误码属于协议契约。新增 DTO 字段时考虑默认值和未知字段拒绝规则。调用方使用错误枚举及其标记。
-- 新方法需要对应的序列化器和处理器。需要独占或接收描述符的方法分别加入 `MutatingMethods` 或 `FileHandlers`。更新 Companion 权限时分别核对通用白名单、专属方法和类型化角色规则。
-- 装包时统一 App 和 Daemon 的版本字段。Rewriter 路由的 JSON 和限制见 [rewriter-runtime.md](rewriter-runtime.md)。
+## Compatibility and code entry points
 
-| 路径 | 职责 |
+App, Daemon, Bootstrap and their AIDL interfaces ship in one APK. Wire fields, strict JSON decoding, frame shapes, error codes and flags, method names, Binder transactions, and Bridge keys are shared contracts. Version checks use the APK's `versionCode`. Changes to the contract require corresponding updates on both ends. New methods use the serializers in `Methods` and the dispatcher for their transport. `MutatingMethods` governs exclusivity, `CompanionMethods` governs generic Companion access and the typed Binder methods enforce their own role checks. [Release preparation](release.md#prepare-a-release) · [Rewriter route contract](rewriter-runtime.md)
+
+| Code | Responsibility |
 | --- | --- |
-| [Endpoints.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt)、[DaemonLaunch.kt](../../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt) | 跨进程标识、Daemon 启动命令 |
-| [Methods.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Methods.kt)、[Models.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) | 方法及数据模型 |
-| [Frames.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt)、[Errors.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Errors.kt)、[Rpc.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Rpc.kt) | 帧编码、错误码及调用处理 |
-| [MutatingMethods.kt](../../daemon/src/main/kotlin/app/tekit/daemon/MutatingMethods.kt)、[CompanionMethods.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 独占分类及会话权限 |
+| [Endpoints.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt), [DaemonLaunch.kt](../../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt) | Shared identifiers and Daemon launch arguments |
+| [Methods.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Methods.kt), [Models.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) | Method names, serializers and data models |
+| [Frames.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt), [Errors.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Errors.kt), [Rpc.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Rpc.kt) | Frame encoding, errors and generic handlers |
+| [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt), [MutatingMethods.kt](../../daemon/src/main/kotlin/app/tekit/daemon/MutatingMethods.kt), [CompanionMethods.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt), [SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | Dispatch, exclusivity and session authorization |
