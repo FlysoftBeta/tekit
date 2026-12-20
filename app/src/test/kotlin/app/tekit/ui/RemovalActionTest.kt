@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import app.tekit.primary.CompanionRemovalRecordWriteException
 import app.tekit.protocol.CompanionRemoveFailure
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
@@ -99,7 +100,7 @@ class RemovalActionTest {
 
     @Test
     fun uncertainRpcFailuresAskTheUserToCheckTheRequestedTarget() {
-        for (code in listOf(ErrorCode.TIMEOUT, ErrorCode.DISCONNECTED, ErrorCode.PROTOCOL)) {
+        for (code in listOf(ErrorCode.TIMEOUT, ErrorCode.DISCONNECTED, ErrorCode.PROTOCOL, ErrorCode.IO_ERROR)) {
             val failure = RpcException(code, "no usable reply")
             val companion = RemovalAction.REMOVE_COMPANION.failureMessage(failure)
             val profile = RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(failure)
@@ -109,6 +110,26 @@ class RemovalActionTest {
             assertTrue(companion.endsWith("no usable reply"))
             assertTrue(profile.endsWith("no usable reply"))
         }
+    }
+
+    @Test
+    fun confirmedCompanionRemovalWithAnUnsavedRecordWarnsOfStaleInstallStatus() {
+        val failure = CompanionRemovalRecordWriteException(IllegalStateException("cannot write app state"))
+
+        assertEquals(
+            "域外 Companion 已移除，但无法更新本地保存的状态。界面显示的安装状态可能已过时。",
+            RemovalAction.REMOVE_COMPANION.failureMessage(failure),
+        )
+    }
+
+    @Test
+    fun failedCompanionRemovalIntentSaveReportsFailure() {
+        val failure = IllegalStateException("cannot write app state")
+
+        assertEquals(
+            "移除域外 Companion 失败\nIllegalStateException: cannot write app state",
+            RemovalAction.REMOVE_COMPANION.failureMessage(failure),
+        )
     }
 
     @Test

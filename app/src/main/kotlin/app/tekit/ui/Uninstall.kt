@@ -7,6 +7,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import app.tekit.R
+import app.tekit.primary.CompanionRemovalRecordWriteException
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
@@ -49,6 +50,9 @@ internal enum class RemovalAction(
     fun available(daemonConnected: Boolean, busy: Boolean): Boolean = daemonConnected && !busy
 
     fun failureMessage(failure: Exception): String {
+        if (this == REMOVE_COMPANION && failure is CompanionRemovalRecordWriteException) {
+            return "$successMessage，但无法更新本地保存的状态。界面显示的安装状态可能已过时。"
+        }
         val code = (failure as? RpcException)?.code
         val message = if (code?.mayHaveExecuted == true || code == ErrorCode.PROTOCOL) {
             unconfirmedMessage

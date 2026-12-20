@@ -23,6 +23,9 @@ import kotlinx.coroutines.launch
 
 internal enum class CompanionOperation { SETUP, REMOVE }
 
+internal class CompanionRemovalRecordWriteException(cause: RuntimeException) :
+    Exception("Could not save the confirmed Companion removal", cause)
+
 /** Owns Main User Companion setup, removal and the installation record. */
 internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
@@ -149,7 +152,7 @@ internal class PrimaryCompanionSetup(
                         )
                     }
                 } catch (failure: RuntimeException) {
-                    throw RpcException(ErrorCode.IO_ERROR, "无法保存域外 Companion 移除结果", failure)
+                    throw CompanionRemovalRecordWriteException(failure)
                 }
             }
         }

@@ -19,6 +19,8 @@ To perform both operations from Maintenance, remove Companion first. When Daemon
 
 Primary owns the saved Companion setup intent. After confirmation, `PrimaryRuntime.companionSetup.remove()` selects the ready attachment and persists `CompanionSetupIntent.MANUAL_ONLY` before sending the RPC. This prevents automatic Companion setup and records the user's preference independently of the package's installation state. A save failure prevents dispatch. If a setup job is active, Primary saves the preference and asks the user to retry removal after setup ends. Primary runs an accepted removal in application scope. Closing Maintenance leaves the operation running. A second removal or setup request during that time returns a busy error without changing the saved intent. A failed or unconfirmed removal leaves the saved preference at manual only. The user can explicitly request Companion setup in Maintenance. [Primary Companion setup](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionSetup.kt)
 
+After Daemon confirms removal, Primary saves `companionInstalled=false` and changes the Home opening mode to Off. If this write fails, Maintenance reports that Companion was removed and warns that the saved installation status may be stale. Primary continues displaying the last saved record.
+
 Daemon performs removal in its fixed Main User scope.
 
 1. Check the Main User Always-on VPN provider and require the Main User package service and installer. If tekit is the provider, the user must change that policy through Android settings before retrying. Daemon stops the Main User Ensure loop after preflight and checks whether the OEM MDM service (`com.iflytek.mdmservice`) is installed. An unreadable package state adds a failure to the result.

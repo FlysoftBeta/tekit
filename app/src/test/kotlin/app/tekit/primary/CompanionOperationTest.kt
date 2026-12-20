@@ -11,6 +11,7 @@ import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -160,18 +161,25 @@ class CompanionOperationTest {
     }
 
     @Test
-    fun `confirmed removal reports a record write failure`() =
-        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)) { fixture, controller ->
+    fun `confirmed removal reports a record write failure and keeps the last saved state`() {
+        val installed = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
+        val published = mutableListOf<AppState>()
+        withController(installed, onPublish = { published += it }) { fixture, controller ->
             val daemon = fixture.attachReady(1)
             val removal = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
             val call = daemon.next(Methods.CompanionRemove)
             temp.newFolder("${AppStateStore.FILE_NAME}.tmp")
             call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
 
-            assertEquals(ErrorCode.IO_ERROR, (removal.await().exceptionOrNull() as RpcException).code)
-            assertTrue(savedState().companionInstalled)
-            assertEquals(DockOpenMode.HOME, savedState().dockOpenMode)
+            val failure = removal.await().exceptionOrNull() as CompanionRemovalRecordWriteException
+            assertTrue(failure.cause?.cause is IOException)
+            val manualOnly = installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
+            assertEquals(manualOnly, savedState())
+            assertEquals(listOf(installed, manualOnly), published)
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
         }
+    }
 
     @Test
     fun `session replacement keeps the original removal reserved until its reply settles`() =
@@ -238,6 +246,7 @@ class CompanionOperationTest {
     private fun withController(
         initial: AppState = AppState(),
         sessionId: MutableStateFlow<Long?> = MutableStateFlow(null),
+        onPublish: (AppState) -> Unit = {},
         test: suspend CoroutineScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
     ) = runBlocking {
         withTimeout(5_000) {
@@ -246,7 +255,7 @@ class CompanionOperationTest {
                 val fixture = PrimaryDaemonFixture(appScope)
                 val store = AppStateStore(stateFile)
                 store.loadOrSeed(initial)
-                val record = fixture.startRecord(store)
+                val record = fixture.startRecord(store, onPublish)
                 val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessionId) { message, _ ->
                     error(message)
                 }
