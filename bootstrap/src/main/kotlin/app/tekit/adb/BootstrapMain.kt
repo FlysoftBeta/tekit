@@ -430,13 +430,7 @@ private object Bootstrap {
             }
         }
         val result = ShellCommands.startApp(component, extras, userId)
-        val failure = when {
-            result.timedOut || result.output.contains("Status: timeout") -> "am start timed out"
-            !result.succeeded -> "am start exited with code ${result.exitCode}"
-            result.output.contains("Error:") -> "Android refused the activity start"
-            else -> null
-        }
-        if (failure != null) throw BootstrapFailure("could not start $component as user $userId: $failure")
+        requirePrimaryLaunchAccepted(result, component, userId)
         Log.i(TAG, "requested start of $component as user $userId")
     }
 

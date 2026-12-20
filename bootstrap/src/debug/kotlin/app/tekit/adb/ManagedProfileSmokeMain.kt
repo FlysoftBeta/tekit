@@ -116,8 +116,9 @@ object ManagedProfileSmokeMain {
     private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean) {
         val startup = PrimaryStartup(userId, versionCode)
         val activity = if (statusSharing) ".sharing.testfixture.StatusSharingPrimaryLauncherActivity" else ".SettingsActivity"
+        val component = "${Endpoints.APP_PACKAGE}/$activity"
         val result = ShellCommands.startApp(
-            "${Endpoints.APP_PACKAGE}/$activity",
+            component,
             extras = buildList {
                 add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request)
                 if (!statusSharing) {
@@ -127,11 +128,7 @@ object ManagedProfileSmokeMain {
             },
             userId = userId,
         )
-        val output = result.output
-        check(result.succeeded && !output.contains("Status: timeout") && !output.contains("Error:")) {
-            "Could not start Primary in work profile user $userId " +
-                "(exit=${result.exitCode}, timedOut=${result.timedOut})\n$output"
-        }
+        requirePrimaryLaunchAccepted(result, component, userId)
         startup.awaitReceipt()
     }
 

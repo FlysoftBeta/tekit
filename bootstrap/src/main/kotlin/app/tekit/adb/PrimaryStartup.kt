@@ -55,3 +55,14 @@ internal class PrimaryStartup(private val userId: Int, versionCode: Int) {
         const val RETRY_INTERVAL_MS = 200L
     }
 }
+
+internal fun requirePrimaryLaunchAccepted(result: ShellResult, component: String, userId: Int) {
+    // Android can report "Status: timeout" while the activity is still starting.
+    val failure = when {
+        result.timedOut -> "am start timed out"
+        result.exitCode != 0 -> "am start exited with code ${result.exitCode}"
+        result.output.contains("Error:") -> "Android refused the activity start"
+        else -> return
+    }
+    throw BootstrapFailure("could not start $component as user $userId: $failure")
+}
