@@ -96,6 +96,8 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 
 Primary 通过 Android 的 Managed Profile 到父用户 Intent 转发发起 `app.tekit.status.AUTHORIZE_COMPANION`。发起方要求系统解析得到唯一的 Android 父用户转发组件。Intent 携带 `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>` 单条 URI 的可持久化读授权。确认 Activity 要求签名权限 `app.tekit.permission.CONFIRM_STATUS_SHARING`，并核对发起组件、来源资料、当前角色、授权标志和 URI。用户在 Companion 确认后，Companion 持久化该 URI 与 Android 读授权并发起首次查询。Primary 在有效授权下完成首次查询时确认配对，空游标也可完成确认。未确认的申请在两分钟后失效，页面收到本次 Activity 结果时清理对应的未确认申请。
 
+用户选择「允许查看」后，Companion 在确认窗口的 `ViewModel` 中保留本次操作。屏幕旋转时，新窗口接收同一次操作的结果。失去管理权限或关闭确认窗口会取消进行中的操作。进程重建后，尚未完成的确认需要用户重新批准。
+
 Companion 用 `ContentResolver.query` 直接读取 Primary 的 `ProfileStatusProvider`。Provider 为未导出、非 Direct Boot aware，URI 读授权限定在对应路径。每次查询读取产品记录前后，Primary 核对 Main User 中同包同 app ID 的调用方、当前资料归属及管理权限、解锁状态、匹配的配对 URI 和 Android 读授权。Companion 在返回值发布前复查授权与资料可用性。状态共享独立于 Daemon 接入和跨资料 VPN 会话。
 
 调用使用空 projection 与查询条件，响应为固定列顺序的游标。
