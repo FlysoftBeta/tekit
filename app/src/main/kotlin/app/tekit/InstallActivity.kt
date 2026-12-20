@@ -2,10 +2,7 @@ package app.tekit
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -69,16 +66,6 @@ open class InstallActivity : ManagementGatedActivity() {
                 onInstall = model::install,
                 onRegister = model::register,
                 onConfirmRegistration = model::confirmRegistration,
-                onInstallSettings = {
-                    try {
-                        val source = Uri.fromParts("package", packageName, null)
-                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, source))
-                    } catch (_: ActivityNotFoundException) {
-                        showInstallSettingsUnavailable()
-                    } catch (_: SecurityException) {
-                        showInstallSettingsUnavailable()
-                    }
-                },
                 onOpenTekit = {
                     startActivity(
                         Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -91,10 +78,6 @@ open class InstallActivity : ManagementGatedActivity() {
                 onClose = ::finish,
             )
         }
-    }
-
-    private fun showInstallSettingsUnavailable() {
-        Toast.makeText(this, R.string.install_settings_unavailable, Toast.LENGTH_SHORT).show()
     }
 }
 

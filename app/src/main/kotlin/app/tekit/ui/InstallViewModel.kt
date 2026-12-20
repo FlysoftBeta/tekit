@@ -84,7 +84,6 @@ internal sealed interface InstallUiState {
         val message: String,
         val registering: Boolean = false,
         val cancelled: Boolean = false,
-        val settingsAvailable: Boolean = false,
         val installPending: Boolean = false,
     ) : InstallUiState
 }
@@ -221,8 +220,6 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
                     message = listOfNotNull(context.getString(failure.messageId), failure.detail)
                         .joinToString("\n"),
                     cancelled = failure.messageId == R.string.install_cancelled,
-                    settingsAvailable = failure.messageId == R.string.install_blocked &&
-                        !packageManager.canRequestPackageInstalls(),
                 )
             } catch (failure: Exception) {
                 InstallUiState.Failed(

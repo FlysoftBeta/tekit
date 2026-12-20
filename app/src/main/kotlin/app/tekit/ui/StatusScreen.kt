@@ -25,7 +25,7 @@ import app.tekit.sharing.ProfileStatusSharingActivity
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
-/** Everything tekit needs to run: the daemon session, the VPN state, the permissions and the commands. */
+/** Daemon session, activation, VPN connection and accessibility status. */
 @Composable
 internal fun StatusScreen(
     snapshot: ProductRuntime.Snapshot,
@@ -182,26 +182,18 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
     }
 }
 
-/** The local Android VPN policy and the accessibility permission. */
 @Composable
 private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -> Unit) {
-    val permissions = snapshot.permissions
-    val readiness = localVpnReadiness(snapshot.state.vpnWanted)
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),
             summary = stringResource(R.string.permission_accessibility_summary),
             icon = TekitIcons.Accessibility,
-            trailing = { StatusValue(permissions?.accessibility) },
+            trailing = { StatusValue(snapshot.permissions?.accessibility) },
         )
         SettingsItem(
-            title = stringResource(R.string.vpn_policy_title),
-            summary = stringResource(readiness.label),
-            icon = TekitIcons.Vpn,
-        )
-        SettingsItem(
-            title = stringResource(R.string.permissions_repair),
-            summary = stringResource(R.string.permissions_repair_summary),
+            title = stringResource(R.string.permission_accessibility_repair),
+            summary = stringResource(R.string.permission_accessibility_repair_summary),
             icon = TekitIcons.Repair,
             enabled = snapshot.daemonReady,
             onClick = onRepair,

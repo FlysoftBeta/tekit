@@ -110,11 +110,10 @@
     <string name="install_downgrade_hint">旧版本可能无法读取现有的应用数据。</string>
     <string name="install_confirmation_missing">系统未返回安装确认界面。</string>
     <string name="install_cancelled">此次安装已中止。</string>
-    <string name="install_blocked">Android 阻止了此次安装，请检查安装来源权限或工作资料策略。</string>
+    <string name="install_blocked">Android 阻止了此次安装。</string>
     <string name="install_source_restricted">工作资料策略禁止从未知来源安装应用，无法授权 tekit 安装此应用。</string>
     <string name="install_system_failure">Android 未能完成安装。</string>
-    <string name="install_source_settings">检查安装来源权限</string>
-    <string name="install_settings_unavailable">系统无法打开安装来源权限设置。</string>
+    <string name="install_source_missing">缺少安装来源授权。请重新运行安装程序。</string>
     <string name="install_source_changed">安装包内容已变化，请重新选择文件。</string>
     <string name="install_expansion_failed">应用已安装，数据包（OBB）写入失败：%1$s</string>
     <string name="install_needs_daemon">daemon 未连接，请先在 tekit 中激活。</string>
@@ -141,9 +140,7 @@
     <string name="file_picker_select">选择</string>
     <string name="file_picker_none">未选择文件</string>
     <string name="file_picker_entry_detail">%1$s · %2$s</string>
-    <string name="file_picker_permission_hint">需要存储权限才能浏览文件。</string>
-    <string name="file_picker_grant">授予权限</string>
-    <string name="file_picker_app_settings">应用设置</string>
+    <string name="file_picker_permission_hint">缺少浏览文件所需的存储权限。请重新运行安装程序。</string>
     <string name="got_it">知道了</string>
     <string name="density_trial_title">%1$d 秒内确认</string>
     <string name="density_trial_text">显示密度已临时调整为 %1$d dpi（%2$d%%）。\n%3$d 秒内确认，否则自动恢复。</string>
@@ -248,12 +245,11 @@
     <string name="daemon_notice">Daemon 未连接，部分操作暂不可用。点此激活</string>
 
     <string name="overview_ok">一切正常</string>
-    <string name="overview_ok_summary">Daemon、VPN 与系统权限均已就绪</string>
+    <string name="overview_ok_summary">Daemon、VPN 与无障碍均已就绪</string>
     <string name="overview_daemon_summary">连接后可管理域外应用、调整设备设置和更新 tekit</string>
     <string name="overview_vpn">VPN 未运行</string>
     <string name="overview_vpn_summary">启动后应用工作资料的网络策略</string>
-    <string name="overview_permissions">系统权限不完整</string>
-    <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
+    <string name="overview_accessibility">无障碍权限未授予</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
@@ -288,9 +284,10 @@
     <string name="permissions_granted">已授予</string>
     <string name="permissions_missing">未授予</string>
     <string name="permissions_unknown">未知</string>
-    <string name="permissions_repair">修复权限</string>
     <string name="permission_accessibility">无障碍</string>
     <string name="permission_accessibility_summary">激活服务操作工程模式所需</string>
+    <string name="permission_accessibility_repair">修复无障碍权限</string>
+    <string name="permission_accessibility_repair_summary">由 Daemon 重新授予无障碍权限</string>
 
     <string name="vpn_title">VPN</string>
     <string name="vpn_summary">代理与网络策略的运行基础</string>
@@ -340,7 +337,7 @@
     <string name="boot_network_probing">正在探测…</string>
     <string name="vpn_disable_confirm_countdown">确定（%1$d）</string>
     <string name="vpn_disable_confirm">确定</string>
-    <string name="overview_ok_summary_vpn_off">Daemon 与系统权限均已就绪；VPN 已禁用</string>
+    <string name="overview_ok_summary_vpn_off">Daemon 与无障碍均已就绪，VPN 已禁用</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
     <string name="config_summary">管理内核的配置文件</string>
@@ -540,11 +537,10 @@
     <string name="status_sharing_revoke">撤销状态共享</string>
     <string name="status_sharing_pair_failed">无法建立状态共享</string>
     <string name="status_sharing_revoke_failed">无法撤销状态共享</string>
-    <string name="status_summary">Daemon、激活、VPN 与系统权限</string>
+    <string name="status_summary">Daemon、激活、VPN 与无障碍</string>
     <string name="status_ok">正常</string>
     <string name="status_problem">需要处理</string>
     <string name="status_daemon_ok">Daemon 已就绪</string>
     <string name="status_daemon_off">Daemon 未就绪</string>
     <string name="vpn_connection">VPN 连接</string>
-    <string name="permissions_repair_summary">由 daemon 重新授予以上权限</string>
 </resources>

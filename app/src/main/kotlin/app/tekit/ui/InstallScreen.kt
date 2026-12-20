@@ -89,7 +89,6 @@ internal fun InstallScreen(
     onInstall: () -> Unit,
     onRegister: () -> Unit,
     onConfirmRegistration: () -> Unit,
-    onInstallSettings: () -> Unit,
     onOpenTekit: () -> Unit,
     onLaunch: (Intent) -> Unit,
     onClose: () -> Unit,
@@ -169,7 +168,6 @@ internal fun InstallScreen(
                             onInstall = onInstall,
                             onRegister = onRegister.takeIf { outside },
                             onConfirmRegistration = onConfirmRegistration,
-                            onInstallSettings = onInstallSettings,
                             onReview = onReview,
                             onChangeSplits = {
                                 onReview()
@@ -557,7 +555,6 @@ private fun Actions(
     onInstall: () -> Unit,
     onRegister: (() -> Unit)?,
     onConfirmRegistration: () -> Unit,
-    onInstallSettings: () -> Unit,
     onReview: () -> Unit,
     onChangeSplits: () -> Unit,
     onOpenTekit: () -> Unit,
@@ -591,7 +588,6 @@ private fun Actions(
             }
             is InstallUiState.Failed -> {
                 val facts = state.facts
-                if (state.settingsAvailable) Action(R.string.install_source_settings, onInstallSettings)
                 if (facts != null && connected && !state.installPending) {
                     val retry = if (state.registering) onRegister else onInstall
                     retry?.let { Action(R.string.install_retry, it) }

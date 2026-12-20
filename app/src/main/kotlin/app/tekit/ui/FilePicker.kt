@@ -2,14 +2,10 @@ package app.tekit.ui
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.os.Build
 import android.os.Environment
-import android.provider.Settings
 import android.text.format.Formatter
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,20 +66,23 @@ internal fun FilePickerDialog(
     initialDirectory: File? = null,
 ) {
     val context = LocalContext.current
-    var granted by remember { mutableStateOf(hasReadPermission(context)) }
+    if (isLegacyStoragePermissionMissing(context)) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(title) },
+            text = { Text(stringResource(R.string.file_picker_permission_hint)) },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.got_it)) }
+            },
+        )
+        return
+    }
     var currentDir by remember { mutableStateOf(initialDirectory ?: defaultDirectory()) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var selected by remember { mutableStateOf<File?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { result ->
-        granted = result
-    }
-    LaunchedEffect(Unit) {
-        if (!granted) permission.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-    LaunchedEffect(currentDir, granted) {
-        if (!granted) return@LaunchedEffect
+    LaunchedEffect(currentDir) {
         loading = true
         try {
             val listed = withContext(Dispatchers.IO) { listDirectory(currentDir, accept) }
@@ -134,13 +134,6 @@ internal fun FilePickerDialog(
                             contentDescription = stringResource(R.string.cancel),
                         )
                     }
-                }
-                if (!granted) {
-                    PermissionRequired(
-                        onRequest = { permission.launch(Manifest.permission.READ_EXTERNAL_STORAGE) },
-                        onSettings = { openAppSettings(context) },
-                    )
-                    return@Column
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -262,31 +255,10 @@ private fun FileRow(file: File, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun PermissionRequired(onRequest: () -> Unit, onSettings: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(Spacing.Medium),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.file_picker_permission_hint),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-            Button(onClick = onRequest) { Text(stringResource(R.string.file_picker_grant)) }
-            TextButton(onClick = onSettings) { Text(stringResource(R.string.file_picker_app_settings)) }
-        }
-        Text(
-            text = Environment.getExternalStorageDirectory().absolutePath,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-        )
-    }
-}
-
-private fun hasReadPermission(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-        PackageManager.PERMISSION_GRANTED
+private fun isLegacyStoragePermissionMissing(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
 
 private fun defaultDirectory(): File =
     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -301,11 +273,3 @@ private fun listDirectory(directory: File, accept: (String) -> Boolean): List<Fi
         ?.filter { it.isDirectory || (it.isFile && accept(it.name)) }
         ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
         ?.toList()
-
-private fun openAppSettings(context: Context) {
-    val intent = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.fromParts("package", context.packageName, null),
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(intent)
-}

@@ -159,6 +159,15 @@ Primary 推送策略，Daemon 接收并保存策略后，以 Main User 的实际
 
 Companion 设置的临时窗口是一次性操作。常规策略收敛可因策略变化运行，并负责持续应用收到的策略。Daemon 权限快照可提供 Main User 的 VPN 观测结果，各侧 App 独立配置本用户的 VPN。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
 
+<a id="permission-lifecycle"></a>
+
+### 权限生命周期
+
+- **部署授权**由 Bootstrap 使用经设备使用者授权的 ADB 连接，在目标 Managed Profile 初装和重装时一次性配置。运行时恢复由具备相应管理能力的 ensurer 处理。缺少对应修复路径时，重新运行 Bootstrap。授权范围见 [Bootstrap 实现](../implementation/bootstrap-helper.md#部署授权)。
+- **运行时权限维护**覆盖 OEM 设备在使用中可能静默撤销的项目。权限区显示 Main User 的无障碍状态，Daemon 的无障碍 ensurer 负责恢复。例如，Android 强制停止 Companion 后，其无障碍服务可能从启用列表中移除。修复条件见 [App 实现](../implementation/app.md#运行时权限维护)。
+- **管理权限**由 Android 以落点为单位授予和校验。产品入口无法确认管理权限时，只显示相应落点的只读重装状态页。
+- **VPN 状态**由各侧 App 按本用户的 Android VPN 策略独立处理。工作资料发起的跨资料配对由用户在 Main User 确认。见 [VPN 与重写](#vpn)。
+
 <a id="system-entry"></a>
 
 ### 系统入口和 UX

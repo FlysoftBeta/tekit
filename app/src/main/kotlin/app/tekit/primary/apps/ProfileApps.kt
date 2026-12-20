@@ -79,11 +79,13 @@ internal object ProfileApps {
                     val result = results.receive()
                     val outcome = profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))
                     if ((outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) &&
-                        !context.packageManager.canRequestPackageInstalls() &&
-                        context.getSystemService(UserManager::class.java)
-                            ?.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) == true
+                        !context.packageManager.canRequestPackageInstalls()
                     ) {
-                        throw ProfileInstallException(R.string.install_source_restricted)
+                        val restricted = context.getSystemService(UserManager::class.java)
+                            ?.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) == true
+                        throw ProfileInstallException(
+                            if (restricted) R.string.install_source_restricted else R.string.install_source_missing,
+                        )
                     }
                     when (outcome) {
                         ProfileInstallOutcome.CONFIRM -> {

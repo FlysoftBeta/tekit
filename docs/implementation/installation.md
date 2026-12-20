@@ -16,14 +16,16 @@ Primary 以当前工作资料的 Profile Owner 身份调用 [`ProfileApps.instal
 
 [AOSP 9 的安装会话](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageInstallerSession.java#L307-L352) 对 Device Owner 和 affiliated Profile Owner 提供免确认安装。工作资料的[关联条件](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10729-L10756)包括设备已设置 Device Owner，且工作资料与系统用户的 affiliation ID 有交集。普通 Profile Owner 安装新 APK 时可能收到用户确认请求。
 
-Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。收到待确认或被阻止的回执时，如果 tekit 缺少安装来源授权，且 Android 报告 `DISALLOW_INSTALL_UNKNOWN_SOURCES`，Primary 结束会话并显示工作资料策略限制，隐藏安装来源设置入口。验证方式见 [Android 9 域内安装受限](emulator.md#android-9-域内安装受限)。其他情况按下表处理。
+安装来源授权由 [Bootstrap 部署](bootstrap-helper.md#部署授权) 配置，Android 按安装发起者及其所在用户判定授权。是否要求用户确认由安装会话按 Android 的规则决定。
+
+Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。收到待确认或被阻止的回执时，如果 tekit 缺少安装来源授权，Primary 结束会话。Android 报告 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 时显示工作资料策略限制，其余情况下提示重新运行 Bootstrap。验证方式见 [Android 9 域内安装受限](emulator.md#android-9-域内安装受限)。其他回执按下表处理。
 
 | 系统回执 | 安装页结果 |
 | --- | --- |
 | `STATUS_PENDING_USER_ACTION` | 打开系统确认界面并继续等待。确认 Intent 缺失或无法打开时报告失败 |
 | `STATUS_SUCCESS` | 安装成功，随后尝试写入所附 OBB |
 | `STATUS_FAILURE_ABORTED` | 安装已取消 |
-| `STATUS_FAILURE_BLOCKED` | 安装被系统阻止。应用缺少安装来源权限时提供系统设置入口 |
+| `STATUS_FAILURE_BLOCKED` | 安装被系统阻止 |
 | 其他状态 | 系统安装失败 |
 
 系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。

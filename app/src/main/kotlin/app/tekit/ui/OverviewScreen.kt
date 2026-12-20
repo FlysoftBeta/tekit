@@ -65,7 +65,7 @@ internal fun OverviewScreen(
 }
 
 /** The issue shown in the overview hero. */
-internal enum class StatusIssue { Vpn, Daemon, Permissions }
+internal enum class StatusIssue { Vpn, Daemon, Accessibility }
 
 internal fun statusIssue(
     snapshot: ProductRuntime.Snapshot,
@@ -74,7 +74,7 @@ internal fun statusIssue(
     return when {
         snapshot.state.vpnWanted && !VpnStartupPolicy.isLive(vpnState) -> StatusIssue.Vpn
         !snapshot.daemonReady -> StatusIssue.Daemon
-        snapshot.permissions?.accessibility == false -> StatusIssue.Permissions
+        snapshot.permissions?.accessibility == false -> StatusIssue.Accessibility
         else -> null
     }
 }
@@ -127,13 +127,13 @@ private fun OverviewHero(
                 onClick = onStartVpn,
             )
         }
-        StatusIssue.Permissions -> HeroCard(
+        StatusIssue.Accessibility -> HeroCard(
             icon = TekitIcons.Warning,
-            title = stringResource(R.string.overview_permissions),
-            summary = stringResource(R.string.overview_permissions_summary),
+            title = stringResource(R.string.overview_accessibility),
+            summary = stringResource(R.string.permission_accessibility_repair_summary),
             tone = HeroTone.Problem,
         ) {
-            HeroAction(R.string.permissions_repair, TekitIcons.Repair, onRepair)
+            HeroAction(R.string.permission_accessibility_repair, TekitIcons.Repair, onRepair)
         }
     }
 }

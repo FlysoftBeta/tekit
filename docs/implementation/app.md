@@ -32,7 +32,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 - `updateState` 和 `updateConfig` 由 Primary 持久化。`persistState` 用于必须先写入记录的操作。`updateConfig` 更新日志配置，Primary 将派生设备策略推送给 Daemon。写入失败发布 `lastError`。
 - `daemonCall` 要求 Primary 会话已就绪。会话不可用或服务端返回 `UNAVAILABLE` 时，通用入口报告 `NEEDS_DAEMON`。`stopDaemon` 向该次接入请求 `system.stop`，收到回复后发布停止中状态。
 - 试调密度经 `display.baseline`、`display.try`、`display.confirm`、`display.cancel`，生命周期取消成功后才清除试调记录。
-- 域内安装、启动和卸载使用当前资料的 Android 接口。域外目录登记和删除、Main User 包的安装和卸载各有独立入口与结果。自更新覆盖 Primary 及已安装的 Companion。`removeCompanion` 与 `deleteManagedProfile` 分别发布结果。系统应用清单由 `appListPlan`、`appListApply` 和 `updateAppListBlocklist` 管理。`repairPermissions` 发起权限修复，应用列表计划通过 `ifly.login` 获取 OEM 登录信息，`startOemActivity` 委托 Daemon 打开设备入口。参见 [安装更新](installation.md) 和 [移除](removal.md)。
+- 域内安装、启动和卸载使用当前资料的 Android 接口。域外目录登记和删除、Main User 包的安装和卸载各有独立入口与结果。自更新覆盖 Primary 及已安装的 Companion。`removeCompanion` 与 `deleteManagedProfile` 分别发布结果。系统应用清单由 `appListPlan`、`appListApply` 和 `updateAppListBlocklist` 管理。应用列表计划通过 `ifly.login` 获取 OEM 登录信息，`startOemActivity` 委托 Daemon 打开设备入口。参见 [安装更新](installation.md) 和 [移除](removal.md)。
 
 ## Daemon 握手与 Companion 设置
 
@@ -45,6 +45,12 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 握手就绪后，[`PrimaryCompanionSetup`](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionSetup.kt) 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步在同次接入上请求 `companion.setup`。空失败列表仅在接入有效且记录为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束保留 `PENDING`。移除入口先持久化 `MANUAL_ONLY`，再在设置任务空闲时发送 RPC。自更新保留该字段。
 
 维护页可在 Binder 接入后对任一记录值显式发起设置。它保存 `PENDING` 并重置本进程触发标记，再由成功的握手发起设置 RPC。布尔返回值表示本轮已安排请求，设置结果由异步回复确定。
+
+### 运行时权限维护
+
+`repairPermissions` 在当前 Primary 会话就绪时调用 `system.repair`，将回复的权限读数发布到同次接入。[Daemon 处理器](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureHandlers.kt) 确认 Main User 已安装 Companion 时立即执行一轮策略收敛，Companion 缺位时仅读取状态。日常收敛与主动修复共用 [`AccessibilityEnsurer`](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/Ensurers.kt)，补齐 tekit 无障碍服务组件及启用标记。
+
+工作资料的存储权限与安装来源授权缺失时，通过 [Bootstrap](bootstrap-helper.md#部署授权) 重新部署。管理身份由入口独立校验，失败时进入[只读重装状态页](ui.md#界面入口与角色)。
 
 ## 解锁、VPN 与激活
 

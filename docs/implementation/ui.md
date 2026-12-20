@@ -17,7 +17,7 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，显示与落点对应的[只读状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，只显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
 
 ### Dock 与安装窗口
 
@@ -25,9 +25,13 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 安装窗口使用 [`InstallViewModel`](../../app/src/main/kotlin/app/tekit/ui/InstallViewModel.kt) 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，分包选择可以切换和重置。域内安装在 Android 要求时打开系统确认窗口，完成后可打开已安装应用。域外窗口分别显示登记确认、登记结果和安装结果。登记遇到域外安装版本未知时另行确认，观测到版本冲突时拒绝登记。域外安装替换已知版本且应用列入 `alwaysRunApps` 时，完成页提示重启设备。两侧版本信息分别显示，并提示 Android 可能在用户之间共享同包名应用的版本。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)，操作契约见 [安装更新](installation.md)。
 
+域内安装因缺少安装来源授权失败时，安装页提示重新运行 Bootstrap。Android 工作资料策略禁止从未知来源安装时，安装页显示专用的策略限制提示。
+
 ## Compose 导航与操作状态
 
 [`TekitApp`](../../app/src/main/kotlin/app/tekit/ui/TekitApp.kt) 收集 `snapshotFlow`、`VpnController.state` 和 `kernelReload`。它持有安装和更新文件选择器、多卷选择器，以及密度试调、应用列表审阅、移除失败的对话框和共用 Snackbar。网络页直接提交 VPN 意图，页面销毁时触发密度试调取消。
+
+[`FilePickerDialog`](../../app/src/main/kotlin/app/tekit/ui/FilePicker.kt) 在缺少读取共享存储的部署授权时，显示可关闭的 Bootstrap 重装提示。
 
 - 一级目的地按 `Overview`、`Apps`、`Network`、`Device`、`Maintenance` 排列。小于 600 dp 时用底部导航，否则用侧边导航。常规页面宽度上限为 720 dp，有副栏的页面从 760 dp 起可双栏，上限为 1200 dp。
 - [`Navigator`](../../app/src/main/kotlin/app/tekit/ui/Navigation.kt) 保存一个目的地和路由栈。`Status`、`LocalPolicy`、`Logs`、`LogSettings` 使用常规页面，`Proxy`、`Config` 全屏并隐藏导航。选择目的地清空栈，返回弹出栈顶或返回 `Overview`。`rememberSaveableStateHolder` 按目的地或路由保存页面状态，移出栈的页面释放自身保存状态。
@@ -41,7 +45,7 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 VPN 开关已开启且服务已停止或启动失败时，[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 优先显示 VPN 问题，提供启动或重试操作，并显示启动失败的原因。Daemon 未就绪时在主卡片或状态页入口标明，入口可用于激活。Daemon 就绪且无待处理的 VPN 问题时，缺少无障碍权限会显示修复操作。存在 Daemon 或运行时错误时显示错误信息。
 
-[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态，以及无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
+[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态。权限区仅显示 Main User 的无障碍状态及修复入口，修复需要 Daemon 会话就绪。VPN 区从 `VpnController` 读取本侧服务状态并提供网络页入口，Daemon 离线时也可使用。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
 
 <a id="profile-status-sharing-ui"></a>
 
