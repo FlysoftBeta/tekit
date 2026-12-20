@@ -8,6 +8,7 @@ const holderLog = '/data/local/tmp/tekit-daemon-lock-holder.stdout';
 const runFixture = 'su 1000 /system/bin/env' +
     ` CLASSPATH=${fixtureApk} /system/bin/app_process /system/bin app.tekit.daemon.DaemonLockSmokeMain`;
 const ready = 'DAEMON_LOCK_READY';
+const cleanup = 'DAEMON_LOCK_CLEANUP';
 const yielded = 'DAEMON_LOCK_YIELDED';
 const acquired = 'DAEMON_LOCK_ACQUIRED';
 
@@ -59,7 +60,7 @@ async function runDaemonLockSmoke(adb, testApk) {
 
     const successor = adb(['shell', '-T', `${runFixture} successor`], 15_000);
     await Promise.all([
-        holder.then((result) => requireMarkers('Daemon lock holder', result, [ready, yielded])),
+        holder.then((result) => requireMarkers('Daemon lock holder', result, [ready, cleanup, yielded])),
         successor.then((result) => requireMarkers('Daemon lock successor', result, [acquired])),
     ]);
 }

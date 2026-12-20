@@ -36,7 +36,9 @@ For smoke runs alongside development, record the source revision and working cha
 
 ## Daemon tests
 
-The Android 9 lock handoff test runs two short-lived instances of [DaemonLockSmokeMain](../../daemon/src/androidTest/kotlin/app/tekit/daemon/DaemonLockSmokeMain.kt) using the emulator's `su 1000`. Both processes verify the Android version, emulator hardware, ABI and UID. The holder must receive the yield request and exit. The successor must encounter contention before acquiring the same abstract socket. The test uses the production lock without starting Daemon services.
+The Android 9 lock handoff test runs two short-lived instances of [DaemonLockSmokeMain](../../daemon/src/androidTest/kotlin/app/tekit/daemon/DaemonLockSmokeMain.kt) using the emulator's `su 1000`. Both processes verify the Android version, emulator hardware, ABI and UID. The test uses the production lock, handoff, lifecycle and bridge connection with an inert session token. It runs independently of the device services in `DaemonRuntime`.
+
+The holder publishes its session, enters an exclusive operation and listens for a yield request. The successor must encounter contention before requesting the same abstract socket. On yield the holder checks that cleanup withdraws and releases the session once, that the exclusive gate stays closed and that the process can exit successfully. The [host runner](../../tools/emulator/daemon-lock.js) requires the holder's readiness, cleanup and yield markers in order, followed by successful acquisition by the successor. Either process exiting with an error fails the run.
 
 ```powershell
 .\gradlew.bat :daemon:assembleDebugAndroidTest
