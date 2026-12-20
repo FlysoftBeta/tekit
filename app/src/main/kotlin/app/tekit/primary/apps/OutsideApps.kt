@@ -17,15 +17,22 @@ internal data class OutsideApp(
     val label: String get() = catalogue?.row?.name?.takeIf(String::isNotBlank) ?: packageName
 }
 
+internal fun AppState.outsideAppPackages(): Set<String> = buildSet {
+    addAll(managedApps)
+    addAll(mdmScope)
+    for (claim in installClaims) add(claim.packageName)
+}
+
 /** Local state identifies packages to show. Installation facts come from the main-user catalogue. */
 internal fun outsideAppsOf(catalogue: MdmApps?, state: AppState): List<OutsideApp> {
     val entries = catalogue?.apps.orEmpty().associateBy { it.row.packageName }
     val pending = state.installClaims.mapTo(mutableSetOf()) { it.packageName }
-    val tracked = state.managedApps.toSet() + pending
-    return (state.mdmScope.toSet() + tracked)
+    val managed = state.managedApps.toSet()
+    return state.outsideAppPackages()
         .filter { it.isNotBlank() && it != Endpoints.APP_PACKAGE }
         .map { packageName ->
             val entry = entries[packageName]
+            val installPending = packageName in pending
             OutsideApp(
                 packageName = packageName,
                 catalogue = entry,
@@ -34,8 +41,8 @@ internal fun outsideAppsOf(catalogue: MdmApps?, state: AppState): List<OutsideAp
                     catalogue == null || catalogue.truncated -> null
                     else -> false
                 },
-                trackedInstall = packageName in tracked,
-                installPending = packageName in pending,
+                trackedInstall = packageName in managed || installPending,
+                installPending = installPending,
             )
         }
         .sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))

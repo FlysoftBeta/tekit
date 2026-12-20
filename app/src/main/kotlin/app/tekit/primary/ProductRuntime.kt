@@ -9,8 +9,10 @@ import app.tekit.logs.LogFilter
 import app.tekit.logs.LogLines
 import app.tekit.logs.LogView
 import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.PendingInstalls
 import app.tekit.primary.apps.PreparedInstall
+import app.tekit.primary.apps.observeOutsideInstall
 import app.tekit.primary.mdm.AppListSync
 import app.tekit.primary.update.SelfUpdate
 import app.tekit.primary.update.UpdateRecovery
@@ -23,6 +25,7 @@ import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
+import app.tekit.protocol.MdmApps
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
@@ -53,6 +56,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Assembles Primary services and publishes product state with daemon readiness.
@@ -507,6 +511,22 @@ class ProductRuntime internal constructor(
             .distinct()
             .sorted()
         persistState { state -> state.copy(appListBlocklist = normalized) }
+    }
+
+    /** Reads the Main User version for an install preview. */
+    internal suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation =
+        try {
+            daemonClient.call(Methods.MdmApps, Unit).observeOutsideInstall(packageName)
+        } catch (_: RpcException) {
+            OutsideInstallObservation.Unknown
+        }
+
+    /** Refreshes the catalogue and settles install claims on the current ready session. */
+    internal suspend fun refreshAppsCatalogue(): MdmApps? {
+        val attachment = daemonSession.readyAttachment() ?: return null
+        val daemon = daemonSession.clientFor(attachment)
+        val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(this@ProductRuntime, daemon) }
+        return catalogue.takeIf { daemon.isAvailable() }
     }
 
     internal suspend fun registerOutsidePackage(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {

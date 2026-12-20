@@ -16,7 +16,7 @@ class AppListSyncTest {
             managedApps = listOf("com.example.one", "com.example.shared"),
             mdmScope = listOf(
                 "com.example.one",
-                "com.example.old",
+                " com.example.old ",
                 "com.example.old",
                 " ",
             ),

@@ -20,8 +20,6 @@ import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.ProfileApps
 import app.tekit.primary.apps.ProfileInstallException
 import app.tekit.primary.apps.SplitPlan
-import app.tekit.primary.apps.observeOutsideInstall
-import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
@@ -244,15 +242,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private suspend fun factsOf(files: PreparedInstall): InstallFacts {
         val base = files.base
         val icon = files.loadIcon(packageManager).toImageBitmap()
-        val observed = if (outside) {
-            try {
-                runtime.daemonClient.call(Methods.MdmApps, Unit).observeOutsideInstall(base.packageName)
-            } catch (_: RpcException) {
-                OutsideInstallObservation.Unknown
-            }
-        } else {
-            null
-        }
+        val observed = if (outside) runtime.observeOutsideInstall(base.packageName) else null
         return InstallFacts(
             packageName = base.packageName,
             label = base.label,

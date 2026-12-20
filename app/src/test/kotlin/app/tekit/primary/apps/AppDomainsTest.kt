@@ -3,6 +3,7 @@ package app.tekit.primary.apps
 import android.content.pm.PackageInstaller
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.StreamedFile
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
@@ -34,7 +35,11 @@ class AppDomainsTest {
 
     @Test
     fun outsideMembershipDoesNotSupplyAnInstalledVersion() {
-        val state = AppState(managedApps = listOf("installed"), installClaims = listOf(InstallClaim("pending", 3, 1)))
+        val state = AppState(
+            managedApps = listOf("installed", Endpoints.APP_PACKAGE),
+            mdmScope = listOf("installed", ""),
+            installClaims = listOf(InstallClaim("pending", 3, 1)),
+        )
         val catalogue = MdmApps(emptyList(), truncated = false)
         val apps = outsideAppsOf(catalogue, state)
         assertEquals(listOf("installed", "pending"), apps.map(OutsideApp::packageName))

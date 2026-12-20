@@ -13,7 +13,6 @@ import app.tekit.ipc.DaemonClient
 import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.primary.apps.InstallPackageException
-import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.apps.SystemApp
 import app.tekit.primary.apps.SystemApps
 import app.tekit.primary.update.VolumeRequest
@@ -38,6 +37,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -461,19 +461,13 @@ internal class TekitUiState(
     fun loadSystemApps() {
         val generation = ++systemLoadGeneration
         appsCatalogue = null
-        val daemon = readyDaemonOrNull()
-        if (daemon == null) {
-            systemLoading = false
-            systemError = null
-            return
-        }
         systemLoading = true
         systemError = null
-        scope.launch {
+        // Start on the caller so the refresh pins the ready session for this request.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(runtime, daemon) }
-                if (generation != systemLoadGeneration || !daemon.isAvailable()) return@launch
-                appsCatalogue = catalogue
+                val catalogue = runtime.refreshAppsCatalogue() ?: return@launch
+                if (generation == systemLoadGeneration) appsCatalogue = catalogue
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

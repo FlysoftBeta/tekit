@@ -133,11 +133,7 @@ internal object SystemApps {
      * Packages tracked by outside app management use the outside apps actions.
      */
     private fun requireNotManaged(runtime: ProductRuntime, packageName: String) {
-        val state = runtime.state
-        if (
-            packageName in state.managedApps || packageName in state.mdmScope ||
-            state.installClaims.any { it.packageName == packageName }
-        ) {
+        if (packageName in runtime.state.outsideAppPackages()) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
                 "package $packageName is managed by tekit; use 域外应用",
@@ -179,10 +175,7 @@ internal object SystemApps {
  * and the packages tracked by outside app management.
  */
 internal fun systemAppsOf(catalogue: MdmApps, state: AppState): List<SystemApp> {
-    val excluded = (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName } + Endpoints.APP_PACKAGE)
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .toSet()
+    val excluded = state.outsideAppPackages().mapTo(mutableSetOf(Endpoints.APP_PACKAGE), String::trim)
     return catalogue.apps
         .filter { app ->
             app.row.packageName.isNotBlank() && app.row.packageName.trim() !in excluded

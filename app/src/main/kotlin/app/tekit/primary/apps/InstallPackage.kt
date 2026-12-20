@@ -36,10 +36,10 @@ class InstallPackageException(message: String, cause: Throwable? = null) : IOExc
  * One package ready to install: the base APK, all splits of the bundle and the OBB files. Which
  * splits are installed is a set of their names; [plan] holds the choices and the default.
  *
- * The APKs stay in the opened package: each [StreamedFile] reads its bytes again at install time and
- * carries the MD5 they had when they were inspected, which the daemon checks before it commits, so
- * what was inspected is what gets installed. The owner calls [close] once the install ended or was
- * declined.
+ * The APKs stay in the opened package. Each [StreamedFile] reads its bytes again at install time and
+ * carries the MD5 recorded during inspection. [ProfileApps] checks the MD5 while writing a profile
+ * install, and the daemon does the check for an outside install. The owner calls [close] once the
+ * install ends or is declined.
  */
 internal class PreparedInstall(
     val base: LocalApk,

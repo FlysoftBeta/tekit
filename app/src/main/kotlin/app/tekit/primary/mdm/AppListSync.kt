@@ -7,6 +7,7 @@ import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreams
 import app.tekit.primary.ProductRuntime
 import app.tekit.primary.apps.PackageOperations
+import app.tekit.primary.apps.outsideAppPackages
 import app.tekit.protocol.AppListApply
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListEntry
@@ -35,11 +36,10 @@ import kotlinx.coroutines.withContext
  * contains them. A sync does not change the set.
  */
 internal fun appListPayload(state: AppState, dataList: List<AppListEntry>): AppListPayload {
-    val keepPackages =
-        (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName })
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
+    val keepPackages = state.outsideAppPackages()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
     return AppListPayload(dataList = dataList, keepPackages = keepPackages)
 }
 

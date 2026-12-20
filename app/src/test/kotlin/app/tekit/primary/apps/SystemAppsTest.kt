@@ -4,23 +4,26 @@ import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.MdmRow
 import app.tekit.state.AppState
+import app.tekit.state.InstallClaim
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SystemAppsTest {
     @Test
-    fun theListExcludesTekitsManagedAndScopedPackages() {
+    fun theListExcludesTekitAndPackagesFromOutsideAppManagement() {
         val catalogue = MdmApps(
             apps = listOf(
                 app("app.tekit"),
                 app("com.example.managed"),
                 app("com.example.scoped"),
+                app("com.example.pending"),
                 app("com.example.free"),
             ),
         )
         val state = AppState(
             managedApps = listOf("com.example.managed"),
-            mdmScope = listOf("com.example.scoped"),
+            mdmScope = listOf(" com.example.scoped "),
+            installClaims = listOf(InstallClaim("com.example.pending", 7, 1L)),
         )
 
         val listed = systemAppsOf(catalogue, state)
