@@ -59,10 +59,11 @@ internal class PreparedInstall(
 
     val expansionSize: Long get() = expansions?.size ?: 0L
 
-    fun requireOutsideCompatible() {
+    fun requireOutsideCompatible(): Int {
         if (expansions != null) {
             throw InstallPackageException("此安装包包含 OBB 数据包。tekit 无法写入域外的 OBB 目录，请选择不含 OBB 的安装包。")
         }
+        return base.requireCatalogueVersion()
     }
 
     /** The launcher icon, or the system's default one. */
@@ -82,6 +83,14 @@ internal class PreparedInstall(
             // The descriptor was only read; nothing is lost when it fails to close.
         }
     }
+}
+
+/** The OEM catalogue and Main User installation requests use positive signed 32-bit codes. */
+internal fun LocalApk.requireCatalogueVersion(): Int {
+    if (longVersionCode !in 1L..Int.MAX_VALUE.toLong()) {
+        throw InstallPackageException("域外目录无法表示版本号 $longVersionCode。")
+    }
+    return longVersionCode.toInt()
 }
 
 /** The OBB [entries] of [archive], which stay there until the package is installed. */

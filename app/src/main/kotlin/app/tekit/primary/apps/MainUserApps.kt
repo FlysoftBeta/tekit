@@ -58,13 +58,13 @@ internal class MainUserApps(
         selected: Set<String>,
         daemon: DaemonClient,
     ) = PackageOperations.withLock {
-        prepared.requireOutsideCompatible()
+        val versionCode = prepared.requireOutsideCompatible()
         val base = prepared.base
         if (base.packageName !in record.state.mdmScope) {
             throw InstallPackageException("请先登记此安装包的域外目录")
         }
         val apks = prepared.files(selected)
-        val claim = InstallClaim(base.packageName, base.versionCode, System.currentTimeMillis())
+        val claim = InstallClaim(base.packageName, versionCode, System.currentTimeMillis())
         val previousClaims = record.state.installClaims.filter { it.matches(claim) }
         val wasPending = PendingInstalls.contains(base.packageName)
         record.persistPackageChange("无法保存域外安装记录") { state ->
@@ -72,22 +72,19 @@ internal class MainUserApps(
         }
         PendingInstalls.add(base.packageName)
         onPendingInstallsChanged()
-        try {
-            val result = DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
+        val installed = try {
+            DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
                 daemon.callWithFiles(
                     Methods.MdmInstall,
                     MdmInstallParams(
                         packageName = base.packageName,
-                        versionCode = base.versionCode,
+                        versionCode = claim.versionCode,
                         files = apks.map { InstallFile(it.size, it.md5) },
                         timeoutMs = DEFAULT_INSTALL_TIMEOUT_MS,
                     ),
                     descriptors,
                     installRpcTimeout(DEFAULT_INSTALL_TIMEOUT_MS),
                 )
-            }
-            if (result.packageName != base.packageName) {
-                throw RpcException(ErrorCode.INTERNAL, "域外安装返回了其他包名：${result.packageName}")
             }
         } catch (failure: CancellationException) {
             throw failure
@@ -105,16 +102,7 @@ internal class MainUserApps(
             }
             throw failure
         }
-        try {
-            record.persist { state ->
-                state.copy(
-                    managedApps = state.managedApps.withPackage(base.packageName),
-                    installClaims = state.installClaims - claim,
-                )
-            }
-        } catch (failure: RuntimeException) {
-            throw OutsideInstallRecordException(failure)
-        }
+        record.settleOutsideInstall(claim, installed)
         clearPendingInstalls(listOf(base.packageName))
     }
 
@@ -245,7 +233,7 @@ internal fun LocalApk.toMdmRow(): MdmRow =
         downloadUrl = "",
         type = 0,
         size = size,
-        versionCode = versionCode,
+        versionCode = requireCatalogueVersion(),
         versionName = versionName,
         signature = signature,
         md5 = md5,
@@ -253,6 +241,27 @@ internal fun LocalApk.toMdmRow(): MdmRow =
     )
 
 private const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
+
+/** A successful RPC settles the claim only when its installed facts match the requested package and version. */
+internal fun PrimaryState.settleOutsideInstall(claim: InstallClaim, installed: MdmInstalled) {
+    if (installed.packageName != claim.packageName || installed.versionCode != claim.versionCode) {
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "无法确认域外安装结果：请求 ${claim.packageName} (${claim.versionCode})，" +
+                "返回 ${installed.packageName} (${installed.versionCode})",
+        )
+    }
+    try {
+        persist { state ->
+            state.copy(
+                managedApps = state.managedApps.withPackage(claim.packageName),
+                installClaims = state.installClaims - claim,
+            )
+        }
+    } catch (failure: RuntimeException) {
+        throw OutsideInstallRecordException(failure)
+    }
+}
 
 internal fun MdmApps.confirmedClaims(claims: List<InstallClaim>): Set<InstallClaim> {
     val installed = apps.associate { it.row.packageName to it.installedVersionCode }

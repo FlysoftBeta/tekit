@@ -25,8 +25,7 @@ data class LocalApk(
     val size: Long,
     val label: String,
 ) {
-    val versionCode: Int get() = longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val versionName: String get() = manifestVersionName ?: versionCode.toString()
+    val versionName: String get() = manifestVersionName?.takeIf(String::isNotBlank) ?: longVersionCode.toString()
 }
 
 /** The checks of a managed install on facts read elsewhere; every refusal is a BAD_REQUEST. */
@@ -107,10 +106,10 @@ private fun validate(local: LocalApk) {
             "app.tekit is installed by self-update, not by the managed installer",
         )
     }
-    if (local.versionCode <= 0) {
+    if (local.longVersionCode <= 0) {
         throw RpcException(
             ErrorCode.BAD_REQUEST,
-            "version code ${local.versionCode} is not positive",
+            "version code ${local.longVersionCode} is not positive",
         )
     }
     if (local.signature.isBlank()) {

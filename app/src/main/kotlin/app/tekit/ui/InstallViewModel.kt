@@ -309,7 +309,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
             label = base.label,
             icon = icon,
             seed = TileColor.seed(icon),
-            version = PackageVersion(base.versionName, base.versionCode),
+            version = PackageVersion(base.versionName, base.longVersionCode),
             current = if (outside) (observed as? OutsideInstallObservation.Installed)?.version
             else installedProfileVersion(base.packageName),
             outsideVersionUnknown = observed == OutsideInstallObservation.Unknown,
@@ -323,8 +323,8 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private fun installedProfileVersion(packageName: String): PackageVersion? {
         return try {
             val info = packageManager.getPackageInfo(packageName, 0)
-            val code = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            PackageVersion(info.versionName ?: code.toString(), code)
+            val code = info.longVersionCode
+            PackageVersion(info.versionName?.takeIf(String::isNotBlank) ?: code.toString(), code)
         } catch (_: PackageManager.NameNotFoundException) {
             null
         }

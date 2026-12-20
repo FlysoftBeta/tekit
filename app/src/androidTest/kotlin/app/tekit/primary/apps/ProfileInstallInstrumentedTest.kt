@@ -165,7 +165,7 @@ class ProfileInstallInstrumentedTest {
             val prepared = InstallPackages.prepare(app, fixtureUri)
             val receipt = try {
                 assertEquals(FIXTURE_PACKAGE, prepared.base.packageName)
-                assertEquals(FIXTURE_VERSION_CODE, prepared.base.versionCode)
+                assertEquals(FIXTURE_VERSION_CODE.toLong(), prepared.base.longVersionCode)
                 assertEquals(FIXTURE_VERSION_NAME, prepared.base.versionName)
                 if (mode == "confirmed") {
                     val installerPackage = checkNotNull(arguments.getString("systemInstaller")) {

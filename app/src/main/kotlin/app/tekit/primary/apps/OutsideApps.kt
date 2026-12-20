@@ -5,7 +5,7 @@ import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.state.AppState
 
-internal data class PackageVersion(val name: String, val code: Int)
+internal data class PackageVersion(val name: String, val code: Long)
 
 internal data class OutsideApp(
     val packageName: String,
@@ -52,7 +52,7 @@ internal fun outsideAppsOf(catalogue: MdmApps?, state: AppState): List<OutsideAp
 internal fun MdmApps?.observeOutsideInstall(packageName: String): OutsideInstallObservation {
     val entry = this?.apps?.firstOrNull { it.row.packageName == packageName }
         ?: return OutsideInstallObservation.Unknown
-    val code = entry.installedVersionCode ?: return OutsideInstallObservation.Absent
+    val code = entry.installedVersionCode?.toLong() ?: return OutsideInstallObservation.Absent
     return OutsideInstallObservation.Installed(PackageVersion(entry.installedVersionName ?: code.toString(), code))
 }
 
@@ -73,7 +73,7 @@ internal fun requireOutsideRegistrationVersion(
             if (!acceptUnknownVersion) throw ConfirmUnknownOutsideVersion()
         }
         is OutsideInstallObservation.Installed -> {
-            if (observation.version.code != targetVersion) {
+            if (observation.version.code != targetVersion.toLong()) {
                 throw InstallPackageException(
                     "域外已安装版本 ${observation.version.code}，安装包版本为 $targetVersion。" +
                         "登记会导致目录与已安装应用的版本失配。",

@@ -216,7 +216,7 @@ private fun VersionChange(facts: InstallFacts) {
         InfoLine(versionText(R.string.install_version, facts.version))
         return
     }
-    val change = changeOf(facts)
+    val change = versionChangeOf(facts.version, current)
     val color = if (change == VersionChangeKind.DOWNGRADE) {
         MaterialTheme.colorScheme.error
     } else {
@@ -355,7 +355,7 @@ private fun ReadyStatus(
                 CenteredText(stringResource(R.string.apps_register_version_conflict))
             }
         }
-        if (changeOf(facts) == VersionChangeKind.DOWNGRADE) {
+        if (versionChangeOf(facts.version, facts.current) == VersionChangeKind.DOWNGRADE) {
             CenteredText(
                 stringResource(R.string.install_downgrade_hint),
                 MaterialTheme.colorScheme.error,
@@ -567,7 +567,7 @@ private fun Actions(
             InstallUiState.Preparing -> Action(R.string.cancel, onClose)
             is InstallUiState.Ready -> {
                 if (connected) {
-                    Action(changeOf(state.facts).action, onInstall)
+                    Action(versionChangeOf(state.facts.version, state.facts.current).action, onInstall)
                     onRegister?.let { Action(R.string.apps_register, it) }
                 } else {
                     Action(R.string.install_open_tekit, onOpenTekit)
@@ -641,18 +641,18 @@ private fun Action(label: Int, onClick: () -> Unit) {
 }
 
 /** How the opened version relates to the installed one, with the texts that say so. */
-private enum class VersionChangeKind(val version: Int, val action: Int) {
+internal enum class VersionChangeKind(val version: Int, val action: Int) {
     NEW(R.string.install_version, R.string.install_action_install),
     UPGRADE(R.string.install_version_upgrade, R.string.install_action_upgrade),
     REINSTALL(R.string.install_version_reinstall, R.string.install_action_reinstall),
     DOWNGRADE(R.string.install_version_downgrade, R.string.install_action_downgrade),
 }
 
-private fun changeOf(facts: InstallFacts): VersionChangeKind {
-    val current = facts.current ?: return VersionChangeKind.NEW
+internal fun versionChangeOf(version: PackageVersion, current: PackageVersion?): VersionChangeKind {
+    if (current == null) return VersionChangeKind.NEW
     return when {
-        facts.version.code > current.code -> VersionChangeKind.UPGRADE
-        facts.version.code == current.code -> VersionChangeKind.REINSTALL
+        version.code > current.code -> VersionChangeKind.UPGRADE
+        version.code == current.code -> VersionChangeKind.REINSTALL
         else -> VersionChangeKind.DOWNGRADE
     }
 }

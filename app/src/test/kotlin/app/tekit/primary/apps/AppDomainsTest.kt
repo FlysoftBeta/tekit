@@ -93,12 +93,13 @@ class AppDomainsTest {
         val longVersionCode = (1L shl 32) or 7L
         val apk = LocalApk("example", longVersionCode, "1.7", "signature", "digest", 1L, "Example")
 
-        assertEquals(Int.MAX_VALUE, apk.toMdmRow().versionCode)
+        assertThrows(InstallPackageException::class.java) { apk.toMdmRow() }
+        assertEquals(Int.MAX_VALUE, apk.copy(longVersionCode = Int.MAX_VALUE.toLong()).toMdmRow().versionCode)
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
             apk.confirmProfileInstall { "another.package" to longVersionCode }
         }
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            apk.confirmProfileInstall { "example" to apk.versionCode.toLong() }
+            apk.confirmProfileInstall { "example" to Int.MAX_VALUE.toLong() }
         }
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
             apk.confirmProfileInstall { "example" to (longVersionCode + 1L) }
@@ -177,7 +178,17 @@ class AppDomainsTest {
         }, null)
 
         assertThrows(InstallPackageException::class.java) { packageWithObb.requireOutsideCompatible() }
-        packageWithoutObb.requireOutsideCompatible()
+        assertEquals(7, packageWithoutObb.requireOutsideCompatible())
+    }
+
+    @Test
+    fun outsideInstallRejectsAnUnrepresentableVersionBeforeOpeningFiles() {
+        val apk = LocalApk("example", 0x1_0000_0007L, "1.7", "signature", "digest", 1L, "Example")
+        val baseFile = StreamedFile(apk.size, apk.md5) { error("unopened APK") }
+        val prepared = PreparedInstall(apk, SplitPlan.NONE, baseFile, emptyMap(), null, {
+            error("unloaded icon")
+        }, null)
+        assertThrows(InstallPackageException::class.java) { prepared.requireOutsideCompatible() }
     }
 
     @Test
