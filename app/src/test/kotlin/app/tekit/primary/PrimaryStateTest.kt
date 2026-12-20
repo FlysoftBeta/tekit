@@ -175,7 +175,7 @@ class PrimaryStateTest {
         assertEquals(PrimaryStateChanges(), changes)
 
         record.persist { it.copy(vpnWanted = false) }
-        assertEquals(PrimaryStateChanges(sharedPreferences = true), changes)
+        assertEquals(PrimaryStateChanges(), changes)
         record.persistConfig { it.copy() }
         assertEquals(PrimaryStateChanges(), changes)
         record.persistConfig {
@@ -195,7 +195,7 @@ class PrimaryStateTest {
         record.persistConfig { AppConfig() }
         assertEquals(PrimaryStateChanges(logCollection = true), changes)
         record.persistConfig { it.copy(autoActivation = false, logCollect = it.logCollect.copy(enabled = true)) }
-        assertEquals(PrimaryStateChanges(devicePolicy = true, logCollection = true, sharedPreferences = true), changes)
+        assertEquals(PrimaryStateChanges(devicePolicy = true, logCollection = true), changes)
     }
 
     @Test

@@ -1,6 +1,6 @@
 # Bridge implementation
 
-Daemon attaches separately to Primary and Companion to serve App RPC. Primary and Companion use one direct Android URI grant for saved preferences, live core status, a TUN descriptor and connection owner lookups. The Companion connection operates independently of Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
+Daemon attaches separately to Primary and Companion to serve App RPC. Companion uses Android's persisted URI permission to obtain a Binder from Primary. That connection carries saved preferences, live core status, a TUN descriptor and connection owner lookups. The Companion connection operates independently of Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
 
 ## App–Daemon attachment
 
@@ -61,7 +61,7 @@ Append new Daemon transactions to the end of the AIDL interface and keep the one
 
 <a id="grant-and-authorization"></a>
 
-Companion receives the Intent in `ProfileStatusAuthorizationActivity`, protected by the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. It checks the calling component, source profile, local management authority, URI and flags. It rejects write and prefix grants, extra ClipData and Intent selectors. Companion persists the permission and queries Primary. Primary confirms the pending grant only after successfully reading its saved preferences. Companion requires one valid preference row and the expected bridge Binder to accept the grant. Both preferences can be off. [Receiver declaration](../../app/src/main/AndroidManifest.xml) · [Grant receiver](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt) · [Companion grant](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt)
+Companion receives the Intent in `ProfileStatusAuthorizationActivity`, protected by the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. It checks the calling component, source profile, local management authority, URI and flags. It rejects write and prefix grants, extra ClipData and Intent selectors. Companion persists the permission and queries Primary. Primary confirms the pending grant and returns its bridge Binder only when the saved product record is available. Companion checks the Binder interface before accepting the grant. [Receiver declaration](../../app/src/main/AndroidManifest.xml) · [Grant receiver](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt) · [Companion grant](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt)
 
 The receiver retains acceptance across rotation in a ViewModel and cancels it when management access is lost. Primary matches the Activity result to the outstanding request and checks the persisted grant before returning success. A pending request expires after two minutes. Failed or canceled acceptance releases the new grant, and Primary discards an unconfirmed request when its matching Activity result arrives.
 
@@ -73,14 +73,14 @@ The receiver retains acceptance across rotation in a ViewModel and cancels it wh
 
 The page, receiver, Provider and live connection run in each user's main App process. Companion queries the exact granted URI with a null projection and no selection. The unexported `ProfileStatusProvider` returns `IPrimaryBridge` in cursor extras under `app.tekit.status.reader`. Companion closes the cursor and uses the Binder for subsequent exchanges. Primary binds the endpoint to the original URI and caller UID and validates the Main User package and app ID, selected profile, local authority, unlock state, and exact persisted read grant. Companion checks its own authority, selected source and permission before it uses the connection. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [IPrimaryBridge](../../app/src/main/aidl/app/tekit/sharing/IPrimaryBridge.aidl) · [Profile access](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)
 
-The initial cursor and `IPrimaryBridge.readPreferences()` represent the same projection of Primary's published product record. The cursor contains one row. The Binder read returns a two-element `long[]` in column order. An unavailable preference record yields an empty cursor or array. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
+The cursor has no data rows. `IPrimaryBridge.readPreferences()` returns a two-element `long[]` from Primary's published product record or an empty array when the record is unavailable. `sync()` carries the same array in its `preferences` field. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
 
-| Field | Value | Saved source |
+| Array index | Value | Saved source |
 | --- | --- | --- |
-| `auto_activation_preference` | `0` or `1` | `config.autoActivation` |
-| `vpn_switch_preference` | `0` or `1` | `vpnWanted` |
+| 0 | `0` or `1` | `config.autoActivation` |
+| 1 | `0` or `1` | `vpnWanted` |
 
-The live exchange uses the same preference projection. Companion publishes the authenticated values through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` that supplies its preference display, automatic Activation, forwarding and Dock eligibility. Only the current connection can publish or clear its snapshot. Loss of that connection clears the snapshot. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
+Companion publishes the authenticated sync reply through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` that supplies its preference display, automatic Activation, forwarding and Dock eligibility. Only the current connection can publish or clear its snapshot. Loss of that connection clears the snapshot. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
 
 <a id="automatic-activation-preference-read"></a>
 

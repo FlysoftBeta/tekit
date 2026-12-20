@@ -67,9 +67,9 @@ Primary marks the installer configuration as applied after the save and publicat
 
 ## Shared preferences
 
-[`SharedPrimaryPreferences`](../../app/src/main/kotlin/app/tekit/state/SharedPrimaryPreferences.kt) is the projection of `config.autoActivation` and `vpnWanted`. Each authorized Provider query, preference read or live exchange projects the validated `AppState` published by `PrimaryRuntime`. The bridge supplies values once the store has successfully loaded the record. Only the store can seed or upgrade a record.
+[`SharedPrimaryPreferences`](../../app/src/main/kotlin/app/tekit/state/SharedPrimaryPreferences.kt) is the projection of `config.autoActivation` and `vpnWanted`. `IPrimaryBridge.sync()` and `readPreferences()` read the validated `AppState` published by `PrimaryRuntime`. The bridge supplies values once the store has successfully loaded the record. Only the store can seed or upgrade a record.
 
-After a non-initial save and publication, Primary compares the previous and current projections. A change to either preference schedules a content notification on `content://app.tekit.status-sharing/preferences/<profileUser>` for observers of the granted URI. Companion uses the authorized URI to open its live connection and publishes the received projection as `livePrimaryPreferences`. The value is `null` while the connection is unavailable. The preference display, automatic Activation, VPN forwarding and Dock eligibility use that value. An automatic attempt also requires `Settings.Global.tekit_auto_activation_enabled=1`, written by Daemon's Main User Ensure engine. [Companion bridge](bridge.md#profile-status-sharing) · [VPN runtime](vpn-runtime.md)
+Companion uses the granted URI to obtain the Binder. Each successful sync on the current connection publishes the latest preferences to `livePrimaryPreferences`. The value is `null` while the connection is unavailable. The preference display, automatic Activation, VPN forwarding and Dock eligibility use that value. An automatic attempt also requires `Settings.Global.tekit_auto_activation_enabled=1`, written by Daemon's Main User Ensure engine. [Companion bridge](bridge.md#profile-status-sharing) · [VPN runtime](vpn-runtime.md)
 
 <a id="业务写入边界"></a>
 

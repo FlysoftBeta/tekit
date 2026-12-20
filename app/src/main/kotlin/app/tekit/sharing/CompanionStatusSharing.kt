@@ -109,9 +109,9 @@ internal class CompanionStatusSharing(private val context: Context) {
 
     fun primaryConnection(): PrimaryPreferenceSync.Connection? = companionStatusOperation(null) {
         val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
-        val snapshot = queryPrimary(uri) ?: return@companionStatusOperation null
+        val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
         withActiveGrant(uri, grant) {
-            primaryPreferenceSync.open(uri.toString(), grant, snapshot.bridge) {
+            primaryPreferenceSync.open(uri.toString(), grant, bridge) {
                 withLocalStatusIdentity { isActive(uri, grant) }
             }
         }
@@ -142,8 +142,8 @@ internal class CompanionStatusSharing(private val context: Context) {
 
     private fun grantChangeInProgress(): Boolean = approval != null || settings.contains(REVOKING)
 
-    private fun queryPrimary(uri: Uri): PrimaryStatusSnapshot? =
-        resolver.query(uri, null, null, null, null)?.use(::decodePrimaryStatusSnapshot)
+    private fun queryPrimary(uri: Uri): IPrimaryBridge? =
+        resolver.query(uri, null, null, null, null)?.use(::readPrimaryBridge)
 
     private fun isReadable(uri: Uri, grant: StatusGrant): Boolean {
         if (grant.userId != access.managedProfileUser) return false
@@ -193,19 +193,12 @@ internal class CompanionStatusSharing(private val context: Context) {
     }
 }
 
-internal fun decodePrimaryStatusSnapshot(cursor: Cursor): PrimaryStatusSnapshot? {
-    if (!cursor.columnNames.contentEquals(STATUS_COLUMNS) || cursor.count != 1 || !cursor.moveToFirst()) return null
-    if (cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER || cursor.getType(1) != Cursor.FIELD_TYPE_INTEGER) return null
-    val preferences = decodeStatusValues(cursor.getLong(0), cursor.getLong(1)) ?: return null
+internal fun readPrimaryBridge(cursor: Cursor): IPrimaryBridge? {
+    if (cursor.columnCount != 0 || cursor.count != 0) return null
     val binder = cursor.extras.getBinder(STATUS_READER) ?: return null
     if (binder.interfaceDescriptor != IPrimaryBridge.DESCRIPTOR) return null
-    return PrimaryStatusSnapshot(preferences, IPrimaryBridge.Stub.asInterface(binder))
+    return IPrimaryBridge.Stub.asInterface(binder)
 }
-
-internal data class PrimaryStatusSnapshot(
-    val preferences: SharedPrimaryPreferences,
-    val bridge: IPrimaryBridge,
-)
 
 internal enum class StatusGrantAcceptance { Accepted, Rejected, Failed }
 

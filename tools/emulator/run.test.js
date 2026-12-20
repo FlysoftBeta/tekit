@@ -375,12 +375,12 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
     const reader = 'INSTRUMENTATION_STATUS: tekitStatusReader=passed';
     const vpnPointer = 'INSTRUMENTATION_STATUS: tekitVpnPointer=passed';
-    const notification = 'INSTRUMENTATION_STATUS: tekitStatusNotification=passed';
+    const liveSync = 'INSTRUMENTATION_STATUS: tekitLivePreferenceSync=passed';
     const connection = 'INSTRUMENTATION_STATUS: tekitConnectCompanion=passed';
     const dock = 'INSTRUMENTATION_STATUS: tekitDockForwarding=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileReport}\r\n${reader}\r\n${ordinaryOutput}`, false), /tekitPrimaryPointer=passed/);
-    const commonReports = [reader, vpnPointer, notification, connection, dock].join('\r\n');
+    const commonReports = [reader, vpnPointer, liveSync, connection, dock].join('\r\n');
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     for (const [vpn, scenario] of [
@@ -393,11 +393,11 @@ test('requires the shared Companion connection, live preferences and Dock dispat
             /tekitVpnPointer=passed/);
         const reported = `${scenario}\r\r\n${reader}\r\n${vpnPointer}`;
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${reported}\r\n${ordinaryOutput}`, vpn),
-            /tekitStatusNotification=passed/);
-        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${reported}\r\n${notification}\r\n${ordinaryOutput}`, vpn),
+            /tekitLivePreferenceSync=passed/);
+        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${reported}\r\n${liveSync}\r\n${ordinaryOutput}`, vpn),
             /tekitConnectCompanion=passed/);
         assert.throws(() => requireCrossProfileInstrumentationSuccess(
-            `${reported}\r\n${notification}\r\n${connection}\r\n${ordinaryOutput}`, vpn), /tekitDockForwarding=passed/);
+            `${reported}\r\n${liveSync}\r\n${connection}\r\n${ordinaryOutput}`, vpn), /tekitDockForwarding=passed/);
         assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(
             `${scenario}\r\n${commonReports}\r\n${ordinaryOutput}`, vpn));
     }

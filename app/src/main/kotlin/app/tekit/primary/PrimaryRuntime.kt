@@ -19,7 +19,6 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileConnection
-import app.tekit.sharing.ProfileStatusAccess
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
@@ -92,7 +91,6 @@ internal class PrimaryRuntime(
         reportError = { reportError(it) },
     )
     val apps = ManagedApps(record, daemonSession, ::refreshVpnConfig)
-    private val statusAccess = ProfileStatusAccess(appContext)
     val logs = PrimaryLogs(
         appContext = appContext,
         logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
@@ -289,7 +287,6 @@ internal class PrimaryRuntime(
         }
         if (changes.devicePolicy) scope.launch { pushCurrentPolicy() }
         if (changes.logCollection) scope.launch { logs.applyConfig() }
-        if (changes.sharedPreferences) scope.launch { statusAccess.notifyPreferencesChanged() }
     }
 
     private fun publish(transform: (PrimarySnapshot) -> PrimarySnapshot) {
@@ -307,7 +304,6 @@ internal class PrimaryRuntime(
 internal data class PrimaryStateChanges(
     val devicePolicy: Boolean = false,
     val logCollection: Boolean = false,
-    val sharedPreferences: Boolean = false,
 )
 
 internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Boolean): PrimaryStateChanges {
@@ -315,6 +311,5 @@ internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Bo
     return PrimaryStateChanges(
         devicePolicy = previous.config.toDevicePolicy() != next.config.toDevicePolicy(),
         logCollection = previous.config.logCollect != next.config.logCollect,
-        sharedPreferences = previous.toSharedPrimaryPreferences() != next.toSharedPrimaryPreferences(),
     )
 }

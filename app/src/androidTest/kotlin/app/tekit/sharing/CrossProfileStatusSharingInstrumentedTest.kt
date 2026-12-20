@@ -6,7 +6,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
 import android.content.pm.PackageManager
-import android.database.ContentObserver
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -46,7 +45,6 @@ import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -141,7 +139,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         val initialPreferences = SharedPrimaryPreferences(true, false)
         val firstPermission = connectCompanion(profileUser, initialPreferences)
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
-        val firstBridge = assertProviderPreferences(firstUri, initialPreferences)
+        val firstBridge = assertProviderBridge(firstUri)
+        val firstConnection = checkNotNull(primaryPreferenceSync.liveConnection())
         assertBridgePreferences(firstBridge, initialPreferences)
         openCompanionStatusSharing(connected = true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
@@ -151,27 +150,27 @@ class CrossProfileStatusSharingInstrumentedTest {
             launchPrimarySettings(profileUser)
             openStatusFromPrimarySettings()
             findText(R.string.activation_auto_offline)
-        }
-        awaitStatusPreferenceNotification(profileUser, firstUri) {
-            if (vpnSmokeEnabled) {
-                clickPageLink(R.string.activation_auto)
-            } else {
-                saveAutoActivationOff(profileUser)
-            }
+            assertPreferencesHidden()
+            clickPageLink(R.string.activation_auto)
+        } else {
+            saveAutoActivationOff(profileUser)
         }
         val savedPreferences = SharedPrimaryPreferences(false, false)
         awaitStoppedWithPreferences(savedPreferences)
-        if (vpnSmokeEnabled) openCompanionStatusSharing(connected = true)
+        assertSame(firstConnection, primaryPreferenceSync.liveConnection())
+        assertStatusReadGrantUnchanged(profileUser, firstPermission)
+        assertBridgePreferences(firstBridge, savedPreferences)
+        if (vpnSmokeEnabled) {
+            assertPreferencesHidden()
+            openCompanionStatusSharing(connected = true)
+        }
         assertTrue("Companion did not refresh the visible preferences", device.wait(
             Until.gone(exactText(R.string.status_sharing_preference_on)),
             UI_TIMEOUT_MS,
         ) == true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        assertStatusReadGrantUnchanged(profileUser, firstPermission)
-        assertBridgePreferences(firstBridge, savedPreferences)
-        assertProviderPreferences(firstUri, savedPreferences)
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusNotification", "passed") })
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitLivePreferenceSync", "passed") })
 
         var activeBridge = if (profileAvailabilitySmokeEnabled) {
             val restartedBridge = verifyStatusSharingAcrossProfileRestart(
@@ -212,7 +211,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
             val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
             assertBridgePreferences(activeBridge, expected)
-            assertProviderPreferences(firstUri, expected)
+            assertProviderBridge(firstUri)
             assertEquals(expected, livePrimaryPreferences.value)
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
         }
@@ -224,7 +223,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val secondPermission = connectCompanion(profileUser, savedPreferences)
         val secondUri = qualifiedStatusUri(secondPermission.uri, profileUser)
         assertNotEquals(firstUri, secondUri)
-        val secondBridge = assertProviderPreferences(secondUri, savedPreferences)
+        val secondBridge = assertProviderBridge(secondUri)
         assertNotEquals(activeBridge.asBinder(), secondBridge.asBinder())
         assertBridgePreferences(secondBridge, savedPreferences)
         assertStatusReadDenied(firstUri)
@@ -381,7 +380,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, vpnPreference)
         assertStatusReadGrantUnchanged(profileUser, permission)
-        val restoredBridge = assertProviderPreferences(uri, expected)
+        val restoredBridge = assertProviderBridge(uri)
         assertNotEquals(bridge.asBinder(), restoredBridge.asBinder())
         assertBridgePreferences(restoredBridge, expected)
         assertEquals(expected, livePrimaryPreferences.value)
@@ -548,7 +547,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val expected = SharedPrimaryPreferences(false, false)
         awaitStoppedWithPreferences(expected)
         assertBridgePreferences(bridge, expected)
-        assertProviderPreferences(uri, expected)
+        assertProviderBridge(uri)
     }
 
     private fun writeProfilePointer(value: String?) {
@@ -578,18 +577,15 @@ class CrossProfileStatusSharingInstrumentedTest {
         )
     }
 
-    private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences): IPrimaryBridge =
+    private fun assertProviderBridge(uri: Uri): IPrimaryBridge =
         checkNotNull(resolver.query(uri, null, null, null, null)).use { cursor ->
-            assertArrayEquals(STATUS_COLUMNS, cursor.columnNames)
-            assertEquals(1, cursor.count)
-            assertTrue(cursor.moveToFirst())
-            assertEquals(expected, decodeStatusValues(cursor.getLong(0), cursor.getLong(1)))
-            val binder = checkNotNull(cursor.extras.getBinder(STATUS_READER)) { "Provider did not return the Primary bridge" }
-            assertEquals(IPrimaryBridge.DESCRIPTOR, binder.interfaceDescriptor)
+            assertEquals(0, cursor.columnCount)
+            assertEquals(0, cursor.count)
+            val bridge = checkNotNull(readPrimaryBridge(cursor)) { "Provider did not return the Primary bridge" }
             val connection = primaryPreferenceSync.liveConnection()
-            assertEquals(binder, connection?.binder)
+            assertEquals(bridge.asBinder(), connection?.binder)
             assertEquals(uri.toString(), connection?.uri)
-            checkNotNull(IPrimaryBridge.Stub.asInterface(binder))
+            bridge
         }
 
     private fun assertShownPreference(label: Int, value: Int) {
@@ -615,27 +611,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         val action = StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF
         val output = shell("am broadcast --user $profileUser -a $action -n $component")
         assertTrue(output, output.lineSequence().any { it.trim() == "Broadcast completed: result=${Activity.RESULT_OK}" })
-    }
-
-    private fun awaitStatusPreferenceNotification(profileUser: Int, grantUri: Uri, changePreference: () -> Unit) {
-        val notification = CompletableDeferred<Uri?>()
-        val observer = object : ContentObserver(null) {
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                notification.complete(uri)
-            }
-        }
-        val parent = Uri.parse("content://${app.packageName}.status-sharing$PATH_PREFIX$profileUser")
-        resolver.registerContentObserver(grantUri, false, observer)
-        try {
-            changePreference()
-            val changedUri = checkNotNull(runBlocking { withTimeoutOrNull(UI_TIMEOUT_MS) { notification.await() } }) {
-                "Companion did not receive a URI notification for Primary's saved preference change"
-            }
-            assertTrue("Expected the token-free Primary preferences URI in the notification",
-                changedUri == parent || changedUri == qualifiedStatusUri(parent, profileUser))
-        } finally {
-            resolver.unregisterContentObserver(observer)
-        }
     }
 
     private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {

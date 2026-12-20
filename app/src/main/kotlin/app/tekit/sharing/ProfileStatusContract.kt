@@ -8,7 +8,6 @@ internal const val STATUS_READER = "app.tekit.status.reader"
 internal const val SYNC_PREFERENCES = "preferences"
 internal const val SYNC_CORE_TUN = "coreTun"
 internal const val EXTRA_CONNECT_COMPANION = "app.tekit.status.connect_companion"
-internal val STATUS_COLUMNS = arrayOf("auto_activation_preference", "vpn_switch_preference")
 
 internal data class StatusGrant(val userId: Int, val token: String)
 

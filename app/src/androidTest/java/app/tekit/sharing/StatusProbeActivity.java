@@ -21,8 +21,6 @@ public final class StatusProbeActivity extends Activity {
     public static final String PERSISTED_READ = "persistedRead";
     public static final String COLUMNS = "columns";
     public static final String ROW_COUNT = "rowCount";
-    public static final String TYPES = "types";
-    public static final String VALUES = "values";
     public static final String QUERY_DENIED = "queryDenied";
     public static final String FAILURE = "failure";
 
@@ -66,17 +64,6 @@ public final class StatusProbeActivity extends Activity {
             }
             result.putStringArray(COLUMNS, cursor.getColumnNames());
             result.putInt(ROW_COUNT, cursor.getCount());
-            if (cursor.moveToFirst()) {
-                int columnCount = cursor.getColumnCount();
-                int[] types = new int[columnCount];
-                long[] values = new long[columnCount];
-                for (int column = 0; column < columnCount; column++) {
-                    types[column] = cursor.getType(column);
-                    values[column] = cursor.getLong(column);
-                }
-                result.putIntArray(TYPES, types);
-                result.putLongArray(VALUES, values);
-            }
         } catch (SecurityException denied) {
             String message = denied.getMessage();
             result.putString(QUERY_DENIED, message == null ? "" : message);

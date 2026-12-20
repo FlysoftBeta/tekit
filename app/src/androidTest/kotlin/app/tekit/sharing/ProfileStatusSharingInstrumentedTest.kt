@@ -2,7 +2,6 @@ package app.tekit.sharing
 
 import android.content.ComponentName
 import android.content.Intent
-import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
@@ -15,13 +14,10 @@ import app.tekit.sharing.StatusProbeActivity.QUERY_DENIED
 import app.tekit.sharing.StatusProbeActivity.READ_GRANT
 import app.tekit.sharing.StatusProbeActivity.ROW_COUNT
 import app.tekit.sharing.StatusProbeActivity.TAKE_READ
-import app.tekit.sharing.StatusProbeActivity.TYPES
 import app.tekit.sharing.StatusProbeActivity.UID
 import app.tekit.sharing.StatusProbeActivity.URI
-import app.tekit.sharing.StatusProbeActivity.VALUES
 import app.tekit.sharing.StatusProbeActivity.WRITE_GRANT
 import app.tekit.sharing.testfixture.StatusGrantLauncherActivity
-import app.tekit.state.SharedPrimaryPreferences
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -76,7 +72,6 @@ class ProfileStatusSharingInstrumentedTest {
 
     @Test
     fun androidPersistsOnlyTheIntentUriReadGrantAndRevokesItAtTheSource() {
-        // The fixture supplies the Primary row. Both the intent delivery and the grant checks run on Android.
         val authority = "${app.packageName}.status-sharing-fixture"
         val uri = preferencesUri(authority)
         assertDeniedWithoutGrant(probe(uri))
@@ -86,11 +81,11 @@ class ProfileStatusSharingInstrumentedTest {
             val grantModeMask = GRANT_FLAGS or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             assertEquals(GRANT_FLAGS, accepted.getInt(FLAGS) and grantModeMask)
-            assertReady(accepted)
+            assertAuthorizedEmptyQuery(accepted)
 
             val persisted = probe(uri)
             assertEquals(0, persisted.getInt(FLAGS) and grantModeMask)
-            assertReady(persisted)
+            assertAuthorizedEmptyQuery(persisted)
             assertDeniedWithoutGrant(probe(preferencesUri(authority)))
             assertDeniedWithoutGrant(probe(uri.buildUpon().appendPath("extra").build()))
         } finally {
@@ -100,16 +95,13 @@ class ProfileStatusSharingInstrumentedTest {
         assertDeniedWithoutGrant(probe(uri))
     }
 
-    private fun assertReady(result: Bundle) {
+    private fun assertAuthorizedEmptyQuery(result: Bundle) {
         assertTrue(result.getBoolean(READ_GRANT))
         assertFalse(result.getBoolean(WRITE_GRANT))
         assertTrue(result.getBoolean(PERSISTED_READ))
         assertNull(result.getString(QUERY_DENIED))
-        assertArrayEquals(arrayOf("auto_activation_preference", "vpn_switch_preference"), result.getStringArray(COLUMNS))
-        assertEquals(1, result.getInt(ROW_COUNT))
-        assertArrayEquals(intArrayOf(Cursor.FIELD_TYPE_INTEGER, Cursor.FIELD_TYPE_INTEGER), result.getIntArray(TYPES))
-        val values = checkNotNull(result.getLongArray(VALUES))
-        assertEquals(SharedPrimaryPreferences(true, false), decodeStatusValues(values[0], values[1]))
+        assertArrayEquals(emptyArray<String>(), result.getStringArray(COLUMNS))
+        assertEquals(0, result.getInt(ROW_COUNT, -1))
     }
 
     private fun assertDeniedWithoutGrant(result: Bundle) {

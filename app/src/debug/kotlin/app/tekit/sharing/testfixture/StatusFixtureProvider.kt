@@ -5,9 +5,8 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
-import app.tekit.sharing.STATUS_COLUMNS
 
-/** Supplies fixture preferences to a separate APK through Android's URI grant mechanism. */
+/** Accepts an empty query from a separate APK authorized through an Android URI grant. */
 class StatusFixtureProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
@@ -19,7 +18,7 @@ class StatusFixtureProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor {
         require(projection == null && selection == null && selectionArgs == null && sortOrder == null)
-        return MatrixCursor(STATUS_COLUMNS, 1).apply { addRow(arrayOf(1, 0)) }
+        return MatrixCursor(emptyArray(), 0)
     }
 
     override fun getType(uri: Uri): String? = null

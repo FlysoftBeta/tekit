@@ -27,18 +27,14 @@ class ProfileStatusProvider : ContentProvider() {
         val uid = Binder.getCallingUid()
         val pid = Binder.getCallingPid()
         val caller = callingPackage
-        val (preferences, primary) = withLocalStatusIdentity {
+        val primary = withLocalStatusIdentity {
             sharing.readForCaller(uri, caller, uid, pid, allowPending = true) { preferences, _ ->
-                preferences to primaryBridge(uri, caller, uid)
+                if (preferences == null) null else primaryBridge(uri, caller, uid)
             }
         }
         cancellationSignal?.throwIfCanceled()
-        return MatrixCursor(STATUS_COLUMNS, 1).apply {
-            if (preferences != null) addRow(arrayOf(
-                if (preferences.autoActivation) 1 else 0,
-                if (preferences.vpnWanted) 1 else 0,
-            ))
-            setExtras(Bundle().apply { putBinder(STATUS_READER, primary) })
+        return MatrixCursor(emptyArray(), 0).apply {
+            if (primary != null) setExtras(Bundle().apply { putBinder(STATUS_READER, primary) })
         }
     }
 

@@ -4,9 +4,8 @@ import android.database.MatrixCursor
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
-import app.tekit.state.SharedPrimaryPreferences
 import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -17,43 +16,31 @@ class StatusSnapshotTest {
     }
 
     @Test
-    fun emptyCursorWithBridgeIsUnavailable() {
-        cursor().use { assertNull(decodePrimaryStatusSnapshot(it)) }
+    fun readyHandoffSuppliesTheBridgeFromAnEmptyCursor() {
+        val handedOff = checkNotNull(cursor(bridge).use(::readPrimaryBridge))
+        assertSame(bridge, handedOff)
+        assertArrayEquals(longArrayOf(0, 1), handedOff.readPreferences())
     }
 
     @Test
-    fun malformedRowsAreUnavailable() {
-        cursor(arrayOf<Any>("1", 0)).use { assertNull(decodePrimaryStatusSnapshot(it)) }
-        cursor(arrayOf(1, 2)).use { assertNull(decodePrimaryStatusSnapshot(it)) }
-        cursor(arrayOf(1, 0), arrayOf(0, 1)).use { assertNull(decodePrimaryStatusSnapshot(it)) }
-        cursor(arrayOf(1, 0), columns = STATUS_COLUMNS.reversedArray()).use {
-            assertNull(decodePrimaryStatusSnapshot(it))
-        }
+    fun unavailableHandoffSuppliesNoBridge() {
+        cursor(null).use { assertNull(readPrimaryBridge(it)) }
     }
 
     @Test
-    fun snapshotRequiresPrimaryBridge() {
-        cursor(arrayOf(1, 0), binder = null).use { assertNull(decodePrimaryStatusSnapshot(it)) }
-        cursor(arrayOf(1, 0), binder = Binder()).use { assertNull(decodePrimaryStatusSnapshot(it)) }
+    fun anotherBinderCannotBeUsedAsThePrimaryBridge() {
+        cursor(Binder()).use { assertNull(readPrimaryBridge(it)) }
     }
 
     @Test
-    fun validRowsSupplyPreferencesAndBridge() {
-        val snapshot = checkNotNull(cursor(arrayOf(0, 0)).use(::decodePrimaryStatusSnapshot))
-        assertEquals(SharedPrimaryPreferences(false, false), snapshot.preferences)
-        assertEquals(bridge, snapshot.bridge)
-        assertArrayEquals(longArrayOf(0, 1), snapshot.bridge.readPreferences())
-        cursor(arrayOf(1, 0)).use {
-            assertEquals(SharedPrimaryPreferences(true, false), decodePrimaryStatusSnapshot(it)?.preferences)
-        }
+    fun aDataCursorCannotHandOffTheBridge() {
+        MatrixCursor(arrayOf("data"), 1).apply {
+            addRow(arrayOf(1))
+            setExtras(Bundle().apply { putBinder(STATUS_READER, bridge) })
+        }.use { assertNull(readPrimaryBridge(it)) }
     }
 
-    private fun cursor(
-        vararg rows: Array<out Any?>,
-        columns: Array<String> = STATUS_COLUMNS,
-        binder: IBinder? = bridge,
-    ): MatrixCursor = MatrixCursor(columns).apply {
-        rows.forEach { addRow(it) }
-        setExtras(Bundle().apply { putBinder(STATUS_READER, binder) })
+    private fun cursor(binder: IBinder?): MatrixCursor = MatrixCursor(emptyArray(), 0).apply {
+        if (binder != null) setExtras(Bundle().apply { putBinder(STATUS_READER, binder) })
     }
 }
