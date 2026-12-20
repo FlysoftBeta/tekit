@@ -50,13 +50,17 @@ Cleanup restores an open display density trial first, while the App sessions can
 
 ## App sessions and Main User scope
 
-The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. Its session supplies package and installer services for the target and the fixed Main User scope. Primary detach withdraws the session and both sets of package service references. Companion checks its local management authority in the Provider in user 0 before accepting its own attachment. A missing owner or inactive admin prevents this attachment. Primary's session stays available independently. Companion attach triggers display baseline measurement through `BootCoordinator`. Measurement failures set `lastError` and leave the session usable. [Bridge roles and authentication](bridge.md)
+The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. `DaemonRuntime` publishes the session and both users' package and installer services together in one [Primary binding](../../daemon/src/main/kotlin/app/tekit/daemon/PrimaryBinding.kt). Detach withdraws the entire binding.
+
+Package operations capture one binding for installation, removal and readback. A replacement during preparation fails the attachment check with `UNAVAILABLE`. Updating Primary can itself disconnect the session, so confirmation after dispatch reads the installed APK through the captured package service.
+
+Companion checks its local management authority in the Provider in user 0 before accepting its own attachment. A missing owner or inactive admin prevents this attachment. Primary's session stays available independently. Companion attach triggers display baseline measurement through `BootCoordinator`. Measurement failures set `lastError` and leave the session usable. [Bridge roles and authentication](bridge.md)
 
 | `MainScope` resource | Lifetime and source |
 | --- | --- |
 | `settings` | A user 0 `SettingsStore` for the life of the instance. |
 | `display` | A user 0 display owner for the life of the instance. It takes the window manager from Companion when attached and otherwise from Primary. |
-| `packages` and `installer` | User 0 wrappers built from the Primary session's package binders. Primary detach clears them. |
+| `packages` | User 0 package service from the current Primary binding. Unavailable while Primary is detached. |
 | `ensureEngine` | Created on the first Primary attach and retained for the life of the instance. |
 | Companion presence for permission reads | An attached Companion session establishes presence. Otherwise Daemon checks the Main User package service. An absent package reports accessibility disabled. |
 | `mainCompanionInstalled` | A live lookup in the user 0 package service. An absent package or unavailable lookup reads as false. |
@@ -86,7 +90,9 @@ After installation or registration, Daemon applies the recorded policy. It polls
 
 Companion checks Main User management authority when it accepts an attachment. Setup can use an existing matching session. A missing session leaves setup unconfirmed. The [c6 service policy](../primitives/12-acl.md) limits Daemon's access to the device policy service. Installing the APK alone does not grant owner authority.
 
-Daemon then verifies the catalogue self row's version and digest. A failed stage skips the remaining stages and returns a `CompanionSetupFailure(error: RpcError)` for each failure. Cleanup restores the resources changed during the attempt, clears the journal after successful restoration and resumes Ensure if Companion is installed. Completed installs and recorded self rows are retained.
+Daemon then verifies the catalogue self row's version and digest. A failed stage skips the remaining stages and returns a `CompanionSetupFailure(error: RpcError)` for each failure. Completed installs and recorded self rows are retained.
+
+Cleanup uses the captured services to restore the resources changed during the attempt and clears the journal after successful restoration. Setup can resume Ensure for an installed Companion and confirm success only while the original Primary binding is current. If Primary disconnects or is replaced, cleanup leaves the live service references under `DaemonRuntime`'s control. A fresh policy from Primary can resume reconciliation.
 
 `Settings.Global.tekit_companion_setup_journal` uses the header `tekit.companion.setup.journal/2` and one `key=value` line per field. The fields are `private_dns_mode`, `private_dns_specifier`, and `mdmservice_uid`. Text uses canonical UTF-8 percent encoding, integers use canonical decimal, and `~` represents null. The reader accepts only the complete version 2 format. An unsupported header or invalid field leaves the journal untouched and returns `INTERNAL` before restoration or installation begins.
 

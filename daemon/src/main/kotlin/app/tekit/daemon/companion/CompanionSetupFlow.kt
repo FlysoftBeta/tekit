@@ -61,8 +61,8 @@ internal interface CompanionSetupSteps {
     fun installMainCompanion()
 
     /**
-     * Applies the recorded main policy and revives the loop, waits for the pass, then reads the
-     * post-install state back and fails when any required gate is missing.
+     * Applies the recorded policy while periodic passes are paused and checks the resulting
+     * installation, configuration and Companion attachment. Cleanup owns the loop restart.
      */
     fun applyPostInstallEnsure()
 

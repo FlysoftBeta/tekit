@@ -2,10 +2,10 @@ package app.tekit.daemon.companion
 
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
+import app.tekit.daemon.PrimaryBinding
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.ensure.autoActivationMirrorValue
 import app.tekit.daemon.ensure.isAccessibilityEnabled
@@ -17,21 +17,23 @@ import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
-import app.tekit.daemon.system.Installer
-import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
+import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+
+private const val PRIMARY_DETACHED = "the Primary detached during Companion setup"
 
 /** The identity and APK build reported by a published Companion session. */
 internal data class CompanionSessionIdentity(
@@ -126,26 +128,31 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 "companion.setup requires a managed daemon target",
             )
         }
-        val primary = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        return CompanionSetupFlow(HandlerSteps(primary, runtime)).run()
+        val binding = runtime.requirePrimaryBinding()
+        val token = binding.token
+        val isAttached = { runtime.primaryBinding?.token === token }
+        val result = CompanionSetupFlow(HandlerSteps(binding, runtime, isAttached)).run()
+        if (result.failures.isEmpty() && !isAttached()) {
+            val error = RpcError(ErrorCode.UNAVAILABLE, PRIMARY_DETACHED)
+            return CompanionSetupResult(listOf(CompanionSetupFailure(error)))
+        }
+        return result
     }
 
     /**
-     * One setup run bound to the services captured at its start. The main package service and
-     * installer are captured objects, so a primary session that ends during the install cannot
-     * change the install or row path.
+     * Captures the Primary and its Main User services together. Cleanup uses the captured services
+     * to restore the resources changed by this setup.
      */
     private class HandlerSteps(
-        private val primary: AppSession,
+        binding: PrimaryBinding,
         private val runtime: DaemonRuntime,
+        private val isAttached: () -> Boolean,
     ) : CompanionSetupSteps {
+        private val primary = binding.session
         private val mainScope: MainScope = runtime.mainScope
         private val settings: SettingsStore = mainScope.settings
-        private val packages: Packages = mainScope.packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main package service is not available")
-        private val installer: Installer = mainScope.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
+        private val packages = binding.mainPackages
+        private val installer = binding.mainInstaller
         private val engine = mainScope.ensureEngine
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the ensure engine is not running")
         private val catalog: MdmCatalog = runtime.mdmCatalog
@@ -155,7 +162,8 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         private lateinit var captured: CompanionSetupState
 
         override fun stopEnsure() {
-            engine.stop()
+            requirePrimaryAttached()
+            engine.stopForSetup(isAttached)
         }
 
         override fun hasRecordedPolicy(): Boolean = engine.currentPolicy() != null
@@ -170,6 +178,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun writeJournal(state: CompanionSetupState) {
+            requirePrimaryAttached()
             if (settings.global(COMPANION_SETUP_JOURNAL_KEY) != null) {
                 throw RpcException(
                     ErrorCode.UNAVAILABLE,
@@ -216,6 +225,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun writeSelfRow() {
+            requirePrimaryAttached()
             SelfRegistration.assert(primary, catalog)
         }
 
@@ -223,6 +233,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             mainPackageInstalled { packages.getPackageUid(Endpoints.APP_PACKAGE) }
 
         override fun ensureExistingInstallRegistration() {
+            requirePrimaryAttached()
             framework.ensureWhitelist(metadata(), expected(), 1, INSTALL_TIMEOUT_MS)
             catalog.sendRefreshBroadcast(runtime.system)
             if (!mainCompanionInstalled()) {
@@ -234,6 +245,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun installMainCompanion() {
+            requirePrimaryAttached()
             val fd = openSourceApk()
             try {
                 framework.installFromFds(
@@ -250,18 +262,14 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun applyPostInstallEnsure() {
-            if (!mainCompanionInstalled()) {
-                throw RpcException(ErrorCode.INTERNAL, "the main Companion is not installed")
-            }
-            ensureMainServices()
-            mainScope.restartEnsure(runtime.scope)
-            // The pass is synchronous under the engine pass lock; wait for it before the cleanup.
-            engine.reconcile()
-            val policy = engine.currentPolicy()
-                ?: throw RpcException(
+            requirePrimaryAttached()
+            val policy = engine.reconcileSetup() ?: run {
+                requirePrimaryAttached()
+                throw RpcException(
                     ErrorCode.UNAVAILABLE,
-                    "the Primary policy is not recorded after the post-install ensure",
+                    "the post-install Ensure pass is unavailable",
                 )
+            }
             val expectedCompanion = CompanionSessionIdentity(
                 packageName = Endpoints.APP_PACKAGE,
                 userId = Endpoints.USER_ID,
@@ -272,7 +280,10 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 timeoutMs = POST_INSTALL_VERIFY_TIMEOUT_MS,
                 pollMs = POST_INSTALL_VERIFY_POLL_MS,
                 sleep = { SystemClock.sleep(it) },
-                read = { readPostInstall() },
+                read = {
+                    requirePrimaryAttached()
+                    readPostInstall()
+                },
                 problems = { postInstallProblems(policy, expectedCompanion, it) },
             )
             if (problems.isNotEmpty()) {
@@ -322,22 +333,16 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun restartEnsureIfInstalled() {
-            if (!mainCompanionInstalled()) {
+            if (!isAttached()) {
                 return
             }
-            ensureMainServices()
-            mainScope.restartEnsure(runtime.scope)
-            engine.reconcile()
+            engine.restartAfterSetup(runtime.scope)
+            engine.reconcileSetup()
         }
 
-        /**
-         * The primary session may end while the main Companion is installed or replaced. The
-         * captured package binder keeps the main-user install state visible and lets the main
-         * ensure run if the live session was withdrawn during the call.
-         */
-        private fun ensureMainServices() {
-            if (runtime.mainScope.packages == null) {
-                runtime.mainScope.attach(primary)
+        private fun requirePrimaryAttached() {
+            if (!isAttached()) {
+                throw RpcException(ErrorCode.UNAVAILABLE, PRIMARY_DETACHED)
             }
         }
 

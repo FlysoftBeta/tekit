@@ -6,7 +6,6 @@ import app.tekit.daemon.ensure.mainCompanionPresent
 import app.tekit.daemon.ensure.mainPackageInstalled
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.system.DisplayDensity
-import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
@@ -15,11 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 /**
  * The main (user 0) resources one daemon instance uses.
  *
- * The main user is a fixed secondary scope of every daemon, so one owner holds the settings, package
- * services, display density, ensure engine and measured display baseline that the main-scope
- * operations use. The managed target App session supplies the package and installer binders when it
- * attaches. The permission snapshot uses an attached Companion session or a main package lookup
- * to determine whether Companion is present.
+ * This scope owns the settings, display density, ensure engine and measured display baseline.
+ * Package services come from the current Primary binding. The permission snapshot uses an attached
+ * Companion session or a main package lookup to determine whether Companion is present.
  *
  * The ensure engine includes the Assistant and is gated by the main Companion installation state:
  * its loop and passes run only while `app.tekit` is installed for the main user.
@@ -29,14 +26,10 @@ internal class MainScope(
     val display: DisplayDensity,
     private val helperPolicy: HelperPolicyStore,
     private val companionAttached: () -> Boolean,
+    private val primaryBinding: () -> PrimaryBinding?,
 ) {
-    @Volatile
-    var packages: Packages? = null
-        private set
-
-    @Volatile
-    var installer: Installer? = null
-        private set
+    val packages: Packages?
+        get() = primaryBinding()?.mainPackages
 
     @Volatile
     var ensureEngine: EnsureEngine? = null
@@ -53,23 +46,14 @@ internal class MainScope(
             packages?.getPackageUid(Endpoints.APP_PACKAGE)
         }
 
-    /** Publishes the main package services carried by the managed target App session. */
-    fun attach(session: AppSession) {
-        val packages = Packages(session.packageManager, Endpoints.USER_ID)
-        this.packages = packages
-        installer = Installer(packages, session.packageInstaller, Endpoints.USER_ID)
+    /** Creates the instance's Ensure engine before the first Primary binding is published. */
+    fun initializeEnsure() {
         if (ensureEngine == null) {
             ensureEngine = EnsureEngine.forMainScope(
                 policyScope = policyScope(),
                 installed = { mainCompanionInstalled },
             )
         }
-    }
-
-    /** Withdraws the main package services when the target App session ends. */
-    fun detach() {
-        packages = null
-        installer = null
     }
 
     /** Starts the main-user ensure loop when the main Companion is installed. */

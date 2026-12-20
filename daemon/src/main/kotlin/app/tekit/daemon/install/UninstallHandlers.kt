@@ -31,18 +31,16 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
                 "app.tekit is removed by self-update or companion.remove, not by mdm.uninstall",
             )
         }
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
-        val installer = runtime.mainScope.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
+        val binding = runtime.requirePrimaryBinding()
         val settings = runtime.mainScope.settings
         settings.requireVpnProviderRemovable(packageName)
+        runtime.requireCurrentPrimary(binding)
         UninstallOperation(
             removeWhitelist = { name -> settings.removeInstallWhitelist(name) },
             uninstall = { name ->
                 settings.requireVpnProviderRemovable(name)
-                installer.uninstall(name)
+                runtime.requireCurrentPrimary(binding)
+                binding.mainInstaller.uninstall(name)
             },
             refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
         ).run(packageName)

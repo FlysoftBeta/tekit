@@ -20,7 +20,6 @@ import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
 import app.tekit.daemon.profile.ProfileDevices
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
-import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
@@ -44,15 +43,17 @@ import kotlinx.coroutines.SupervisorJob
  * package services, the lifecycle, the RPC surface and the App bridge.
  *
  * The runtime publishes at most one [session] for the managed target user [targetUserId] and one
- * main-user [companionSession]. [onAppAttached] replaces the target session and builds the target
- * package wrappers plus the [mainScope] resources; [onAppDetached] withdraws it, so [DaemonServer]
- * refuses calls from a dead App process. [lastError] is the most recent unexpected handler failure
- * and is reported by `system.status`.
+ * main-user [companionSession]. The [primaryBinding] publishes the Primary session and both users'
+ * package services together. [lastError] is the most recent unexpected handler failure and is
+ * reported by `system.status`.
  */
 internal class DaemonRuntime {
     @Volatile
-    var session: AppSession? = null
+    var primaryBinding: PrimaryBinding? = null
         private set
+
+    val session: AppSession?
+        get() = primaryBinding?.session
 
     /** The main-user companion App session. */
     @Volatile
@@ -64,13 +65,17 @@ internal class DaemonRuntime {
     var targetUserId: Int = -1
         private set
 
-    @Volatile
-    var packages: Packages? = null
-        private set
+    val packages: Packages?
+        get() = primaryBinding?.packages
 
-    @Volatile
-    var installer: Installer? = null
-        private set
+    fun requirePrimaryBinding(): PrimaryBinding = primaryBinding
+        ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+
+    fun requireCurrentPrimary(binding: PrimaryBinding) {
+        if (primaryBinding !== binding) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "the Primary attachment changed")
+        }
+    }
 
     @Volatile
     var cgroupDetached: Boolean = false
@@ -163,6 +168,7 @@ internal class DaemonRuntime {
             ),
             helperPolicy = helperPolicy,
             companionAttached = { companionSession != null },
+            primaryBinding = { primaryBinding },
         )
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
@@ -329,11 +335,9 @@ internal class DaemonRuntime {
     }
 
     private fun onAppAttached(session: AppSession) {
-        val packageStore = Packages(session.packageManager, targetUserId)
-        packages = packageStore
-        installer = Installer(packageStore, session.packageInstaller, targetUserId)
-        mainScope.attach(session)
-        this.session = session
+        val binding = PrimaryBinding(session)
+        mainScope.initializeEnsure()
+        primaryBinding = binding
         firstSession.complete()
         // The companion is offered only after the target App attached, so a companion session
         // proves the daemon serves a live Primary rather than merely running for its target.
@@ -346,13 +350,11 @@ internal class DaemonRuntime {
     }
 
     private fun onAppDetached() {
-        if (session != null) {
+        val detached = primaryBinding
+        primaryBinding = null
+        if (detached != null) {
             Log.i(TAG, "the App session is gone")
         }
-        session = null
-        packages = null
-        installer = null
-        mainScope.detach()
     }
 
     /**

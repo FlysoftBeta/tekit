@@ -87,7 +87,7 @@ internal class EnsureEngine(
     /** Held by every pass and by every snapshot, so a read never observes a half-applied pass. */
     private val passLock = ReentrantLock()
 
-    /** Guards [policy], [job] and [stopped]; never held while a pass runs. */
+    /** Guards [policy], [job], [stopped] and [setupAttached]. Ensurers run outside this guard. */
     private val guard = Any()
 
     private var job: Job? = null
@@ -95,8 +95,10 @@ internal class EnsureEngine(
     /** Null until the Primary pushes its policy; a pass before that applies nothing. */
     private var policy: DevicePolicy? = null
 
-    @Volatile
     private var stopped = false
+
+    /** Limits setup's reconciliation and restart to the Primary that requested setup. */
+    private var setupAttached: (() -> Boolean)? = null
 
     /** Whether the loop is running. */
     internal val isRunning: Boolean
@@ -121,10 +123,22 @@ internal class EnsureEngine(
      */
     fun restart(scope: CoroutineScope) {
         synchronized(guard) {
-            if (job != null || !installed()) return
-            stopped = false
-            job = launchLoop(scope)
+            restartLocked(scope)
         }
+    }
+
+    /** Revives the loop after setup only while its requesting Primary is still attached. */
+    fun restartAfterSetup(scope: CoroutineScope) {
+        synchronized(guard) {
+            val isAttached = setupAttached ?: return
+            restartLocked(scope, isAttached)
+        }
+    }
+
+    private fun restartLocked(scope: CoroutineScope, isAttached: () -> Boolean = { true }) {
+        if (job != null || !isAttached() || !installed() || !isAttached()) return
+        stopped = false
+        job = launchLoop(scope)
     }
 
     private fun launchLoop(scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
@@ -142,12 +156,19 @@ internal class EnsureEngine(
 
     /** Records the App's policy without applying it; the recorded policy applies after install. */
     fun record(policy: DevicePolicy) {
-        synchronized(guard) { this.policy = policy }
+        synchronized(guard) {
+            if (setupAttached != null) {
+                // An explicit policy push can resume Ensure after an interrupted setup.
+                setupAttached = null
+                stopped = false
+            }
+            this.policy = policy
+        }
     }
 
     /** Records the App's policy and applies it when the main Companion is installed. */
     fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
-        synchronized(guard) { this.policy = policy }
+        record(policy)
         if (installed()) runPassLocked()
         readSnapshotLocked()
     }
@@ -158,8 +179,8 @@ internal class EnsureEngine(
         readSnapshotLocked()
     }
 
-    /** Applies the recorded device policy without reading the permission report. */
-    fun reconcile() = passLock.withLock { runPassLocked() }
+    /** Applies the policy for the attachment that requested setup, including while the loop is paused. */
+    fun reconcileSetup(): DevicePolicy? = passLock.withLock { runPassLocked(forSetup = true) }
 
     /** Reads the snapshot without writing. */
     fun snapshot(): PermissionSnapshot = passLock.withLock { readSnapshotLocked() }
@@ -171,9 +192,15 @@ internal class EnsureEngine(
      * Stops the loop and waits for a pass that is already running. Idempotent, so calling it both
      * before the lifecycle hooks and from the exit hook is safe.
      */
-    override fun stop() {
+    override fun stop() = stopLoop(setupAttached = null)
+
+    /** Stops periodic passes during setup, allowing a pass for its requesting Primary. */
+    fun stopForSetup(isAttached: () -> Boolean) = stopLoop(setupAttached = isAttached)
+
+    private fun stopLoop(setupAttached: (() -> Boolean)?) {
         val running = synchronized(guard) {
             stopped = true
+            this.setupAttached = setupAttached
             val current = job
             job = null
             current
@@ -183,12 +210,18 @@ internal class EnsureEngine(
         passLock.withLock { }
     }
 
-    private fun runPassLocked() {
-        if (stopped || !installed()) return
-        val desired = synchronized(guard) { policy } ?: return
+    private fun runPassLocked(forSetup: Boolean = false): DevicePolicy? {
+        val (desired, isAttached) = synchronized(guard) {
+            if (forSetup && setupAttached == null) return null
+            if (stopped && !forSetup) return null
+            policy to setupAttached
+        }
+        if (desired == null || isAttached?.invoke() == false || !installed()) return null
         for (ensurer in ensurers) {
+            if (isAttached?.invoke() == false) return null
             ensurer.apply(desired)
         }
+        return desired.takeIf { isAttached?.invoke() != false }
     }
 
     private fun readSnapshotLocked(): PermissionSnapshot = readSnapshot()

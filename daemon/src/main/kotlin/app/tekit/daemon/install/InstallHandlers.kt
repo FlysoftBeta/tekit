@@ -6,8 +6,6 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
-import app.tekit.daemon.system.Installer
-import app.tekit.daemon.system.Packages
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmInstallParams
@@ -34,10 +32,11 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun install(params: MdmInstallParams, files: List<ParcelFileDescriptor>): MdmInstalled {
-        val services = attachedServices()
+        val binding = runtime.requirePrimaryBinding()
         val request = InstallRequest.validate(params, files.size)
         InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
         val metadata = InstallMetadata(request.packageName, request.versionCode)
+        runtime.requireCurrentPrimary(binding)
         MdmInstallOperation(
             framework = frameworkInstall(settings = runtime.mainScope.settings),
             refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
@@ -47,9 +46,10 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
             fileCount = files.size,
             timeoutMs = request.timeoutMs,
         ) {
-            services.installer.installFromFds(files, request.files, metadata, request.timeoutMs)
+            runtime.requireCurrentPrimary(binding)
+            binding.mainInstaller.installFromFds(files, request.files, metadata, request.timeoutMs)
         }
-        val installed = services.packages.getPackageInfo(request.packageName, 0)
+        val installed = binding.mainPackages.getPackageInfo(request.packageName, 0)
         return MdmInstalled(
             packageName = request.packageName,
             versionCode = installed.longVersionCode.toInt(),
@@ -57,25 +57,8 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         )
     }
 
-    /** Both services exist only after an App session; without one the bridge cannot be up. */
-    private fun attachedServices(): Services {
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
-        val installer = runtime.mainScope.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
-        val packages = runtime.mainScope.packages
-            ?: throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the main package service is not available",
-            )
-        return Services(installer, packages)
-    }
-
     private fun PackageInfo.installedVersionName(): String =
         versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
-
-    private class Services(val installer: Installer, val packages: Packages)
 }
 
 /**

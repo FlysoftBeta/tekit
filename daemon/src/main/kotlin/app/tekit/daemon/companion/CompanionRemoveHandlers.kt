@@ -37,7 +37,8 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
                 "companion.remove requires a managed daemon target",
             )
         }
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        val binding = runtime.requirePrimaryBinding()
+        val packages = binding.mainPackages
         val scope = runtime.mainScope
         val report = CompanionRemoveReport()
         if (!attemptStep(report, "check whether the main Companion can be removed") {
@@ -46,18 +47,15 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         ) {
             return report.result()
         }
-        val installer = scope.installer
-        val packages = scope.packages
-        if (installer == null || packages == null) {
-            report.record(
-                "prepare to uninstall ${Endpoints.APP_PACKAGE}",
-                RpcException(ErrorCode.UNAVAILABLE, "the main package service or installer is not available"),
-            )
+        val mdmInstalled = mdmServiceInstalled(packages, report)
+        if (!attemptStep(report, "prepare to uninstall ${Endpoints.APP_PACKAGE}") {
+                runtime.requireCurrentPrimary(binding)
+            }
+        ) {
             return report.result()
         }
         scope.ensureEngine?.stop()
-        val mdmInstalled = mdmServiceInstalled(scope, report)
-        restoreSystem(scope, report)
+        restoreSystem(scope, packages, report)
         restoreHelperPolicy(mdmInstalled, report)
         val registration = if (report.succeeded && mdmInstalled) {
             removeSelfRegistration(scope, report)
@@ -67,8 +65,9 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         if (report.succeeded) {
             attempt(report, "uninstall ${Endpoints.APP_PACKAGE} from the main user") {
                 scope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
+                runtime.requireCurrentPrimary(binding)
                 uninstallMainCompanion(
-                    uninstall = { installer.uninstall(Endpoints.APP_PACKAGE) },
+                    uninstall = { binding.mainInstaller.uninstall(Endpoints.APP_PACKAGE) },
                     isInstalled = { packages.isInstalledForUser(Endpoints.APP_PACKAGE) },
                     waitForRemoval = { SystemClock.sleep(COMPANION_REMOVE_CONFIRM_INTERVAL_MS) },
                 )
@@ -80,15 +79,16 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         return report.result()
     }
 
-    /** Resolves the main package service and removes tekit's main-user settings that tekit set. */
+    /** Removes the Main User settings tekit manages. */
     private fun restoreSystem(
         scope: MainCompanionRemoveScope,
+        packages: Packages,
         report: CompanionRemoveReport,
     ) {
         removeAccessibility(scope, report)
         clearAssistant(scope, report)
         clearAutoActivation(scope, report)
-        restoreDocumentsUi(scope, report)
+        restoreDocumentsUi(packages, report)
         removePersistentApps(scope, report)
         attempt(report, "revert the main-user display density trial") {
             scope.display.cancel()
@@ -138,12 +138,10 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun restoreDocumentsUi(
-        scope: MainCompanionRemoveScope,
+        packages: Packages,
         report: CompanionRemoveReport,
     ) {
         attempt(report, "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE} for the main user") {
-            val packages = scope.packages
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main package service is not available")
             try {
                 if (packages.getApplicationEnabledSetting(EnsureTargets.DOCUMENTS_UI_PACKAGE) !=
                     PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
@@ -224,17 +222,9 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
 
     /** True when mdmservice is installed; a missing MDM is skipped, an unreadable state is recorded. */
     private fun mdmServiceInstalled(
-        scope: MainCompanionRemoveScope,
+        packages: Packages,
         report: CompanionRemoveReport,
     ): Boolean {
-        val packages = scope.packages
-        if (packages == null) {
-            report.record(
-                "look up ${Endpoints.MDM_SERVICE_PACKAGE}",
-                RpcException(ErrorCode.UNAVAILABLE, "the main package service is not available"),
-            )
-            return false
-        }
         return try {
             packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
             true

@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,8 +95,8 @@ class EnsureGateTest {
         assertTrue(writes.isEmpty())
 
         installed = true
-        engine.reconcile()
-        engine.reconcile()
+        engine.repair()
+        engine.repair()
 
         assertEquals(listOf<String?>(EnsureTargets.ASSISTANT_COMPONENT), writes)
     }
@@ -161,6 +162,79 @@ class EnsureGateTest {
             engine.restart(scope)
 
             assertFalse(engine.isRunning)
+        } finally {
+            engine.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun setupReconcilesWhileTheLoopIsPausedAndRestartsForTheSamePrimary() {
+        val ensurer = RecordingEnsurer()
+        val engine = engine(ensurer, installed = { true })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val policy = policy(autoActivation = true)
+        try {
+            engine.record(policy)
+            engine.stopForSetup { true }
+
+            assertEquals(policy, engine.reconcileSetup())
+            assertEquals(listOf(policy), ensurer.policies)
+            assertFalse(engine.isRunning)
+
+            engine.restartAfterSetup(scope)
+            assertTrue(engine.isRunning)
+        } finally {
+            engine.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aReplacementPrimaryNeedsItsOwnPolicyPushAfterInterruptedSetup() {
+        val ensurer = RecordingEnsurer()
+        val engine = engine(ensurer, installed = { true })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val requestingPrimary = Any()
+        var primary = requestingPrimary
+        val replacementPolicy = policy(autoActivation = false)
+        try {
+            engine.record(policy(autoActivation = true))
+            engine.stopForSetup { primary === requestingPrimary }
+            primary = Any()
+
+            assertNull(engine.reconcileSetup())
+            engine.restartAfterSetup(scope)
+            assertFalse(engine.isRunning)
+            assertTrue(ensurer.policies.isEmpty())
+
+            engine.apply(replacementPolicy)
+            assertEquals(listOf(replacementPolicy), ensurer.policies)
+            engine.start(scope)
+            assertTrue(engine.isRunning)
+        } finally {
+            engine.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun setupSkipsItsPolicyAndRestartIfThePrimaryDetachesDuringThePackageLookup() {
+        var attached = true
+        val ensurer = RecordingEnsurer()
+        val engine = engine(ensurer, installed = {
+            attached = false
+            true
+        })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            engine.record(policy(autoActivation = true))
+            engine.stopForSetup { attached }
+
+            engine.restartAfterSetup(scope)
+            assertFalse(engine.isRunning)
+            assertNull(engine.reconcileSetup())
+            assertTrue(ensurer.policies.isEmpty())
         } finally {
             engine.stop()
             scope.cancel()

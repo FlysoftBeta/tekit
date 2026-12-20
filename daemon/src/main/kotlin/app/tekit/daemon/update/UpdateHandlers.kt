@@ -8,7 +8,6 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.DaemonVersion
 import app.tekit.daemon.install.frameworkInstall
-import app.tekit.daemon.install.installFromFds
 import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Packages
@@ -27,12 +26,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
-        val session = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        val installer = runtime.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        val packages = runtime.packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
+        val binding = runtime.requirePrimaryBinding()
         val request = UpdateRequest.validate(params, files.size)
         if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE)) {
             throw RpcException(
@@ -42,19 +36,31 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         }
 
         val steps = object : UpdateInstallSteps {
+            private var installStarted = false
+
             override fun installManagedFromStream() {
-                frameworkInstall(runtime.mainScope.settings).installFromFds(
-                    installer = installer,
-                    fds = files,
-                    expected = listOf(ExpectedFile(request.size, request.md5)),
-                    metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
+                runtime.requireCurrentPrimary(binding)
+                val expected = listOf(ExpectedFile(request.size, request.md5))
+                val metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode)
+                frameworkInstall(runtime.mainScope.settings).install(
+                    metadata = metadata,
+                    expected = expected,
+                    fileCount = files.size,
                     timeoutMs = request.timeoutMs,
-                )
+                ) {
+                    runtime.requireCurrentPrimary(binding)
+                    installStarted = true
+                    binding.installer.installFromFds(files, expected, metadata, request.timeoutMs)
+                }
             }
 
-            override fun readManagedInstalled(): InstalledUpdateApp = installedApp(packages)
+            override fun readManagedInstalled(): InstalledUpdateApp {
+                // A dispatched install can detach Primary. Its confirmation uses the captured service.
+                if (!installStarted) runtime.requireCurrentPrimary(binding)
+                return installedApp(binding.packages)
+            }
 
-            override fun managedSessionStillAttached(): Boolean = runtime.session === session
+            override fun managedSessionStillAttached(): Boolean = runtime.primaryBinding === binding
 
             override fun scheduleRestartFrom(sourceDir: String) {
                 runtime.scheduleRestartFrom(sourceDir)
