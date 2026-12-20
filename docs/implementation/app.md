@@ -28,7 +28,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 
 [`ProductRuntime`](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) 装配 Primary 的产品服务并接收业务操作。`snapshotFlow` 与监听器发布同一 `Snapshot`，包含产品记录、Daemon 接入代次和就绪状态、权限、错误及业务操作结果。
 
-- [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) 串行加载、持久化和发布产品记录。启动时创建缺失的记录，设置 `companionSetupIntent = PENDING`。只有启动时缺少记录的进程才能在首次发布后应用一份有效的安装器 `appConfig`。
+- [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) 串行加载、持久化和发布产品记录。首次发布完成后，`configLoaded` 才为真。启动回执和 VPN 策略检查都等待这一条件。启动时缺少记录的进程会创建记录，设置 `companionSetupIntent = PENDING`，并可在首次发布后应用一份有效的安装器 `appConfig`。
 - `updateState` 和 `updateConfig` 由 Primary 持久化。`persistState` 用于必须先写入记录的操作。`updateConfig` 更新日志配置，Primary 将派生设备策略推送给 Daemon。写入失败发布 `lastError`。
 - `daemonCall` 要求 Primary 会话已就绪。会话不可用或服务端返回 `UNAVAILABLE` 时，通用入口报告 `NEEDS_DAEMON`。`stopDaemon` 向该次接入请求 `system.stop`，收到回复后发布停止中状态。
 - 试调密度经 `display.baseline`、`display.try`、`display.confirm`、`display.cancel`，生命周期取消成功后才清除试调记录。

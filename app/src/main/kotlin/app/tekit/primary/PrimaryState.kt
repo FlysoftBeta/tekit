@@ -26,6 +26,7 @@ internal class PrimaryState(
     private var installerConfigApplied = false
     private val initialLoad = CompletableDeferred<Unit>()
 
+    /** Whether the initial record has been loaded and published. */
     @Volatile
     var loaded = false
         private set
@@ -43,8 +44,8 @@ internal class PrimaryState(
                 val initial = loadOrReportError()
                 if (initial != null) {
                     synchronized(stateLock) {
-                        loaded = true
                         publish(initial, true)
+                        loaded = true
                     }
                 }
             } finally {
