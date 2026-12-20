@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.os.CancellationSignal
 
 class ProfileStatusProvider : ContentProvider() {
+    private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
+
     override fun onCreate(): Boolean = true
 
     override fun query(
@@ -25,7 +27,7 @@ class ProfileStatusProvider : ContentProvider() {
         val caller = callingPackage
         val identity = Binder.clearCallingIdentity()
         val preferences = try {
-            ProfileStatusSharing(checkNotNull(context)).queryFrom(uri, caller, uid, pid)
+            sharing.queryFrom(uri, caller, uid, pid)
         } finally {
             Binder.restoreCallingIdentity(identity)
         }

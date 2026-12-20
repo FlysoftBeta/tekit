@@ -36,17 +36,17 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
             }
             return
         }
-        val sharing = ProfileStatusSharing(applicationContext)
+        val sharing = CompanionStatusSharing(applicationContext)
         val request = intent
         val caller = callingActivity
         validating = lifecycleScope.launch {
-            val valid = withContext(Dispatchers.IO) { sharing.incomingGrant(request, caller) != null }
+            val valid = withContext(Dispatchers.IO) { sharing.canReceive(request, caller) }
             if (!checkManagementAccess()) return@launch
             if (valid) showConfirmation(sharing) else finish()
         }
     }
 
-    private fun showConfirmation(sharing: ProfileStatusSharing) {
+    private fun showConfirmation(sharing: CompanionStatusSharing) {
         val request = intent
         val caller = callingActivity
         dialog = AlertDialog.Builder(this)

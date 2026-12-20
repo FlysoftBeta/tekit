@@ -41,8 +41,9 @@ import kotlinx.coroutines.withContext
 
 class ProfileStatusSharingActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.STATUS_SHARING
-    private val sharing by lazy { ProfileStatusSharing(applicationContext) }
-    private val primary get() = currentUserId() != Endpoints.USER_ID
+    private val primarySharing by lazy { PrimaryStatusSharing(applicationContext) }
+    private val companionSharing by lazy { CompanionStatusSharing(applicationContext) }
+    private val primary = currentUserId() != Endpoints.USER_ID
     private var refresh: Job? = null
     private var expiry: Job? = null
     private var revocation: Job? = null
@@ -127,12 +128,12 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         refresh = lifecycleScope.launch {
             while (foreground && checkManagementAccess()) {
                 if (primary) {
-                    val next = withContext(Dispatchers.IO) { sharing.primarySharingState() }
+                    val next = withContext(Dispatchers.IO) { primarySharing.view() }
                     if (!checkManagementAccess()) break
                     primaryStatus = next
                     if (next == PrimarySharingView.Inactive) pairingReceipt = null
                 } else {
-                    val next = withContext(Dispatchers.IO) { sharing.companionView() }
+                    val next = withContext(Dispatchers.IO) { companionSharing.view() }
                     if (!checkManagementAccess()) break
                     companionStatus = next
                     expiry?.cancel()
@@ -164,7 +165,9 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     enabled = !mutating && pairingReceipt == null,
                     onClick = ::confirmPairing,
                 )
-                PrimarySharingView.Pending, PrimarySharingView.Shared, PrimarySharingView.Unavailable -> RevokeAction()
+                PrimarySharingView.Pending, PrimarySharingView.Shared, PrimarySharingView.Unavailable -> {
+                    RevokeAction { revoke(primarySharing::revoke) }
+                }
             }
         }
     }
@@ -172,21 +175,21 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     @Composable
     private fun SharedPreferencesView() {
         SettingsSection(stringResource(R.string.status_sharing_incoming)) {
-            when (val status = companionStatus) {
+            val status = companionStatus
+            when (status) {
                 CompanionStatusView.Unpaired -> SectionRow {
                     Hint(stringResource(R.string.status_sharing_pair_instructions))
                 }
-                CompanionStatusView.Unavailable -> {
-                    SectionRow { Hint(stringResource(R.string.status_sharing_unavailable)) }
-                    RevokeAction()
+                CompanionStatusView.Unavailable -> SectionRow {
+                    Hint(stringResource(R.string.status_sharing_unavailable))
                 }
                 is CompanionStatusView.Ready -> {
                     SectionRow { Hint(stringResource(R.string.status_sharing_saved_explanation)) }
                     DetailRow(stringResource(R.string.status_sharing_auto_activation), preferenceLabel(status.preferences.autoActivation))
                     DetailRow(stringResource(R.string.status_sharing_vpn_switch), preferenceLabel(status.preferences.vpnWanted))
-                    RevokeAction()
                 }
             }
+            if (status != CompanionStatusView.Unpaired) RevokeAction { revoke(companionSharing::revoke) }
         }
     }
 
@@ -196,12 +199,12 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     )
 
     @Composable
-    private fun RevokeAction() {
+    private fun RevokeAction(onClick: () -> Unit) {
         LinkItem(
             title = stringResource(R.string.status_sharing_revoke),
             enabled = !mutating,
             destructive = true,
-            onClick = ::revoke,
+            onClick = onClick,
         )
     }
 
@@ -225,7 +228,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
             var prepared: StatusPairingLaunch? = null
             var launched = false
             try {
-                withContext(Dispatchers.IO) { prepared = sharing.prepareAuthorization() }
+                withContext(Dispatchers.IO) { prepared = primarySharing.prepareAuthorization() }
                 if (!foreground || !checkManagementAccess()) return@launch
                 val pairing = prepared
                 if (pairing != null) {
@@ -245,7 +248,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                 }
             } finally {
                 if (!launched) prepared?.let { pairing ->
-                    withContext(NonCancellable + Dispatchers.IO) { sharing.finishAuthorization(pairing.token) }
+                    withContext(NonCancellable + Dispatchers.IO) { primarySharing.finishAuthorization(pairing.token) }
                 }
                 mutating = false
                 if (foreground) startRefresh()
@@ -255,16 +258,16 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     private fun finishPairing(token: String) {
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable + Dispatchers.IO) { sharing.finishAuthorization(token) }
+            withContext(NonCancellable + Dispatchers.IO) { primarySharing.finishAuthorization(token) }
         }
     }
 
-    private fun revoke() {
+    private fun revoke(revokeGrant: () -> Boolean) {
         if (mutating || !checkManagementAccess()) return
         mutating = true
         stopRefresh()
         revocation = lifecycleScope.launch {
-            val revoked = withContext(Dispatchers.IO) { sharing.revoke() }
+            val revoked = withContext(Dispatchers.IO) { revokeGrant() }
             mutating = false
             if (!checkManagementAccess()) return@launch
             if (revoked) pairingReceipt = null

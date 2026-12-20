@@ -25,9 +25,9 @@ internal data class OutgoingStatusGrant(val token: String, val deadlineMs: Long,
     fun canDiscard(attemptToken: String): Boolean = token == attemptToken && !confirmed
 }
 
-internal class IncomingStatusApproval(private val token: String) {
-    fun canComplete(current: IncomingStatusApproval?, recordedToken: String?): Boolean =
-        current === this && recordedToken == token
+internal class IncomingStatusApproval(private val uri: String) {
+    fun canComplete(current: IncomingStatusApproval?, recordedUri: String?): Boolean =
+        current === this && recordedUri == uri
 }
 
 internal data class StatusPairingReceipt(val requestCode: Int, val token: String) {
@@ -52,4 +52,15 @@ internal fun matchesStatusPeer(localUid: Int, callerUid: Int, expectedUser: Int)
 internal fun decodeStatusValues(autoActivation: Long, vpnWanted: Long): SharedPrimaryPreferences? {
     if (autoActivation !in 0L..1L || vpnWanted !in 0L..1L) return null
     return SharedPrimaryPreferences(autoActivation == 1L, vpnWanted == 1L)
+}
+
+/** Blocks local reads before releasing the Android grant and keeps its URI if release fails. */
+internal inline fun revokeStatusGrant(
+    blockReads: () -> Boolean,
+    release: () -> Unit,
+    clearRecord: () -> Boolean,
+): Boolean {
+    if (!blockReads()) return false
+    release()
+    return clearRecord()
 }

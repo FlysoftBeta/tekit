@@ -60,6 +60,47 @@ class ProfileStatusContractTest {
     }
 
     @Test
+    fun `failed Android revocation blocks reads and keeps the grant for retry`() {
+        val active = OutgoingStatusGrant("current", 150_000L, confirmed = true)
+        var record: OutgoingStatusGrant? = active
+        var releaseFails = true
+        fun revoke() = statusOperation(false) {
+            revokeStatusGrant(
+                blockReads = {
+                    record = checkNotNull(record).copy(deadlineMs = Long.MIN_VALUE, confirmed = false)
+                    true
+                },
+                release = {
+                    assertEquals(active.token, record?.token)
+                    assertFalse(checkNotNull(record).acceptsQuery(100_000L))
+                    if (releaseFails) throw SecurityException("Cannot release URI grant")
+                },
+                clearRecord = {
+                    record = null
+                    true
+                },
+            )
+        }
+
+        assertFalse(revoke())
+        assertEquals(active.token, record?.token)
+        assertFalse(checkNotNull(record).acceptsQuery(100_000L))
+
+        releaseFails = false
+        assertTrue(revoke())
+        assertNull(record)
+    }
+
+    @Test
+    fun `revocation keeps its grant when blocking reads cannot be saved`() {
+        assertFalse(revokeStatusGrant(
+            blockReads = { false },
+            release = { error("Reads may still be enabled") },
+            clearRecord = { error("The grant has not been released") },
+        ))
+    }
+
+    @Test
     fun `only the same app ID in the expected separate user can query`() {
         assertTrue(matchesStatusPeer(1_010_123, 10_123, 0))
         assertFalse(matchesStatusPeer(1_010_123, 10_124, 0))

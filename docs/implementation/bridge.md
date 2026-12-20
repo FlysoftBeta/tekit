@@ -109,7 +109,9 @@ Companion 用 `ContentResolver.query` 直接读取 Primary 的 `ProfileStatusPro
 
 有效响应包含一行，两列分别用 `0` 表示偏好设为关闭、`1` 表示设为开启。已授权但产品记录不可用时返回空游标。授权校验失败会拒绝查询。来源资料暂停、锁定或不可访问、查询出错或响应格式不符时，Companion 显示暂时无法读取偏好。缺少记录的授权 URI 或持久化授权已经消失时，Companion 显示配对指引。保存值的读取和校验见[已共享偏好的读取](state.md#shared-preference-record)。
 
-Primary 撤销时调用 `revokeUriPermission` 并清理发出的授权记录。Companion 撤销时释放持久读授权并清理本地记录。未完成的 Companion 确认尝试清理本次申请的记录及授权。对端在下次刷新时核对授权。授权记录保存在两侧各自的设备保护 `status-sharing` SharedPreferences 中。
+两侧各自在设备保护存储的 `status-sharing` SharedPreferences 中保存授权记录。撤销时先禁止本侧使用授权，再释放 Android 权限。Primary 清除确认标志和申请期限，使 Provider 拒绝该 URI 的查询，随后调用 `revokeUriPermission`。Companion 把 URI 移入待释放记录，停止显示偏好，再释放持久读授权。未完成的接收申请也按此顺序清理。
+
+释放成功后清除对应 URI。释放失败时保留 URI 供重试。对端在下次刷新时核对授权。状态共享的撤销独立于 VPN 配对。
 
 ## 升级与代码入口
 
@@ -125,5 +127,7 @@ Primary 撤销时调用 `revokeUriPermission` 并清理发出的授权记录。C
 | [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
 | [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
 | [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)、[IPrimaryVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl)、[ICompanionVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl) | 跨资料 VPN 会话与事务 |
-| [ProfileStatusSharing.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharing.kt)、[ProfileStatusProvider.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt)、[ProfileStatusContract.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt) | 状态共享授权、两项偏好的查询及响应校验 |
+| [PrimaryStatusSharing.kt](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt)、[ProfileStatusProvider.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) | Primary 发起授权、校验请求、读取产品记录和撤销授权 |
+| [CompanionStatusSharing.kt](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt) | Companion 接受授权、查询并校验偏好、释放读权限 |
+| [ProfileStatusAccess.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)、[ProfileStatusContract.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt) | 两端共用的身份、URI、授权检查与偏好格式 |
 | [IDaemonService.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl)、[IDaemonCallback.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) | Binder 事务 |
