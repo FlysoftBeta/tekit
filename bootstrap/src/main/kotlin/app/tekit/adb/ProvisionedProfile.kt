@@ -48,7 +48,14 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
             throw BootstrapFailure("Android returned an invalid work profile user ID ($userId)")
         }
         requireWorkProfile(userId)
-        requireWakeLock()
+        try {
+            requireWakeLock()
+        } catch (failure: BootstrapFailure) {
+            throw BootstrapFailure(
+                "Created work profile user $userId but did not record the pointer: ${failure.message}",
+                failure,
+            )
+        }
         platformStep("record work profile user $userId") { platform.writePointer(userId) }
         if (readPointer() != userId.toString()) {
             throw BootstrapFailure("Could not record work profile user $userId")

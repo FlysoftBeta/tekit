@@ -10,13 +10,15 @@ Bootstrap requires an authorized ADB shell connection. Main User must be in the 
 
 ## 输入与安装结果
 
-设备端入口 `BootstrapMain <apk> [--app-config <path>]` 接收一个包名为 `app.tekit` 的基准 APK。省略 APK 参数时，从 `CLASSPATH` 取路径。多余的 APK 参数、未知参数、重复或空白的 `--app-config` 均使入口退出 1，成功退出 0。
+The device entry point is `BootstrapMain <apk> [--app-config <path>]`. It accepts one base APK for `app.tekit`. When the path is omitted, Bootstrap reads it from `CLASSPATH`. [APK preflight](../../bootstrap/src/main/kotlin/app/tekit/adb/ApkMetadata.kt) checks the full `longVersionCode` against the Primary receipt's range of 1 through 2,147,483,647 before converting it to an integer or changing profile state. Extra APK paths, unknown arguments and duplicate or blank `--app-config` values are errors. Bootstrap exits with 0 on success and 1 on failure.
 
 `--app-config` 是可选的原始字节文件，最大 64 KiB。指定文件缺失、读取失败或超限时，部署在资料校验前失败。Bootstrap 用无折行 Base64 将内容传给 `app.tekit.installer.APP_CONFIG`。Primary 在首次安装时验证并应用有效配置。配置格式与应用时机见 [state.md](state.md)。
 
 ## 资料指针
 
-`Settings.Global.tekit_managed_profile_user` 是 tekit 工作资料的唯一指针，存十进制用户 ID。Bootstrap 使用指针指定的资料。指针缺失时，Bootstrap 请求 Android 创建资料，成功返回即写入该 ID，然后在目标资料安装 Primary 并登记 `app.tekit/app.tekit.primary.PrimaryAdminReceiver` 为 Profile Owner。Android 拒绝创建或指定资料操作失败时，Bootstrap 停止并报告错误。重跑沿用已写入的指针。
+Bootstrap uses the decimal user ID in `Settings.Global.tekit_managed_profile_user` as its sole work profile pointer. When the pointer is absent, it requests a profile from Android, validates the returned user and checks the WakeLock before recording the ID. It reads the pointer back, installs Primary and registers `app.tekit/app.tekit.primary.PrimaryAdminReceiver` as Profile Owner.
+
+If the WakeLock check fails immediately after creation, Bootstrap reports the new user ID and stops before writing the pointer or installing Primary. If installation fails after the pointer is saved, the pointer stays in place. A subsequent deployment requires the selected profile to have the expected active tekit Profile Owner and to be initialized, running and unlocked.
 
 创建资料时，[ManagedProfilePackagePolicy.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt) 根据系统包清单和 14 个保留包计算初始排除列表。包名见 [工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)。安装契约见 [安装实现](installation.md)。`managedProfile.delete` 在删除匹配的资料后清理指针。删除规则见 [移除实现](removal.md)。
 

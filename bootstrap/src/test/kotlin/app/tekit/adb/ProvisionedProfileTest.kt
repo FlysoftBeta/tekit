@@ -128,6 +128,21 @@ class ProvisionedProfileTest {
     }
 
     @Test
+    fun wakeLockLossAfterCreationReportsTheUnrecordedProfileAndStops() {
+        val android = FakeAndroid()
+        val lost = BootstrapFailure("WakeLock expired")
+        val failure = assertThrows(BootstrapFailure::class.java) {
+            ProvisionedProfile(android).installPrimary(requireWakeLock = {
+                if ("create" in android.operations) throw lost
+            }) { _, _ -> error("Unexpected install") }
+        }
+        assertEquals("Created work profile user 10 but did not record the pointer: WakeLock expired", failure.message)
+        assertEquals(lost, failure.cause)
+        assertNull(android.pointer)
+        assertEquals(listOf("create"), android.operations)
+    }
+
+    @Test
     fun newProfileRequiresOwnerReadbackAndAvailability() {
         val denied = FakeAndroid().apply { ownerRegistrationFailure = SecurityException("registration denied") }
         refusesInstall(denied)

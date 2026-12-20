@@ -58,12 +58,7 @@ internal data class ApkMetadata(
             if (packageName.isBlank()) {
                 throw BootstrapFailure("the APK $apkPath has no package name")
             }
-            val versionCode = info.longVersionCode.toInt()
-            if (versionCode <= 0) {
-                throw BootstrapFailure(
-                    "the APK $apkPath has an invalid versionCode: ${info.longVersionCode}",
-                )
-            }
+            val versionCode = requireApkVersionCode(apkPath, info.longVersionCode)
             val versionName = info.versionName?.takeIf { it.isNotBlank() }
                 ?: versionCode.toString()
             val signature = signerOf(info)
@@ -124,4 +119,11 @@ internal data class ApkMetadata(
         private const val BUFFER_SIZE = 64 * 1024
         private const val HEX = "0123456789abcdef"
     }
+}
+
+internal fun requireApkVersionCode(apkPath: String, versionCode: Long): Int {
+    if (versionCode !in 1L..Int.MAX_VALUE.toLong()) {
+        throw BootstrapFailure("the APK $apkPath has an invalid versionCode: $versionCode")
+    }
+    return versionCode.toInt()
 }
