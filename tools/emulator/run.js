@@ -26,12 +26,13 @@ const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUn
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
+  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
 
 Options:
   --sdk <dir>              Android SDK directory
   --boot-timeout <seconds>  Emulator startup deadline (default 240)
   --test-timeout <seconds>  Device test deadline (default 180)
+  --locked-preflight       Check deployment rejection on the lock screen before normal deployment
   --vpn-smoke              Enable VPN checks in the managed profile test with both APKs
   --blocked-install-apk    Stage an app.tekit.fixture APK to test work profile install policy rejection
   --confirmed-install-apk  Stage an app.tekit.fixture APK to test work profile install confirmation`;
@@ -52,6 +53,7 @@ function parseOptions(args) {
             avd: { type: 'string' },
             smoke: { type: 'boolean' },
             'managed-profile-smoke': { type: 'boolean' },
+            'locked-preflight': { type: 'boolean' },
             'vpn-smoke': { type: 'boolean' },
             'blocked-install-apk': { type: 'string' },
             'confirmed-install-apk': { type: 'string' },
@@ -71,16 +73,23 @@ function parseOptions(args) {
         }
     }
     const managedProfileSmoke = Boolean(values['managed-profile-smoke']);
+    const lockedPreflight = Boolean(values['locked-preflight']);
     const vpnSmoke = Boolean(values['vpn-smoke']);
     const blockedInstallApk = values['blocked-install-apk'];
     const confirmedInstallApk = values['confirmed-install-apk'];
-    const [check, conflictingCheck] = ['confirmed-install-apk', 'blocked-install-apk', 'vpn-smoke']
+    const [check, conflictingCheck] = ['locked-preflight', 'confirmed-install-apk', 'blocked-install-apk', 'vpn-smoke']
         .filter((option) => values[option]);
-    if (check && (!managedProfileSmoke || !values['test-apk'])) {
+    if (check && !lockedPreflight && (!managedProfileSmoke || !values['test-apk'])) {
         throw new Error(`--${check} requires --managed-profile-smoke with --target-apk and --test-apk`);
     }
     if (conflictingCheck) {
         throw new Error(`--${check} cannot be combined with --${conflictingCheck}`);
+    }
+    if (lockedPreflight) {
+        if (!managedProfileSmoke || !values['target-apk']) {
+            throw new Error('--locked-preflight requires --managed-profile-smoke with --target-apk');
+        }
+        if (values['test-apk']) throw new Error('--locked-preflight cannot be combined with --test-apk');
     }
     if (values.smoke) {
         if (managedProfileSmoke || values['test-apk'] || values['target-apk'] || values.runner) {
@@ -102,6 +111,7 @@ function parseOptions(args) {
         avd: values.avd,
         api: avds.get(values.avd),
         managedProfileSmoke,
+        lockedPreflight,
         vpnSmoke,
         blockedInstallApk,
         confirmedInstallApk,
@@ -376,6 +386,15 @@ function requireOnlyMainUser(output) {
     }
 }
 
+function requireLockedPreflightSuccess(stdout, stderr) {
+    const reports = (output) => adbLines(output)
+        .filter((line) => /^\s*(?:MANAGED_PROFILE_|tekit-adb: primary-ready)/.test(line));
+    const markers = reports(stdout);
+    if (markers.length !== 1 || markers[0] !== 'MANAGED_PROFILE_LOCKED_OK user=0' || reports(stderr).length !== 0) {
+        throw new Error('Expected only MANAGED_PROFILE_LOCKED_OK user=0 from the locked deployment preflight');
+    }
+}
+
 function requireManagedProfileSuccess(output, verifyRelaunch = false) {
     const lines = adbLines(output);
     const reports = lines.filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
@@ -453,25 +472,38 @@ function requireNoMainUserTestPackages(output) {
     }
 }
 
-async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSmoke, installFixture, confirmedInstall }) {
+async function runManagedProfileSmoke(adb, target, testApk, {
+    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall,
+}) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
         return result.stdout.trim();
     };
-    requireOnlyMainUser(await requireAdb(['shell', 'pm', 'list', 'users']));
+    const runFixture = async (label, ...args) => {
+        const result = await adb([
+            'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
+            managedProfileEntry, managedProfileFixture, ...args,
+        ], testTimeout);
+        process.stdout.write(result.stdout);
+        process.stderr.write(result.stderr);
+        if (result.code !== 0) throw new Error(`${label} exited with ${result.code}`);
+        return result;
+    };
+    const listUsers = ['shell', 'pm', 'list', 'users'];
+    requireOnlyMainUser(await requireAdb(listUsers));
     await requireAdb(['push', target, managedProfileFixture], installTimeout);
+    if (lockedPreflight) {
+        await requireAdb(['shell', 'locksettings', 'set-disabled', 'false']);
+        await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_SLEEP']);
+        const result = await runFixture('Managed profile locked preflight', '--locked-preflight');
+        requireLockedPreflightSuccess(result.stdout, result.stderr);
+        requireOnlyMainUser(await requireAdb(listUsers));
+    }
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
     const statusSharing = Boolean(testApk && !installFixture);
-    const result = await adb([
-        'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
-        managedProfileEntry, managedProfileFixture,
-        ...(statusSharing ? ['--status-sharing'] : []),
-    ], testTimeout);
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
+    const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
     const profileUser = requireManagedProfileSuccess(result.stdout, !statusSharing);
     if (!testApk) return;
 
@@ -571,6 +603,7 @@ async function run(options, controller) {
             else if (installFixture) checks = ' and install policy rejection';
             else if (options.vpnSmoke) checks = ', status sharing and VPN';
             else if (testApk) checks = ' and status sharing';
+            else if (options.lockedPreflight) checks = ' and locked deployment rejection';
             outcome = `Managed profile${checks} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
@@ -633,8 +666,8 @@ async function main() {
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
-    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireNoMainUserTestPackages,
-    requireOnlyMainUser,
+    requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireNoMainUserTestPackages, requireOnlyMainUser,
 };
 
 if (require.main === module) void main();

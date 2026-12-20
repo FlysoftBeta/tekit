@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Looper
 import android.os.Process
 import android.os.ServiceManager
+import android.os.SystemClock
 import android.os.SystemProperties
 import android.os.UserHandle
 import android.os.UserManager
@@ -25,16 +26,19 @@ object ManagedProfileSmokeMain {
     @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
         try {
-            val statusSharing = args.getOrNull(1) == "--status-sharing"
-            check(args.firstOrNull() == FIXTURE_PATH && args.size == (if (statusSharing) 2 else 1)) {
-                "Use the emulator test runner"
+            val scenario = args.getOrNull(1)
+            val validArguments = when (scenario) {
+                null -> args.size == 1
+                STATUS_SHARING, LOCKED_PREFLIGHT -> args.size == 2
+                else -> false
             }
+            check(args.firstOrNull() == FIXTURE_PATH && validArguments) { "Use the emulator test runner" }
             check(Process.myUid() == Endpoints.SHELL_UID) { "The test requires the ADB shell UID" }
             check(Build.VERSION.SDK_INT == 28 && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" &&
                 SystemProperties.get("ro.kernel.qemu") == "1"
             ) { "The test requires an Android 9 x86_64 emulator" }
             if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-            run(File(args[0]), statusSharing)
+            run(File(args[0]), scenario)
         } catch (failure: Throwable) {
             System.err.println("Managed profile smoke failed")
             failure.printStackTrace(System.err)
@@ -43,20 +47,16 @@ object ManagedProfileSmokeMain {
         exitProcess(0)
     }
 
-    private fun run(apk: File, statusSharing: Boolean) {
+    private fun run(apk: File, scenario: String?) {
         val system = ShellContext.systemContext()
         val shell = ShellContext.shellContext(system)
         val platform = AndroidProfilePlatform(shell)
         val packages = checkNotNull(IPackageManager.Stub.asInterface(ServiceManager.getService("package")))
-        check(!checkNotNull(shell.getSystemService(KeyguardManager::class.java)).isDeviceSecure) {
+        val keyguard = checkNotNull(shell.getSystemService(KeyguardManager::class.java))
+        check(!keyguard.isDeviceSecure) {
             "The test requires an emulator without a lock-screen credential"
         }
-        check(platform.readPointer() == null) { "The emulator has a deployment pointer" }
-        check(
-            packages.getPackageInfo(
-                Endpoints.APP_PACKAGE, PackageManager.MATCH_UNINSTALLED_PACKAGES, Endpoints.USER_ID,
-            ) == null,
-        ) { "The emulator already has tekit package state" }
+        checkNoDeployment(platform, packages)
 
         val fixture = checkNotNull(system.packageManager.getPackageArchiveInfo(apk.path, 0)) {
             "Cannot read the debug APK at ${apk.path}"
@@ -68,6 +68,14 @@ object ManagedProfileSmokeMain {
             "The fixture must have a valid Primary version code"
         }
 
+        val deployment = PrimaryDeployment(apk, system, shell)
+        if (scenario == LOCKED_PREFLIGHT) {
+            checkLockedPreflight(shell, keyguard, deployment)
+            checkNoDeployment(platform, packages)
+            println("MANAGED_PROFILE_LOCKED_OK user=${Endpoints.USER_ID}")
+            return
+        }
+
         val retained = ManagedProfilePackagePolicy.RETAINED.toSet()
         val mainSystemPackages = installedSystemPackages(packages, Endpoints.USER_ID)
         val expected = mainSystemPackages.intersect(retained)
@@ -75,7 +83,7 @@ object ManagedProfileSmokeMain {
             "The system package inventory does not exercise retention and exclusion"
         }
 
-        val deployment = PrimaryDeployment(apk, system, shell)
+        val statusSharing = scenario == STATUS_SHARING
         val observePermissions = { userId: Int -> checkPermissionChanges(shell, packages, userId) }
         val created = deployment.deploy(
             appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
@@ -111,6 +119,38 @@ object ManagedProfileSmokeMain {
             "MANAGED_PROFILE_SMOKE_OK user=$targetUserId retained=${expected.size} " +
                 "primaryVersionCode=${deployment.versionCode}",
         )
+    }
+
+    private fun checkNoDeployment(platform: AndroidProfilePlatform, packages: IPackageManager) {
+        check(platform.readPointer() == null) { "The emulator has a deployment pointer" }
+        check(
+            packages.getPackageInfo(
+                Endpoints.APP_PACKAGE, PackageManager.MATCH_UNINSTALLED_PACKAGES, Endpoints.USER_ID,
+            ) == null,
+        ) { "The emulator has tekit package state" }
+    }
+
+    private fun checkLockedPreflight(shell: Context, keyguard: KeyguardManager, deployment: PrimaryDeployment) {
+        val users = checkNotNull(shell.getSystemService(UserManager::class.java))
+        val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
+        val deadline = SystemClock.elapsedRealtime() + LOCKED_READINESS_TIMEOUT_MS
+        while (!(users.isUserRunning(mainUser) && users.isUserUnlocked(mainUser) && keyguard.isKeyguardLocked)) {
+            check(SystemClock.elapsedRealtime() < deadline) {
+                "Expected the keyguard with unlocked Main User storage. " +
+                    "running=${users.isUserRunning(mainUser)} unlocked=${users.isUserUnlocked(mainUser)} " +
+                    "keyguardLocked=${keyguard.isKeyguardLocked}"
+            }
+            SystemClock.sleep(LOCKED_READINESS_POLL_MS)
+        }
+
+        try {
+            deployment.deploy()
+            error("Primary deployment succeeded while the lock screen was showing")
+        } catch (failure: BootstrapFailure) {
+            if (failure.message != "Unlock Main User ${Endpoints.USER_ID} and dismiss the lock screen before Bootstrap.") {
+                throw failure
+            }
+        }
     }
 
     private object StatusSharingPage : PrimaryPage(
@@ -164,4 +204,8 @@ object ManagedProfileSmokeMain {
     }
 
     private const val FIXTURE_PATH = "/data/local/tmp/tekit-managed-profile-smoke.apk"
+    private const val STATUS_SHARING = "--status-sharing"
+    private const val LOCKED_PREFLIGHT = "--locked-preflight"
+    private const val LOCKED_READINESS_TIMEOUT_MS = 15_000L
+    private const val LOCKED_READINESS_POLL_MS = 100L
 }

@@ -37,6 +37,20 @@ node tools/emulator/run.js --avd tekit28_test `
 
 Android 9 的 Daemon 测试包含 [实例锁用例](../../daemon/src/androidTest/kotlin/app/tekit/daemon/DaemonLockInstrumentedTest.kt)。普通测试进程先绑定 `app.tekit.daemon` 作为持有者，检查探测连接只产生 EOF、交接只发送一次 `0x59`，并验证持续占锁时接管超时。测试进程无法绑定时用例直接失败。UID 1000 的请求鉴权、持有者实际退出和新进程启动需在目标设备验证。
 
+## Android 9 locked-screen deployment check
+
+Run the locked-screen check on a fresh `tekit28_test` instance with no lock-screen credential. It uses the Debug APK alone. The runner enables the swipe lock on the temporary user data partition and puts the display to sleep.
+
+```powershell
+.\gradlew.bat :app:assembleDebug
+node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --locked-preflight `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk
+```
+
+The [device fixture](../../bootstrap/src/debug/kotlin/app/tekit/adb/ManagedProfileSmokeMain.kt) checks that Main User is running with unlocked storage while the keyguard is showing. It invokes the same `PrimaryDeployment.deploy` used for installation. Only the lock-screen rejection qualifies. The profile pointer must remain empty and the tekit package must be absent. The runner requires a single `MANAGED_PROFILE_LOCKED_OK user=0` result, no Primary readiness receipt and only Main User in Android's user list.
+
+The runner then dismisses the credential-free keyguard and runs the deployment, relaunch and reinstall checks on the same instance.
+
 ## Android 9 工作资料建置
 
 在 `tekit28_test` 的临时数据分区中执行。测试使用普通 ADB shell 和 Debug APK，主用户无需安装 tekit。

@@ -5,8 +5,8 @@ const test = require('node:test');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
-    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireNoMainUserTestPackages,
-    requireOnlyMainUser,
+    requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireNoMainUserTestPackages, requireOnlyMainUser,
 } = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
@@ -51,6 +51,25 @@ test('requires the Android 9 test AVD and a dedicated APK for the managed profil
     assert.throws(() => parseOptions([...api28, '--managed-profile-smoke']), /requires --target-apk/);
     assert.throws(() => parseOptions([...api28, ...managed, '--smoke']), /cannot be combined/);
     assert.throws(() => parseOptions([...api28, ...managed, ...instrumentation]), /own instrumentation runner/);
+});
+
+test('allows the locked deployment preflight only in Android 9 managed profile smoke with the target APK', () => {
+    const flag = '--locked-preflight';
+    const args = [...api28, ...managed, flag];
+    assert.equal(parseOptions([...api28, ...managed]).lockedPreflight, false);
+    assert.equal(parseOptions(args).lockedPreflight, true);
+    assert.throws(() => parseOptions([...api28, '--smoke', flag]), /requires --managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, ...instrumentation, flag]), /requires --managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, '--managed-profile-smoke', flag]), /with --target-apk/);
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed, flag]), /requires tekit28_test/);
+    assert.throws(() => parseOptions([...args, ...appTestApk]), /cannot be combined with --test-apk/);
+    assert.throws(() => parseOptions([...args, '--smoke']), /--smoke cannot be combined/);
+    assert.throws(() => parseOptions([...args, '--runner', runner]), /own instrumentation runner/);
+    for (const variant of [
+        ['--vpn-smoke'], ['--blocked-install-apk', 'fixture.apk'], ['--confirmed-install-apk', 'fixture.apk'],
+    ]) {
+        assert.throws(() => parseOptions([...args, ...variant]), new RegExp(`cannot be combined with ${variant[0]}`));
+    }
 });
 
 test('allows VPN smoke only on Android 9 with both managed profile APKs', () => {
@@ -126,6 +145,27 @@ test('requires the fresh emulator user inventory to contain only user 0', () => 
     assert.throws(() => requireOnlyMainUser(`${main}\r\n\tUserInfo{10:Work:30}`), /only Android user 0/);
     assert.throws(() => requireOnlyMainUser(main.replace('{0:', '{10:')), /only Android user 0/);
     assert.throws(() => requireOnlyMainUser('Error: unable to get users'), /only Android user 0/);
+});
+
+test('requires one exact locked rejection marker and no deployment success reports', () => {
+    const marker = 'MANAGED_PROFILE_LOCKED_OK user=0';
+    assert.doesNotThrow(() => requireLockedPreflightSuccess(`diagnostic\r\r\n${marker}\r\r\n`, 'shell warning\n'));
+    for (const output of ['', marker.replace('user=0', 'user=10'), `${marker} extra`, ` ${marker}`]) {
+        assert.throws(() => requireLockedPreflightSuccess(output, ''), /locked deployment preflight/);
+    }
+    assert.throws(() => requireLockedPreflightSuccess('', marker), /locked deployment preflight/);
+    for (const extra of [
+        marker,
+        ` ${marker}`,
+        `${marker} extra`,
+        'tekit-adb: primary-ready user=10 versionCode=110',
+        'MANAGED_PROFILE_RELAUNCH_OK user=10',
+        'MANAGED_PROFILE_REINSTALL_OK user=10',
+        'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110',
+    ]) {
+        assert.throws(() => requireLockedPreflightSuccess(`${marker}\n${extra}\n`, ''), /locked deployment preflight/);
+        assert.throws(() => requireLockedPreflightSuccess(marker, extra), /locked deployment preflight/);
+    }
 });
 
 test('checks the Main User inventory for exact Primary and fixture package names', () => {
