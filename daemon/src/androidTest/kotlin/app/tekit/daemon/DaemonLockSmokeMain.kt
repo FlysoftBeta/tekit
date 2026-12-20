@@ -30,7 +30,15 @@ object DaemonLockSmokeMain {
             when (args.singleOrNull()) {
                 "holder" -> runHolder()
                 "successor" -> runSuccessor()
-                else -> error("Expected exactly one role: holder or successor")
+                "update-holder" -> {
+                    reportVersion()
+                    runHolder(UPDATE_HOLDER_TIMEOUT_SECONDS)
+                }
+                "update-successor" -> {
+                    reportVersion()
+                    runSuccessor()
+                }
+                else -> error("Expected one role: holder, successor, update-holder or update-successor")
             }
             System.out.flush()
         } catch (failure: Throwable) {
@@ -41,7 +49,11 @@ object DaemonLockSmokeMain {
         exitProcess(0)
     }
 
-    private fun runHolder() {
+    private fun reportVersion() = with(DaemonVersion) {
+        println("DAEMON_LOCK_VERSION productVersion=$productVersion name=$name code=$code")
+    }
+
+    private fun runHolder(timeoutSeconds: Long = HOLDER_TIMEOUT_SECONDS) {
         val lock = checkNotNull(DaemonLock.acquire()) { "The instance lock is already held" }
         val attachment = Any()
         val session = AtomicReference<Any?>()
@@ -116,7 +128,7 @@ object DaemonLockSmokeMain {
 
         println("DAEMON_LOCK_READY")
         System.out.flush()
-        check(exitCode.get(HOLDER_TIMEOUT_SECONDS, TimeUnit.SECONDS) == 0) {
+        check(exitCode.get(timeoutSeconds, TimeUnit.SECONDS) == 0) {
             "Lifecycle requested an unsuccessful exit"
         }
         check(bridgeEnded.await(BRIDGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "The bridge loop did not end" }
@@ -143,5 +155,6 @@ object DaemonLockSmokeMain {
 
     private const val BRIDGE_TIMEOUT_MS = 2_000L
     private const val HOLDER_TIMEOUT_SECONDS = 20L
+    private const val UPDATE_HOLDER_TIMEOUT_SECONDS = 65L
     private const val TAKE_OVER_TIMEOUT_MS = 5_000L
 }

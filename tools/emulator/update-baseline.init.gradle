@@ -1,0 +1,10 @@
+// Build the first APK for the Android 9 replacement test using the normal debug signing key.
+if (gradle.parent == null) {
+    if (gradle.startParameter.taskNames != [':app:assembleDebug']) {
+        throw new GradleException('The update baseline requires :app:assembleDebug as the only task')
+    }
+    gradle.settingsEvaluated { settings ->
+        settings.dependencyResolutionManagement.versionCatalogs.maybeCreate('libs')
+            .version('tekitProductVersion', '0.0.1')
+    }
+}

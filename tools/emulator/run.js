@@ -3,7 +3,7 @@
 
 const { spawn } = require('node:child_process');
 const { randomInt } = require('node:crypto');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -25,6 +25,8 @@ const outputLimit = 8 * 1024 * 1024;
 const managedProfileFixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
 const profileInstallFixture = '/data/local/tmp/tekit-install-fixture.apk';
 const profileInstallFixturePackage = 'app.tekit.fixture';
+const primaryUpdateFixture = '/data/local/tmp/tekit-primary-update.apk';
+const primaryUpdateBaseline = { versionCode: 110, versionName: 'tekit', productVersion: '0.0.1' };
 const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
 const listUsers = ['shell', 'pm', 'list', 'users'];
@@ -37,6 +39,7 @@ const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_aosp|tekit28_test> --daemon-lock-smoke --test-apk <daemon-debug-androidTest.apk>
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> [--host-install] | --confirmed-install-apk <file>]]
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <baseline app-debug.apk> --test-apk <app-debug-androidTest.apk> --update-apk <candidate app-debug.apk> --daemon-test-apk <daemon-debug-androidTest.apk> --update-product-version <version>
 
 Options:
   --sdk <dir>              Android SDK directory
@@ -70,6 +73,9 @@ function parseOptions(args) {
             'blocked-install-apk': { type: 'string' },
             'host-install': { type: 'boolean' },
             'confirmed-install-apk': { type: 'string' },
+            'update-apk': { type: 'string' },
+            'daemon-test-apk': { type: 'string' },
+            'update-product-version': { type: 'string' },
             'test-apk': { type: 'string' },
             'target-apk': { type: 'string' },
             runner: { type: 'string' },
@@ -81,7 +87,10 @@ function parseOptions(args) {
     if (values.help) return { help: true };
     const device = avds.get(values.avd);
     if (!device) throw new Error('--avd must be tekit28_test, tekit28_aosp or tekit36');
-    for (const option of ['sdk', 'test-apk', 'target-apk', 'runner', 'blocked-install-apk', 'confirmed-install-apk']) {
+    const updateOptions = ['update-apk', 'daemon-test-apk', 'update-product-version'];
+    for (const option of [
+        'sdk', 'test-apk', 'target-apk', 'runner', 'blocked-install-apk', 'confirmed-install-apk', ...updateOptions,
+    ]) {
         if (values[option] !== undefined && !values[option].trim()) {
             throw new Error(`--${option} requires a nonempty value`);
         }
@@ -93,6 +102,24 @@ function parseOptions(args) {
     const blockedInstallApk = values['blocked-install-apk'];
     const confirmedInstallApk = values['confirmed-install-apk'];
     const hostInstall = Boolean(values['host-install']);
+    const updateApk = values['update-apk'];
+    const daemonTestApk = values['daemon-test-apk'];
+    const updateProductVersion = values['update-product-version'];
+    if (updateOptions.some((option) => values[option] !== undefined)) {
+        if (device.api !== '28' || !managedProfileSmoke || !values['target-apk'] || !values['test-apk'] ||
+                !updateApk || !daemonTestApk || !updateProductVersion) {
+            throw new Error('Primary update smoke requires an Android 9 test AVD with --managed-profile-smoke, ' +
+                '--target-apk, --test-apk, --update-apk, --daemon-test-apk and --update-product-version');
+        }
+        const conflict = ['smoke', 'daemon-lock-smoke', 'runner', 'locked-preflight', 'vpn-smoke',
+            'blocked-install-apk', 'confirmed-install-apk', 'host-install'].find((option) => values[option]);
+        if (conflict) throw new Error(`Primary update smoke cannot be combined with --${conflict}`);
+        if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(updateProductVersion) ||
+                updateProductVersion === primaryUpdateBaseline.productVersion) {
+            throw new Error('--update-product-version must be a canonical dotted product version different from ' +
+                primaryUpdateBaseline.productVersion);
+        }
+    }
     if (hostInstall && (!managedProfileSmoke || !blockedInstallApk || !values['target-apk'] || !values['test-apk'])) {
         throw new Error('--host-install requires --managed-profile-smoke with --blocked-install-apk, --target-apk and --test-apk');
     }
@@ -141,6 +168,9 @@ function parseOptions(args) {
         blockedInstallApk,
         hostInstall,
         confirmedInstallApk,
+        updateApk,
+        daemonTestApk,
+        updateProductVersion,
         sdk: values.sdk,
         testApk: values['test-apk'],
         targetApk: values['target-apk'],
@@ -208,6 +238,18 @@ function requireFile(file) {
     const resolved = path.resolve(file);
     if (!statSync(resolved).isFile()) throw new Error(`Expected a file at ${resolved}`);
     return resolved;
+}
+
+async function pinPrimaryUpdateApks(baseline, candidate, directory) {
+    const target = path.join(directory, 'primary-baseline.apk');
+    const updateApk = path.join(directory, 'primary-update.apk');
+    copyFileSync(baseline, target);
+    copyFileSync(candidate, updateApk);
+    const [baselineSha256, updateSha256] = await Promise.all([apkSha256(target), apkSha256(updateApk)]);
+    if (baselineSha256 === updateSha256) {
+        throw new Error('Primary update smoke requires different baseline and candidate APK SHA-256 digests');
+    }
+    return { target, updateApk, updateSha256 };
 }
 
 function command(file, args, timeout, signal, env) {
@@ -442,7 +484,7 @@ function requireDeploymentRejection({ stdout, stderr }, expected) {
     }
 }
 
-function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = false) {
+function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = false, expectedVersion) {
     const lines = adbLines(output);
     const reports = lines.filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
     const report = reports.length === 1 &&
@@ -466,6 +508,14 @@ function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = fal
         if (receipt.sha256 !== targetSha256) {
             throw new Error(`Expected Primary APK SHA-256 ${targetSha256} for work profile user ${user}, ` +
                 `received ${receipt.sha256}`);
+        }
+        if (expectedVersion && (receipt.versionCode !== expectedVersion.versionCode ||
+                receipt.versionName !== expectedVersion.versionName ||
+                receipt.productVersion !== expectedVersion.productVersion)) {
+            throw new Error(`Expected baseline Primary versionCode=${expectedVersion.versionCode} ` +
+                `versionName=${expectedVersion.versionName} productVersion=${expectedVersion.productVersion}, ` +
+                `received versionCode=${receipt.versionCode} versionName=${receipt.versionName} ` +
+                `productVersion=${receipt.productVersion}`);
         }
     }
     if (verifyRelaunch) {
@@ -544,10 +594,10 @@ function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
             'tekitFloatingDock=passed']);
 }
 
-function requireNoMainUserTestPackages(output) {
+function requireNoMainUserTestPackages(output, additionalPackages = []) {
     const packages = new Set(adbLines(output.trim()));
     if (!packages.has('package:android')) throw new Error(`Could not read the Main User package list\n${output}`);
-    for (const name of ['app.tekit', profileInstallFixturePackage]) {
+    for (const name of ['app.tekit', profileInstallFixturePackage, ...additionalPackages]) {
         if (packages.has(`package:${name}`)) throw new Error(`${name} is installed for Main User`);
     }
     return packages;
@@ -639,14 +689,19 @@ async function runHostInstall(requireAdb, target, testTimeout, { serial, userdat
     return requireHostInstallSuccess(result, serial);
 }
 
-async function runManagedProfileSmoke(adb, target, testApk, {
-    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller, hostInstall,
-}, installerContext) {
-    const requireAdb = async (args, deadline) => {
+function checkedAdb(adb) {
+    return async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
         return result.stdout.trim();
     };
+}
+
+async function runManagedProfileSmoke(adb, target, testApk, {
+    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller, hostInstall,
+    expectedVersion,
+}, installerContext) {
+    const requireAdb = checkedAdb(adb);
     const runFixture = async (label, ...args) => {
         const result = await adb([
             'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
@@ -678,9 +733,9 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         profileUser = await runHostInstall(requireAdb, target, testTimeout, installerContext);
     } else {
         const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
-        profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing);
+        profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing, expectedVersion);
     }
-    if (!testApk) return;
+    if (!testApk) return profileUser;
 
     if (installFixture) {
         const installer = confirmedInstall
@@ -738,6 +793,50 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     requireCrossProfileInstrumentationSuccess(test.stdout, vpnSmoke);
 }
 
+async function runPrimaryUpdateSmoke(adb, target, testApk, {
+    testTimeout, updateApk, daemonTestApk, updateProductVersion, updateSha256,
+}, runUpdateLockSmoke) {
+    const requireAdb = checkedAdb(adb);
+    const profileUser = await runManagedProfileSmoke(adb, target, undefined, {
+        testTimeout, expectedVersion: primaryUpdateBaseline,
+    });
+    const requireMainUserIsolation = async () => requireNoMainUserTestPackages(
+        await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']), ['app.tekit.test', 'app.tekit.daemon.test']);
+    await requireMainUserIsolation();
+
+    const testInstall = await requireAdb(['install', '--user', profileUser, '-t', testApk], installTimeout);
+    if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the Primary update test APK\n${testInstall}`);
+    await requireAdb(['push', updateApk, primaryUpdateFixture], installTimeout);
+    const instrument = async (phase, report) => {
+        const result = await adb([
+            'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+            '-e', 'managedProfileUser', profileUser, '-e', 'primaryUpdate', phase,
+            '-e', 'updateSha256', updateSha256, '-e', 'updateProductVersion', updateProductVersion,
+            '-e', 'class', 'app.tekit.primary.update.PrimaryUpdateInstrumentedTest', appInstrumentationRunner,
+        ], testTimeout);
+        process.stdout.write(result.stdout);
+        process.stderr.write(result.stderr);
+        if (result.code !== 0) throw new Error(`Primary update ${phase} instrumentation exited with ${result.code}`);
+        requireInstrumentationReports(result.stdout, `Primary update ${phase}`, [`tekitPrimaryUpdate=${report}`]);
+    };
+    const installedBasePath = async () => {
+        const output = await requireAdb(['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
+        const match = /^package:(\/[^\s]+\/base\.apk)$/.exec(output);
+        if (!match) throw new Error(`Expected one installed Primary base APK for work profile user ${profileUser}\n${output}`);
+        return match[1];
+    };
+
+    await instrument('stage', 'staged');
+    const beforePath = await installedBasePath();
+    await runUpdateLockSmoke(adb, daemonTestApk, beforePath, async () => {
+        const output = await requireAdb(['install', '-r', '--user', profileUser, '-t', updateApk], installTimeout);
+        if (!/^Success\s*$/m.test(output)) throw new Error(`Could not replace the Primary APK\n${output}`);
+        return installedBasePath();
+    }, updateProductVersion);
+    await instrument('verify', 'verified');
+    await requireMainUserIsolation();
+}
+
 async function run(options, controller) {
     const sdk = options.sdk ?? process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? localSdk();
     if (!sdk) throw new Error('Set --sdk, ANDROID_HOME, ANDROID_SDK_ROOT or local.properties sdk.dir');
@@ -746,6 +845,8 @@ async function run(options, controller) {
     const emulatorFile = requireFile(path.join(sdk, 'emulator', `emulator${exe}`));
     const target = options.targetApk && requireFile(options.targetApk);
     const testApk = options.testApk && requireFile(options.testApk);
+    const updateApk = options.updateApk && requireFile(options.updateApk);
+    const daemonTestApk = options.daemonTestApk && requireFile(options.daemonTestApk);
     const installApk = options.confirmedInstallApk ?? options.blockedInstallApk;
     const installFixture = installApk && requireFile(installApk);
     const confirmedInstall = Boolean(options.confirmedInstallApk);
@@ -779,6 +880,7 @@ async function run(options, controller) {
         if ((options.managedProfileSmoke || options.daemonLockSmoke) && (!userdataImage || existsSync(userdataImage))) {
             throw new Error('This smoke test requires a fresh temporary userdata image');
         }
+        const update = updateApk && await pinPrimaryUpdateApks(target, updateApk, userdataDirectory);
         controller.signal.throwIfAborted();
         reservation.release();
         emulator = launchEmulator(emulatorFile,
@@ -793,6 +895,12 @@ async function run(options, controller) {
             const { runDaemonLockSmoke } = require('./daemon-lock');
             await runDaemonLockSmoke(adb, testApk);
             outcome = `Daemon lock handoff passed on ${serial} (UID 1000)`;
+        } else if (update) {
+            if (image?.abi !== 'x86_64') throw new Error('Primary update smoke requires x86_64');
+            const { runUpdateLockSmoke } = require('./daemon-lock');
+            await runPrimaryUpdateSmoke(adb, update.target, testApk, { ...options, ...update, daemonTestApk },
+                runUpdateLockSmoke);
+            outcome = `Managed profile Primary update to ${options.updateProductVersion} and Daemon lock handoff passed on ${serial}`;
         } else if (options.managedProfileSmoke) {
             if (options.hostInstall && image.abi !== 'x86_64') {
                 throw new Error('Host installer smoke requires x86_64');
@@ -867,6 +975,7 @@ async function main() {
 
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
+    pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,

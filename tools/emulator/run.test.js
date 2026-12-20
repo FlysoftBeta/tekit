@@ -1,9 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
+const { apkSha256 } = require('../../boot/installer/primary-receipt');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
+    pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,
@@ -22,6 +26,10 @@ const runner = 'app.tekit.daemon.test/androidx.test.runner.AndroidJUnitRunner';
 const instrumentation = ['--test-apk', 'daemon-debug-androidTest.apk', '--runner', runner];
 const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
 const appTestApk = ['--test-apk', 'app-debug-androidTest.apk'];
+const updateArgs = [
+    '--update-apk', 'candidate.apk', '--daemon-test-apk', 'daemon-debug-androidTest.apk',
+    '--update-product-version', '3.0.0',
+];
 const targetSha256 = 'a'.repeat(64);
 const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256} productVersion=3.0.0`;
 
@@ -56,6 +64,64 @@ test('accepts the managed profile scenarios on the AOSP Android 9 AVD', () => {
     assert.equal(parseOptions([...args, ...appTestApk, '--vpn-smoke']).vpnSmoke, true);
     assert.equal(parseOptions([...args, ...appTestApk, '--blocked-install-apk', 'fixture.apk']).blockedInstallApk, 'fixture.apk');
     assert.equal(parseOptions([...args, ...appTestApk, '--confirmed-install-apk', 'fixture.apk']).confirmedInstallApk, 'fixture.apk');
+});
+
+test('requires the complete and exclusive Android 9 Primary update scenario', () => {
+    for (const avd of [api28, aosp28]) {
+        const options = parseOptions([...avd, ...managed, ...appTestApk, ...updateArgs]);
+        assert.equal(options.targetApk, 'app-debug.apk');
+        assert.equal(options.testApk, 'app-debug-androidTest.apk');
+        assert.equal(options.updateApk, 'candidate.apk');
+        assert.equal(options.daemonTestApk, 'daemon-debug-androidTest.apk');
+        assert.equal(options.updateProductVersion, '3.0.0');
+    }
+    const flags = [...managed, ...appTestApk, ...updateArgs];
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...flags]), /Android 9 test AVD/);
+    assert.throws(() => parseOptions([...api28, ...flags.slice(1)]), /Primary update smoke requires/);
+    for (const required of ['--target-apk', '--test-apk', '--update-apk', '--daemon-test-apk', '--update-product-version']) {
+        const index = flags.indexOf(required);
+        assert.throws(() => parseOptions([...api28, ...flags.slice(0, index), ...flags.slice(index + 2)]),
+            /Primary update smoke requires/);
+        assert.throws(() => parseOptions([...api28, ...flags.slice(0, index + 1), ' ', ...flags.slice(index + 2)]),
+            /requires a nonempty value/);
+    }
+    for (const conflict of [
+        ['--smoke'], ['--daemon-lock-smoke'], ['--runner', runner], ['--locked-preflight'], ['--vpn-smoke'],
+        ['--blocked-install-apk', 'fixture.apk'], ['--confirmed-install-apk', 'fixture.apk'], ['--host-install'],
+    ]) {
+        assert.throws(() => parseOptions([...api28, ...flags, ...conflict]),
+            new RegExp(`cannot be combined with ${conflict[0]}`));
+    }
+    for (const version of ['0.0.1', '03.0.0', '3.0', '3.0.0-rc', '3.0.0\n']) {
+        assert.throws(() => parseOptions([...api28, ...flags.slice(0, -1), version]), /canonical dotted product version/);
+    }
+});
+
+function primaryUpdateDirectory(context) {
+    const root = path.resolve(__dirname, '../../develop/tmp');
+    mkdirSync(root, { recursive: true });
+    const directory = mkdtempSync(path.join(root, 'primary-update-runner-test-'));
+    context.after(() => rmSync(directory, { recursive: true }));
+    return directory;
+}
+
+test('pins both Primary APK inputs and rejects identical bytes under different filenames', async (context) => {
+    const directory = primaryUpdateDirectory(context);
+    const baseline = path.join(directory, 'baseline.apk');
+    const candidate = path.join(directory, 'candidate.apk');
+    writeFileSync(baseline, 'baseline');
+    writeFileSync(candidate, 'baseline');
+    await assert.rejects(pinPrimaryUpdateApks(baseline, candidate, directory), /different baseline and candidate/);
+
+    writeFileSync(candidate, 'candidate');
+    const expectedSha256 = await apkSha256(candidate);
+    const pinned = await pinPrimaryUpdateApks(baseline, candidate, directory);
+    writeFileSync(baseline, 'rebuilt baseline');
+    writeFileSync(candidate, 'rebuilt candidate');
+    assert.equal(readFileSync(pinned.target, 'utf8'), 'baseline');
+    assert.equal(readFileSync(pinned.updateApk, 'utf8'), 'candidate');
+    assert.equal(await apkSha256(pinned.updateApk), expectedSha256);
+    assert.equal(pinned.updateSha256, expectedSha256);
 });
 
 test('accepts self-targeting instrumentation and an optional separate target', () => {
@@ -461,6 +527,107 @@ function status(code, name = 'executes') {
 }
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
+
+test('stages and verifies the pinned Primary update around a profile-scoped replacement', async (context) => {
+    const directory = primaryUpdateDirectory(context);
+    const target = path.join(directory, 'primary-baseline.apk');
+    const updateApk = path.join(directory, 'primary-update.apk');
+    writeFileSync(target, 'baseline');
+    const baselineSha256 = await apkSha256(target);
+    const updateSha256 = 'b'.repeat(64);
+    const profileUser = '10';
+    const beforePath = '/data/app/app.tekit-abc==/base.apk';
+    const afterPath = '/data/app/app.tekit-def==/base.apk';
+    const testApk = 'app-debug-androidTest.apk';
+    const daemonTestApk = 'daemon-debug-androidTest.apk';
+    const testTimeout = 17_000;
+    const options = { testTimeout, updateApk, daemonTestApk, updateProductVersion: '3.0.0', updateSha256 };
+    const receipt = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${baselineSha256} ` +
+        'versionName=tekit productVersion=0.0.1';
+    const baseline = [
+        receipt, 'MANAGED_PROFILE_RELAUNCH_OK user=10', receipt, 'MANAGED_PROFILE_REINSTALL_OK user=10',
+        'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110',
+    ].join('\r\r\n');
+    const fixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
+    const installedPath = ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit'];
+    const mainInventory = ['shell', 'pm', 'list', 'packages', '--user', '0'];
+    const testClass = 'app.tekit.primary.update.PrimaryUpdateInstrumentedTest';
+    const instrument = (phase) => [
+        'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+        '-e', 'managedProfileUser', profileUser, '-e', 'primaryUpdate', phase,
+        '-e', 'updateSha256', updateSha256, '-e', 'updateProductVersion', '3.0.0', '-e', 'class', testClass,
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ];
+    const passingTest = `${status(0).replace('app.tekit.daemon.SomeTest', testClass)}\r\n${summary}`;
+    const marker = (result) => `INSTRUMENTATION_STATUS: tekitPrimaryUpdate=${result}\r\n${passingTest}`;
+
+    async function exercise({
+        deployment = baseline, staged = marker('staged'), oldPath = `package:${beforePath}`, install = 'Success',
+        verified = marker('verified'), mainPackages = 'package:android', handoffError, failure, stoppedAt,
+    } = {}) {
+        const commands = [
+            ['list users', ['shell', 'pm', 'list', 'users'], 'Users:\nUserInfo{0:Owner:13} running'],
+            ['push baseline', ['push', target, fixture], '', 120_000],
+            ['wake display', ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], ''],
+            ['dismiss keyguard', ['shell', 'input', 'keyevent', 'KEYCODE_MENU'], ''],
+            ['deploy baseline', ['shell', 'env', `CLASSPATH=${fixture}`, '/system/bin/app_process', '/system/bin',
+                'app.tekit.adb.ManagedProfileSmokeMain', fixture], deployment, testTimeout],
+            ['check Main User before update', mainInventory, 'package:android'],
+            ['install test', ['install', '--user', profileUser, '-t', testApk], 'Success', 120_000],
+            ['push candidate', ['push', updateApk, '/data/local/tmp/tekit-primary-update.apk'], '', 120_000],
+            ['stage', instrument('stage'), staged, testTimeout],
+            ['read baseline path', installedPath, oldPath],
+            ['replace', ['install', '-r', '--user', profileUser, '-t', updateApk], install, 120_000],
+            ['read candidate path', installedPath, `package:${afterPath}`],
+            ['verify', instrument('verify'), verified, testTimeout],
+            ['check Main User after update', mainInventory, mainPackages],
+        ];
+        let calls = 0;
+        let lastCommand;
+        const adb = async (args, deadline) => {
+            assert.ok(calls < commands.length, `Unexpected ADB command ${args.join(' ')}`);
+            const [label, expected, stdout, timeout] = commands[calls++];
+            lastCommand = label;
+            assert.deepEqual(args, expected, label);
+            assert.equal(deadline, timeout, label);
+            return { code: 0, stdout, stderr: '' };
+        };
+        const lock = async (lockAdb, lockApk, lockPath, replace, version) => {
+            assert.equal(lockAdb, adb);
+            assert.equal(lockApk, daemonTestApk);
+            assert.equal(lockPath, beforePath);
+            assert.equal(version, '3.0.0');
+            assert.equal(lastCommand, 'read baseline path');
+            assert.equal(await replace(), afterPath);
+            if (handoffError) throw new Error(handoffError);
+        };
+        const result = runPrimaryUpdateSmoke(adb, target, testApk, options, lock);
+        if (failure) {
+            await assert.rejects(result, failure);
+            assert.equal(lastCommand, stoppedAt);
+        } else {
+            await result;
+            assert.equal(calls, commands.length);
+        }
+    }
+
+    await exercise();
+    for (const deployment of [baseline.replaceAll('0.0.1', '3.0.0'), baseline.replaceAll('tekit product', 'debug product'),
+        baseline.replaceAll('=110', '=111')]) {
+        await exercise({ deployment, failure: /Expected baseline Primary/, stoppedAt: 'deploy baseline' });
+    }
+    await exercise({ staged: passingTest, failure: /tekitPrimaryUpdate=staged/, stoppedAt: 'stage' });
+    await exercise({ oldPath: `package:${beforePath}\npackage:/data/app/split.apk`,
+        failure: /one installed Primary base APK/, stoppedAt: 'read baseline path' });
+    await exercise({ install: 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]',
+        failure: /Could not replace the Primary APK/, stoppedAt: 'replace' });
+    await exercise({ handoffError: 'lock handoff failed', failure: /lock handoff failed/, stoppedAt: 'read candidate path' });
+    await exercise({ verified: marker('staged'), failure: /tekitPrimaryUpdate=verified/, stoppedAt: 'verify' });
+    await exercise({ verified: marker('verified').replace('INSTRUMENTATION_STATUS_CODE: 0', 'INSTRUMENTATION_STATUS_CODE: -2'),
+        failure: /failed test/, stoppedAt: 'verify' });
+    await exercise({ mainPackages: 'package:android\npackage:app.tekit.test',
+        failure: /app\.tekit\.test is installed for Main User/, stoppedAt: 'check Main User after update' });
+});
 
 test('requires the shared Companion connection, live preferences and Dock dispatch in each scenario', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;

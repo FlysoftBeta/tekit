@@ -141,6 +141,29 @@ The test opens [`InstallActivity`](../../app/src/main/kotlin/app/tekit/InstallAc
 
 The test then removes the fixture from My Apps and verifies that the package is absent. It reinstalls the fixture through [`ProfileApps.install`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt) with the original Settings task in the background. After system confirmation, the same activity must list the fixture and show no uninstall failure. The runner requires passing instrumentation, `tekitProfileInstall=confirmedByUser` and `tekitProfileUninstall=passed`. It verifies that the fixture is installed in the Managed Profile and that Main User has neither tekit nor the fixture.
 
+## Primary replacement with fixed Android metadata
+
+The baseline and candidate use the same debug signing key, package name, Android version code `110` and version name `tekit`. The [baseline build](../../tools/emulator/update-baseline.init.gradle) sets the product version to `0.0.1` for one debug assembly. Save that APK before building the candidate with the product version from the [version catalog](../../gradle/libs.versions.toml).
+
+```powershell
+.\gradlew.bat --init-script tools/emulator/update-baseline.init.gradle :app:assembleDebug
+if ($LASTEXITCODE) { throw 'Baseline assembly failed' }
+$pair = New-Item -ItemType Directory -Path "develop/tmp/update-$(Get-Date -Format yyyyMMdd-HHmmss)"
+Copy-Item app/build/outputs/apk/debug/app-debug.apk "$($pair.FullName)/baseline.apk"
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest :daemon:assembleDebugAndroidTest
+if ($LASTEXITCODE) { throw 'Candidate assembly failed' }
+Copy-Item app/build/outputs/apk/debug/app-debug.apk,app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk,daemon/build/outputs/apk/androidTest/debug/daemon-debug-androidTest.apk $pair.FullName
+$version = (Select-String -Path gradle/libs.versions.toml -Pattern '^tekitProductVersion = "([^"]+)"').Matches[0].Groups[1].Value
+node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
+  --target-apk "$($pair.FullName)/baseline.apk" --test-apk "$($pair.FullName)/app-debug-androidTest.apk" `
+  --update-apk "$($pair.FullName)/app-debug.apk" --update-product-version $version `
+  --daemon-test-apk "$($pair.FullName)/daemon-debug-androidTest.apk"
+```
+
+The [Primary test](../../app/src/androidTest/kotlin/app/tekit/primary/update/PrimaryUpdateInstrumentedTest.kt) passes a compressed update archive to the production updater. A test endpoint checks the APK stream and simulates a lost reply. The baseline must retain an outstanding update even though its Android version code matches the target. The runner replaces the package in the Managed Profile through ADB, then starts a fresh Primary process. Verification requires the candidate's exact APK bytes, the completed update record and the configuration saved before replacement.
+
+The [instance lock test](../../tools/emulator/daemon-lock.js) loads Daemon code from the installed base APK on each side of the replacement. It checks both product versions and the handoff between the two emulator processes. The test substitutes the installer and starts the successor from the runner. The OEM installer and production restart scheduler are outside its coverage.
+
 ## Android 9 cross-profile bridge
 
 Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. Primary creates its product record with the fresh-install defaults. The runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. The test requires an active `COMPANION` runtime in `FORWARDER` mode. After verifying the isolated profile, it uses the Debug fixture to turn off the VPN and checks that it has stopped before connecting Companion. Automatic Activation keeps its default on value.
