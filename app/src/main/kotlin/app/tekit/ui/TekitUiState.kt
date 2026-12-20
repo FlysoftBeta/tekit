@@ -9,7 +9,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import app.tekit.ipc.DaemonClient
+import app.tekit.primary.AppliedDisplayTrial
+import app.tekit.primary.DisplayBaseline
+import app.tekit.primary.DisplayTrialCleanupException
 import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.primary.apps.InstallPackageException
@@ -44,12 +46,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** One open density trial: the applied dpi and what the daemon restores on cancel. */
+/** The dialog's presentation of an open density trial. */
 internal data class DensityTrial(
-    val targetDensity: Int,
+    val applied: AppliedDisplayTrial,
     val percent: Int,
-    val previousDensity: Int,
-    val daemon: DaemonClient,
 )
 
 internal enum class AppsTab { MINE, OUTSIDE, SYSTEM }
@@ -113,13 +113,10 @@ internal class TekitUiState(
     var densityPercent by mutableStateOf<Int?>(null)
         private set
 
-    var densityBaseline by mutableStateOf<Int?>(null)
-        private set
+    private var densityBaseline: DisplayBaseline? = null
+    private var densityGeneration: Long? = null
 
     var densityUnavailable by mutableStateOf(false)
-        private set
-
-    var densityLoading by mutableStateOf(false)
         private set
 
     var trial by mutableStateOf<DensityTrial?>(null)
@@ -137,21 +134,19 @@ internal class TekitUiState(
     /** Invalidates a system-app read whose reply arrives after a newer one or a disconnect. */
     private var systemLoadGeneration = 0
 
-    fun onDaemonSessionChanged(ready: Boolean) {
+    fun onDaemonSessionChanged(generation: Long?) {
+        densityGeneration = generation
         densityBaseline = null
         densityPercent = null
         densityUnavailable = false
-        densityLoading = false
-        // The persisted trial stays in the state file; the next explicit density operation
-        // owns its confirm or cancel record.
         trial = null
         systemLoadGeneration++
         appsCatalogue = null
         systemLoading = false
         systemError = null
         systemBusy = emptySet()
-        if (ready) {
-            loadDensityBaseline()
+        if (generation != null) {
+            loadDensityBaseline(generation)
             loadSystemApps()
         }
     }
@@ -269,99 +264,64 @@ internal class TekitUiState(
 
     fun applyDensity() {
         if (busy || trial != null) return
-        val daemon = readyDaemonOrNull() ?: return
+        val generation = densityGeneration ?: return
         busy = true
         scope.launch {
-            var error: String? = null
-            var next: DensityTrial? = null
-            var measured: Int? = null
-            var begun = false
             try {
-                val baseline = persistedBaseline() ?: withContext(Dispatchers.IO) {
-                    runtime.displayBaseline(daemon)
-                }
-                measured = baseline
+                val baseline = densityBaseline ?: runtime.displayBaseline(generation)
+                if (!isCurrentDensitySession(generation)) return@launch
+                showDensityBaseline(baseline)
                 if (baseline == null) {
-                    error = runtime.lastError ?: ProductRuntime.NEEDS_DAEMON
-                } else {
-                    val percent = densityPercent ?: DensityPercent.percentOf(
-                        baseline,
-                        context.resources.displayMetrics.densityDpi,
-                    )
-                    val target = DensityPercent.targetDensity(baseline, percent)
-                    // The record is written before the daemon call so it survives a lost reply or
-                    // a process death.
-                    withContext(Dispatchers.IO) {
-                        runtime.beginDisplayTrial(baseline, target, System.currentTimeMillis())
-                    }
-                    begun = true
-                    val previous = withContext(Dispatchers.IO) { runtime.displayTry(target, daemon) }
-                    next = DensityTrial(target, percent, previous, daemon)
+                    showMessage(runtime.lastError ?: ProductRuntime.NEEDS_DAEMON)
+                    return@launch
                 }
+                val percent = checkNotNull(densityPercent)
+                val target = DensityPercent.targetDensity(baseline.density, percent)
+                val applied = runtime.tryDisplayDensity(baseline, target)
+                if (isCurrentDensitySession(generation)) trial = DensityTrial(applied, percent)
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (failure: DisplayTrialCleanupException) {
+                val message = failure.startFailure.message ?: context.getString(R.string.msg_density_failed)
+                showMessage(
+                    context.getString(R.string.msg_density_clear_failed, message, failure.cleanupFailure.describe()),
+                )
             } catch (failure: Exception) {
-                var message = failure.message ?: context.getString(R.string.msg_density_failed)
-                if (begun && (failure !is RpcException || !failure.code.mayHaveExecuted)) {
-                    clearTrialRecord()?.let {
-                        message = context.getString(R.string.msg_density_clear_failed, message, it)
-                    }
-                }
-                error = message
+                showMessage(failure.message ?: context.getString(R.string.msg_density_failed))
             } finally {
                 busy = false
             }
-            if (!daemon.isAvailable()) {
-                error?.let(::showMessage)
-                return@launch
-            }
-            if (measured != null) {
-                densityBaseline = measured
-                densityUnavailable = false
-            } else {
-                densityUnavailable = true
-            }
-            if (next != null) {
-                densityPercent = next.percent
-                trial = next
-            }
-            error?.let(::showMessage)
         }
     }
 
-    fun confirmTrial(trial: DensityTrial) {
-        if (this.trial !== trial) return
-        this.trial = null
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { runtime.displayConfirm(trial.daemon) }
-                withContext(Dispatchers.IO) { runtime.confirmDisplayTrial(trial.targetDensity) }
-                densityPercent = trial.percent
-                showMessage(context.getString(R.string.msg_density_confirmed))
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                // The daemon may still hold its own trial; keep the record.
-                restoreDensity(trial.previousDensity)
-                showMessage(failure.message ?: context.getString(R.string.msg_density_confirm_failed))
-            }
+    fun confirmTrial(trial: DensityTrial) = finishTrial(trial, R.string.msg_density_confirm_failed) {
+        if (runtime.confirmDisplayTrial(trial.applied)) {
+            showMessage(context.getString(R.string.msg_density_confirmed))
         }
     }
 
-    fun cancelTrial(trial: DensityTrial) {
+    fun cancelTrial(trial: DensityTrial) = finishTrial(trial, R.string.msg_density_cancel_failed) {
+        if (runtime.cancelDisplayTrial(trial.applied)) restoreDensity(trial.applied)
+    }
+
+    private fun finishTrial(
+        trial: DensityTrial,
+        @StringRes failedMessage: Int,
+        command: suspend () -> Unit,
+    ) {
         if (this.trial !== trial) return
         this.trial = null
-        scope.launch {
+        busy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                withContext(Dispatchers.IO) { runtime.displayCancel(trial.daemon) }
-                withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
+                command()
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                // A missing daemon keeps the record.
-                showMessage(failure.message ?: context.getString(R.string.msg_density_cancel_failed))
+                restoreDensity(trial.applied)
+                showMessage(failure.message ?: context.getString(failedMessage))
             } finally {
-                restoreDensity(trial.previousDensity)
+                busy = false
             }
         }
     }
@@ -370,7 +330,7 @@ internal class TekitUiState(
     fun cancelTrialOnExit() {
         val current = trial ?: return
         trial = null
-        runtime.cancelDisplayTrial(current.daemon)
+        runtime.cancelDisplayTrialOnExit(current.applied)
     }
 
     fun updateConfig(block: (AppConfig) -> AppConfig) {
@@ -835,58 +795,36 @@ internal class TekitUiState(
         removalFailure = null
     }
 
-    private fun restoreDensity(previous: Int) {
-        densityBaseline?.let { baseline ->
-            densityPercent = DensityPercent.percentOf(baseline, previous)
+    private fun restoreDensity(trial: AppliedDisplayTrial) {
+        if (isCurrentDensitySession(trial.baseline.generation)) {
+            densityPercent = DensityPercent.percentOf(trial.baseline.density, trial.previousDensity)
         }
     }
 
-    /** The baseline recorded with an earlier trial; the daemon only measures it once. */
-    private fun persistedBaseline(): Int? = runtime.state.display.baseDensity
+    private fun isCurrentDensitySession(generation: Long): Boolean =
+        generation == densityGeneration && generation == runtime.snapshot.daemonGeneration
 
-    /** Clears the record after a refused trial; returns the failure description, if any. */
-    private suspend fun clearTrialRecord(): String? =
-        try {
-            withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
-            null
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            failure.describe()
-        }
-
-    private fun readyDaemonOrNull(): DaemonClient? =
-        try {
-            runtime.readyDaemonClient()
-        } catch (_: RpcException) {
-            null
-        }
-
-    private fun loadDensityBaseline() {
-        val daemon = readyDaemonOrNull() ?: return
-        densityLoading = true
+    private fun loadDensityBaseline(generation: Long) {
         scope.launch {
-            val baseline = persistedBaseline() ?: try {
-                withContext(Dispatchers.IO) { runtime.displayBaseline(daemon) }
+            val baseline = try {
+                runtime.displayBaseline(generation)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 null
             }
-            if (!daemon.isAvailable()) return@launch
-            densityLoading = false
-            if (baseline == null) {
-                densityUnavailable = true
-            } else {
-                densityBaseline = baseline
-                densityUnavailable = false
-                if (densityPercent == null) {
-                    densityPercent = DensityPercent.percentOf(
-                        baseline,
-                        context.resources.displayMetrics.densityDpi,
-                    )
-                }
-            }
+            if (isCurrentDensitySession(generation)) showDensityBaseline(baseline)
+        }
+    }
+
+    private fun showDensityBaseline(baseline: DisplayBaseline?) {
+        densityBaseline = baseline
+        densityUnavailable = baseline == null
+        if (baseline != null && densityPercent == null) {
+            densityPercent = DensityPercent.percentOf(
+                baseline.density,
+                context.resources.displayMetrics.densityDpi,
+            )
         }
     }
 

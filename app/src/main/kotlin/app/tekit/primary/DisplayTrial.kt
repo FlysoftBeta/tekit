@@ -1,31 +1,107 @@
 package app.tekit.primary
 
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
 import app.tekit.state.DisplayState
 import app.tekit.state.DisplayTrialState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/*
- * The persisted transitions of one density trial.
- *
- * The trial lives in [DisplayState] so a process death between `display.try` and its confirm or
- * cancel does not lose the record of the forced density.
- */
+internal class DisplayBaseline(val density: Int, val generation: Long)
 
-/** Records the trial before the daemon is asked to apply it. */
-internal fun DisplayState.trialStarted(
-    baseDensity: Int,
-    targetDensity: Int,
-    startedAt: Long,
-): DisplayState =
-    copy(
-        baseDensity = baseDensity,
-        targetDensity = targetDensity,
-        trial = DisplayTrialState(density = targetDensity, startedAt = startedAt),
-    )
+internal class AppliedDisplayTrial(
+    val baseline: DisplayBaseline,
+    val targetDensity: Int,
+    val previousDensity: Int,
+)
 
-/** Keeps the trial density and its reference baseline; the daemon drops its rollback timer. */
-internal fun DisplayState.trialConfirmed(targetDensity: Int): DisplayState =
-    copy(targetDensity = targetDensity, trial = null)
+internal class DisplayTrialCleanupException(
+    val startFailure: Exception,
+    val cleanupFailure: Exception,
+) : Exception(startFailure.message, startFailure)
 
-/** Drops the trial and its target; the daemon restored the density from before the trial. */
-internal fun DisplayState.trialCleared(): DisplayState =
-    copy(targetDensity = null, trial = null)
+/** Commands pinned to a single ready Primary attachment. */
+internal interface DisplayTrialSession {
+    val generation: Long
+    fun isCurrent(): Boolean
+    suspend fun measureBaseline(): Int?
+    suspend fun tryDensity(targetDensity: Int): Int
+    suspend fun confirm()
+    suspend fun cancel()
+}
+
+/** Coordinates the saved display record with the daemon's density trial. */
+internal class DisplayTrials(
+    private val readySession: () -> DisplayTrialSession?,
+    private val readDisplay: () -> DisplayState,
+    private val updateDisplay: ((DisplayState) -> DisplayState) -> Unit,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private class OpenTrial(val trial: AppliedDisplayTrial, val session: DisplayTrialSession)
+
+    private val commands = Mutex()
+    private var openTrial: OpenTrial? = null
+
+    suspend fun baseline(generation: Long): DisplayBaseline? {
+        val session = readySession()?.takeIf { it.generation == generation } ?: return null
+        val density = readDisplay().baseDensity ?: session.measureBaseline() ?: return null
+        return DisplayBaseline(density, generation).takeIf { session.isCurrent() }
+    }
+
+    suspend fun start(baseline: DisplayBaseline, targetDensity: Int): AppliedDisplayTrial =
+        commands.withLock {
+            val session = readySession()?.takeIf { it.generation == baseline.generation }
+                ?: throw disconnected()
+            val trial = DisplayTrialState(density = targetDensity, startedAt = now())
+            updateDisplay {
+                it.copy(baseDensity = baseline.density, targetDensity = targetDensity, trial = trial)
+            }
+            openTrial = null
+            val previousDensity = try {
+                session.tryDensity(targetDensity)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                if (failure !is RpcException || !failure.code.mayHaveExecuted) {
+                    try {
+                        clearRecord()
+                    } catch (cleanupFailure: Exception) {
+                        throw DisplayTrialCleanupException(failure, cleanupFailure)
+                    }
+                }
+                throw failure
+            }
+            if (!session.isCurrent()) throw disconnected()
+            AppliedDisplayTrial(baseline, targetDensity, previousDensity).also {
+                openTrial = OpenTrial(it, session)
+            }
+        }
+
+    suspend fun confirm(trial: AppliedDisplayTrial): Boolean =
+        finish(trial) { session ->
+            session.confirm()
+            updateDisplay { it.copy(trial = null) }
+        }
+
+    suspend fun cancel(trial: AppliedDisplayTrial): Boolean =
+        finish(trial) { session ->
+            session.cancel()
+            clearRecord()
+        }
+
+    private fun clearRecord() = updateDisplay { it.copy(targetDensity = null, trial = null) }
+
+    private suspend fun finish(
+        trial: AppliedDisplayTrial,
+        action: suspend (DisplayTrialSession) -> Unit,
+    ): Boolean = commands.withLock {
+        val open = openTrial?.takeIf { it.trial === trial } ?: return@withLock false
+        openTrial = null
+        action(open.session)
+        true
+    }
+
+    private fun disconnected() =
+        RpcException(ErrorCode.DISCONNECTED, "显示密度试调的 Daemon 会话已更换")
+}

@@ -75,7 +75,9 @@ Companion 从主用户 VPN 页的“状态共享”区打开“查看域内状�
 
 ### 设备与密度试调
 
-[`DeviceScreen`](../../app/src/main/kotlin/app/tekit/ui/DeviceScreen.kt) 提供本地管理员入口、显示密度和 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth` 开关。本地管理员入口需要运行中的 VPN 和 Daemon，打开 OEM 登录前启动五分钟窗口。密度按已测基准在 70–150% 范围调整，基准未就绪时禁用。应用新值先持久化试调，再调用 `display.try`，随后显示 10 秒确认窗口。确认失败恢复页面上原值，取消失败保留试调记录。新增生命周期入口时沿用 Daemon 处理确认或取消的契约。
+[`DeviceScreen`](../../app/src/main/kotlin/app/tekit/ui/DeviceScreen.kt) 提供本地管理员入口、显示密度和 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth` 开关。本地管理员入口需要运行中的 VPN 和 Daemon，打开 OEM 登录前启动五分钟窗口。
+
+页面根据 Primary 提供的基准，在 70–150% 范围内把百分比换算成目标密度。基准未就绪时禁用试调。Daemon 应用临时密度后，页面显示 10 秒确认窗口。确认或取消处理期间，页面禁用下一次提交。确认失败时恢复页面上的原值。试调记录和设备回滚规则见[业务写入边界](state.md#业务写入边界)。
 
 ### 维护、更新与移除
 

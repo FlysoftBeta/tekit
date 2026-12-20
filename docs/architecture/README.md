@@ -211,7 +211,9 @@ tekit 目录行描述 Main User 落点，版本、签名、大小等来自共享
 
 ## Main User 显示密度
 
-Daemon 在 Main User 作用域测量基线并管理试调计时。Primary 在执行试调前持久化记录，并在成功取消后清除。失败、超时或取消触发回退，移除 Main User 侧组件时也会取消打开的试调。密度效果以目标用户前台显示为准，用户切到 Main User 后才能观察结果。[Daemon 实现](../implementation/daemon.md) · [界面实现](../implementation/ui.md)
+Primary 串行处理试调、确认和取消。一次试调绑定到同一次 Daemon 接入，界面持有本次试调的结果和倒计时。Primary 在请求应用密度前保存试调记录。确认成功后保留目标密度，取消成功后清除目标和试调记录。请求已发出但结果不确定时保留记录。
+
+Daemon 在 Main User 作用域测量基准、应用密度并计时。取消、超时和关闭服务时，Daemon 回退未确认的试调。密度效果以目标用户前台显示为准，用户切到 Main User 后才能观察结果。[Daemon 实现](../implementation/daemon.md) · [界面实现](../implementation/ui.md)
 
 <a id="installation-update"></a>
 

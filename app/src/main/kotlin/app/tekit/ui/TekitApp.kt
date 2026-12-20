@@ -36,7 +36,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -85,15 +84,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val openStatus: () -> Unit = { navigator.open(Route.Status) }
     val logs by runtime.logs.collectAsStateWithLifecycle()
 
-    val openTrial = rememberUpdatedState(ui.trial)
-    DisposableEffect(Unit) {
-        onDispose {
-            if (openTrial.value != null) ui.cancelTrialOnExit()
-        }
+    DisposableEffect(ui) {
+        onDispose { ui.cancelTrialOnExit() }
     }
 
     LaunchedEffect(snapshot.daemonGeneration) {
-        ui.onDaemonSessionChanged(snapshot.daemonReady)
+        ui.onDaemonSessionChanged(snapshot.daemonGeneration)
     }
 
     // The package dialogs run the App's own browser; the system document picker does not work on the
@@ -500,7 +496,7 @@ private fun DensityTrialDialog(
             Text(
                 stringResource(
                     R.string.density_trial_text,
-                    trial.targetDensity,
+                    trial.applied.targetDensity,
                     trial.percent,
                     seconds,
                 ),

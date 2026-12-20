@@ -49,6 +49,7 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,6 +125,11 @@ class ProductRuntime internal constructor(
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
     private val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
+    private val display = DisplayTrials(
+        readySession = ::readyDisplaySession,
+        readDisplay = { state.display },
+        updateDisplay = { update -> persistState { state -> state.copy(display = update(state.display)) } },
+    )
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
     private val logCapture = PrimaryLogs(appContext, logBufferFile, scope, daemonSession) { state }
 
@@ -251,108 +257,69 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Reads the panel baseline density through `display.baseline(measure = true)`.
-     *
-     * Returns null when the daemon is missing, predates the method or reports an invalid density;
-     * the reason is published as [Snapshot.lastError], with [NEEDS_DAEMON] for the unavailable
-     * cases.
-     */
-    internal suspend fun displayBaseline(daemon: DaemonClient): Int? {
-        val density = try {
-            daemon.call(Methods.DisplayBaseline, DisplayBaselineParams(measure = true)).density
-        } catch (failure: RpcException) {
-            reportError("读取显示基准失败：${failure.describe()}")
-            return null
-        }
-        if (density <= 0) {
-            reportError("daemon 返回的显示基准无效：$density")
-            return null
-        }
-        return density
-    }
+    internal suspend fun displayBaseline(generation: Long): DisplayBaseline? =
+        withContext(Dispatchers.IO) { display.baseline(generation) }
 
-    /** Applies a temporary density and returns the density the daemon will restore. */
-    internal suspend fun displayTry(density: Int, daemon: DaemonClient): Int {
-        val trial = try {
-            daemon.call(Methods.DisplayTry, DisplayDensityParams(density))
-        } catch (failure: RpcException) {
-            reportError("调整显示密度失败：${failure.describe()}")
-            throw failure
-        }
-        return trial.previousDensity
-    }
+    internal suspend fun tryDisplayDensity(
+        baseline: DisplayBaseline,
+        targetDensity: Int,
+    ): AppliedDisplayTrial = withContext(Dispatchers.IO) { display.start(baseline, targetDensity) }
 
-    /** Keeps the density of the open trial. */
-    internal suspend fun displayConfirm(daemon: DaemonClient) {
-        try {
-            daemon.call(Methods.DisplayConfirm, Unit)
-        } catch (failure: RpcException) {
-            reportError("确认显示密度失败：${failure.describe()}")
-            throw failure
-        }
-    }
+    /** Settles the command even if its window closes while the daemon is replying. */
+    internal suspend fun confirmDisplayTrial(trial: AppliedDisplayTrial): Boolean =
+        withContext(NonCancellable + Dispatchers.IO) { display.confirm(trial) }
 
-    /** Restores the density from before the open trial. */
-    internal suspend fun displayCancel(daemon: DaemonClient) {
-        try {
-            daemon.call(Methods.DisplayCancel, Unit)
-        } catch (failure: RpcException) {
-            reportError("取消显示密度调整失败：${failure.describe()}")
-            throw failure
-        }
-    }
+    internal suspend fun cancelDisplayTrial(trial: AppliedDisplayTrial): Boolean =
+        withContext(NonCancellable + Dispatchers.IO) { display.cancel(trial) }
 
-    /**
-     * Persists an opened trial before the daemon is asked to apply it. Blocking I/O.
-     *
-     * The record is written first so a daemon call whose reply is lost, or a process death right
-     * after the call, still leaves the trial record in the state file.
-     */
-    suspend fun beginDisplayTrial(baseDensity: Int, targetDensity: Int, startedAt: Long) {
-        persistState { state ->
-            state.copy(
-                display = state.display.trialStarted(baseDensity, targetDensity, startedAt),
-            )
-        }
-    }
-
-    /** Persists the confirmed density. Blocking I/O. */
-    suspend fun confirmDisplayTrial(targetDensity: Int) {
-        persistState { state ->
-            state.copy(display = state.display.trialConfirmed(targetDensity))
-        }
-    }
-
-    /** Persists a cleared trial record. Blocking I/O. */
-    suspend fun clearDisplayTrial() {
-        persistState { state -> state.copy(display = state.display.trialCleared()) }
-    }
-
-    /**
-     * Cancels an open density trial from a lifecycle callback without blocking it.
-     *
-     * The persisted record is cleared only after `display.cancel` succeeds. A missing daemon or a
-     * failed call keeps the record. Nothing is reported to the user: the Activity that owned the
-     * trial no longer exists.
-     */
-    internal fun cancelDisplayTrial(daemon: DaemonClient) {
+    internal fun cancelDisplayTrialOnExit(trial: AppliedDisplayTrial) {
         scope.launch {
             try {
-                daemon.call(Methods.DisplayCancel, Unit)
-            } catch (failure: RpcException) {
+                cancelDisplayTrial(trial)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
                 Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
-                return@launch
             }
-            if (!daemon.isAvailable()) return@launch
-            try {
-                persistState { state -> state.copy(display = state.display.trialCleared()) }
-            } catch (failure: RuntimeException) {
-                Log.w(
-                    TAG,
-                    "could not persist the cancelled display trial: ${failure.describe()}",
-                )
+        }
+    }
+
+    private fun readyDisplaySession(): DisplayTrialSession? {
+        val attachment = daemonSession.readyAttachment() ?: return null
+        val client = daemonSession.clientFor(attachment)
+        return object : DisplayTrialSession {
+            override val generation = attachment.generation
+            override fun isCurrent(): Boolean = client.isAvailable()
+
+            override suspend fun measureBaseline(): Int? {
+                val density = try {
+                    call(
+                        Methods.DisplayBaseline,
+                        DisplayBaselineParams(measure = true),
+                        "读取显示基准失败",
+                    ).density
+                } catch (_: RpcException) {
+                    return null
+                }
+                if (density > 0) return density
+                reportError("daemon 返回的显示基准无效：$density", attachment)
+                return null
             }
+
+            override suspend fun tryDensity(targetDensity: Int): Int =
+                call(Methods.DisplayTry, DisplayDensityParams(targetDensity), "调整显示密度失败").previousDensity
+
+            override suspend fun confirm() = call(Methods.DisplayConfirm, Unit, "确认显示密度失败")
+
+            override suspend fun cancel() = call(Methods.DisplayCancel, Unit, "取消显示密度调整失败")
+
+            private suspend fun <P, R> call(method: Method<P, R>, params: P, error: String): R =
+                try {
+                    client.call(method, params)
+                } catch (failure: RpcException) {
+                    reportError("$error：${failure.describe()}", attachment)
+                    throw failure
+                }
         }
     }
 
