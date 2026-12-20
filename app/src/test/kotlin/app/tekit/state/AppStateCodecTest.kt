@@ -51,6 +51,7 @@ class AppStateCodecTest {
                 update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
                 logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
                 companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
+                installerConfigPending = true,
             )
 
         assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
@@ -62,6 +63,7 @@ class AppStateCodecTest {
 
         assertTrue(text.contains("\"version\":3"))
         assertTrue(text.contains("\"companionSetupIntent\":\"DONE\""))
+        assertTrue(text.contains("\"installerConfigPending\":false"))
         assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"autoActivation\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
@@ -143,6 +145,19 @@ class AppStateCodecTest {
         val text = JsonObject(record - "companionSetupIntent").toString()
 
         assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(text).companionSetupIntent)
+    }
+
+    @Test
+    fun missingInstallerConfigPendingFieldDecodesAsSettled() {
+        val text = record().without("installerConfigPending").toString()
+
+        assertEquals(AppState(), AppStateCodec.decode(text))
+    }
+
+    @Test
+    fun aStringCannotMakeAnExistingConfigurationEligibleForReplacement() {
+        val text = record().with("installerConfigPending", JsonPrimitive("true")).toString()
+        assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
     }
 
     @Test

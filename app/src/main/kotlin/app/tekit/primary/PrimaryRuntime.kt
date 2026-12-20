@@ -136,8 +136,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         withContext(Dispatchers.IO) {
             record.awaitLoad()?.let { return@withContext it }
             val applied = try {
-                record.saveInstallerConfigIfEligible {
-                    if (encoded.isNullOrEmpty()) return@saveInstallerConfigIfEligible null
+                record.settleInstallerConfig {
+                    if (encoded.isNullOrEmpty()) return@settleInstallerConfig null
                     try {
                         InstallerAppConfig.decode(encoded)
                     } catch (_: IllegalArgumentException) {

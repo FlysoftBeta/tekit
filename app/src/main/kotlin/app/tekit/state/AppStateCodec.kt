@@ -72,6 +72,7 @@ object AppStateCodec {
         val config = record["config"] as? JsonObject
         requireExplicitBoolean(config?.get("autoActivation"), "config.autoActivation")
         requireExplicitBoolean(record["vpnWanted"], "vpnWanted")
+        record["installerConfigPending"]?.let { requireExplicitBoolean(it, "installerConfigPending") }
         return try {
             json.decodeFromJsonElement(AppState.serializer(), record)
         } catch (e: SerializationException) {

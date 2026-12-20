@@ -5,14 +5,21 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -20,6 +27,8 @@ import org.junit.rules.TemporaryFolder
 
 class PrimaryStateTest {
     @get:Rule val temp = TemporaryFolder()
+
+    private val stateFile get() = temp.root.resolve(AppStateStore.FILE_NAME)
 
     @Test(timeout = 5_000)
     fun startupPreservesSavedStateMatchingFreshDefaultsAndIgnoresInstallerConfig() {
@@ -39,12 +48,13 @@ class PrimaryStateTest {
 
     private fun assertExistingRecordPreserved(saved: AppState) {
         runBlocking {
-            val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
-            store.loadOrSeed(saved)
+            val json = Json.parseToJsonElement(AppStateCodec.encode(saved)).jsonObject
+            val original = JsonObject(json - "installerConfigPending").toString() + "\n"
+            stateFile.writeText(original)
             var published = AppState()
             lateinit var record: PrimaryState
             record = PrimaryState(
-                store = store,
+                store = AppStateStore(stateFile),
                 scope = this,
                 readPublished = { published },
                 publish = { next, _ ->
@@ -67,8 +77,8 @@ class PrimaryStateTest {
 
             assertTrue(record.loaded)
             assertEquals(saved, record.state)
-            assertFalse(record.saveInstallerConfigIfEligible { error("existing state accepts no installer config") })
-            assertEquals(saved, AppStateCodec.decode(temp.root.resolve(AppStateStore.FILE_NAME).readText()))
+            assertFalse(record.settleInstallerConfig { error("decoded installer config for a settled record") })
+            assertEquals(original, stateFile.readText())
         }
     }
 
@@ -88,7 +98,7 @@ class PrimaryStateTest {
     }
 
     private fun assertStartupFailed(original: String) = runBlocking {
-        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val file = stateFile
         file.writeText(original)
         val errors = mutableListOf<String>()
         val record = PrimaryState(
@@ -103,7 +113,7 @@ class PrimaryStateTest {
         val failure = record.awaitLoad()
 
         assertFalse(record.loaded)
-        assertFalse(record.saveInstallerConfigIfEligible { error("unreadable state accepts no installer config") })
+        assertFalse(record.settleInstallerConfig { error("decoded installer config for an unreadable record") })
         assertEquals(errors.single(), failure)
         assertTrue(errors.single().contains("app-state.json"))
         assertFalse("The startup page must not include record contents", errors.single().contains("private.fixture.app"))
@@ -112,7 +122,7 @@ class PrimaryStateTest {
 
     @Test(timeout = 5_000)
     fun installerConfigSuspendsWhileLoadingAndACancelledRequestCannotSave() = runBlocking {
-        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val file = stateFile
         val store = AppStateStore(file)
         var published = AppState()
         val changes = mutableListOf<PrimaryStateChanges>()
@@ -128,7 +138,7 @@ class PrimaryStateTest {
         )
         record.start {}
         val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
-            record.saveInstallerConfigIfEligible { error("cancelled request reached config decoding") }
+            record.settleInstallerConfig { error("cancelled request reached config decoding") }
         }
 
         assertFalse(cancelled.isCompleted)
@@ -136,8 +146,11 @@ class PrimaryStateTest {
         cancelled.cancel()
         val config = AppConfig(usbDebugging = true)
         val current = async(start = CoroutineStart.UNDISPATCHED) {
-            record.saveInstallerConfigIfEligible {
-                val initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING)
+            record.settleInstallerConfig {
+                val initial = AppState(
+                    companionSetupIntent = CompanionSetupIntent.PENDING,
+                    installerConfigPending = true,
+                )
                 assertEquals(initial, record.state)
                 assertEquals(initial, AppStateCodec.decode(file.readText()))
                 config
@@ -153,8 +166,45 @@ class PrimaryStateTest {
     }
 
     @Test
+    fun installerConfigCanApplyAfterPrimaryRestartsBeforeFirstSettings() = runBlocking {
+        val first = startRecord()
+        val seeded = first.state
+        assertTrue(seeded.installerConfigPending)
+        assertEquals(seeded, AppStateCodec.decode(stateFile.readText()))
+
+        val restarted = startRecord()
+        val config = AppConfig(usbDebugging = true)
+        assertEquals(seeded, restarted.state)
+        assertTrue(restarted.settleInstallerConfig { config })
+        assertEquals(seeded.copy(config = config, installerConfigPending = false), restarted.state)
+        assertEquals(restarted.state, AppStateCodec.decode(stateFile.readText()))
+    }
+
+    @Test
+    fun nonConfigSaveAndCancellationDuringPreparationLeaveInstallerConfigPending() = runBlocking {
+        val first = startRecord()
+        val saved = first.persist { it.copy(vpnWanted = false) }
+        assertTrue(saved.installerConfigPending)
+        val config = AppConfig(usbDebugging = true)
+        val cancelled = async {
+            first.settleInstallerConfig {
+                coroutineContext.cancel()
+                config
+            }
+        }
+        cancelled.join()
+        assertTrue(cancelled.isCancelled)
+        assertEquals(saved, first.state)
+        assertEquals(saved, AppStateCodec.decode(stateFile.readText()))
+
+        val restarted = startRecord()
+        assertTrue(restarted.settleInstallerConfig { config })
+        assertEquals(saved.copy(config = config, installerConfigPending = false), restarted.state)
+    }
+
+    @Test
     fun publicationOfSavedConfigIdentifiesChangedSettings() = runBlocking {
-        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val file = stateFile
         val store = AppStateStore(file)
         val saved = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
         store.loadOrSeed(AppState(config = saved))
@@ -200,43 +250,49 @@ class PrimaryStateTest {
     }
 
     @Test
-    fun installerConfigPreservesAnExplicitConfigSavedAfterFreshLoad() = runBlocking {
-        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
-        var published = AppState()
-        val record = PrimaryState(
-            store = store,
-            scope = this,
-            readPublished = { published },
-            publish = { next, _ -> published = next },
-            reportError = { error(it) },
-        )
-        record.start {}
-        assertNull(record.awaitLoad())
-        val edited = record.persistConfig { it.copy(allowBluetooth = true) }
+    fun explicitConfigSaveSurvivesReinstall() = runBlocking {
+        val first = startRecord()
+        val edited = first.persistConfig { it.copy(allowBluetooth = true) }
 
-        assertFalse(record.saveInstallerConfigIfEligible { error("user config accepts no installer config") })
-        assertEquals(edited, record.state)
-        assertEquals(edited, store.loadOrSeed(AppState()).state)
+        assertEquals(AppConfig(allowBluetooth = true), edited.config)
+        assertSettledAfterRestart(edited)
     }
 
     @Test
-    fun failedInstallerSaveLeavesTheRecordEligibleForOneSuccessfulRetry() = runBlocking {
-        val file = temp.root.resolve(AppStateStore.FILE_NAME)
-        val store = AppStateStore(file)
+    fun unchangedExplicitConfigSaveSettlesTheDefaultPreferences() = runBlocking {
+        val first = startRecord()
+        val saved = first.persistConfig { it }
+
+        assertEquals(AppConfig(), saved.config)
+        assertSettledAfterRestart(saved)
+    }
+
+    @Test
+    fun firstSettingsWithoutPayloadSettlesTheDefaultPreferences() = runBlocking {
+        val first = startRecord()
+
+        assertFalse(first.settleInstallerConfig { null })
+        assertEquals(AppConfig(), first.state.config)
+        assertSettledAfterRestart(first.state)
+    }
+
+    @Test
+    fun firstSettingsWithIgnoredInvalidPayloadSettlesTheDefaultPreferences() = runBlocking {
+        val first = startRecord()
+
+        assertFalse(first.settleInstallerConfig {
+            assertThrows(IllegalArgumentException::class.java) { InstallerAppConfig.decode("invalid Base64!") }
+            null
+        })
+        assertEquals(AppConfig(), first.state.config)
+        assertSettledAfterRestart(first.state)
+    }
+
+    @Test
+    fun failedInstallerSaveLeavesTheRecordEligibleForOneSuccessfulRetryAfterRestart() = runBlocking {
+        val file = stateFile
         val published = mutableListOf<AppState>()
-        val changes = mutableListOf<PrimaryStateChanges>()
-        val record = PrimaryState(
-            store = store,
-            scope = this,
-            readPublished = { published.last() },
-            publish = { next, initial ->
-                changes.add(primaryStateChanges(published.lastOrNull() ?: AppState(), next, initial))
-                published.add(next)
-            },
-            reportError = { error(it) },
-        )
-        record.start {}
-        assertNull(record.awaitLoad())
+        val record = startRecord { published.add(it) }
         val initial = published.single()
         val original = file.readText()
         val config = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
@@ -245,23 +301,45 @@ class PrimaryStateTest {
         val blockedWrite = temp.newFolder("${file.name}.tmp")
         val blocker = blockedWrite.resolve("blocker").apply { writeText("occupied") }
         val failure = runCatching {
-            record.saveInstallerConfigIfEligible { config }
+            record.settleInstallerConfig { config }
         }.exceptionOrNull()
         assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("cannot write app state"))
         assertEquals(original, file.readText())
         assertEquals(listOf(initial), published)
-        assertEquals(listOf(PrimaryStateChanges()), changes)
 
         assertTrue(blocker.delete())
         assertTrue(blockedWrite.delete())
-        assertTrue(record.saveInstallerConfigIfEligible { config })
-        assertFalse(record.saveInstallerConfigIfEligible { AppConfig(allowBluetooth = true) })
-        val expected = initial.copy(config = config)
-        assertEquals(expected, store.loadOrSeed(AppState()).state)
-        assertEquals(listOf(initial, expected), published)
-        assertEquals(
-            listOf(PrimaryStateChanges(), PrimaryStateChanges(devicePolicy = true, logCollection = true)),
-            changes,
+        val restarted = startRecord { published.add(it) }
+        assertTrue(restarted.settleInstallerConfig { config })
+        val expected = initial.copy(config = config, installerConfigPending = false)
+        assertEquals(listOf(initial, initial, expected), published)
+        assertEquals(expected, AppStateCodec.decode(file.readText()))
+        assertSettledAfterRestart(expected)
+    }
+
+    private suspend fun CoroutineScope.assertSettledAfterRestart(expected: AppState) {
+        assertFalse(expected.installerConfigPending)
+        val restarted = startRecord()
+        assertEquals(expected, restarted.state)
+        assertFalse(restarted.settleInstallerConfig { error("decoded installer config after settlement") })
+        assertEquals(expected, AppStateCodec.decode(stateFile.readText()))
+    }
+
+    private suspend fun CoroutineScope.startRecord(onPublish: (AppState) -> Unit = {}): PrimaryState {
+        var published = AppState()
+        val record = PrimaryState(
+            store = AppStateStore(stateFile),
+            scope = this,
+            readPublished = { published },
+            publish = { next, _ ->
+                assertEquals(next, AppStateCodec.decode(stateFile.readText()))
+                published = next
+                onPublish(next)
+            },
+            reportError = { error(it) },
         )
+        record.start {}
+        assertNull(record.awaitLoad())
+        return record
     }
 }

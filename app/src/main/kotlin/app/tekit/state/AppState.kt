@@ -42,6 +42,8 @@ data class AppState(
     val update: UpdateState = UpdateState(),
     /** The filter the log page was left with. */
     val logFilter: LogFilter = LogFilter(),
+    /** A fresh Primary record awaits its first Settings preparation or explicit config save. */
+    val installerConfigPending: Boolean = false,
 )
 
 /** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */

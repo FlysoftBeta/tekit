@@ -42,13 +42,4 @@ object InstallerAppConfig {
                 failure,
             )
         }
-
-    /**
-     * Whether the installer config may be applied to the state of this process.
-     *
-     * A record that already existed belongs to the user and is never overwritten; within one
-     * process the extra is applied at most once.
-     */
-    fun shouldApply(stateExistedAtStart: Boolean, alreadyApplied: Boolean): Boolean =
-        !stateExistedAtStart && !alreadyApplied
 }

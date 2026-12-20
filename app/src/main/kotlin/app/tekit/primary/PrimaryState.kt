@@ -5,7 +5,6 @@ import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
-import app.tekit.state.InstallerAppConfig
 import app.tekit.state.InvalidAppStateRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,8 +23,6 @@ internal class PrimaryState(
     private val stateLock = Any()
     private val startupLock = Any()
     private var started = false
-    private var stateExistedAtStart = false
-    private var configSaved = false
     private val initialLoad = CompletableDeferred<String?>()
 
     /** Whether the initial record has been loaded and published. */
@@ -43,7 +40,12 @@ internal class PrimaryState(
         }
         val job = scope.launch {
             val initial = try {
-                store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+                store.loadOrSeed(
+                    AppState(
+                        companionSetupIntent = CompanionSetupIntent.PENDING,
+                        installerConfigPending = true,
+                    ),
+                )
             } catch (failure: RuntimeException) {
                 val message = when (failure) {
                     is InvalidAppStateRecord -> checkNotNull(failure.message)
@@ -54,8 +56,7 @@ internal class PrimaryState(
                 return@launch
             }
             synchronized(stateLock) {
-                stateExistedAtStart = !initial.created
-                publish(initial.state, true)
+                publish(initial, true)
                 loaded = true
             }
             initialLoad.complete(null)
@@ -69,26 +70,25 @@ internal class PrimaryState(
     /** Returns the load error, if any, after the initial load finishes. */
     suspend fun awaitLoad(): String? = initialLoad.await()
 
-    /** Waits for initial loading, then saves and publishes an eligible config on the caller's I/O context. */
-    suspend fun saveInstallerConfigIfEligible(decode: () -> AppConfig?): Boolean {
+    /**
+     * On the caller's I/O context, settles a pending config and returns whether a payload was used.
+     * A missing or ignored payload settles with the current config.
+     */
+    suspend fun settleInstallerConfig(decode: () -> AppConfig?): Boolean {
         if (awaitLoad() != null) return false
         val context = coroutineContext
         return synchronized(stateLock) {
-            if (!InstallerAppConfig.shouldApply(stateExistedAtStart, configSaved)) return false
-            val config = decode() ?: return false
+            if (!state.installerConfigPending) return false
+            val config = decode()
             context.ensureActive()
-            persistConfig { config }
-            true
+            persistConfig { config ?: it }
+            config != null
         }
     }
 
-    /** An explicit configuration save settles the installer config for this process. */
+    /** A configuration save settles the installer config in the same record update. */
     fun persistConfig(block: (AppConfig) -> AppConfig): AppState =
-        synchronized(stateLock) {
-            val next = persist { it.copy(config = block(it.config)) }
-            configSaved = true
-            next
-        }
+        persist { it.copy(config = block(it.config), installerConfigPending = false) }
 
     /** Serializes setup scheduling with intent updates. The action cannot suspend. */
     fun <T> withStateLock(action: () -> T): T = synchronized(stateLock, action)

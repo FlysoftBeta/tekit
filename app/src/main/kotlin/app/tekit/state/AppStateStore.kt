@@ -16,19 +16,11 @@ internal class InvalidAppStateRecord : IllegalStateException(
 class AppStateStore(
     private val file: File,
 ) {
-    data class InitialRecord(val state: AppState, val created: Boolean)
-
     private val lock = Any()
 
-    /** Loads the record or persists [initial] when missing, reporting whether this call created it. */
-    fun loadOrSeed(initial: AppState): InitialRecord = synchronized(lock) {
-        val saved = loadLocked()
-        if (saved != null) {
-            InitialRecord(saved, created = false)
-        } else {
-            saveLocked(initial)
-            InitialRecord(initial, created = true)
-        }
+    /** Loads the record or persists [initial] when missing. */
+    fun loadOrSeed(initial: AppState): AppState = synchronized(lock) {
+        loadLocked() ?: initial.also(::saveLocked)
     }
 
     /** Updates an existing readable record and returns the new persisted state. */

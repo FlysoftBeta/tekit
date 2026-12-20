@@ -156,11 +156,12 @@ configuration is handled by Companion setup. A missing, unreadable or larger-tha
 file fails Bootstrap during input validation.
 
 In Primary, `SettingsActivity` passes the extra to `PrimaryRuntime.prepareSettings` only when
-the startup request matches the current work profile and app version.
-`PrimaryState` accepts installer configuration only when `app-state.json` was absent at process
-startup and no configuration has been saved during this process. `InstallerAppConfig.decode`
-requires unwrapped standard Base64, valid UTF-8 and strict JSON with known fields. Primary logs and ignores an invalid
-payload. A valid payload replaces the whole `config` object, using defaults for omitted fields.
+the startup request matches the current Managed Profile and app version. While the product
+record has `installerConfigPending=true`, Settings preparation clears that field and saves the
+configuration in the same write. A valid payload replaces the whole `config` object, using
+defaults for omitted fields. An absent, empty, or invalid payload keeps the current configuration.
+If preparation stops before the save commits, a rerun can retry even after Primary restarts.
+[Installer configuration](../docs/implementation/state.md#installer-configuration)
 
 The successful run prints the serial, available App version, managed profile user and either the
 observed Daemon PID or the assistance outcome.

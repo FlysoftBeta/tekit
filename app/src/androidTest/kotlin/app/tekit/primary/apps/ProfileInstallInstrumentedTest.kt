@@ -98,6 +98,7 @@ class ProfileInstallInstrumentedTest {
 
         val storage = app.createDeviceProtectedStorageContext()
         val saved = AppStateCodec.decodeCurrentRecord(File(storage.filesDir, AppStateStore.FILE_NAME).readBytes())
+        assertFalse("Bootstrap must finish first-run configuration before reporting readiness", saved.installerConfigPending)
         assertEquals("The original Bootstrap preference must survive reinstall", false, saved.config.autoActivation)
 
         val packages = app.packageManager
@@ -198,7 +199,7 @@ class ProfileInstallInstrumentedTest {
     private fun assertBlockedInstall(app: TekitApplication, prepared: PreparedInstall) {
         val blocked = assertThrows(ProfileInstallException::class.java) {
             runBlocking {
-                withTimeout(30_000) {
+                withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
                     ProfileApps.install(app, prepared, prepared.plan.defaults) {
                         throw AssertionError("Profile policy must block the install before asking for confirmation")
                     }
@@ -378,7 +379,12 @@ class ProfileInstallInstrumentedTest {
 
             tapAction(R.string.install_retry, "Tekit Retry action")
             tapFixtureInstallerButton(device, installerPackage, "Install", "Install retry")
-            shown(done, "Tekit successful installation result after retry")
+            requireObject(
+                device,
+                By.pkg(app.packageName).text(done),
+                "Tekit successful installation result after retry",
+                timeoutMs = INSTALL_RESULT_TIMEOUT_MS,
+            )
             assertInstallActivityFocused()
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
@@ -412,7 +418,7 @@ class ProfileInstallInstrumentedTest {
         var confirmationShown = false
         val warning = try {
             runBlocking {
-                withTimeout(30_000) {
+                withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
                     ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
                         assertFalse("$operation requested confirmation twice", confirmationShown)
                         app.startActivity(systemActivityIntent(app, intent, installerPackage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -590,8 +596,13 @@ class ProfileInstallInstrumentedTest {
         return Intent(intent).setComponent(ComponentName(host, resolved.name))
     }
 
-    private fun requireObject(device: UiDevice, selector: BySelector, description: String): UiObject2 =
-        checkNotNull(device.wait(Until.findObject(selector), 8_000)) {
+    private fun requireObject(
+        device: UiDevice,
+        selector: BySelector,
+        description: String,
+        timeoutMs: Long = 8_000L,
+    ): UiObject2 =
+        checkNotNull(device.wait(Until.findObject(selector), timeoutMs)) {
             val host = device.currentPackageName
             val visible = if (host != null && (host in SYSTEM_INSTALLER_PACKAGES || host == Endpoints.APP_PACKAGE)) {
                 device.findObjects(By.pkg(host)).mapNotNull { it.text ?: it.contentDescription }.take(20)
@@ -600,6 +611,7 @@ class ProfileInstallInstrumentedTest {
         }
 
     private companion object {
+        const val INSTALL_RESULT_TIMEOUT_MS = 30_000L
         const val FIXTURE_PATH = "/data/local/tmp/tekit-install-fixture.apk"
         const val FIXTURE_PACKAGE = "app.tekit.fixture"
         const val FIXTURE_LABEL = "tekit install fixture"

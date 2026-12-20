@@ -21,8 +21,7 @@ class AppStateStoreTest {
 
         assertFalse(file.exists())
         val loaded = store.loadOrSeed(initial)
-        assertEquals(initial, loaded.state)
-        assertTrue(loaded.created)
+        assertEquals(initial, loaded)
         assertEquals(initial, AppStateCodec.decode(file.readText()))
     }
 
@@ -34,8 +33,7 @@ class AppStateStoreTest {
         file.writeText(original)
 
         val loaded = AppStateStore(file).loadOrSeed(AppState())
-        assertEquals(saved, loaded.state)
-        assertFalse(loaded.created)
+        assertEquals(saved, loaded)
         assertEquals(original, file.readText())
     }
 
@@ -43,7 +41,7 @@ class AppStateStoreTest {
     fun updatePersistsAndReturnsTheNewState() {
         val file = stateFile()
         val store = AppStateStore(file)
-        val initial = store.loadOrSeed(AppState(vpnWanted = false)).state
+        val initial = store.loadOrSeed(AppState(vpnWanted = false))
         val next = initial.copy(config = initial.config.copy(usbDebugging = true))
 
         assertEquals(next, store.update { it.copy(config = it.config.copy(usbDebugging = true)) })

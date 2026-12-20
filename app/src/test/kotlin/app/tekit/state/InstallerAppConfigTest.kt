@@ -3,7 +3,6 @@ package app.tekit.state
 import app.tekit.state.InstallerAppConfig.decode
 import java.util.Base64
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,14 +102,6 @@ class InstallerAppConfigTest {
     @Test
     fun emptyPayloadIsRejected() {
         assertThrows(IllegalArgumentException::class.java) { decode("") }
-    }
-
-    @Test
-    fun appliesOnlyToAFreshInstallOnce() {
-        assertTrue(InstallerAppConfig.shouldApply(stateExistedAtStart = false, alreadyApplied = false))
-        assertFalse(InstallerAppConfig.shouldApply(stateExistedAtStart = true, alreadyApplied = false))
-        assertFalse(InstallerAppConfig.shouldApply(stateExistedAtStart = false, alreadyApplied = true))
-        assertFalse(InstallerAppConfig.shouldApply(stateExistedAtStart = true, alreadyApplied = true))
     }
 
     private fun encode(config: AppConfig): String =

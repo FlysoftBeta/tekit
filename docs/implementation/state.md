@@ -6,7 +6,7 @@ Primary owns the product record in the Managed Profile. [`PrimaryState`](../../a
 
 ## Record loading and saves
 
-[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) serializes loading, seeding, and updating `app-state.json` in Primary's device-protected `files/` directory. At startup [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) determines [installer configuration eligibility](#installer-configuration) from the same read that loads the product record. If the file is missing, Primary creates the record with `companionSetupIntent=PENDING` and saves it before publication. An existing record must decode successfully. Primary reports read and decode failures, preserves the source file, and leaves the record unready for that process. For an invalid record, Settings identifies the file and explains that the original is preserved. The error omits parser output, which can include saved values.
+[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) serializes loading, seeding, and updating `app-state.json` in Primary's device-protected `files/` directory. At startup, if the file is missing, [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) creates the record with `companionSetupIntent=PENDING` and `installerConfigPending=true` and saves it before publication. An existing record must decode successfully. Primary reports read and decode failures, preserves the source file, and leaves the record unready for that process. For an invalid record, Settings identifies the file and explains that the original is preserved. The error omits parser output, which can include saved values.
 
 Successful initial loading enables product writes, publication of the saved VPN intent, and policy submission to Daemon. Each update loads the committed record and requires it to be present and decodable. The store writes the new record as UTF-8 to `app-state.json.tmp`, calls `fsync` on the file, and replaces the destination using `ATOMIC_MOVE` and `REPLACE_EXISTING`. An I/O failure during that write attempts to remove the temporary file and reports the error. Primary publishes the saved state only after the store succeeds.
 
@@ -20,6 +20,7 @@ Successful initial loading enables product writes, publication of the saved VPN 
 | --- | --- | --- |
 | `version` | `Int` | Required JSON integer. The current value is `3`. |
 | `config` | `AppConfig` | Required object. A saved record must contain `autoActivation`. See [Configuration](#configuration) for fresh-install defaults. |
+| `installerConfigPending` | `Boolean` | Optional JSON boolean. Defaults to `false` when omitted. Primary seeds `true` for a new record. Controls eligibility for [installer configuration](#installer-configuration). |
 | `companionSetupIntent` | `CompanionSetupIntent` | `DONE` on decode if omitted. A new record is seeded with `PENDING`. The other value is `MANUAL_ONLY`. |
 | `vpnWanted` | `Boolean` | Required. A fresh install saves `true` for Primary's Network switch. |
 | `managedApps` | `List<String>` | `[]`. Package names for confirmed Main User file installs. |
@@ -56,11 +57,13 @@ Schema `3` is the supported version and the upgrade table is empty. The upgrade 
 
 ### Installer configuration
 
-Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. Primary waits for initial loading. It considers the payload only when this process created the record and has yet to save an installer configuration or user configuration edit. An existing record with the default values counts as an existing installation.
+Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. After loading the record, Primary considers the payload only when `installerConfigPending` is `true`. A record with the field omitted is ineligible even if all its configuration values match the defaults.
 
-[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. An absent or empty payload leaves the current configuration in use. Primary logs invalid input and ignores the whole payload. A valid payload replaces `config` in the current record. Primary fills in omitted installer fields from `AppConfig` defaults before writing the complete record.
+[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. A valid payload replaces `config`, with omitted fields filled from `AppConfig` defaults. An absent, empty, or invalid payload keeps the current configuration. Primary logs invalid input.
 
-Primary marks the installer configuration as applied after the save and publication succeed. Installer settings use the same [configuration](#configuration) change checks as edits in Settings. If the record fails to load or the configuration fails to save, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A save failure leaves the published record in use. A new request can retry the save in the same process while the configuration remains eligible.
+While installer configuration is pending, a successful Settings preparation saves the resulting configuration and clears `installerConfigPending` in the same atomic record replacement, including when it keeps the current configuration. An explicit user configuration save also clears the field in the same write. Saves for other operations preserve the field. Installer configuration changes use the same change checks as edits in Settings.
+
+If loading or saving fails, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A failed save leaves the published record in use. If preparation ends before the save commits, a later preparation can retry the pending record, including after Primary restarts.
 
 <a id="已共享偏好的读取"></a>
 <a id="shared-preference-record"></a>

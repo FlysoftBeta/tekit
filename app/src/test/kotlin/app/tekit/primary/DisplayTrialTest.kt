@@ -267,7 +267,7 @@ class DisplayTrialTest {
         var daemon = Session(++nextGeneration)
             private set
 
-        val saved: DisplayState get() = store.loadOrSeed(AppState()).state.display
+        val saved: DisplayState get() = store.loadOrSeed(AppState()).display
         val trials = DisplayTrials(
             readySession = { daemon },
             readDisplay = { saved },

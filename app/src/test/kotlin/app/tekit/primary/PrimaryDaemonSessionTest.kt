@@ -516,7 +516,7 @@ class PrimaryDaemonSessionTest {
         val store = AppStateStore(file)
         val packageName = "example.outside"
         val claim = InstallClaim(packageName, 7, 1L)
-        val saved = store.loadOrSeed(AppState(mdmScope = listOf(packageName), installClaims = listOf(claim))).state
+        val saved = store.loadOrSeed(AppState(mdmScope = listOf(packageName), installClaims = listOf(claim)))
         val record = fixture.startRecord(store)
         var vpnRefreshes = 0
         val apps = ManagedApps(record, fixture.session) { vpnRefreshes++ }
@@ -564,7 +564,7 @@ class PrimaryDaemonSessionTest {
                 managedApps = listOf(uninstallPackage, deletePackage),
                 installClaims = listOf(InstallClaim(uninstallPackage, 7, 1L), remainingClaim),
             ),
-        ).state
+        )
         val record = fixture.startRecord(store)
         val apps = ManagedApps(record, fixture.session) {}
         val daemon = FakeDaemon()

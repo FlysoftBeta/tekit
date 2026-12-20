@@ -173,7 +173,7 @@ class UpdateRecoveryTest {
         try {
             recovery.recover()?.join()
             val update = published.get().update
-            assertEquals(update, store.loadOrSeed(AppState()).state.update)
+            assertEquals(update, store.loadOrSeed(AppState()).update)
             update
         } finally {
             coroutineContext.cancelChildren()
