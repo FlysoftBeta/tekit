@@ -8,7 +8,15 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 
 `InstallPackages.prepare` 读取 APK、APKS、APKM 或 XAPK。普通文件按路径读取，内容 URI 通过可定位的描述符读取。普通 APK 的根目录包含 `AndroidManifest.xml`，归档按 APK、OBB 和图标条目解析，bundletool 的 `splits/` 和 `asset-slices/` 取首个变体。基准 APK 的清单没有 `split` 字段。默认拆分选择考虑设备 ABI 和密度，域内流程也参考当前资料中已安装的拆分。`PreparedInstall` 保存读取器、大小、MD5 和拆分映射，由 `InstallViewModel` 持有并关闭。
 
-读取基准 APK 时提取包名、版本号、版本名、签名证书 MD5、文件 MD5、大小和标签，并拒绝 `app.tekit`、非正版本号和无签名 APK。普通安装入口是 `InstallActivity`，域外应用页打开 `OutsideInstallActivity`。两者要求应用运行于 Primary，由安装页分别展示目录登记与安装结果。
+读取基准 APK 时提取包名、版本号、版本名、签名证书 MD5、文件 MD5、大小和标签，并拒绝 `app.tekit`、非正版本号和无签名 APK。两个入口都要求应用运行于 Primary。
+
+| 窗口 | 用户操作 | 结果与后续操作 |
+| --- | --- | --- |
+| `InstallActivity` | 域内安装 | 通过当前工作资料的系统安装会话提交，按回执和读回结果显示安装状态。 |
+| `OutsideInstallActivity` | 登记目录 | 当前版本未知时请用户确认登记。登记成功可返回软件包详情，由用户单独发起安装。 |
+| `OutsideInstallActivity` | 域外安装 | Primary 判定安装完成、结果待核对或失败。结果待核对时只提供关闭操作。 |
+
+操作执行期间由该操作持有 `PreparedInstall`。登记结果、确认窗口和可重试失败将文件交回页面。安装完成、结果待核对或窗口永久关闭后，在文件读写结束时释放资源。
 
 ## 域内安装与卸载
 
@@ -28,7 +36,7 @@ Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个�
 | `STATUS_FAILURE_BLOCKED` | 安装被系统阻止 |
 | 其他状态 | 系统安装失败 |
 
-读回失败、包缺失或版本不符时，安装页提示无法确认结果。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。
+读回失败、包缺失或版本不符时，安装页提示无法确认结果。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。查询应用启动入口失败时保留安装成功结果，隐藏“打开”按钮。
 
 “我的应用”通过系统卸载界面提出请求，在回到前台后通过当前资料的 `PackageManager` 查询应用列表。收到 `RESULT_OK` 时按本次请求的包名判断，列表中缺少该包才显示已卸载，列表中仍有该包则显示应用仍在域内。目标包名缺失或查询失败时显示结果无法确认，查询失败时提供重试。系统取消、拒绝和其他失败按回执提示。
 

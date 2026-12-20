@@ -87,7 +87,7 @@ internal fun InstallScreen(
     onResetSplits: () -> Unit,
     onReview: () -> Unit,
     onInstall: () -> Unit,
-    onRegister: () -> Unit,
+    onRegister: (() -> Unit)?,
     onConfirmRegistration: () -> Unit,
     onOpenTekit: () -> Unit,
     onLaunch: (Intent) -> Unit,
@@ -95,16 +95,15 @@ internal fun InstallScreen(
 ) {
     var splitsOpen by rememberSaveable { mutableStateOf(false) }
     val choosing = splitsOpen && state is InstallUiState.Ready
-    // A running install cannot be taken back, so the card stays until its result.
-    val installing = state is InstallUiState.Installing
-    BackHandler(enabled = installing || choosing) { splitsOpen = false }
+    val working = state is InstallUiState.Working
+    BackHandler(enabled = working || choosing) { splitsOpen = false }
     InstallTheme(state.facts?.seed) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(installing, choosing) {
+                .pointerInput(working, choosing) {
                     detectTapGestures {
-                        if (choosing) splitsOpen = false else if (!installing) onClose()
+                        if (choosing) splitsOpen = false else if (!working) onClose()
                     }
                 }
                 .safeDrawingPadding()
@@ -166,7 +165,7 @@ internal fun InstallScreen(
                             state = state,
                             connected = connected,
                             onInstall = onInstall,
-                            onRegister = onRegister.takeIf { outside },
+                            onRegister = onRegister,
                             onConfirmRegistration = onConfirmRegistration,
                             onReview = onReview,
                             onChangeSplits = {
@@ -262,9 +261,8 @@ private fun Status(
     when (state) {
         InstallUiState.Preparing -> Progress(stringResource(R.string.install_preparing))
         is InstallUiState.Ready -> ReadyStatus(state.facts, selected, connected, outside, onChooseSplits)
-        is InstallUiState.Installing -> Progress(
-            stringResource(if (state.registering) R.string.apps_register_running else R.string.install_running),
-        )
+        is InstallUiState.Installing -> Progress(stringResource(R.string.install_running))
+        is InstallUiState.Registering -> Progress(stringResource(R.string.apps_register_running))
         is InstallUiState.Registered -> CenteredText(stringResource(R.string.apps_register_done))
         is InstallUiState.ConfirmRegistration -> CenteredText(
             stringResource(R.string.apps_register_confirm_unknown),
@@ -278,33 +276,31 @@ private fun Status(
             )
             state.warning?.let { CenteredText(it, MaterialTheme.colorScheme.error) }
         }
-        is InstallUiState.Failed -> Column(
-            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
+        is InstallUiState.PreparationFailed -> FailureDetails(R.string.install_failed_title, state.message)
+        is InstallUiState.InstallFailed -> FailureDetails(
+            if (state.cancelled) null else R.string.install_failed_title,
+            state.message,
+        )
+        is InstallUiState.RegistrationFailed -> FailureDetails(R.string.apps_register_failed_title, state.message)
+        is InstallUiState.OutsideInstallPending -> FailureDetails(R.string.install_pending_title, state.message)
+    }
+}
+
+@Composable
+private fun FailureDetails(title: Int?, message: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        if (title != null) CenteredText(stringResource(title), MaterialTheme.colorScheme.error)
+        Surface(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            shape = RoundedCornerShape(GroupCorner),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
         ) {
-            if (!state.cancelled) {
-                CenteredText(
-                    stringResource(
-                        when {
-                            state.registering -> R.string.apps_register_failed_title
-                            state.installPending -> R.string.install_pending_title
-                            else -> R.string.install_failed_title
-                        },
-                    ),
-                    MaterialTheme.colorScheme.error,
+            SelectionContainer(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = message,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                shape = RoundedCornerShape(GroupCorner),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            ) {
-                SelectionContainer(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        text = state.message,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
             }
         }
     }
@@ -547,7 +543,7 @@ private fun CenteredText(text: String, color: Color = Color.Unspecified) {
     )
 }
 
-/** The buttons of a stage; a running install has none. */
+/** Buttons for the current stage. */
 @Composable
 private fun Actions(
     state: InstallUiState,
@@ -561,7 +557,7 @@ private fun Actions(
     onLaunch: (Intent) -> Unit,
     onClose: () -> Unit,
 ) {
-    if (state is InstallUiState.Installing) return
+    if (state is InstallUiState.Working) return
     ActionGroup {
         when (state) {
             InstallUiState.Preparing -> Action(R.string.cancel, onClose)
@@ -586,19 +582,29 @@ private fun Actions(
                 state.launch?.let { launch -> Action(R.string.install_open_app) { onLaunch(launch) } }
                 Action(R.string.install_finish, onClose)
             }
-            is InstallUiState.Failed -> {
-                val facts = state.facts
-                if (facts != null && connected && !state.installPending) {
-                    val retry = if (state.registering) onRegister else onInstall
-                    retry?.let { Action(R.string.install_retry, it) }
+            is InstallUiState.InstallFailed -> {
+                if (connected) {
+                    Action(R.string.install_retry, onInstall)
                     if (onRegister != null) Action(R.string.apps_review_package, onReview)
                 }
-                if (facts != null && facts.plan.splits.isNotEmpty() && !state.installPending) {
+                if (state.facts.plan.splits.isNotEmpty()) {
                     Action(R.string.install_splits_change, onChangeSplits)
                 }
                 Action(R.string.install_close, onClose)
             }
-            is InstallUiState.Installing -> Unit
+            is InstallUiState.RegistrationFailed -> {
+                if (connected && onRegister != null) {
+                    Action(R.string.install_retry, onRegister)
+                    Action(R.string.apps_review_package, onReview)
+                }
+                if (state.facts.plan.splits.isNotEmpty()) {
+                    Action(R.string.install_splits_change, onChangeSplits)
+                }
+                Action(R.string.install_close, onClose)
+            }
+            is InstallUiState.PreparationFailed, is InstallUiState.OutsideInstallPending ->
+                Action(R.string.install_close, onClose)
+            is InstallUiState.Working -> Unit
         }
     }
 }

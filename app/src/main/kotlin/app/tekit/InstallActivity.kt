@@ -63,9 +63,9 @@ open class InstallActivity : ManagementGatedActivity() {
                 onToggleSplit = model::toggleSplit,
                 onResetSplits = model::resetSplits,
                 onReview = model::review,
-                onInstall = model::install,
-                onRegister = model::register,
-                onConfirmRegistration = model::confirmRegistration,
+                onInstall = if (outside) model::installOutside else model::installInProfile,
+                onRegister = if (outside) model::registerOutside else null,
+                onConfirmRegistration = model::confirmOutsideRegistration,
                 onOpenTekit = {
                     startActivity(
                         Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

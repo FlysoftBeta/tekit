@@ -13,14 +13,13 @@ import app.tekit.dock.TileColor
 import app.tekit.primary.apps.ConfirmUnknownOutsideVersion
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.InstallPackages
+import app.tekit.primary.apps.OutsideFileInstallResult
 import app.tekit.primary.apps.OutsideInstallObservation
-import app.tekit.primary.apps.OutsideInstallRecordException
 import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.ProfileApps
 import app.tekit.primary.apps.ProfileInstallException
 import app.tekit.primary.apps.SplitPlan
-import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -33,7 +32,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** What the install screen shows about a package; it outlives the prepared files. */
+/** What the install screen shows about a package, including after the source file closes. */
 internal class InstallFacts(
     val packageName: String,
     val label: String,
@@ -63,14 +62,29 @@ internal sealed interface InstallUiState {
         override val facts: InstallFacts? = null
     }
 
-    /** Waits for the user. */
-    data class Ready(override val facts: InstallFacts) : InstallUiState
+    data class PreparationFailed(val message: String) : InstallUiState {
+        override val facts: InstallFacts? = null
+    }
 
-    data class Installing(override val facts: InstallFacts, val registering: Boolean) : InstallUiState
+    sealed interface PackageAvailable : InstallUiState {
+        override val facts: InstallFacts
+    }
 
-    data class Registered(override val facts: InstallFacts) : InstallUiState
+    sealed interface Working : InstallUiState {
+        override val facts: InstallFacts
+    }
 
-    data class ConfirmRegistration(override val facts: InstallFacts) : InstallUiState
+    data class Ready(override val facts: InstallFacts) : PackageAvailable
+
+    data class Installing(override val facts: InstallFacts) : Working
+
+    data class Registering(override val facts: InstallFacts) : Working
+
+    data class Registered(override val facts: InstallFacts) : PackageAvailable
+
+    data class ConfirmRegistration(override val facts: InstallFacts) : PackageAvailable
+
+    data class RegistrationFailed(override val facts: InstallFacts, val message: String) : PackageAvailable
 
     data class Done(
         override val facts: InstallFacts,
@@ -79,13 +93,13 @@ internal sealed interface InstallUiState {
         val warning: String?,
     ) : InstallUiState
 
-    data class Failed(
-        override val facts: InstallFacts?,
+    data class InstallFailed(
+        override val facts: InstallFacts,
         val message: String,
-        val registering: Boolean = false,
         val cancelled: Boolean = false,
-        val installPending: Boolean = false,
-    ) : InstallUiState
+    ) : PackageAvailable
+
+    data class OutsideInstallPending(override val facts: InstallFacts, val message: String) : InstallUiState
 }
 
 internal class InstallConfirmation(val intent: Intent) {
@@ -129,7 +143,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                InstallUiState.Failed(null, installFailureText(failure))
+                InstallUiState.PreparationFailed(installFailureText(failure))
             } finally {
                 opened?.close()
             }
@@ -147,93 +161,136 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         mutableSelected.value = facts.plan.defaults
     }
 
-    /** Returns from a failed install to the confirmation. */
+    /** Returns to the package details while the file is available. */
     fun review() {
-        val current = mutableState.value
-        if (
-            current is InstallUiState.Failed || current is InstallUiState.Registered ||
-            current is InstallUiState.ConfirmRegistration
-        ) {
-            current.facts?.let { mutableState.value = InstallUiState.Ready(it) }
-        }
+        val current = mutableState.value as? InstallUiState.PackageAvailable ?: return
+        mutableState.value = InstallUiState.Ready(current.facts)
     }
 
-    fun install() = perform(registering = false)
-
-    fun register() {
-        check(outside)
-        perform(registering = true)
-    }
-
-    fun confirmRegistration() {
-        if (mutableState.value !is InstallUiState.ConfirmRegistration) return
-        perform(registering = true, acceptUnknownVersion = true)
-    }
-
-    private fun perform(registering: Boolean, acceptUnknownVersion: Boolean = false) {
-        val current = mutableState.value
-        if (current !is InstallUiState.Ready && current !is InstallUiState.Failed && !acceptUnknownVersion) return
-        val facts = current.facts ?: return
-        val files = prepared ?: return
+    fun installInProfile() {
+        check(!outside)
+        val facts = installableFacts() ?: return
         val splits = mutableSelected.value
         val context = getApplication<Application>()
-        mutableState.value = InstallUiState.Installing(facts, registering)
-        viewModelScope.launch {
-            mutableState.value = try {
-                if (registering) {
-                    withContext(Dispatchers.IO) { runtime.registerOutsidePackage(files, acceptUnknownVersion) }
-                    InstallUiState.Registered(facts)
-                } else {
-                    val warning = withContext(Dispatchers.IO) {
-                        if (outside) {
-                            try {
-                                runtime.installOutsidePackage(files, splits)
-                                null
-                            } catch (failure: OutsideInstallRecordException) {
-                                failure.message
-                            }
-                        } else {
-                            ProfileApps.install(context, files, splits) { intent ->
-                                val confirmation = InstallConfirmation(intent)
-                                pendingConfirmation.send(confirmation)
-                                confirmation.launched.await()
-                            }
-                        }
-                    }
-                    files.close()
-                    prepared = null
-                    InstallUiState.Done(
-                        facts = facts,
-                        launch = if (outside) null else packageManager.getLaunchIntentForPackage(facts.packageName),
-                        restartDevice = outside && facts.current != null &&
-                            facts.packageName in runtime.state.config.alwaysRunApps,
-                        warning = warning,
-                    )
+        runWithPrepared(InstallUiState.Installing(facts)) { files ->
+            try {
+                val warning = ProfileApps.install(context, files, splits) { intent ->
+                    val confirmation = InstallConfirmation(intent)
+                    pendingConfirmation.send(confirmation)
+                    confirmation.launched.await()
                 }
+                InstallUiState.Done(
+                    facts = facts,
+                    launch = try {
+                        packageManager.getLaunchIntentForPackage(facts.packageName)
+                    } catch (_: RuntimeException) {
+                        // The package and version were verified. Only the optional Open action is unavailable.
+                        null
+                    },
+                    restartDevice = false,
+                    warning = warning,
+                )
             } catch (failure: CancellationException) {
                 throw failure
-            } catch (_: ConfirmUnknownOutsideVersion) {
-                InstallUiState.ConfirmRegistration(facts)
             } catch (failure: ProfileInstallException) {
-                InstallUiState.Failed(
+                InstallUiState.InstallFailed(
                     facts = facts,
                     message = listOfNotNull(context.getString(failure.messageId), failure.detail)
                         .joinToString("\n"),
                     cancelled = failure.messageId == R.string.install_cancelled,
                 )
             } catch (failure: Exception) {
-                InstallUiState.Failed(
-                    facts,
-                    installFailureText(failure),
-                    registering = registering,
-                    installPending = outside && !registering && failure is RpcException && failure.code.mayHaveExecuted,
-                )
+                InstallUiState.InstallFailed(facts, installFailureText(failure))
             }
+        }
+    }
+
+    fun installOutside() {
+        check(outside)
+        val facts = installableFacts() ?: return
+        val splits = mutableSelected.value
+        runWithPrepared(InstallUiState.Installing(facts)) { files ->
+            try {
+                when (val result = runtime.installOutsidePackage(files, splits, facts.current)) {
+                    is OutsideFileInstallResult.Installed -> InstallUiState.Done(
+                        facts = facts,
+                        launch = null,
+                        restartDevice = result.restartDevice,
+                        warning = result.recordWarning,
+                    )
+                    is OutsideFileInstallResult.Pending -> InstallUiState.OutsideInstallPending(
+                        facts,
+                        result.failure.describe(),
+                    )
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                InstallUiState.InstallFailed(facts, installFailureText(failure))
+            }
+        }
+    }
+
+    fun registerOutside() {
+        check(outside)
+        val facts = when (val current = mutableState.value) {
+            is InstallUiState.Ready -> current.facts
+            is InstallUiState.RegistrationFailed -> current.facts
+            else -> return
+        }
+        runOutsideRegistration(facts, acceptUnknownVersion = false)
+    }
+
+    fun confirmOutsideRegistration() {
+        val current = mutableState.value as? InstallUiState.ConfirmRegistration ?: return
+        runOutsideRegistration(current.facts, acceptUnknownVersion = true)
+    }
+
+    private fun runOutsideRegistration(facts: InstallFacts, acceptUnknownVersion: Boolean) {
+        runWithPrepared(InstallUiState.Registering(facts)) { files ->
+            try {
+                runtime.registerOutsidePackage(files, acceptUnknownVersion)
+                InstallUiState.Registered(facts)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (_: ConfirmUnknownOutsideVersion) {
+                InstallUiState.ConfirmRegistration(facts)
+            } catch (failure: Exception) {
+                InstallUiState.RegistrationFailed(facts, installFailureText(failure))
+            }
+        }
+    }
+
+    private fun installableFacts(): InstallFacts? = when (val current = mutableState.value) {
+        is InstallUiState.Ready -> current.facts
+        is InstallUiState.InstallFailed -> current.facts
+        else -> null
+    }
+
+    /** The operation owns the file until its I/O has stopped. */
+    private fun runWithPrepared(working: InstallUiState.Working, operate: suspend (PreparedInstall) -> InstallUiState) {
+        mutableState.value = working
+        viewModelScope.launch {
+            val files = checkNotNull(prepared)
+            prepared = null
+            var retained = false
+            val next = try {
+                withContext(Dispatchers.IO) { operate(files) }.also { result ->
+                    if (result is InstallUiState.PackageAvailable) {
+                        prepared = files
+                        retained = true
+                    }
+                }
+            } finally {
+                if (!retained) files.close()
+            }
+            mutableState.value = next
         }
     }
 
     override fun onCleared() {
         prepared?.close()
+        prepared = null
     }
 
     private suspend fun factsOf(files: PreparedInstall): InstallFacts {
@@ -265,7 +322,6 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
             null
         }
     }
-
 }
 
 /** An [InstallPackageException] is written for the user; other failures need their type. */

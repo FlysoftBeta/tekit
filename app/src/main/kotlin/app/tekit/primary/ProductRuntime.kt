@@ -9,9 +9,12 @@ import app.tekit.logs.LogFilter
 import app.tekit.logs.LogLines
 import app.tekit.logs.LogView
 import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.OutsideFileInstallResult
 import app.tekit.primary.apps.OutsideInstallObservation
+import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PendingInstalls
 import app.tekit.primary.apps.PreparedInstall
+import app.tekit.primary.apps.installOutsideFile
 import app.tekit.primary.apps.observeOutsideInstall
 import app.tekit.primary.mdm.AppListSync
 import app.tekit.primary.update.SelfUpdate
@@ -26,7 +29,6 @@ import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmApps
-import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
@@ -493,7 +495,14 @@ class ProductRuntime internal constructor(
     internal suspend fun installOutsidePackage(
         prepared: PreparedInstall,
         selected: Set<String>,
-    ): MdmInstalled = ManagedApps.install(this, prepared, selected, readyDaemonClient())
+        current: PackageVersion?,
+    ): OutsideFileInstallResult = installOutsideFile(
+        prepared.base.packageName,
+        current,
+        alwaysRunApps = { state.config.alwaysRunApps },
+    ) {
+        ManagedApps.install(this, prepared, selected, readyDaemonClient())
+    }
 
     internal suspend fun uninstallOutsidePackage(packageName: String) {
         ManagedApps.uninstall(this, packageName, readyDaemonClient())
