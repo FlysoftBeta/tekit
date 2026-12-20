@@ -17,6 +17,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonNull
 
+internal enum class LogStreamKind { LOGCAT, DMESG, LOGCAT_DUMP }
+
+internal fun interface LogStreamStarter {
+    /** Takes ownership of [sink] and sends the completion frame through [callback]. */
+    fun start(kind: LogStreamKind, sink: ParcelFileDescriptor, callback: IDaemonCallback)
+}
+
 /**
  * The daemon side of continuous logging: pipes `logcat -b all -v threadtime` into the App's
  * descriptor and copies a single snapshot of the logcat or kernel buffer into another.
@@ -27,21 +34,18 @@ import kotlinx.serialization.json.JsonNull
  * the child process stops producing output, or when reading or writing fails. Work runs on worker
  * threads so the binder thread returns at once.
  */
-internal class LogStreams {
+internal class LogStreams : LogStreamStarter {
     private val workers: ExecutorService = Executors.newCachedThreadPool { task ->
         Thread(task, WORKER_NAME).apply { isDaemon = true }
     }
 
-    fun startLogcat(sink: ParcelFileDescriptor, callback: IDaemonCallback) {
-        workers.execute { stream(LOGCAT, sink, callback) }
-    }
-
-    fun startDmesg(sink: ParcelFileDescriptor, callback: IDaemonCallback) {
-        workers.execute { stream(DMESG, sink, callback) }
-    }
-
-    fun startLogcatDump(sink: ParcelFileDescriptor, callback: IDaemonCallback) {
-        workers.execute { stream(LOGCAT + "-d", sink, callback) }
+    override fun start(kind: LogStreamKind, sink: ParcelFileDescriptor, callback: IDaemonCallback) {
+        val command = when (kind) {
+            LogStreamKind.LOGCAT -> LOGCAT
+            LogStreamKind.DMESG -> DMESG
+            LogStreamKind.LOGCAT_DUMP -> LOGCAT + "-d"
+        }
+        workers.execute { stream(command, sink, callback) }
     }
 
     private fun stream(command: List<String>, sink: ParcelFileDescriptor, callback: IDaemonCallback) {

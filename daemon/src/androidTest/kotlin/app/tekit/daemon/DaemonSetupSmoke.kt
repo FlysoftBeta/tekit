@@ -51,8 +51,11 @@ internal object DaemonSetupSmoke {
             scope = this,
             handlers = handlers,
             fileHandlers = FileHandlers(),
-            tasks = SystemTasks(DaemonRuntime()),
-            logs = LogStreams(),
+            openSnapshot = { error("Setup smoke does not serve task snapshots") },
+            logs = LogStreamStarter { _, sink, _ ->
+                sink.close()
+                error("Setup smoke does not serve logs")
+            },
             session = { primary },
             companionSession = { companion },
             firstSession = Job().apply { complete() },

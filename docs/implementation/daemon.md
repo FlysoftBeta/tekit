@@ -33,6 +33,8 @@ For a restart that Daemon starts itself, `Handoff` coordinates one replacement p
 
 `Lifecycle` owns the instance state. `DaemonServer` authenticates App callers against the current sessions and takes the exclusive gate for methods listed in `MutatingMethods`. Generic and file calls dispatch through `Handlers` and `FileHandlers`. Typed calls are implemented by `DaemonServer`. Unexpected generic handler failures are reported through `lastError`. [Method catalogue](protocol.md)
 
+[`registerDaemonQueries`](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt) handles the read-only `system.hello` and `system.status` calls. Both read the process identity and current lifecycle state. Status derives `appConnected` and `appUid` from one snapshot of the Primary attachment. `CoreHandlers` registers stop and restart separately.
+
 | State | Behavior |
 | --- | --- |
 | `STARTING` | Exclusive requests return `UNAVAILABLE`. |

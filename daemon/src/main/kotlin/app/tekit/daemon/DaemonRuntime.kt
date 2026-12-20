@@ -179,13 +179,12 @@ internal class DaemonRuntime {
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
-        val logStreams = LogStreams()
         server = DaemonServer(
             scope = scope,
             handlers = handlers,
             fileHandlers = fileHandlers,
-            tasks = tasks,
-            logs = logStreams,
+            openSnapshot = tasks::openSnapshot,
+            logs = LogStreams(),
             session = { session },
             companionSession = { companionSession },
             firstSession = firstSession,
@@ -226,6 +225,12 @@ internal class DaemonRuntime {
                 onDetached = ::onCompanionDetached,
             )
         }
+        handlers.registerDaemonQueries(
+            state = { lifecycle.state },
+            session = { session },
+            cgroupDetached = { cgroupDetached },
+            lastError = { lastError },
+        )
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         // Restoring an open trial needs the window manager from a live App session.

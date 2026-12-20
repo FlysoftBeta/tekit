@@ -52,8 +52,8 @@ internal class DaemonServer(
     private val scope: CoroutineScope,
     val handlers: Handlers,
     val fileHandlers: FileHandlers,
-    private val tasks: SystemTasks,
-    private val logs: LogStreams,
+    private val openSnapshot: (Int) -> ParcelFileDescriptor,
+    private val logs: LogStreamStarter,
     session: () -> DaemonCaller?,
     companionSession: () -> DaemonCaller?,
     firstSession: Job,
@@ -131,7 +131,7 @@ internal class DaemonServer(
             return encodeFailure(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")
         }
         val frame = try {
-            snapshot[0] = tasks.openSnapshot(taskId)
+            snapshot[0] = openSnapshot(taskId)
             Frame.Response(0, JsonNull)
         } catch (failure: RpcException) {
             Frame.Failure(0, failure.toError())
@@ -153,27 +153,27 @@ internal class DaemonServer(
      * stream reports its end through [callback] and owns [sink] from then on.
      */
     override fun startLogStream(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
-        startStream(sink, callback, logs::startLogcat)
+        startStream(LogStreamKind.LOGCAT, sink, callback)
     }
 
     /** Copies one dmesg snapshot into [sink] and closes it; the stream owns [sink]. */
     override fun startDmesgStream(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
-        startStream(sink, callback, logs::startDmesg)
+        startStream(LogStreamKind.DMESG, sink, callback)
     }
 
     /** Copies the whole logcat buffer into [sink] and closes it; the stream owns [sink]. */
     override fun startLogcatDump(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
-        startStream(sink, callback, logs::startLogcatDump)
+        startStream(LogStreamKind.LOGCAT_DUMP, sink, callback)
     }
 
     /**
-     * Validates a stream request once for both commands. The server closes the descriptor only on a
-     * rejection; after [start] returns, the stream is its single owner.
+     * Validates the request before transferring the descriptor to [logs]. The server closes the
+     * descriptor on rejection.
      */
     private fun startStream(
+        kind: LogStreamKind,
         sink: ParcelFileDescriptor?,
         callback: IDaemonCallback?,
-        start: (ParcelFileDescriptor, IDaemonCallback) -> Unit,
     ) {
         if (callback == null) {
             sink?.let(::closeFd)
@@ -198,7 +198,7 @@ internal class DaemonServer(
             )
             return
         }
-        start(sink, callback)
+        logs.start(kind, sink, callback)
     }
 
     private fun encodeFailure(code: ErrorCode, message: String): String =

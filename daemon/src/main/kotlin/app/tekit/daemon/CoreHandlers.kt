@@ -2,6 +2,7 @@ package app.tekit.daemon
 
 import android.os.Process
 import android.util.Log
+import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -11,34 +12,39 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 
-/**
- * The stable lifecycle methods. Other daemon components register their own methods through
- * [Handlers]; this class only owns `system.hello`, `system.status`, `system.stop` and
- * `system.restart`.
- */
+/** Reports the current Daemon process and its Primary attachment. */
+internal fun Handlers.registerDaemonQueries(
+    state: () -> DaemonState,
+    session: () -> DaemonCaller?,
+    cgroupDetached: () -> Boolean,
+    lastError: () -> String?,
+) {
+    on(Methods.SystemHello) {
+        HelloResult(
+            daemonVersion = DaemonVersion.productVersion,
+            pid = Process.myPid(),
+            uid = Process.myUid(),
+            state = state(),
+        )
+    }
+    on(Methods.SystemStatus) {
+        val attached = session()
+        DaemonStatus(
+            pid = Process.myPid(),
+            uid = Process.myUid(),
+            state = state(),
+            daemonVersion = DaemonVersion.productVersion,
+            appUid = attached?.appUid ?: -1,
+            appConnected = attached != null,
+            cgroupDetached = cgroupDetached(),
+            lastError = lastError(),
+        )
+    }
+}
+
+/** Handles deliberate Daemon stops and restarts. */
 internal class CoreHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.SystemHello) {
-            HelloResult(
-                daemonVersion = DaemonVersion.productVersion,
-                pid = Process.myPid(),
-                uid = Process.myUid(),
-                state = runtime.lifecycle.state,
-            )
-        }
-        on(Methods.SystemStatus) {
-            val session = runtime.session
-            DaemonStatus(
-                pid = Process.myPid(),
-                uid = Process.myUid(),
-                state = runtime.lifecycle.state,
-                daemonVersion = DaemonVersion.productVersion,
-                appUid = session?.appUid ?: -1,
-                appConnected = session != null,
-                cgroupDetached = runtime.cgroupDetached,
-                lastError = runtime.lastError,
-            )
-        }
         on(Methods.SystemStop) {
             suppressAutoActivation()
             runtime.scheduleShutdown()
