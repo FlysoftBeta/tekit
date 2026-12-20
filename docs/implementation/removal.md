@@ -46,8 +46,8 @@ Android 删除资料时可直接结束 Primary，因而回复可能无法送达�
 
 ## 页面与升级约定
 
-- `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE` 各有确认对话框、运行提示和失败项列表。两项都要求 Daemon 已连接且页面空闲。Daemon 离线时页面提示从平台设置卸载 Companion。
+- `REMOVE_COMPANION` and `DELETE_MANAGED_PROFILE` each have their own warning, confirmation and failure details. Both require a ready Daemon session and an idle page. The confirmation belongs to the session generation that opened it. The page also explains how to uninstall Companion through Android settings if Daemon is offline.
 - Main User Ensure 循环在设置清理前停止。Companion 移除失败时尝试恢复循环，Managed Profile 删除在确认目标缺位后清理标记和镜像。
-- Primary 根据空失败列表报告成功，结构化错误或未获确认的回复释放操作锁。调整卸载观察器或确认窗口时需同步 Primary 回复时限。
+- Each command uses the ready Daemon connection selected for that request. The UI takes its result directly from the call. Only an empty failure list confirms success. When the operation may have run but the reply cannot be verified, the UI asks the user to check Android settings before retrying. The UI releases its busy flag when the call ends. Keep the Primary deadline aligned with the uninstall observer and readback windows.
 - Daemon 入口见 [CompanionRemoveHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt)、[ManagedProfileDeleteHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt)、[ManagedProfileDelete.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt) 和 [ManagedProfileDeleteRules.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt)。
 - Primary 入口和页面状态见 [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt)、[Uninstall.kt](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt)、[MaintenanceScreen.kt](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 和 [TekitUiState.kt](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)。

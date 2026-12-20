@@ -781,14 +781,14 @@ internal class TekitUiState(
             try {
                 val result = withContext(Dispatchers.IO) { runtime.removeCompanion() }
                 if (result.failures.isEmpty()) {
-                    runtime.lastCompanionRemoveMessage?.let(::showMessage)
+                    showMessage(RemovalAction.REMOVE_COMPANION.successMessage)
                 } else {
                     removalFailure = RemovalFailure.CompanionRemove(result)
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(runtime.lastCompanionRemoveMessage ?: failure.describe())
+                showMessage(RemovalAction.REMOVE_COMPANION.failureMessage(failure))
             } finally {
                 busy = false
             }
@@ -812,15 +812,15 @@ internal class TekitUiState(
                 val started = withContext(Dispatchers.IO) { runtime.retryCompanionSetup() }
                 showMessage(
                     if (started) {
-                        "已发起主侧 Companion 设置"
+                        "已发起域外 Companion 设置"
                     } else {
-                        runtime.lastError ?: "无法发起主侧 Companion 设置"
+                        runtime.lastError ?: "无法发起域外 Companion 设置"
                     },
                 )
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("重试主侧 Companion 设置失败：${failure.describe()}")
+                showMessage("重试域外 Companion 设置失败：${failure.describe()}")
             } finally {
                 busy = false
             }
@@ -839,14 +839,14 @@ internal class TekitUiState(
             try {
                 val result = withContext(Dispatchers.IO) { runtime.deleteManagedProfile() }
                 if (result.failures.isEmpty()) {
-                    runtime.lastManagedProfileDeleteMessage?.let(::showMessage)
+                    showMessage(RemovalAction.DELETE_MANAGED_PROFILE.successMessage)
                 } else {
                     removalFailure = RemovalFailure.ManagedProfileDelete(result)
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(runtime.lastManagedProfileDeleteMessage ?: failure.describe())
+                showMessage(RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(failure))
             } finally {
                 busy = false
             }

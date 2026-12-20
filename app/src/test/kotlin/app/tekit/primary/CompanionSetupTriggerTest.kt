@@ -156,7 +156,7 @@ class CompanionSetupTriggerTest {
                 ),
             )
         assertEquals(
-            "主侧 Companion 设置未完成，2 项失败：" +
+            "域外 Companion 设置未完成，2 项失败：" +
                 "INTERNAL：row write failed；UNAVAILABLE：install failed",
             CompanionSetupTrigger.resultMessage(result),
         )

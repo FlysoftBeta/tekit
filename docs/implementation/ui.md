@@ -93,9 +93,9 @@ The Main User section on Primary's Network page shows the session state and offe
 
 [`MaintenanceScreen`](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 显示版本、更新结果、Companion 设置、移除操作和诊断入口。更新选择器接受完整 `*.tar.zst` 或首卷，运行时请求下一卷时打开对应选择器。
 
-Companion 设置行始终可见，Binder 已接入且操作空闲时可用，包括握手失败后的重试。`PENDING` 使用“重试主侧 Companion 设置”，`MANUAL_ONLY` 和 `DONE` 使用“重新设置主侧 Companion”。`MANUAL_ONLY` 的摘要说明自动设置已停用。三个值都走 `retryCompanionSetup`，先保存 `PENDING`，再由握手触发设置请求。
+The Companion setup action is available when the Binder is attached and the page is idle, including after a failed handshake. `PENDING` shows “重试域外 Companion 设置”. `MANUAL_ONLY` and `DONE` show “重新设置域外 Companion”. The manual-only summary indicates that automatic setup is disabled. Each action calls `retryCompanionSetup`, which saves `PENDING` and requests setup through the handshake.
 
-[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) 分别处理 `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE`，各自拥有摘要、确认文案、RPC 结果和失败列表。Primary 会话未就绪时两项禁用，并提示可在系统设置卸载 Companion。回复丢失或结果未确认时，页面释放操作锁并提示核对 Android 状态。Android 删除 Managed Profile 时可在回复前结束当前 App。参见 [移除](removal.md)。
+[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) defines separate warnings and confirmations for removing Companion and deleting the work profile. The controls require a ready Primary session and an idle page. If the session disconnects or its generation changes, the page dismisses the pending confirmation. Each action reports its own result. When the outcome is uncertain, the page asks the user to check Android settings before retrying. Android may stop Primary during profile deletion before a reply arrives. See [removal](removal.md).
 
 ### 日志
 

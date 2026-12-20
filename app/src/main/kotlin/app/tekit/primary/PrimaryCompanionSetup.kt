@@ -37,12 +37,12 @@ internal class PrimaryCompanionSetup(
     /** Returns whether a successful handshake scheduled setup. */
     suspend fun retry(): Boolean {
         if (!daemonSession.attached) {
-            reportError("daemon 未连接，无法重试主侧 Companion 设置", null)
+            reportError("daemon 未连接，无法重试域外 Companion 设置", null)
             return false
         }
         val intentSaved = record.withStateLock {
             if (setupJob?.isActive == true) {
-                reportError("主侧 Companion 设置正在进行", null)
+                reportError("域外 Companion 设置正在进行", null)
                 return@withStateLock false
             }
             try {
@@ -77,7 +77,7 @@ internal class PrimaryCompanionSetup(
                 if (record.withStateLock { setupJob?.isActive == true }) {
                     throw RpcException(
                         ErrorCode.UNAVAILABLE,
-                        "主侧 Companion 正在设置，请在设置结束后重试移除",
+                        "域外 Companion 正在设置，请在设置结束后重试移除",
                     )
                 }
                 rpc.call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
@@ -94,7 +94,7 @@ internal class PrimaryCompanionSetup(
             throw failure
         } catch (failure: Exception) {
             Log.w(TAG, "companion setup failed: ${failure.describe()}", failure)
-            reportError("主侧 Companion 设置失败：${failure.describe()}", attachment)
+            reportError("域外 Companion 设置失败：${failure.describe()}", attachment)
             return
         }
         val message = CompanionSetupTrigger.resultMessage(result)
@@ -176,7 +176,7 @@ internal object CompanionSetupTrigger {
         if (result.failures.isEmpty()) {
             null
         } else {
-            "主侧 Companion 设置未完成，${result.failures.size} 项失败：" +
+            "域外 Companion 设置未完成，${result.failures.size} 项失败：" +
                 result.failures.joinToString("；") {
                     "${it.error.code.name}：${it.error.message}"
                 }

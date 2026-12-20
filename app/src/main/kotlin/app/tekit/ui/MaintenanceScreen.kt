@@ -28,7 +28,7 @@ internal fun MaintenanceScreen(
     val context = LocalContext.current
     val connected = snapshot.daemonReady
     val setupIntent = snapshot.state.companionSetupIntent
-    var pendingRemoval by remember { mutableStateOf<RemovalAction?>(null) }
+    var pendingRemoval by remember(snapshot.daemonGeneration) { mutableStateOf<RemovalAction?>(null) }
     PageContent(
         header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
@@ -47,17 +47,17 @@ internal fun MaintenanceScreen(
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }
             }
-            SettingsSection("主侧 Companion") {
+            SettingsSection("域外 Companion") {
                 LinkItem(
                     title = when (setupIntent) {
-                        CompanionSetupIntent.MANUAL_ONLY -> "重新设置主侧 Companion"
-                        CompanionSetupIntent.PENDING -> "重试主侧 Companion 设置"
-                        CompanionSetupIntent.DONE -> "重新设置主侧 Companion"
+                        CompanionSetupIntent.MANUAL_ONLY -> "重新设置域外 Companion"
+                        CompanionSetupIntent.PENDING -> "重试域外 Companion 设置"
+                        CompanionSetupIntent.DONE -> "重新设置域外 Companion"
                     },
                     summary = when (setupIntent) {
-                        CompanionSetupIntent.MANUAL_ONLY -> "自动设置已停用；可手动安装或配置主侧 Companion"
-                        CompanionSetupIntent.PENDING -> "主侧 Companion 设置未完成；重新发起设置"
-                        CompanionSetupIntent.DONE -> "主侧 Companion 被外部移除或需要重新配置时使用；不会自动重建"
+                        CompanionSetupIntent.MANUAL_ONLY -> "自动设置已停用；可手动安装或配置域外 Companion"
+                        CompanionSetupIntent.PENDING -> "域外 Companion 设置未完成；重新发起设置"
+                        CompanionSetupIntent.DONE -> "域外 Companion 被外部移除或需要重新配置时使用；不会自动重建"
                     },
                     icon = TekitIcons.Update,
                     enabled = snapshot.daemonAttached && !busy,
@@ -77,7 +77,7 @@ internal fun MaintenanceScreen(
                 }
                 if (!connected) {
                     SectionRow {
-                        Hint("移除需要 daemon 连接；无 daemon 时请使用系统设置卸载主 Companion")
+                        Hint("移除操作需要连接 Daemon。也可在系统设置中卸载域外 Companion。")
                     }
                 }
             }

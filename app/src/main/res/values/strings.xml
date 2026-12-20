@@ -179,14 +179,14 @@
     <string name="msg_update_volume_cancelled">未选择第 %1$d 卷，更新已取消</string>
 
     <string name="update_phase_idle">空闲</string>
-    <string name="update_phase_installing">正在安装主侧 Companion 与当前 App</string>
-    <string name="update_phase_installed">已安装主侧 Companion 与当前 App，等待 daemon 重启</string>
-    <string name="update_phase_complete">主侧 Companion 与当前 App 更新已完成</string>
+    <string name="update_phase_installing">正在安装 Tekit</string>
+    <string name="update_phase_installed">已安装 Tekit，等待 Daemon 重启</string>
+    <string name="update_phase_complete">Tekit 更新已完成</string>
     <string name="update_phase_failed">更新失败</string>
     <string name="update_idle">空闲</string>
-    <string name="update_installing">正在安装主侧 Companion 与当前 App（目标版本 %1$d）</string>
-    <string name="update_installed">已安装主侧 Companion 与当前 App（目标版本 %1$d），等待 daemon 重启</string>
-    <string name="update_complete">主侧 Companion 与当前 App 更新已完成（版本 %1$d）</string>
+    <string name="update_installing">正在安装 Tekit（目标版本 %1$d）</string>
+    <string name="update_installed">已安装 Tekit（目标版本 %1$d），等待 Daemon 重启</string>
+    <string name="update_complete">Tekit 更新已完成（版本 %1$d）</string>
     <string name="update_failed">失败（目标版本 %1$d）</string>
     <string name="update_summary">更新：%1$s</string>
     <string name="update_summary_note">更新：%1$s\n%2$s</string>
@@ -234,8 +234,8 @@
     <string name="msg_config_save_failed">保存配置失败</string>
     <string name="msg_uninstall_succeeded">已卸载 %1$s</string>
     <string name="msg_uninstall_failed">卸载失败：%1$s</string>
-    <string name="msg_update_unknown_reason">主侧 Companion 与当前 App 更新结果未知：%1$s</string>
-    <string name="msg_update_failed_reason">主侧 Companion 与当前 App 更新失败：%1$s</string>
+    <string name="msg_update_unknown_reason">Tekit 更新结果未知：%1$s</string>
+    <string name="msg_update_failed_reason">Tekit 更新失败：%1$s</string>
     <string name="msg_daemon_stopped">daemon 已停止</string>
     <string name="msg_daemon_stop_failed">停止 daemon 失败</string>
 
@@ -479,7 +479,7 @@
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
     <string name="maintenance_update_pick">安装更新包</string>
-    <string name="maintenance_update_hint">选择整包 tar.zst 或第 1 个分卷，由 daemon 安装主侧 Companion 与当前 App</string>
+    <string name="maintenance_update_hint">选择完整的 tar.zst 更新包或首个分卷。Daemon 会更新域内 Primary 和已安装的域外 Companion。</string>
     <string name="maintenance_remove">移除</string>
     <string name="uninstall_manual_running">等待确认卸载 %1$s…</string>
     <string name="uninstall_manual_stopped">tekit 没有被卸载</string>

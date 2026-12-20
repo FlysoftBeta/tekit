@@ -10,6 +10,8 @@ import app.tekit.R
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 
 /** One destructive maintenance action; each one is confirmed on its own. */
 internal enum class RemovalAction(
@@ -17,25 +19,44 @@ internal enum class RemovalAction(
     val summary: String,
     val warning: String,
     val confirmLabel: String,
+    val successMessage: String,
+    private val failedMessage: String,
+    private val unconfirmedMessage: String,
 ) {
     REMOVE_COMPANION(
-        title = "移除主侧 Companion",
-        summary = "清除主用户侧 Companion、主用户设置与 MDM 应用行白名单；managed profile 保留",
-        warning = "将清除主用户侧的 Companion、主用户设置与 MDM 应用行白名单。\n\n" +
-            "不会删除当前 managed profile，也不会因此卸载托管应用。",
-        confirmLabel = "移除主侧 Companion",
+        title = "移除域外 Companion",
+        summary = "移除域外 Companion，清理相关设置、MDM 目录登记和安装白名单",
+        warning = "将移除域外 Companion，并清理相关的主用户设置、MDM 目录登记和安装白名单。\n\n" +
+            "当前工作资料及其中的应用会保留。",
+        confirmLabel = "移除域外 Companion",
+        successMessage = "域外 Companion 已移除",
+        failedMessage = "移除域外 Companion 失败",
+        unconfirmedMessage = "无法确认域外 Companion 的移除结果。请在 Android 设置中检查主用户的应用状态，再按需重试。",
     ),
     DELETE_MANAGED_PROFILE(
-        title = "删除 managed profile",
-        summary = "删除当前 managed profile（含 managed Primary、设置与当前 App）；主用户侧保留",
-        warning = "将删除当前 managed profile，包括 managed Primary、设置、数据与当前 App。\n\n" +
-            "主用户侧保留；此操作不可撤销。",
-        confirmLabel = "删除 managed profile",
+        title = "删除工作资料",
+        summary = "删除当前工作资料及其中的应用、设置和数据",
+        warning = "将删除当前工作资料及其中的应用（包括此 App）、设置和数据。\n\n" +
+            "域外 Companion 会保留。此操作不可撤销。",
+        confirmLabel = "删除工作资料",
+        successMessage = "工作资料已删除",
+        failedMessage = "删除工作资料失败",
+        unconfirmedMessage = "无法确认工作资料的删除结果。请在 Android 设置中检查工作资料状态，再按需重试。",
     ),
     ;
 
     /** Both actions need a live daemon and the page's single-operation lock. */
     fun available(daemonConnected: Boolean, busy: Boolean): Boolean = daemonConnected && !busy
+
+    fun failureMessage(failure: Exception): String {
+        val code = (failure as? RpcException)?.code
+        val message = if (code?.mayHaveExecuted == true || code == ErrorCode.PROTOCOL) {
+            unconfirmedMessage
+        } else {
+            failedMessage
+        }
+        return "$message\n${failure.describe()}"
+    }
 }
 
 /** The failed result of one removal action, shown until dismissed. */
@@ -46,14 +67,14 @@ internal sealed interface RemovalFailure {
 
     data class CompanionRemove(val result: CompanionRemoveResult) : RemovalFailure {
         override val unconfirmed = result.failures.any { it.error.code == ErrorCode.TIMEOUT }
-        override val title = if (unconfirmed) "主侧 Companion 移除结果未确认" else "移除主侧 Companion 未完成"
+        override val title = if (unconfirmed) "域外 Companion 移除结果未确认" else "移除域外 Companion 未完成"
         override val details: String = companionRemoveFailuresText(result)
     }
 
     data class ManagedProfileDelete(val result: ManagedProfileDeleteResult) : RemovalFailure {
         override val unconfirmed = result.failures.any { it.error.code == ErrorCode.TIMEOUT }
         override val title =
-            if (unconfirmed) "managed profile 删除结果未确认" else "删除 managed profile 操作未完成"
+            if (unconfirmed) "工作资料删除结果未确认" else "删除工作资料未完成"
         override val details: String = managedProfileDeleteFailuresText(result)
     }
 }

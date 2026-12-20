@@ -82,8 +82,6 @@ internal class ProductRuntime(
         val statusText: String,
         val lastError: String?,
         val lastUpdateMessage: String? = null,
-        val lastCompanionRemoveMessage: String? = null,
-        val lastManagedProfileDeleteMessage: String? = null,
         val lastAppListMessage: String? = null,
     ) {
         val daemonReady: Boolean get() = daemonGeneration != null
@@ -169,8 +167,6 @@ internal class ProductRuntime(
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
-    val lastCompanionRemoveMessage: String? get() = snapshot.lastCompanionRemoveMessage
-    val lastManagedProfileDeleteMessage: String? get() = snapshot.lastManagedProfileDeleteMessage
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     /** The VPN snapshot most recently published to [VpnStateSource]. */
@@ -481,50 +477,14 @@ internal class ProductRuntime(
     ): UpdateStatus = selfUpdate.update(file, nextVolume)
 
     /** Saves manual-only setup and asks the daemon to remove and confirm the Main User Companion. */
-    suspend fun removeCompanion(): CompanionRemoveResult {
-        setCompanionRemoveMessage("正在移除主侧 Companion…")
-        return try {
-            val result = companionSetup.remove()
-            setCompanionRemoveMessage(companionRemoveMessage(result))
-            result
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            val message = if (failure.isMaintenanceOutcomeUnknown()) {
-                "无法确认主侧 Companion 的移除结果。请检查主用户的应用状态，再按需重试"
-            } else {
-                "移除主侧 Companion 失败"
-            }
-            setCompanionRemoveMessage("$message：${failure.describe()}")
-            throw failure
-        }
-    }
+    suspend fun removeCompanion(): CompanionRemoveResult = companionSetup.remove()
 
     /** Persists the setup intent and drives it through a successful Primary handshake. */
     suspend fun retryCompanionSetup(): Boolean = companionSetup.retry()
 
-    /**
-     * Asks the daemon to delete its managed profile. Android can stop the Primary during deletion.
-     * Progress and any received result are published as [Snapshot.lastManagedProfileDeleteMessage].
-     */
-    suspend fun deleteManagedProfile(): ManagedProfileDeleteResult {
-        setManagedProfileDeleteMessage("正在删除 managed profile…")
-        return try {
-            val result = daemonClient.call(Methods.ManagedProfileDelete, Unit)
-            setManagedProfileDeleteMessage(managedProfileDeleteMessage(result))
-            result
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            val message = if (failure.isMaintenanceOutcomeUnknown()) {
-                "无法确认 managed profile 的删除结果。请在 Android 设置中检查资料状态，再按需重试"
-            } else {
-                "删除 managed profile 失败"
-            }
-            setManagedProfileDeleteMessage("$message：${failure.describe()}")
-            throw failure
-        }
-    }
+    /** Asks the ready daemon to delete its Managed Profile. Android can stop Primary during deletion. */
+    suspend fun deleteManagedProfile(): ManagedProfileDeleteResult =
+        readyDaemonClient().call(Methods.ManagedProfileDelete, Unit)
 
     private fun observeDaemonSession() {
         scope.launch {
@@ -580,30 +540,6 @@ internal class ProductRuntime(
     private fun requireDaemon(): Attachment =
         daemonSession.readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
 
-    private fun setCompanionRemoveMessage(message: String) {
-        publish { it.copy(lastCompanionRemoveMessage = message) }
-    }
-
-    private fun setManagedProfileDeleteMessage(message: String) {
-        publish { it.copy(lastManagedProfileDeleteMessage = message) }
-    }
-
-    private fun companionRemoveMessage(result: CompanionRemoveResult): String =
-        when {
-            result.failures.isEmpty() -> "主侧 Companion 已移除"
-            result.failures.any { it.error.code == ErrorCode.TIMEOUT } ->
-                "主侧 Companion 的移除结果未确认"
-            else -> "主侧 Companion 移除未完成，${result.failures.size} 项失败"
-        }
-
-    private fun managedProfileDeleteMessage(result: ManagedProfileDeleteResult): String =
-        when {
-            result.failures.isEmpty() -> "managed profile 已删除"
-            result.failures.any { it.error.code == ErrorCode.TIMEOUT } ->
-                "managed profile 的删除结果未确认"
-            else -> "managed profile 删除未完成，${result.failures.size} 项失败"
-        }
-
     private fun reportError(message: String, attachment: Attachment? = null) {
         publish {
             if (attachment == null || daemonSession.readyAttachment() === attachment) {
@@ -636,6 +572,3 @@ internal class ProductRuntime(
         private const val STATUS_DISCONNECTED = "daemon 未连接"
     }
 }
-
-private fun Exception.isMaintenanceOutcomeUnknown(): Boolean =
-    this is RpcException && (code.mayHaveExecuted || code == ErrorCode.PROTOCOL)
