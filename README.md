@@ -28,9 +28,9 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\gradlew.bat :app:assembleDebug
-.\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
+.\gradlew.bat :protocol:test :activation:testDebugUnitTest :bootstrap:testDebugUnitTest `
   :daemon:testDebugUnitTest :app:testDebugUnitTest :vpn:testDebugUnitTest `
-  :rewriter:test :okhttp:jvmTest
+  :mihomo:testDebugUnitTest :rewriter:test :okhttp:jvmTest
 ```
 
 Debug APK 面向 `x86_64`，Release APK 面向 `arm64-v8a`。设备管理身份、OEM 权限和跨用户行为需要在目标设备上单独验证。

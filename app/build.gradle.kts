@@ -136,10 +136,10 @@ dependencies {
     implementation(project(":bridge"))
     implementation(project(":daemon"))
     implementation(project(":activation"))
-    implementation(project(":adb"))
+    implementation(project(":bootstrap"))
     implementation(project(":vpn"))
-    // The config editor validates profiles through MihomoCore; :vpn keeps :proxy internal.
-    implementation(project(":proxy"))
+    // The config editor validates profiles through MihomoCore; :vpn keeps :mihomo internal.
+    implementation(project(":mihomo"))
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
     // TekitIcons maps every icon of the App to the Material TwoTone set; the App keeps no

@@ -23,6 +23,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "tekit"
 
-include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":adb", ":okhttp", ":proxy", ":rewriter", ":vpn", ":app")
+include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":bootstrap", ":okhttp", ":mihomo", ":rewriter", ":vpn", ":app")
 include(":okhttp-idna-mapping-table")
 project(":okhttp-idna-mapping-table").projectDir = file("okhttp/idna")

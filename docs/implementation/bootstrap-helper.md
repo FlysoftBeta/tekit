@@ -18,7 +18,7 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 `Settings.Global.tekit_managed_profile_user` 是 tekit 工作资料的唯一指针，存十进制用户 ID。Bootstrap 使用指针指定的资料。指针缺失时，Bootstrap 请求 Android 创建资料，成功返回即写入该 ID，然后在目标资料安装 Primary 并登记 `app.tekit/app.tekit.primary.PrimaryAdminReceiver` 为 Profile Owner。Android 拒绝创建或指定资料操作失败时，Bootstrap 停止并报告错误。重跑沿用已写入的指针。
 
-创建资料时，[ManagedProfilePackagePolicy.kt](../../adb/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt) 根据系统包清单和 14 个保留包计算初始排除列表。包名见 [工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)。安装契约见 [安装实现](installation.md)。`managedProfile.delete` 在删除匹配的资料后清理指针。删除规则见 [移除实现](removal.md)。
+创建资料时，[ManagedProfilePackagePolicy.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt) 根据系统包清单和 14 个保留包计算初始排除列表。包名见 [工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)。安装契约见 [安装实现](installation.md)。`managedProfile.delete` 在删除匹配的资料后清理指针。删除规则见 [移除实现](removal.md)。
 
 ## Primary 就绪
 
@@ -42,4 +42,4 @@ Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活
 
 主机安装器报告失败阶段、设备端输出和筛选后的 `logcat`。设备端部署成功时清理位于 `/data/local/tmp` 的输入 APK。主机也清理它在该目录暂存的 APK 与配置文件。
 
-入口见 [BootstrapMain.kt](../../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)，设备端回执见 [PrimaryStartup.kt](../../adb/src/main/kotlin/app/tekit/adb/PrimaryStartup.kt)。
+入口见 [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)，设备端回执见 [PrimaryStartup.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryStartup.kt)。

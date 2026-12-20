@@ -39,7 +39,7 @@
 -keep,includedescriptorclasses class app.tekit.**$$serializer { *; }
 
 # The mihomo native library resolves the owner callback and native entrypoints by name and
-# signature (proxy/src/main/go/owner.go). Keep the whole class so a callback signature change does
+# signature (mihomo/src/main/go/owner.go). Keep the whole class so a callback signature change does
 # not silently drop it from the release APK.
 -keep class app.tekit.mihomo.MihomoCore { *; }
 

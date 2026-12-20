@@ -88,7 +88,7 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 | [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt)、[ProcNetSockets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProcNetSockets.kt)、[CompanionOwnerBridge.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionOwnerBridge.kt) | 连接归属识别 |
 | [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/primary/VpnConfigMapping.kt)、[VpnStateSource.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | 策略快照与窗口 |
 | [ProfileStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProfileStore.kt)、[MihomoConfigStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoConfigStore.kt)、[UiAssets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/UiAssets.kt)、[MihomoRules.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoRules.kt) | profile、配置树、静态资源和域名规则 |
-| [MihomoCore.kt](../../proxy/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt)、[kernel.go](../../proxy/src/main/go/kernel.go) | JNI 与原生内核 |
+| [MihomoCore.kt](../../mihomo/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt)、[kernel.go](../../mihomo/src/main/go/kernel.go) | JNI 与原生内核 |
 | [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt)、[ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) | 持久化 VPN 意图与每用户平台策略 |
 
 Android 平台约束见 [状态 Primitive](../primitives/05-state.md)、[桥接 Primitive](../primitives/10-bridge.md) 和 [Rewriter Primitive](../primitives/11-rewriter.md)。

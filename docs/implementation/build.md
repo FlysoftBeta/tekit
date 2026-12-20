@@ -18,7 +18,7 @@ sdk.dir=C:/dev/Android/Sdk
 | Gradle 守护进程 | JVM 25 | [gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties) |
 | 插件与编译目标 | Android Gradle Plugin 9.5.3，Kotlin 2.5.0，Java/Kotlin 字节码目标 17 | [build.gradle.kts](../../build.gradle.kts)、[gradle/libs.versions.toml](../../gradle/libs.versions.toml)、各模块构建文件 |
 | App 的 Android SDK | `compileSdk = 37`、`compileSdkMinor = 2`、`targetSdk = 37`、`minSdk = 28`、Build Tools 37.0.0 | [app/build.gradle.kts](../../app/build.gradle.kts) |
-| 原生内核 | NDK 30.0.16248370、Go 1.27.0。Windows 下通过环境变量 `GO` 指定 Go 可执行文件，默认使用 `C:/Program Files/Go/bin/go.exe` | [proxy/build.gradle.kts](../../proxy/build.gradle.kts)、[go.mod](../../proxy/src/main/go/go.mod) |
+| 原生内核 | NDK 30.0.16248370、Go 1.27.0。Windows 下通过环境变量 `GO` 指定 Go 可执行文件，默认使用 `C:/Program Files/Go/bin/go.exe` | [mihomo/build.gradle.kts](../../mihomo/build.gradle.kts)、[go.mod](../../mihomo/src/main/go/go.mod) |
 | 主机工具 | Node.js 20 或更新版本，用于主机端和发布打包 | [boot/package.json](../../boot/package.json)、[发布](release.md#build-and-package) |
 
 [settings.gradle.kts](../../settings.gradle.kts) 注册模块和依赖仓库。插件从 Google、Maven Central 和 Gradle Plugin Portal 解析；项目依赖还可从 Mozilla Maven 仓库解析。`okhttpLibs` 版本目录取自 [okhttp/gradle/libs.versions.toml](../../okhttp/gradle/libs.versions.toml)。
@@ -62,9 +62,9 @@ node tools/release/package.js --skip-build
 从项目根目录串行执行 Gradle。Android 模块的 `testDebugUnitTest` 是本地 JVM 单测，设备侧运行需在匹配 ABI 的真机或模拟器验证。Kotlin/JVM 模块用 `test`，OkHttp 多平台模块的 JVM 目标用 `jvmTest`。
 
 ```powershell
-.\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
+.\gradlew.bat :protocol:test :activation:testDebugUnitTest :bootstrap:testDebugUnitTest `
   :daemon:testDebugUnitTest :app:testDebugUnitTest :vpn:testDebugUnitTest `
-  :proxy:testDebugUnitTest :rewriter:test :okhttp:jvmTest
+  :mihomo:testDebugUnitTest :rewriter:test :okhttp:jvmTest
 ```
 
 主机端测试覆盖 installer 和 rewriter。先用 `boot/scripts/build-mocks.js` 从 `mock/*.json` 生成 `boot/rewriter/mock.data.js`，再运行 Node.js 测试。Rewriter 测试使用端口 `0` 获取临时端口。`npm test` 在 `boot/` 下执行相同流程。
@@ -86,19 +86,19 @@ Gradle 根项目名为 `tekit`。下表列出直接项目依赖，`api` 表示�
 | [`:bridge`](../../bridge/build.gradle.kts) | Android 库和 AIDL，`IDaemonService`、`IDaemonCallback` | 无 |
 | [`:activation`](../../activation/build.gradle.kts) | Android 库，工程模式页面自动化及其节点、步骤类型 | 无 |
 | [`:daemon`](../../daemon/build.gradle.kts) | Android 库，daemon 入口、请求处理、受管资料配置和系统接口 | `:protocol`、`:bridge`、`:hidden-api`（`compileOnly`） |
-| [`:adb`](../../adb/build.gradle.kts) | Android 库，设备侧 bootstrap 和 shell 接口 | `:activation`、`:protocol`、`:hidden-api`（`compileOnly`） |
+| [`:bootstrap`](../../bootstrap/build.gradle.kts) | Android 库，设备侧 bootstrap 和 shell 接口 | `:activation`、`:protocol`、`:hidden-api`（`compileOnly`） |
 | [`:okhttp-idna-mapping-table`](../../okhttp/idna/build.gradle.kts) | Kotlin/JVM，生成 OkHttp IDNA 映射表，目录为 `okhttp/idna/` | 无 |
 | [`:okhttp`](../../okhttp/build.gradle.kts) | Kotlin Multiplatform（JVM、Android），供设备 rewriter 使用的 OkHttp 分支 | `:okhttp-idna-mapping-table`（生成任务） |
 | [`:rewriter`](../../rewriter/build.gradle.kts) | Kotlin/JVM，设备侧 rewriter 服务端、规则、TLS 和转发 | `:okhttp`（`api`）、`:protocol` |
-| [`:proxy`](../../proxy/build.gradle.kts) | Android 库，mihomo Go 内核及 Kotlin JNI 接口 | 无 |
-| [`:vpn`](../../vpn/build.gradle.kts) | Android 库，VPN 服务、配置存储、owner/TUN 通道和本地管理 | `:rewriter`（`api`）、`:proxy`、`:protocol` |
-| [`:app`](../../app/build.gradle.kts) | Android App，Compose 界面、产品运行时、状态、桥接、日志、更新和激活 | `:protocol`、`:bridge`、`:daemon`、`:activation`、`:adb`、`:vpn`、`:proxy` |
+| [`:mihomo`](../../mihomo/build.gradle.kts) | Android 库，mihomo Go 内核及 Kotlin JNI 接口 | 无 |
+| [`:vpn`](../../vpn/build.gradle.kts) | Android 库，VPN 服务、配置存储、owner/TUN 通道和本地管理 | `:rewriter`（`api`）、`:mihomo`、`:protocol` |
+| [`:app`](../../app/build.gradle.kts) | Android App，Compose 界面、产品运行时、状态、桥接、日志、更新和激活 | `:protocol`、`:bridge`、`:daemon`、`:activation`、`:bootstrap`、`:vpn`、`:mihomo` |
 
-`:app` 通过实现依赖打包 `:daemon` 和 `:adb` 的类，供 `app_process` 从 APK 按类名加载。`:rewriter` 的 `RewriterServer` 客户端接口引用 OkHttp 类型。`:vpn` 将根目录的 `mock/` 加入 Android 的 `assets` 源目录，并从[私有构建输入](release.md#签名与私有构建输入)生成 `BuildConfig.DEFAULT_REWRITER_PEM`。
+`:app` 通过实现依赖打包 `:daemon` 和 `:bootstrap` 的类，供 `app_process` 从 APK 按类名加载。`:rewriter` 的 `RewriterServer` 客户端接口引用 OkHttp 类型。`:vpn` 将根目录的 `mock/` 加入 Android 的 `assets` 源目录，并从[私有构建输入](release.md#签名与私有构建输入)生成 `BuildConfig.DEFAULT_REWRITER_PEM`。
 
 ## 维护原生内核和 R8 规则
 
-`:proxy` 的 `buildMihomoArm64` 与 `buildMihomoX86_64` 使用 Windows NDK 的 Android API 31 clang 包装器，以 `go build -buildmode=c-shared -tags=with_gvisor,cmfa` 生成 `libmihomo.so`。`generateMihomoJniLibs` 汇集 `arm64-v8a` 和 `x86_64` 到 `proxy/build/generated/mihomo/jniLibs/`，作为各变体的 JNI 源目录。Go 模块为 `tekit/mihomo`，上游内核版本由 [go.mod](../../proxy/src/main/go/go.mod) 中的 `github.com/metacubex/mihomo v1.19.34` 决定，并通过链接参数写入内核版本字符串。
+`:mihomo` 的 `buildMihomoArm64` 与 `buildMihomoX86_64` 使用 Windows NDK 的 Android API 31 clang 包装器，以 `go build -buildmode=c-shared -tags=with_gvisor,cmfa` 生成 `libmihomo.so`。`generateMihomoJniLibs` 汇集 `arm64-v8a` 和 `x86_64` 到 `mihomo/build/generated/mihomo/jniLibs/`，作为各变体的 JNI 源目录。Go 模块为 `tekit/mihomo`，上游内核版本由 [go.mod](../../mihomo/src/main/go/go.mod) 中的 `github.com/metacubex/mihomo v1.19.34` 决定，并通过链接参数写入内核版本字符串。
 
 Release 启用 R8 收缩和优化，`isMinifyEnabled = true`、`isShrinkResources = false`，规则来自 `proguard-android-optimize.txt` 和 [app/proguard-rules.pro](../../app/proguard-rules.pro)。
 
