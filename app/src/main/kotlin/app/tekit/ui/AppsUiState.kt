@@ -9,10 +9,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
+import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.SystemApp
-import app.tekit.primary.apps.SystemApps
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -106,14 +106,14 @@ internal class AppsUiState(
         success = R.string.msg_outside_uninstall_done,
         failureMessage = R.string.msg_outside_uninstall_failed,
         uncertain = R.string.msg_outside_uninstall_unknown,
-    ) { runtime.uninstallOutsidePackage(packageName) }
+    ) { runtime.apps.uninstallOutside(packageName) }
 
     fun deleteOutsideRegistration(packageName: String) = runOutsideOperation(
         packageName,
         success = R.string.msg_outside_delete_done,
         failureMessage = R.string.msg_outside_delete_failed,
         uncertain = R.string.msg_outside_delete_unknown,
-    ) { runtime.deleteOutsideRegistration(packageName) }
+    ) { runtime.apps.deleteOutsideRegistration(packageName) }
 
     private fun runOutsideOperation(
         packageName: String,
@@ -165,7 +165,7 @@ internal class AppsUiState(
         // Start on the caller so the refresh pins the ready session for this request.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val loaded = runtime.refreshAppsCatalogue() ?: return@launch
+                val loaded = runtime.apps.refreshCatalogue() ?: return@launch
                 if (generation == loadGeneration) catalogue = loaded
             } catch (failure: CancellationException) {
                 throw failure
@@ -180,15 +180,15 @@ internal class AppsUiState(
     }
 
     fun installSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.INSTALL) {
-        SystemApps.install(runtime, app)
+        runtime.apps.installSystemApp(app)
     }
 
     fun updateSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UPDATE) {
-        SystemApps.install(runtime, app)
+        runtime.apps.installSystemApp(app)
     }
 
     fun uninstallSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UNINSTALL) {
-        SystemApps.uninstall(runtime, app.row.packageName)
+        runtime.apps.uninstallSystemApp(app.row.packageName)
     }
 
     private fun runSystemAppOperation(
@@ -198,7 +198,7 @@ internal class AppsUiState(
     ) {
         val packageName = app.row.packageName
         if (!runtime.daemonReady) {
-            showMessage(PrimaryRuntime.NEEDS_DAEMON)
+            showMessage(NEEDS_DAEMON)
             return
         }
         if (catalogue == null || busy || packageName in busySystemPackages) return

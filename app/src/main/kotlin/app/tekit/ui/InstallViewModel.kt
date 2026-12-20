@@ -111,7 +111,7 @@ internal class InstallConfirmation(val intent: Intent) {
 
 /** Owns the prepared files, so an Activity recreation neither repeats nor interrupts the work. */
 internal class InstallViewModel(application: Application) : AndroidViewModel(application) {
-    private val runtime = (application as TekitApplication).primaryRuntime
+    private val apps = (application as TekitApplication).primaryRuntime.apps
     private val packageManager = application.packageManager
     private val mutableState = MutableStateFlow<InstallUiState>(InstallUiState.Preparing)
     val state: StateFlow<InstallUiState> = mutableState.asStateFlow()
@@ -218,7 +218,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         val splits = mutableSelected.value
         runWithPrepared(InstallUiState.Installing(facts)) { files ->
             try {
-                when (val result = runtime.installOutsidePackage(files, splits, facts.current)) {
+                when (val result = apps.installOutside(files, splits, facts.current)) {
                     is OutsideFileInstallResult.Installed -> InstallUiState.Done(
                         facts = facts,
                         launch = null,
@@ -256,7 +256,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private fun runOutsideRegistration(facts: InstallFacts, acceptUnknownVersion: Boolean) {
         runWithPrepared(InstallUiState.Registering(facts)) { files ->
             try {
-                runtime.registerOutsidePackage(files, acceptUnknownVersion)
+                apps.registerOutside(files, acceptUnknownVersion)
                 InstallUiState.Registered(facts)
             } catch (failure: CancellationException) {
                 throw failure
@@ -303,7 +303,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private suspend fun factsOf(files: PreparedInstall): InstallFacts {
         val base = files.base
         val icon = files.loadIcon(packageManager).toImageBitmap()
-        val observed = if (outside) runtime.observeOutsideInstall(base.packageName) else null
+        val observed = if (outside) apps.observeOutsideInstall(base.packageName) else null
         return InstallFacts(
             packageName = base.packageName,
             label = base.label,

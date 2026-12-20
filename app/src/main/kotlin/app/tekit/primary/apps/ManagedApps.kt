@@ -1,14 +1,11 @@
 package app.tekit.primary.apps
 
-import android.content.Context
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
-import android.os.Build
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.DaemonStreams
-import app.tekit.primary.PrimaryRuntime
-import app.tekit.protocol.Endpoints
+import app.tekit.primary.PrimaryDaemonSession
+import app.tekit.primary.PrimaryState
+import app.tekit.primary.mdm.ApiClient
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmApps
@@ -21,141 +18,100 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
-import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
-
-/**
- * The base APK's facts, read locally before an install request; [md5] and [size] describe exactly
- * the bytes that were inspected.
- */
-data class LocalApk(
-    val packageName: String,
-    val longVersionCode: Long,
-    private val manifestVersionName: String?,
-    val signature: String,
-    val md5: String,
-    val size: Long,
-    val label: String,
-) {
-    val versionCode: Int get() = longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val versionName: String get() = manifestVersionName ?: versionCode.toString()
-}
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** The install succeeded, but its local result could not be saved. */
 internal class OutsideInstallRecordException(cause: RuntimeException) :
     IOException("无法保存域外安装结果：${cause.describe()}", cause)
 
-/** Catalogue and package operations for the main user. */
-object ManagedApps {
-    const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
-
-    fun inspect(context: Context, file: File): LocalApk {
-        if (!file.isFile) {
-            throw IllegalArgumentException("${file.path} is not a readable file")
-        }
-        val packageManager = context.packageManager
-        val info = archiveInfo(packageManager, file)
-            ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
-        val applicationInfo = info.applicationInfo
-            ?: throw IllegalArgumentException("${file.path} has no application info")
-        applicationInfo.sourceDir = file.path
-        applicationInfo.publicSourceDir = file.path
-        val packageName = info.packageName
-        if (packageName.isNullOrBlank()) {
-            throw IllegalArgumentException("${file.path} has no package name")
-        }
-        return LocalApk(
-            packageName = packageName,
-            longVersionCode = info.longVersionCode,
-            manifestVersionName = info.versionName?.takeIf { it.isNotBlank() },
-            signature = signatureMd5(info)
-                ?: throw IllegalArgumentException("${file.path} has no signing certificate"),
-            md5 = md5Hex(file),
-            size = file.length(),
-            label = packageManager.getApplicationLabel(applicationInfo).toString(),
-        )
-    }
-
-    /** A catalogue row for [local]; the App has no server app id or download URL yet. */
-    fun toMdmRow(local: LocalApk): MdmRow =
-        MdmRow(
-            appId = 0L,
-            name = local.label,
-            iconUrl = null,
-            packageName = local.packageName,
-            downloadUrl = "",
-            type = 0,
-            size = local.size,
-            versionCode = local.versionCode,
-            versionName = local.versionName,
-            signature = local.signature,
-            md5 = local.md5,
-            rating = 0f,
-        )
-
-    internal suspend fun register(
-        runtime: PrimaryRuntime,
-        prepared: PreparedInstall,
-        acceptUnknownVersion: Boolean,
-        daemon: DaemonClient,
-    ) = PackageOperations.withLock {
-        prepared.requireOutsideCompatible()
-        val row = toMdmRow(prepared.base)
-        val catalogue = daemon.call(Methods.MdmApps, Unit)
-        requireOutsideRegistrationVersion(
-            catalogue.observeOutsideInstall(row.packageName),
-            row.versionCode,
-            acceptUnknownVersion,
-        )
-        val wasScoped = row.packageName in runtime.state.mdmScope
-        persist(runtime, "无法保存域外目录登记范围") { state ->
-            state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
-        }
+/** Owns the Primary's catalogue and package operations for Main User applications. */
+internal class ManagedApps(
+    private val record: PrimaryState,
+    private val daemonSession: PrimaryDaemonSession,
+    private val onPendingInstallsChanged: () -> Unit,
+) {
+    /** Reads the Main User version for an install preview. */
+    suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation =
         try {
-            daemon.call(Methods.MdmRowWrite, row)
-        } catch (failure: RpcException) {
-            if (!wasScoped && !failure.code.mayHaveExecuted) {
-                persist(runtime, "域外目录登记失败（${failure.describe()}），无法撤销本地登记范围") { state ->
-                    state.copy(mdmScope = state.mdmScope - row.packageName)
-                }
+            daemonSession.client.call(Methods.MdmApps, Unit).observeOutsideInstall(packageName)
+        } catch (_: RpcException) {
+            OutsideInstallObservation.Unknown
+        }
+
+    suspend fun registerOutside(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {
+        val daemon = daemonSession.requireReadyClient()
+        PackageOperations.withLock {
+            prepared.requireOutsideCompatible()
+            val row = prepared.base.toMdmRow()
+            val catalogue = daemon.call(Methods.MdmApps, Unit)
+            requireOutsideRegistrationVersion(
+                catalogue.observeOutsideInstall(row.packageName),
+                row.versionCode,
+                acceptUnknownVersion,
+            )
+            val wasScoped = row.packageName in record.state.mdmScope
+            persist("无法保存域外目录登记范围") { state ->
+                state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
             }
-            throw failure
+            try {
+                daemon.call(Methods.MdmRowWrite, row)
+            } catch (failure: RpcException) {
+                if (!wasScoped && !failure.code.mayHaveExecuted) {
+                    persist("域外目录登记失败（${failure.describe()}），无法撤销本地登记范围") { state ->
+                        state.copy(mdmScope = state.mdmScope - row.packageName)
+                    }
+                }
+                throw failure
+            }
         }
     }
 
-    internal suspend fun deleteRegistration(runtime: PrimaryRuntime, packageName: String, daemon: DaemonClient) =
+    suspend fun deleteOutsideRegistration(packageName: String) {
+        val daemon = daemonSession.requireReadyClient()
         PackageOperations.withLock {
             daemon.call(Methods.MdmRowDelete, PackageParams(packageName))
-            persist(runtime, "域外目录已删除，但无法清除本地登记范围") { state ->
+            persist("域外目录已删除，但无法清除本地登记范围") { state ->
                 state.copy(mdmScope = state.mdmScope - packageName)
             }
         }
+    }
 
-    internal suspend fun install(
-        runtime: PrimaryRuntime,
+    suspend fun installOutside(
+        prepared: PreparedInstall,
+        selected: Set<String>,
+        current: PackageVersion?,
+    ): OutsideFileInstallResult = installOutsideFile(
+        prepared.base.packageName,
+        current,
+        alwaysRunApps = { record.state.config.alwaysRunApps },
+    ) {
+        installPreparedOutside(prepared, selected, daemonSession.requireReadyClient())
+    }
+
+    private suspend fun installPreparedOutside(
         prepared: PreparedInstall,
         selected: Set<String>,
         daemon: DaemonClient,
-        timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
-    ): MdmInstalled = PackageOperations.withLock {
+    ) = PackageOperations.withLock {
         prepared.requireOutsideCompatible()
         val base = prepared.base
-        if (base.packageName !in runtime.state.mdmScope) {
+        if (base.packageName !in record.state.mdmScope) {
             throw InstallPackageException("请先登记此安装包的域外目录")
         }
         val apks = prepared.files(selected)
         val claim = InstallClaim(base.packageName, base.versionCode, System.currentTimeMillis())
-        val previousClaims = runtime.state.installClaims.filter { it.matches(claim) }
+        val previousClaims = record.state.installClaims.filter { it.matches(claim) }
         val wasPending = PendingInstalls.contains(base.packageName)
-        persist(runtime, "无法保存域外安装记录") { state ->
+        persist("无法保存域外安装记录") { state ->
             state.copy(installClaims = state.installClaims - previousClaims.toSet() + claim)
         }
         PendingInstalls.add(base.packageName)
-        runtime.refreshVpnConfig()
-        val installed = try {
+        onPendingInstallsChanged()
+        try {
             val result = DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
                 daemon.callWithFiles(
                     Methods.MdmInstall,
@@ -163,24 +119,23 @@ object ManagedApps {
                         packageName = base.packageName,
                         versionCode = base.versionCode,
                         files = apks.map { InstallFile(it.size, it.md5) },
-                        timeoutMs = timeoutMs,
+                        timeoutMs = DEFAULT_INSTALL_TIMEOUT_MS,
                     ),
                     descriptors,
-                    installRpcTimeout(timeoutMs),
+                    installRpcTimeout(DEFAULT_INSTALL_TIMEOUT_MS),
                 )
             }
             if (result.packageName != base.packageName) {
                 throw RpcException(ErrorCode.INTERNAL, "域外安装返回了其他包名：${result.packageName}")
             }
-            result
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
             val unconfirmed = InstallClaimPolicy.survives(failure)
             if (!unconfirmed) {
                 if (!wasPending) PendingInstalls.remove(base.packageName)
-                runtime.refreshVpnConfig()
-                persist(runtime, "域外安装未执行（${failure.describe()}），无法恢复本地安装记录") { state ->
+                onPendingInstallsChanged()
+                persist("域外安装未执行（${failure.describe()}），无法恢复本地安装记录") { state ->
                     state.copy(installClaims = state.installClaims - claim + previousClaims)
                 }
             }
@@ -190,7 +145,7 @@ object ManagedApps {
             throw failure
         }
         try {
-            runtime.persistState { state ->
+            record.persist { state ->
                 state.copy(
                     managedApps = state.managedApps.withPackage(base.packageName),
                     installClaims = state.installClaims - claim,
@@ -199,11 +154,11 @@ object ManagedApps {
         } catch (failure: RuntimeException) {
             throw OutsideInstallRecordException(failure)
         }
-        clearPendingInstalls(runtime, listOf(base.packageName))
-        installed
+        clearPendingInstalls(listOf(base.packageName))
     }
 
-    internal suspend fun uninstall(runtime: PrimaryRuntime, packageName: String, daemon: DaemonClient) {
+    suspend fun uninstallOutside(packageName: String) {
+        val daemon = daemonSession.requireReadyClient()
         require(packageName.isNotBlank())
         PackageOperations.withLock {
             try {
@@ -211,106 +166,113 @@ object ManagedApps {
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
-            persist(runtime, "域外应用已卸载，但无法清除本地安装记录") { state ->
+            persist("域外应用已卸载，但无法清除本地安装记录") { state ->
                 state.copy(
                     managedApps = state.managedApps - packageName,
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
-            clearPendingInstalls(runtime, listOf(packageName))
+            clearPendingInstalls(listOf(packageName))
         }
     }
 
     /** Reads the catalogue and settles claimed versions observed in Main User. */
-    internal suspend fun readCatalogue(runtime: PrimaryRuntime, daemon: DaemonClient): MdmApps =
+    suspend fun refreshCatalogue(): MdmApps? {
+        val attachment = daemonSession.readyAttachment() ?: return null
+        val daemon = daemonSession.clientFor(attachment)
+        val catalogue = withContext(Dispatchers.IO) { readCatalogue(daemon) }
+        return catalogue.takeIf { daemon.isAvailable() }
+    }
+
+    private suspend fun readCatalogue(daemon: DaemonClient): MdmApps =
         PackageOperations.withLock {
             val catalogue = daemon.call(Methods.MdmApps, Unit)
             if (!daemon.isAvailable()) return@withLock catalogue
-            val confirmed = catalogue.confirmedClaims(runtime.state.installClaims)
+            val confirmed = catalogue.confirmedClaims(record.state.installClaims)
             if (confirmed.isNotEmpty()) {
                 val confirmedPackages = confirmed.map { it.packageName }
-                persist(runtime, "已读到域外安装版本，但无法保存本地安装结果") { state ->
+                persist("已读到域外安装版本，但无法保存本地安装结果") { state ->
                     state.copy(
                         managedApps = (state.managedApps + confirmedPackages).distinct(),
                         installClaims = state.installClaims - confirmed,
                     )
                 }
-                clearPendingInstalls(runtime, confirmedPackages)
+                clearPendingInstalls(confirmedPackages)
             }
             catalogue
         }
 
-    private fun clearPendingInstalls(runtime: PrimaryRuntime, packages: List<String>) {
-        val unresolved = runtime.state.installClaims.mapTo(mutableSetOf()) { it.packageName }
+    private fun clearPendingInstalls(packages: List<String>) {
+        val unresolved = record.state.installClaims.mapTo(mutableSetOf()) { it.packageName }
         (packages - unresolved).forEach(PendingInstalls::remove)
-        runtime.refreshVpnConfig()
+        onPendingInstallsChanged()
     }
 
-    /** The checks of a managed install on facts read elsewhere; every refusal is a BAD_REQUEST. */
-    internal fun validateForInstall(local: LocalApk): LocalApk = local.also(::validate)
+    /**
+     * Downloads and installs one system app.
+     *
+     * The existing catalogue row supplies the download and validation metadata. The APK streams
+     * into the daemon's install session through a pipe. A mismatch in MD5, package name, version,
+     * signing certificate or size closes the pipe with an error and the daemon abandons the session.
+     * The result describes the version observed by the daemon.
+     */
+    suspend fun installSystemApp(
+        app: SystemApp,
+        timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
+        api: ApiClient = ApiClient(),
+    ): MdmInstalled {
+        val row = app.row
+        app.requireInstallable()
+        val daemon = daemonSession.requireReadyClient()
+        return PackageOperations.withLock {
+            requireNotManaged(row.packageName)
+            val installed = DaemonStreams.stream(listOf { sink -> downloadSystemApp(api, row, sink) }) { descriptors ->
+                daemon.callWithFiles(
+                    Methods.MdmInstall,
+                    MdmInstallParams(
+                        packageName = row.packageName,
+                        versionCode = row.versionCode,
+                        files = listOf(InstallFile(row.size, row.md5)),
+                        timeoutMs = timeoutMs,
+                    ),
+                    descriptors,
+                    installRpcTimeout(timeoutMs),
+                )
+            }
+            if (installed.packageName != row.packageName) {
+                throw RpcException(
+                    ErrorCode.PROTOCOL,
+                    "mdm.install installed ${installed.packageName} instead of ${row.packageName}",
+                )
+            }
+            installed
+        }
+    }
 
-    /** [inspect] plus the checks of a managed install; every refusal is a BAD_REQUEST. */
-    internal fun inspectForInstall(context: Context, file: File): LocalApk =
+    /** Uninstalls one system-app package; its catalogue row is left untouched. */
+    suspend fun uninstallSystemApp(packageName: String) {
+        if (packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
+        }
+        PackageOperations.withLock {
+            requireNotManaged(packageName)
+            daemonSession.client.call(Methods.MdmUninstall, PackageParams(packageName))
+        }
+    }
+
+    /** Packages tracked by outside app management use its own actions. */
+    private fun requireNotManaged(packageName: String) {
+        if (packageName in record.state.outsideAppPackages()) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "package $packageName is managed by tekit; use 域外应用",
+            )
+        }
+    }
+
+    private fun persist(message: String, update: (AppState) -> AppState) {
         try {
-            inspect(context, file).also(::validate)
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "invalid APK ${file.name}: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: IOException) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "cannot read APK ${file.name}: ${failure.describe()}",
-                failure,
-            )
-        }
-
-    @Suppress("DEPRECATION")
-    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
-        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
-        // argument. Both flags are needed for signingInfo to be populated on 28.
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageArchiveInfo(
-                file.path,
-                PackageManager.PackageInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            packageManager.getPackageArchiveInfo(file.path, flags)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun signatureMd5(info: PackageInfo): String? {
-        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
-            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
-            ?: info.signatures?.firstOrNull()
-        return signer?.let { md5Hex(it.toByteArray()) }
-    }
-
-    private fun validate(local: LocalApk) {
-        if (local.packageName == Endpoints.APP_PACKAGE) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app.tekit is installed by self-update, not by the managed installer",
-            )
-        }
-        if (local.versionCode <= 0) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "version code ${local.versionCode} is not positive",
-            )
-        }
-        if (local.signature.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the APK has no signing certificate")
-        }
-    }
-
-    private fun persist(runtime: PrimaryRuntime, message: String, update: (AppState) -> AppState) {
-        try {
-            runtime.persistState(update)
+            record.persist(update)
         } catch (failure: RuntimeException) {
             throw InstallPackageException("$message：${failure.describe()}", failure)
         }
@@ -322,6 +284,25 @@ object ManagedApps {
     private fun List<String>.withPackage(packageName: String): List<String> =
         if (packageName in this) this else this + packageName
 }
+
+/** A catalogue row for this APK; the App has no server app id or download URL yet. */
+internal fun LocalApk.toMdmRow(): MdmRow =
+    MdmRow(
+        appId = 0L,
+        name = label,
+        iconUrl = null,
+        packageName = packageName,
+        downloadUrl = "",
+        type = 0,
+        size = size,
+        versionCode = versionCode,
+        versionName = versionName,
+        signature = signature,
+        md5 = md5,
+        rating = 0f,
+    )
+
+private const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
 
 internal fun MdmApps.confirmedClaims(claims: List<InstallClaim>): Set<InstallClaim> {
     val installed = apps.associate { it.row.packageName to it.installedVersionCode }
@@ -370,22 +351,3 @@ internal object InstallClaimPolicy {
         else -> true
     }
 }
-
-private fun md5Hex(file: File): String {
-    val digest = MessageDigest.getInstance("MD5")
-    file.inputStream().use { input ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            digest.update(buffer, 0, read)
-        }
-    }
-    return digest.digest().toHex()
-}
-
-private fun md5Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("MD5").digest(bytes).toHex()
-
-private fun ByteArray.toHex(): String =
-    joinToString("") { "%02x".format(it.toInt() and 0xff) }

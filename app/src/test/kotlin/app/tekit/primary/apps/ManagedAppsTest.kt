@@ -36,7 +36,7 @@ class ManagedAppsTest {
                 md5 = "aabbccdd",
                 rating = 0f,
             ),
-            ManagedApps.toMdmRow(local),
+            local.toMdmRow(),
         )
     }
 

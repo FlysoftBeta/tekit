@@ -1,19 +1,12 @@
 package app.tekit.primary.apps
 
-import app.tekit.ipc.DaemonStreams
-import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.mdm.ApiClient
 import app.tekit.primary.mdm.requireDownloadedMd5
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
-import app.tekit.protocol.InstallFile
-import app.tekit.protocol.MdmInstallParams
-import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
-import app.tekit.protocol.Methods
-import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
@@ -30,143 +23,74 @@ data class SystemApp(
     val installedVersionName: String? = null,
 )
 
+internal fun SystemApp.requireInstallable() {
+    if (row.packageName == Endpoints.APP_PACKAGE) {
+        throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            "app.tekit is installed by self-update, not by the system-app store",
+        )
+    }
+    when (SystemAppStatus.classify(row, installedVersionCode)) {
+        SystemAppStatus.NOT_INSTALLED, SystemAppStatus.UPDATE_AVAILABLE -> Unit
+        SystemAppStatus.INVALID ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "系统应用 ${row.packageName} 的目录信息无效",
+            )
+        SystemAppStatus.INSTALLED ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "系统应用 ${row.packageName} 已安装目录版本 ${row.versionCode}",
+            )
+        SystemAppStatus.VERSION_AHEAD ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "系统应用 ${row.packageName} 的已安装版本高于目录版本 ${row.versionCode}",
+            )
+    }
+}
+
 /**
- * The system-app tab: the MDM catalogue rows that are not managed by the App.
- *
- * The system catalogue excludes packages tracked by outside app management. A system-app install
- * uses the catalogue row and the main-user package state.
+ * Downloads the APK of [row] into [sink] and reads it on the way. A download that does not
+ * match the row throws before the pipe is closed, so the daemon never commits it.
  */
-internal object SystemApps {
-    /**
-     * Downloads and installs one system app.
-     *
-     * The existing catalogue row supplies the download and validation metadata. The APK streams
-     * into the daemon's install session through a pipe. A mismatch in MD5, package name, version,
-     * signing certificate or size closes the pipe with an error and the daemon abandons the session.
-     * The result describes the version observed by the daemon.
-     */
-    suspend fun install(
-        runtime: PrimaryRuntime,
-        app: SystemApp,
-        timeoutMs: Long = ManagedApps.DEFAULT_INSTALL_TIMEOUT_MS,
-        api: ApiClient = ApiClient(),
-    ): MdmInstalled {
-        val row = app.row
-        if (row.packageName == Endpoints.APP_PACKAGE) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app.tekit is installed by self-update, not by the system-app store",
-            )
-        }
-        when (SystemAppStatus.classify(row, app.installedVersionCode)) {
-            SystemAppStatus.NOT_INSTALLED, SystemAppStatus.UPDATE_AVAILABLE -> Unit
-            SystemAppStatus.INVALID ->
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "系统应用 ${row.packageName} 的目录信息无效",
-                )
-            SystemAppStatus.INSTALLED ->
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "系统应用 ${row.packageName} 已安装目录版本 ${row.versionCode}",
-                )
-            SystemAppStatus.VERSION_AHEAD ->
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "系统应用 ${row.packageName} 的已安装版本高于目录版本 ${row.versionCode}",
-                )
-        }
-        val daemon = runtime.readyDaemonClient()
-        return PackageOperations.withLock {
-            requireNotManaged(runtime, row.packageName)
-            val installed = DaemonStreams.stream(listOf { sink -> download(api, row, sink) }) { descriptors ->
-                daemon.callWithFiles(
-                    Methods.MdmInstall,
-                    MdmInstallParams(
-                        packageName = row.packageName,
-                        versionCode = row.versionCode,
-                        files = listOf(InstallFile(row.size, row.md5)),
-                        timeoutMs = timeoutMs,
-                    ),
-                    descriptors,
-                    installRpcTimeout(timeoutMs),
-                )
-            }
-            if (installed.packageName != row.packageName) {
-                throw RpcException(
-                    ErrorCode.PROTOCOL,
-                    "mdm.install installed ${installed.packageName} instead of ${row.packageName}",
-                )
-            }
-            installed
+internal fun downloadSystemApp(api: ApiClient, row: MdmRow, sink: OutputStream) {
+    val streamed = api.download(row.downloadUrl, ApiClient.MAX_APK_BYTES) { body ->
+        try {
+            ApkStream.read(body, sink, ApiClient.MAX_APK_BYTES)
+        } catch (failure: MalformedApkException) {
+            throw RpcException(ErrorCode.PROTOCOL, "下载的 APK 不可读：${failure.describe()}", failure)
         }
     }
+    requireDownloadedMd5(streamed.md5, row.md5)
+    requireMatches(row, streamed)
+}
 
-    /**
-     * Downloads the APK of [row] into [sink] and reads it on the way. A download that does not
-     * match the row throws before the pipe is closed, so the daemon never commits it.
-     */
-    private fun download(api: ApiClient, row: MdmRow, sink: OutputStream) {
-        val streamed = api.download(row.downloadUrl, ApiClient.MAX_APK_BYTES) { body ->
-            try {
-                ApkStream.read(body, sink, ApiClient.MAX_APK_BYTES)
-            } catch (failure: MalformedApkException) {
-                throw RpcException(ErrorCode.PROTOCOL, "下载的 APK 不可读：${failure.describe()}", failure)
-            }
-        }
-        requireDownloadedMd5(streamed.md5, row.md5)
-        requireMatches(row, streamed)
+private fun requireMatches(row: MdmRow, apk: StreamedApk) {
+    val manifest = apk.manifest
+    if (manifest.packageName != row.packageName || manifest.split != null) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "下载的 APK 包名 ${manifest.packageName} 与目录 ${row.packageName} 不符",
+        )
     }
-
-    /** Uninstalls one system-app package; its catalogue row is left untouched. */
-    suspend fun uninstall(runtime: PrimaryRuntime, packageName: String) {
-        if (packageName.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
-        }
-        PackageOperations.withLock {
-            requireNotManaged(runtime, packageName)
-            runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
-        }
+    if (manifest.versionCode != row.versionCode.toLong()) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "下载的 APK 版本 ${manifest.versionCode} 与目录 ${row.versionCode} 不符",
+        )
     }
-
-    /**
-     * Packages tracked by outside app management use the outside apps actions.
-     */
-    private fun requireNotManaged(runtime: PrimaryRuntime, packageName: String) {
-        if (packageName in runtime.state.outsideAppPackages()) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "package $packageName is managed by tekit; use 域外应用",
-            )
-        }
+    if (apk.signature != row.signature) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "下载的 APK 签名 ${apk.signature} 与目录 ${row.signature} 不符",
+        )
     }
-
-    private fun requireMatches(row: MdmRow, apk: StreamedApk) {
-        val manifest = apk.manifest
-        if (manifest.packageName != row.packageName || manifest.split != null) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 包名 ${manifest.packageName} 与目录 ${row.packageName} 不符",
-            )
-        }
-        if (manifest.versionCode != row.versionCode.toLong()) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 版本 ${manifest.versionCode} 与目录 ${row.versionCode} 不符",
-            )
-        }
-        if (apk.signature != row.signature) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 签名 ${apk.signature} 与目录 ${row.signature} 不符",
-            )
-        }
-        if (row.size > 0 && apk.size != row.size) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 有 ${apk.size} 字节，目录记录 ${row.size} 字节",
-            )
-        }
+    if (row.size > 0 && apk.size != row.size) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "下载的 APK 有 ${apk.size} 字节，目录记录 ${row.size} 字节",
+        )
     }
 }
 

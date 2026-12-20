@@ -5,6 +5,9 @@ import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.primary.apps.LocalApk
+import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.toMdmRow
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
@@ -13,6 +16,8 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.HelloResult
+import app.tekit.protocol.MdmApp
+import app.tekit.protocol.MdmApps
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
@@ -25,6 +30,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.InstallClaim
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -280,6 +286,82 @@ class PrimaryDaemonSessionTest {
         // The fixture scope runs on one event loop. Yield to the awakened setup after its reply.
         yield()
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
+    }
+
+    @Test
+    fun catalogueSettlesClaimsOnlyFromTheReadySession() = withSession { fixture ->
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        val packageName = "example.outside"
+        val claim = InstallClaim(packageName, 7, 1L)
+        val saved = store.loadOrSeed(AppState(mdmScope = listOf(packageName), installClaims = listOf(claim)))
+        val record = fixture.startRecord(store)
+        var vpnRefreshes = 0
+        val apps = ManagedApps(record, fixture.session) { vpnRefreshes++ }
+        assertNull(apps.refreshCatalogue())
+
+        val apk = LocalApk(packageName, 7L, "1.7", "signature", "digest", 1L, "Example")
+        val installed = MdmApps(listOf(MdmApp(apk.toMdmRow(), installedVersionCode = 7)))
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        coroutineScope {
+            val stale = async(start = CoroutineStart.UNDISPATCHED) { runCatching { apps.refreshCatalogue() } }
+            val staleReply = daemon.next(Methods.MdmApps)
+            val replacement = fixture.attach(daemon, 2)
+            daemon.completeHandshake()
+            fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>()
+                .first { it.session === replacement }
+
+            staleReply.success(Methods.MdmApps, installed)
+            assertEquals(ErrorCode.DISCONNECTED, (stale.await().exceptionOrNull() as RpcException).code)
+            assertEquals(saved, record.state)
+            assertEquals(0, vpnRefreshes)
+
+            val current = async(start = CoroutineStart.UNDISPATCHED) { apps.refreshCatalogue() }
+            daemon.next(Methods.MdmApps).success(Methods.MdmApps, installed)
+            assertEquals(installed, current.await())
+            val settled = saved.copy(managedApps = listOf(packageName), installClaims = emptyList())
+            assertEquals(settled, record.state)
+            assertEquals(settled, AppStateCodec.decode(file.readText()))
+            assertEquals(1, vpnRefreshes)
+        }
+    }
+
+    @Test
+    fun uninstallAndCatalogueDeletionSettleTheirOwnRecords() = withSession { fixture ->
+        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
+        val uninstallPackage = "example.uninstall"
+        val deletePackage = "example.delete"
+        val remainingClaim = InstallClaim(deletePackage, 7, 2L)
+        val saved = store.loadOrSeed(
+            AppState(
+                mdmScope = listOf(uninstallPackage, deletePackage),
+                managedApps = listOf(uninstallPackage, deletePackage),
+                installClaims = listOf(InstallClaim(uninstallPackage, 7, 1L), remainingClaim),
+            ),
+        )
+        val record = fixture.startRecord(store)
+        val apps = ManagedApps(record, fixture.session) {}
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        coroutineScope {
+            val uninstall = async(start = CoroutineStart.UNDISPATCHED) { apps.uninstallOutside(uninstallPackage) }
+            daemon.next(Methods.MdmUninstall).fail(ErrorCode.NOT_FOUND)
+            uninstall.await()
+            val uninstalled = saved.copy(managedApps = listOf(deletePackage), installClaims = listOf(remainingClaim))
+            assertEquals(uninstalled, record.state)
+
+            val delete = async(start = CoroutineStart.UNDISPATCHED) { apps.deleteOutsideRegistration(deletePackage) }
+            daemon.next(Methods.MdmRowDelete).success(Methods.MdmRowDelete, Unit)
+            delete.await()
+            assertEquals(uninstalled.copy(mdmScope = listOf(uninstallPackage)), record.state)
+        }
     }
 
     private fun withSession(test: suspend (Fixture) -> Unit) = runBlocking {

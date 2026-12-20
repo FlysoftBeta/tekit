@@ -6,7 +6,6 @@ import app.tekit.MainProcessRuntime
 import app.tekit.ManagedProfilePointer
 import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
-import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.logs.LogDocument
@@ -14,13 +13,6 @@ import app.tekit.logs.LogFilter
 import app.tekit.logs.LogLines
 import app.tekit.logs.LogView
 import app.tekit.primary.apps.ManagedApps
-import app.tekit.primary.apps.OutsideFileInstallResult
-import app.tekit.primary.apps.OutsideInstallObservation
-import app.tekit.primary.apps.PackageVersion
-import app.tekit.primary.apps.PendingInstalls
-import app.tekit.primary.apps.PreparedInstall
-import app.tekit.primary.apps.installOutsideFile
-import app.tekit.primary.apps.observeOutsideInstall
 import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.update.SelfUpdate
 import app.tekit.protocol.AppListChangeKey
@@ -29,7 +21,6 @@ import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
-import app.tekit.protocol.MdmApps
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
@@ -103,6 +94,7 @@ internal class PrimaryRuntime(
     private val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
+    val apps = ManagedApps(record, daemonSession, ::refreshVpnConfig)
     private val statusAccess = ProfileStatusAccess(appContext)
     private val logCapture = PrimaryLogs(
         appContext,
@@ -110,21 +102,17 @@ internal class PrimaryRuntime(
         scope,
         daemonSession,
     ) { state }
-    private val appList = PrimaryAppList(record, ::readyDaemonClient) { message, error ->
+    private val appList = PrimaryAppList(record, daemonSession::requireReadyClient) { message, error ->
         publish { it.copy(lastAppListMessage = message, lastError = error) }
     }
     private val selfUpdate = SelfUpdate(
         context = appContext,
         record = record,
         scope = scope,
-        readyDaemonClient = ::readyDaemonClient,
+        readyDaemonClient = daemonSession::requireReadyClient,
         publish = { message -> publish { it.copy(lastUpdateMessage = message) } },
         reportError = { reportError(it) },
     )
-
-    internal val daemonClient: DaemonClient get() = daemonSession.client
-
-    internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
 
     /** The capture state observed by the log screen. */
     val logs: StateFlow<LogCaptureState> get() = logCapture.state
@@ -221,7 +209,7 @@ internal class PrimaryRuntime(
 
     /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() {
-        val attachment = requireDaemon()
+        val attachment = daemonSession.requireReadyAttachment()
         try {
             daemonSession.clientFor(attachment).call(Methods.SystemStop, Unit)
             daemonSession.markStopping(attachment)
@@ -268,8 +256,8 @@ internal class PrimaryRuntime(
         persistState { it.copy(logFilter = filter) }
     }
 
-    /** Republishes the VPN configuration after a change in [PendingInstalls]. */
-    internal fun refreshVpnConfig() {
+    /** Republishes the VPN configuration after the process-local pending install set changes. */
+    private fun refreshVpnConfig() {
         synchronized(publishLock) {
             if (record.loaded) vpn.refreshConfig(state)
         }
@@ -303,7 +291,7 @@ internal class PrimaryRuntime(
      */
     suspend fun startOemActivity(component: String) {
         try {
-            daemonClient.call(Methods.SystemStartActivity, StartActivityParams(component))
+            daemonSession.client.call(Methods.SystemStartActivity, StartActivityParams(component))
         } catch (failure: RpcException) {
             if (failure.code == ErrorCode.UNAVAILABLE) {
                 throw RpcException(failure.code, NEEDS_DAEMON, failure)
@@ -337,46 +325,6 @@ internal class PrimaryRuntime(
      */
     suspend fun updateAppListBlocklist(packages: Set<String>): Unit = appList.updateBlocklist(packages)
 
-    /** Reads the Main User version for an install preview. */
-    internal suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation =
-        try {
-            daemonClient.call(Methods.MdmApps, Unit).observeOutsideInstall(packageName)
-        } catch (_: RpcException) {
-            OutsideInstallObservation.Unknown
-        }
-
-    /** Refreshes the catalogue and settles install claims on the current ready session. */
-    internal suspend fun refreshAppsCatalogue(): MdmApps? {
-        val attachment = daemonSession.readyAttachment() ?: return null
-        val daemon = daemonSession.clientFor(attachment)
-        val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(this@PrimaryRuntime, daemon) }
-        return catalogue.takeIf { daemon.isAvailable() }
-    }
-
-    internal suspend fun registerOutsidePackage(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {
-        ManagedApps.register(this, prepared, acceptUnknownVersion, readyDaemonClient())
-    }
-
-    internal suspend fun deleteOutsideRegistration(packageName: String) {
-        ManagedApps.deleteRegistration(this, packageName, readyDaemonClient())
-    }
-
-    internal suspend fun installOutsidePackage(
-        prepared: PreparedInstall,
-        selected: Set<String>,
-        current: PackageVersion?,
-    ): OutsideFileInstallResult = installOutsideFile(
-        prepared.base.packageName,
-        current,
-        alwaysRunApps = { state.config.alwaysRunApps },
-    ) {
-        ManagedApps.install(this, prepared, selected, readyDaemonClient())
-    }
-
-    internal suspend fun uninstallOutsidePackage(packageName: String) {
-        ManagedApps.uninstall(this, packageName, readyDaemonClient())
-    }
-
     /**
      * Updates the Primary and any installed Companion with the APK in [file] through
      * `update.install`. The caller waits for the result, which is published as
@@ -400,7 +348,7 @@ internal class PrimaryRuntime(
 
     /** Asks the ready daemon to delete its Managed Profile. Android can stop Primary during deletion. */
     suspend fun deleteManagedProfile(): ManagedProfileDeleteResult =
-        readyDaemonClient().call(Methods.ManagedProfileDelete, Unit)
+        daemonSession.requireReadyClient().call(Methods.ManagedProfileDelete, Unit)
 
     private fun observeDaemonSession() {
         scope.launch {
@@ -453,9 +401,6 @@ internal class PrimaryRuntime(
         }
     }
 
-    private fun requireDaemon(): Attachment =
-        daemonSession.readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-
     private fun reportError(message: String, attachment: Attachment? = null) {
         publish {
             if (attachment == null || daemonSession.readyAttachment() === attachment) {
@@ -485,9 +430,6 @@ internal class PrimaryRuntime(
     }
 
     companion object {
-        /** One readable line for "there is no daemon that can serve this method". */
-        const val NEEDS_DAEMON = "需要 daemon/暂不可用"
-
         private const val TAG = "PrimaryRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
     }

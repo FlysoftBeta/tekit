@@ -27,6 +27,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** The user-facing error when a daemon command requires a ready attachment. */
+internal const val NEEDS_DAEMON = "需要 daemon/暂不可用"
+
 /** Owns readiness for the Primary's current daemon attachment. */
 internal class PrimaryDaemonSession(
     private val scope: CoroutineScope,
@@ -73,6 +76,9 @@ internal class PrimaryDaemonSession(
 
     fun readyAttachment(): Attachment? = (current as? State.Ready)?.session
 
+    fun requireReadyAttachment(): Attachment =
+        readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
+
     fun readyDockTasks(): PrimaryDockTasks? = (current as? State.Ready)?.dockTasks
 
     val dockTaskSessions = state.map { readyDockTasks() }.distinctUntilChanged()
@@ -82,6 +88,9 @@ internal class PrimaryDaemonSession(
     /** Pins a deferred or multi-call operation to the session in which it started. */
     fun clientFor(attachment: Attachment): DaemonClient =
         DaemonClient({ attachment }, ::readyAttachment, createCallback)
+
+    /** Pins one operation to the current ready attachment. */
+    fun requireReadyClient(): DaemonClient = clientFor(requireReadyAttachment())
 
     fun start(): Job {
         synchronized(lock) { started = true }

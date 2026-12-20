@@ -68,9 +68,7 @@ internal class PrimaryCompanionSetup(
 
     /** Saves manual-only setup before requesting removal on the selected attachment. */
     suspend fun remove(): CompanionRemoveResult {
-        val attachment = daemonSession.readyAttachment()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, PrimaryRuntime.NEEDS_DAEMON)
-        val rpc = daemonSession.clientFor(attachment)
+        val rpc = daemonSession.requireReadyClient()
         return CompanionRemoval.afterDisablingAutomaticSetup(
             disableAutomaticSetup = { record.persist(CompanionRemoval::manualSetupOnly) },
             call = {

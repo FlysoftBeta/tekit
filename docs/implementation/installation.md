@@ -20,11 +20,11 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 
 ## 域内安装与卸载
 
-Primary 以当前工作资料的 Profile Owner 身份调用 [`ProfileApps.install`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt)，使用本用户的 `PackageInstaller.SessionParams.MODE_FULL_INSTALL` 会话。域内安装独立于 Daemon 和 Companion。
+[`InstallViewModel.installInProfile`](../../app/src/main/kotlin/app/tekit/ui/InstallViewModel.kt) calls [`ProfileApps.install`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt) for ordinary APKs in the Managed Profile. This function opens a `MODE_FULL_INSTALL` session with the current user's Android `PackageInstaller`. It uses the same path whether Daemon is connected or offline. The `mdm.install` operation targets Main User.
 
-[AOSP 9 的安装会话](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageInstallerSession.java#L307-L352) 对 Device Owner 和 affiliated Profile Owner 提供免确认安装。工作资料的[关联条件](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10729-L10756)包括设备已设置 Device Owner，且工作资料与系统用户的 affiliation ID 有交集。普通 Profile Owner 安装新 APK 时可能收到用户确认请求。
+[AOSP 9](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageInstallerSession.java#L307-L352) checks installation privileges when deciding whether a session needs user confirmation. For a new APK, tekit running as an unaffiliated Profile Owner with ordinary app permissions needs system confirmation. The owner exemption covers Device Owner and affiliated Profile Owner. [Profile affiliation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10729-L10756) requires a Device Owner and an affiliation ID shared by the profile and the system user.
 
-安装来源授权由 [Bootstrap 部署](bootstrap-helper.md#部署授权) 配置，Android 按安装发起者及其所在用户判定授权。是否要求用户确认由安装会话按 Android 的规则决定。
+[Installation source policy](../primitives/03-install.md#工作资料的安装策略) determines whether tekit can request an install. [Bootstrap](bootstrap-helper.md#部署授权) configures source access when the profile permits it. The [Android 9 tests](emulator.md#android-9-域内安装确认) exercise the framework decision independently of the OEM `install_whitelist` setting.
 
 Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。
 
@@ -44,12 +44,12 @@ In **My Apps (我的应用)**, Android handles uninstall confirmation. On `RESUL
 
 ## 域外文件登记与安装
 
-域外操作要求 Daemon 可用，含 OBB 的归档在检查阶段被拒绝。目录操作、域外软件包操作和应用清单提交通过 `PackageOperations.withLock` 串行。
+Primary owns one [ManagedApps](../../app/src/main/kotlin/app/tekit/primary/apps/ManagedApps.kt) instance. It reads and writes product records through `PrimaryState` and binds each multi-call operation to a ready Daemon session. `PackageOperations.withLock` serializes catalogue changes, Main User package changes and app list submission. [APK inspection](../../app/src/main/kotlin/app/tekit/primary/apps/ApkInspection.kt) supplies package metadata. Outside Apps rejects archives containing OBB files.
 
-- **登记 MDM 目录**由 `ManagedApps.register` 读取 Main User 的包观测结果。已观察到不同版本时拒绝登记，无法观测时要求用户确认。确认后调用 `mdm.rowWrite`，以基准 APK 元数据构造目录行，名称采用 APK 标签，另设 `appId=0`、`iconUrl=null`、`downloadUrl=""`、`type=0`、`rating=0`。先保存 `mdmScope`，RPC 明确未执行时撤销本次新增的范围。登记成功后可返回安装包详情。
-- **安装**由 `ManagedApps.install` 处理，要求包已纳入 `mdmScope`，Daemon 还要求目录中的包名和版本匹配。发送安装请求前保存 `InstallClaim(packageName, versionCode, claimedAt)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置。RPC 截止时间为安装超时加 30 秒。成功后检查回执包名，写入 `managedApps`，清除本次申请。明确未执行时恢复请求前的申请与标记，可能已执行时保留待确认记录。读取目录时按包名与 Main User 实际安装版本匹配待确认记录。该包的所有申请均已结算时，移除进程内标记并刷新 VPN 配置。
-- **删除目录**调用 `mdm.rowDelete`，成功后清除 `mdmScope`。目录刷新后，OEM 管理服务可能根据目录校验结果移除应用。
-- **卸载**调用 `mdm.uninstall`，接受 `NOT_FOUND`。随后清除 `managedApps`、`installClaims` 与 `PendingInstalls`，并刷新 VPN 配置。目录项由删除目录操作管理。
+- **Register in the MDM catalogue.** `registerOutside` checks the installed Main User version. A version mismatch blocks registration. An unknown version requires confirmation. Primary saves the package in `mdmScope` and calls `mdm.rowWrite` with the base APK metadata and label. The row uses `appId=0`, `iconUrl=null`, `downloadUrl=""`, `type=0` and `rating=0`. Primary rolls back a new scope entry if the RPC definitely did not execute.
+- **Install the APK.** `installOutside` requires membership in `mdmScope`. Daemon checks the catalogue package and version. Primary saves an `InstallClaim(packageName, versionCode, claimedAt)`, marks the package in `PendingInstalls` and refreshes the VPN configuration. The RPC deadline allows 30 seconds beyond the install timeout. On success, Primary verifies the receipt package, updates `managedApps` and settles the claim. If the request definitely did not execute, Primary restores the previous claims and pending flag. Otherwise an uncertain outcome keeps the claim until a catalogue refresh observes the requested Main User package and version. Settling the last claim for a package clears its pending flag and refreshes the VPN configuration.
+- **Delete a catalogue entry.** `deleteOutsideRegistration` calls `mdm.rowDelete` and removes the package from `mdmScope` on success. The OEM management service can remove an app after checking the refreshed catalogue.
+- **Uninstall the package.** `uninstallOutside` accepts success or `NOT_FOUND` from `mdm.uninstall`, clears the package from `managedApps`, `installClaims` and `PendingInstalls`, and refreshes the VPN configuration. The catalogue entry remains until explicitly deleted.
 
 登记范围或安装申请保存失败时，Primary 终止请求。域外操作已完成但本地记录保存失败时，界面分别提示操作结果和保存错误。
 

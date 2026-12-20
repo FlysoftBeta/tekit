@@ -82,7 +82,7 @@ class AppDomainsTest {
         val longVersionCode = (1L shl 32) or 7L
         val apk = LocalApk("example", longVersionCode, "1.7", "signature", "digest", 1L, "Example")
 
-        assertEquals(Int.MAX_VALUE, ManagedApps.toMdmRow(apk).versionCode)
+        assertEquals(Int.MAX_VALUE, apk.toMdmRow().versionCode)
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
             apk.confirmProfileInstall { "another.package" to longVersionCode }
         }
@@ -200,5 +200,5 @@ class AppDomainsTest {
     }
 
     private fun row(packageName: String): app.tekit.protocol.MdmRow =
-        ManagedApps.toMdmRow(LocalApk(packageName, 7, "1.7", "signature", "digest", 1L, packageName))
+        LocalApk(packageName, 7, "1.7", "signature", "digest", 1L, packageName).toMdmRow()
 }

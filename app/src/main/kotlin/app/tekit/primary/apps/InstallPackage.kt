@@ -165,7 +165,7 @@ internal object InstallPackages {
     ): PreparedInstall {
         val entries = bundleEntries(archive)
         if (entries == null) {
-            val base = ManagedApps.inspectForInstall(context, archive)
+            val base = inspectForInstall(context, archive)
             val file = StreamedFile(base.size, base.md5) { FileInputStream(archive) }
             return PreparedInstall(
                 base = base,
@@ -191,7 +191,7 @@ internal object InstallPackages {
             )
             val packageName = base.manifest.packageName
             val label = bundleLabel(zip) ?: installedLabel(context, packageName) ?: packageName
-            val local = ManagedApps.validateForInstall(baseApk.toLocalApk(label))
+            val local = validateForInstall(baseApk.toLocalApk(label))
             val iconBytes = zip.getEntry(ICON_ENTRY)?.let { readEntry(zip, it, MAX_ICON_BYTES) }
             return PreparedInstall(
                 base = local,

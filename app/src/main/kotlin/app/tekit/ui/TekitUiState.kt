@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import app.tekit.primary.AppliedDisplayTrial
 import app.tekit.primary.DisplayBaseline
 import app.tekit.primary.DisplayTrialCleanupException
+import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.R
 import app.tekit.primary.update.VolumeRequest
@@ -207,7 +208,7 @@ internal class TekitUiState(
                 if (!isCurrentDensitySession(generation)) return@launch
                 showDensityBaseline(baseline)
                 if (baseline == null) {
-                    showMessage(runtime.lastError ?: PrimaryRuntime.NEEDS_DAEMON)
+                    showMessage(runtime.lastError ?: NEEDS_DAEMON)
                     return@launch
                 }
                 val percent = checkNotNull(densityPercent)
@@ -306,7 +307,7 @@ internal class TekitUiState(
     fun updatePackage(file: File) {
         if (busy) return
         if (!runtime.daemonReady) {
-            showMessage(PrimaryRuntime.NEEDS_DAEMON)
+            showMessage(NEEDS_DAEMON)
             return
         }
         busy = true
