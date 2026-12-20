@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
+    prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
-    requireNoMainUserTestPackages, requireOnlyMainUser,
+    requireNoMainUserTestPackages, requireOnlyMainUser, waitForBoot,
 } = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
@@ -16,6 +16,7 @@ test('parses Windows emulator console replies without changing the AVD name', ()
 });
 
 const api28 = ['--avd', 'tekit28_test'];
+const aosp28 = ['--avd', 'tekit28_aosp'];
 const runner = 'app.tekit.daemon.test/androidx.test.runner.AndroidJUnitRunner';
 const instrumentation = ['--test-apk', 'daemon-debug-androidTest.apk', '--runner', runner];
 const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
@@ -27,7 +28,18 @@ test('requires an explicitly selected test AVD and mode', () => {
     assert.throws(() => parseOptions(api28), /--test-apk and --runner/);
     assert.throws(() => parseOptions([...api28, '--smoke', ...instrumentation]), /cannot be combined/);
     assert.equal(parseOptions([...api28, '--smoke']).api, '28');
+    assert.equal(parseOptions([...aosp28, '--smoke']).api, '28');
     assert.equal(parseOptions(['--avd', 'tekit36', '--smoke']).api, '36');
+});
+
+test('accepts the managed profile scenarios on the AOSP Android 9 AVD', () => {
+    const args = [...aosp28, ...managed];
+    assert.equal(parseOptions(args).managedProfileSmoke, true);
+    assert.equal(parseOptions([...args, '--locked-preflight']).lockedPreflight, true);
+    assert.equal(parseOptions([...args, ...appTestApk]).testApk, 'app-debug-androidTest.apk');
+    assert.equal(parseOptions([...args, ...appTestApk, '--vpn-smoke']).vpnSmoke, true);
+    assert.equal(parseOptions([...args, ...appTestApk, '--blocked-install-apk', 'fixture.apk']).blockedInstallApk, 'fixture.apk');
+    assert.equal(parseOptions([...args, ...appTestApk, '--confirmed-install-apk', 'fixture.apk']).confirmedInstallApk, 'fixture.apk');
 });
 
 test('accepts self-targeting instrumentation and an optional separate target', () => {
@@ -130,12 +142,42 @@ test('passes only the selected smoke check to cross-profile instrumentation', ()
 });
 
 test('runs the selected install instrumentation in the verified profile user', () => {
-    for (const [confirmed, mode] of [[false, 'true'], [true, 'confirmed']]) {
-        assert.deepEqual(profileInstallInstrumentationArguments('11', confirmed), [
-            'shell', 'am', 'instrument', '--user', '11', '-w', '-r', '-e', 'managedProfileUser', '11',
-            '-e', 'profileInstallSmoke', mode, '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
-            'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    const start = ['shell', 'am', 'instrument', '--user', '11', '-w', '-r', '-e', 'managedProfileUser', '11'];
+    const target = [
+        '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ];
+    assert.deepEqual(profileInstallInstrumentationArguments('11'), [
+        ...start, '-e', 'profileInstallSmoke', 'true', ...target,
+    ]);
+    for (const installer of ['com.android.packageinstaller', 'com.google.android.packageinstaller']) {
+        assert.deepEqual(profileInstallInstrumentationArguments('11', installer), [
+            ...start, '-e', 'profileInstallSmoke', 'confirmed', '-e', 'systemInstaller', installer, ...target,
         ]);
+    }
+});
+
+test('restores only the Google APIs installer and verifies the enabled system installer for each image', async () => {
+    const list = ['shell', 'pm', 'list', 'packages', '-s', '-e', '--user', '11'];
+    for (const [avd, installer, expectedCalls] of [
+        [api28, 'com.google.android.packageinstaller', [
+            { args: ['shell', 'pm', 'install-existing', '--user', '11', 'com.google.android.packageinstaller'], timeout: 120_000 },
+            { args: list, timeout: undefined },
+        ]],
+        [aosp28, 'com.android.packageinstaller', [{ args: list, timeout: undefined }]],
+    ]) {
+        const options = parseOptions([...avd, ...managed, ...appTestApk, '--confirmed-install-apk', 'fixture.apk']);
+        const calls = [];
+        const requireAdb = async (args, timeout) => {
+            calls.push({ args, timeout });
+            return args[2] === 'list' ? `package:android\r\r\npackage:${installer}` : 'Package installed';
+        };
+        assert.equal(await prepareProfileSystemInstaller(requireAdb, '11', options), installer);
+        assert.deepEqual(calls, expectedCalls);
+        await assert.rejects(
+            prepareProfileSystemInstaller(async () => `package:android\npackage:${installer}.extra`, '11', options),
+            /Expected enabled system installer/,
+        );
     }
 });
 
@@ -215,6 +257,9 @@ test('accepts only bounded positive integer deadlines', () => {
     for (const value of ['0', '-2', '0.5', 'Infinity', '1801']) {
         assert.throws(() => parseOptions([...api28, '--smoke', `--boot-timeout=${value}`]), /1 to 1800/);
     }
+    const defaults = parseOptions([...aosp28, ...instrumentation]);
+    assert.equal(defaults.bootTimeout, 240_000);
+    assert.equal(defaults.testTimeout, 180_000);
     assert.equal(parseOptions([...api28, '--smoke', '--boot-timeout', '1']).bootTimeout, 1000);
     assert.equal(parseOptions([...api28, ...instrumentation, '--test-timeout', '2']).testTimeout, 2000);
 });
@@ -227,11 +272,58 @@ test('launches a headless disposable instance at the reserved port', () => {
 });
 
 test('boots Android 9 with its own temporary userdata image', () => {
-    assert.deepEqual(emulatorArguments('tekit28_test', 5564, 36124, 'temporary data/userdata-qemu.img'), [
-        '-avd', 'tekit28_test', '-port', '5564', '-report-console', 'tcp:36124,max=5',
-        '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'software',
-        '-data', 'temporary data/userdata-qemu.img',
+    for (const avd of ['tekit28_test', 'tekit28_aosp']) {
+        assert.deepEqual(emulatorArguments(avd, 5564, 36124, 'temporary data/userdata-qemu.img'), [
+            '-avd', avd, '-port', '5564', '-report-console', 'tcp:36124,max=5',
+            '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'software',
+            '-data', 'temporary data/userdata-qemu.img',
+        ]);
+    }
+});
+
+const fingerprint = 'brand/product/device:9/build/123:userdebug/test-keys';
+const mainPackages = 'shell pm list packages --user 0';
+const abiProperty = 'shell getprop ro.product.cpu.abi';
+const fingerprintProperty = 'shell getprop ro.build.fingerprint';
+
+function bootImage(avd, overrides = {}, bootTimeout = '240') {
+    const options = parseOptions([...avd, '--smoke', '--boot-timeout', bootTimeout]);
+    const responses = new Map([
+        ['emu avd name', `${options.avd}\r\r\nOK`],
+        ['shell getprop sys.boot_completed', '1'],
+        ['shell getprop ro.build.version.sdk', options.api],
+        ['shell pm path android', 'package:/system/framework/framework-res.apk'],
+        ...(options.api === '28' ? [[abiProperty, 'x86_64'], [fingerprintProperty, fingerprint]] : []),
+        ...(options.avd === 'tekit28_aosp' ? [[mainPackages, 'package:android\r\r\npackage:com.android.packageinstaller']] : []),
+        ...Object.entries(overrides),
     ]);
+    const adb = async (args, timeout) => {
+        assert.ok(timeout > 0 && timeout <= Math.min(options.bootTimeout, 10_000));
+        const stdout = responses.get(args.join(' '));
+        assert.notEqual(stdout, undefined, `Unexpected probe ${args.join(' ')}`);
+        return { code: 0, stdout };
+    };
+    return waitForBoot(adb, { received: () => true }, options, new AbortController().signal);
+}
+
+test('reads API 28 image evidence using both the boot deadline and the per-command limit', async () => {
+    assert.deepEqual(await bootImage(aosp28, {}, '1'), { abi: 'x86_64', fingerprint });
+    assert.deepEqual(await bootImage(api28), { abi: 'x86_64', fingerprint });
+    assert.equal(await bootImage(['--avd', 'tekit36']), undefined);
+});
+
+test('rejects AOSP Android 9 image mismatches before starting a fixture', async () => {
+    await assert.rejects(bootImage(aosp28, { [abiProperty]: 'x86' }), /Expected x86_64/);
+    await assert.rejects(bootImage(aosp28, { [fingerprintProperty]: '' }), /build fingerprint/);
+    await assert.rejects(bootImage(aosp28, {
+        [mainPackages]: 'package:android\npackage:com.android.packageinstaller.extra\npackage:com.google.android.packageinstaller',
+    }), /Expected com\.android\.packageinstaller/);
+    await assert.rejects(bootImage(aosp28, {
+        [mainPackages]: 'package:com.android.packageinstaller',
+    }), /Main User package list/);
+    await assert.rejects(bootImage(aosp28, {
+        [mainPackages]: 'package:android\npackage:com.android.packageinstaller\npackage:com.google.android.gms',
+    }), /Google Play Services/);
 });
 
 function status(code, name = 'executes') {

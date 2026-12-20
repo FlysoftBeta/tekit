@@ -10,7 +10,11 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 
-const avds = new Map([['tekit28_test', '28'], ['tekit36', '36']]);
+const avds = new Map([
+    ['tekit28_test', { api: '28', systemInstaller: 'com.google.android.packageinstaller', restoreInstaller: true }],
+    ['tekit28_aosp', { api: '28', systemInstaller: 'com.android.packageinstaller' }],
+    ['tekit36', { api: '36' }],
+]);
 const windows = process.platform === 'win32';
 const loopback = '127.0.0.1';
 const adbTimeout = 10_000;
@@ -24,9 +28,9 @@ const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
 
 const usage = `Usage:
-  node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
-  node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --smoke
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
 
 Options:
   --sdk <dir>              Android SDK directory
@@ -66,7 +70,8 @@ function parseOptions(args) {
         },
     });
     if (values.help) return { help: true };
-    if (!avds.has(values.avd)) throw new Error('--avd must be tekit28_test or tekit36');
+    const device = avds.get(values.avd);
+    if (!device) throw new Error('--avd must be tekit28_test, tekit28_aosp or tekit36');
     for (const option of ['sdk', 'test-apk', 'target-apk', 'runner', 'blocked-install-apk', 'confirmed-install-apk']) {
         if (values[option] !== undefined && !values[option].trim()) {
             throw new Error(`--${option} requires a nonempty value`);
@@ -96,7 +101,7 @@ function parseOptions(args) {
             throw new Error('--smoke cannot be combined with device test options');
         }
     } else if (managedProfileSmoke) {
-        if (values.avd !== 'tekit28_test') throw new Error('--managed-profile-smoke requires tekit28_test');
+        if (device.api !== '28') throw new Error('--managed-profile-smoke requires tekit28_test or tekit28_aosp');
         if (!values['target-apk'] || values.runner) {
             throw new Error('--managed-profile-smoke requires --target-apk and selects its own instrumentation runner');
         }
@@ -109,7 +114,7 @@ function parseOptions(args) {
 
     return {
         avd: values.avd,
-        api: avds.get(values.avd),
+        ...device,
         managedProfileSmoke,
         lockedPreflight,
         vpnSmoke,
@@ -337,16 +342,17 @@ async function stopEmulator(child) {
 async function waitForBoot(adb, report, options, signal) {
     const deadline = performance.now() + options.bootTimeout;
     let reason = 'waiting for the emulator console port report';
+    const probe = async (args) => {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining < 1) throw new Error('boot deadline reached');
+        const result = await adb(args, Math.min(adbTimeout, remaining));
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        return result.stdout.trim();
+    };
     while (performance.now() < deadline) {
         signal.throwIfAborted();
         if (report.received()) {
-            const probe = async (args) => {
-                const remaining = Math.ceil(deadline - performance.now());
-                if (remaining < 1) throw new Error('boot deadline reached');
-                const result = await adb(args, Math.min(adbTimeout, remaining));
-                if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-                return result.stdout.trim();
-            };
+            let ready = false;
             try {
                 const name = await probe(['emu', 'avd', 'name']);
                 const lines = adbLines(name);
@@ -360,15 +366,35 @@ async function waitForBoot(adb, report, options, signal) {
                 if (api !== options.api) throw new Error(`Expected API ${options.api}, received ${api}`);
                 const platform = await probe(['shell', 'pm', 'path', 'android']);
                 if (!platform.startsWith('package:')) throw new Error('Android package manager is not ready');
-                return;
+                ready = true;
             } catch (error) {
                 signal.throwIfAborted();
                 reason = error.message;
             }
+            if (ready) return options.api === '28' ? verifyApi28Image(probe, options) : undefined;
         }
         await delay(Math.max(0, Math.min(1000, deadline - performance.now())), undefined, { signal });
     }
     throw new Error(`Boot timed out after ${options.bootTimeout / 1000}s (${reason})`);
+}
+
+async function verifyApi28Image(probe, { avd, systemInstaller }) {
+    const abi = await probe(['shell', 'getprop', 'ro.product.cpu.abi']);
+    const fingerprint = await probe(['shell', 'getprop', 'ro.build.fingerprint']);
+    if (!/^\S+$/.test(abi) || !/^\S+$/.test(fingerprint)) {
+        throw new Error('Could not read the API 28 image ABI and build fingerprint');
+    }
+    if (avd === 'tekit28_aosp') {
+        if (abi !== 'x86_64') throw new Error(`Expected x86_64 for ${avd}, received ${abi}`);
+        const packages = new Set(adbLines(await probe(['shell', 'pm', 'list', 'packages', '--user', '0'])));
+        if (!packages.has('package:android') || !packages.has(`package:${systemInstaller}`)) {
+            throw new Error(`Expected ${systemInstaller} in the Main User package list for ${avd}`);
+        }
+        if (packages.has('package:com.google.android.gms')) {
+            throw new Error(`Google Play Services is installed for Main User on ${avd}`);
+        }
+    }
+    return { abi, fingerprint };
 }
 
 function emulatorArguments(avd, port, reportPort, userdataImage) {
@@ -450,13 +476,25 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     ]);
 }
 
-function profileInstallInstrumentationArguments(profileUser, confirmedInstall) {
+function profileInstallInstrumentationArguments(profileUser, systemInstaller) {
     return [
         'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r', '-e', 'managedProfileUser', profileUser,
-        '-e', 'profileInstallSmoke', confirmedInstall ? 'confirmed' : 'true',
+        '-e', 'profileInstallSmoke', systemInstaller ? 'confirmed' : 'true',
+        ...(systemInstaller ? ['-e', 'systemInstaller', systemInstaller] : []),
         '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
         appInstrumentationRunner,
     ];
+}
+
+async function prepareProfileSystemInstaller(requireAdb, profileUser, { systemInstaller, restoreInstaller }) {
+    if (restoreInstaller) {
+        await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, systemInstaller], installTimeout);
+    }
+    const systemPackages = await requireAdb(['shell', 'pm', 'list', 'packages', '-s', '-e', '--user', profileUser]);
+    if (!adbLines(systemPackages).includes(`package:${systemInstaller}`)) {
+        throw new Error(`Expected enabled system installer ${systemInstaller} for work profile user ${profileUser}`);
+    }
+    return systemInstaller;
 }
 
 function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
@@ -474,7 +512,7 @@ function requireNoMainUserTestPackages(output) {
 }
 
 async function runManagedProfileSmoke(adb, target, testApk, {
-    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall,
+    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller,
 }) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
@@ -509,18 +547,13 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     if (!testApk) return;
 
     if (installFixture) {
-        if (confirmedInstall) {
-            const installer = 'com.google.android.packageinstaller';
-            await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, installer], installTimeout);
-            const systemPackages = await requireAdb(['shell', 'pm', 'list', 'packages', '-s', '-e', '--user', profileUser]);
-            if (!adbLines(systemPackages).includes(`package:${installer}`)) {
-                throw new Error(`Could not restore ${installer} for work profile user ${profileUser}`);
-            }
-        }
+        const installer = confirmedInstall
+            ? await prepareProfileSystemInstaller(requireAdb, profileUser, { systemInstaller, restoreInstaller })
+            : undefined;
         const testInstall = await requireAdb(['install', '--user', profileUser, '-t', testApk], installTimeout);
         if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the profile test APK\n${testInstall}`);
         await requireAdb(['push', installFixture, profileInstallFixture], installTimeout);
-        const test = await adb(profileInstallInstrumentationArguments(profileUser, confirmedInstall), testTimeout);
+        const test = await adb(profileInstallInstrumentationArguments(profileUser, installer), testTimeout);
         process.stdout.write(test.stdout);
         process.stderr.write(test.stderr);
         if (test.code !== 0) throw new Error(`Profile install instrumentation exited with ${test.code}`);
@@ -582,7 +615,7 @@ async function run(options, controller) {
             throw new Error(`Cannot reserve ${serial}: ${(check.stderr || check.stdout).trim()}`);
         }
         report = await consoleReport(reservation.port);
-        if (options.avd === 'tekit28_test') {
+        if (options.api === '28') {
             const temporary = path.join(__dirname, '../../develop/tmp');
             mkdirSync(temporary, { recursive: true });
             userdataDirectory = mkdtempSync(path.join(temporary, 'emulator-userdata-'));
@@ -596,7 +629,10 @@ async function run(options, controller) {
         emulator = launchEmulator(emulatorFile,
             emulatorArguments(options.avd, reservation.port, report.port, userdataImage), controller, env);
         console.log(`Starting ${options.avd} on ${serial}`);
-        await waitForBoot(adb, report, options, controller.signal);
+        const image = await waitForBoot(adb, report, options, controller.signal);
+        if (image) {
+            console.log(`Android image on ${serial} (API ${options.api}, ABI ${image.abi}, fingerprint ${image.fingerprint})`);
+        }
         if (options.managedProfileSmoke) {
             await runManagedProfileSmoke(adb, target, testApk, { ...options, installFixture, confirmedInstall });
             let checks = '';
@@ -666,9 +702,9 @@ async function main() {
 
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
+    prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
-    requireNoMainUserTestPackages, requireOnlyMainUser,
+    requireNoMainUserTestPackages, requireOnlyMainUser, waitForBoot,
 };
 
 if (require.main === module) void main();
