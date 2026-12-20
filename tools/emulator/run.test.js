@@ -32,6 +32,19 @@ test('requires an explicitly selected test AVD and mode', () => {
     assert.equal(parseOptions(['--avd', 'tekit36', '--smoke']).api, '36');
 });
 
+test('isolates Daemon lock handoff from instrumentation and deployment on Android 9', () => {
+    const lock = ['--daemon-lock-smoke', '--test-apk', 'daemon-debug-androidTest.apk'];
+    for (const image of [aosp28, api28]) {
+        assert.equal(parseOptions([...image, ...lock]).daemonLockSmoke, true);
+        assert.equal(parseOptions([...image, ...instrumentation]).daemonLockSmoke, false);
+        assert.throws(() => parseOptions([...image, '--daemon-lock-smoke']), /requires only --test-apk/);
+        for (const extra of [['--runner', runner], ['--target-apk', 'app.apk'], managed, ['--smoke'], ['--vpn-smoke']]) {
+            assert.throws(() => parseOptions([...image, ...lock, ...extra]), /requires/);
+        }
+    }
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...lock]), /Android 9/);
+});
+
 test('accepts the managed profile scenarios on the AOSP Android 9 AVD', () => {
     const args = [...aosp28, ...managed];
     assert.equal(parseOptions(args).managedProfileSmoke, true);

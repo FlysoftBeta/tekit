@@ -29,6 +29,7 @@ const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUn
 
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --smoke
+  node tools/emulator/run.js --avd <tekit28_aosp|tekit28_test> --daemon-lock-smoke --test-apk <daemon-debug-androidTest.apk>
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
 
@@ -56,6 +57,7 @@ function parseOptions(args) {
             help: { type: 'boolean', short: 'h' },
             avd: { type: 'string' },
             smoke: { type: 'boolean' },
+            'daemon-lock-smoke': { type: 'boolean' },
             'managed-profile-smoke': { type: 'boolean' },
             'locked-preflight': { type: 'boolean' },
             'vpn-smoke': { type: 'boolean' },
@@ -78,6 +80,7 @@ function parseOptions(args) {
         }
     }
     const managedProfileSmoke = Boolean(values['managed-profile-smoke']);
+    const daemonLockSmoke = Boolean(values['daemon-lock-smoke']);
     const lockedPreflight = Boolean(values['locked-preflight']);
     const vpnSmoke = Boolean(values['vpn-smoke']);
     const blockedInstallApk = values['blocked-install-apk'];
@@ -96,7 +99,12 @@ function parseOptions(args) {
         }
         if (values['test-apk']) throw new Error('--locked-preflight cannot be combined with --test-apk');
     }
-    if (values.smoke) {
+    if (daemonLockSmoke) {
+        if (device.api !== '28' || !values['test-apk'] || values.runner || values['target-apk'] ||
+                values.smoke || managedProfileSmoke) {
+            throw new Error('--daemon-lock-smoke requires only --test-apk on an Android 9 test AVD');
+        }
+    } else if (values.smoke) {
         if (managedProfileSmoke || values['test-apk'] || values['target-apk'] || values.runner) {
             throw new Error('--smoke cannot be combined with device test options');
         }
@@ -115,6 +123,7 @@ function parseOptions(args) {
     return {
         avd: values.avd,
         ...device,
+        daemonLockSmoke,
         managedProfileSmoke,
         lockedPreflight,
         vpnSmoke,
@@ -621,8 +630,8 @@ async function run(options, controller) {
             userdataDirectory = mkdtempSync(path.join(temporary, 'emulator-userdata-'));
         }
         const userdataImage = userdataDirectory && path.join(userdataDirectory, 'userdata-qemu.img');
-        if (options.managedProfileSmoke && (!userdataImage || existsSync(userdataImage))) {
-            throw new Error('The managed profile test requires a fresh temporary userdata image');
+        if ((options.managedProfileSmoke || options.daemonLockSmoke) && (!userdataImage || existsSync(userdataImage))) {
+            throw new Error('This smoke test requires a fresh temporary userdata image');
         }
         controller.signal.throwIfAborted();
         reservation.release();
@@ -633,7 +642,12 @@ async function run(options, controller) {
         if (image) {
             console.log(`Android image on ${serial} (API ${options.api}, ABI ${image.abi}, fingerprint ${image.fingerprint})`);
         }
-        if (options.managedProfileSmoke) {
+        if (options.daemonLockSmoke) {
+            if (image?.abi !== 'x86_64') throw new Error('Daemon lock smoke requires x86_64');
+            const { runDaemonLockSmoke } = require('./daemon-lock');
+            await runDaemonLockSmoke(adb, testApk);
+            outcome = `Daemon lock handoff passed on ${serial} (UID 1000)`;
+        } else if (options.managedProfileSmoke) {
             await runManagedProfileSmoke(adb, target, testApk, { ...options, installFixture, confirmedInstall });
             let checks = '';
             if (confirmedInstall) checks = ' and install confirmation';
