@@ -56,7 +56,7 @@ Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可�
 
 ## 策略、连接归属与重载
 
-`ProductRuntime` 发布不可变的 `VpnConfig` 快照，服务通过 `VpnStateSource` 读取 App 设置。`findProcess`、`blockTelemetry`、`useLocalPolicy` 和 `localPolicy` 来自 `AppConfig`，包名集合来自 `AppState.managedApps` 和进程内 `PendingInstalls`。`VpnConfig.toPolicy()` 归并三项包名输入、移除空白项和重复项。Rewriter 按请求读取策略，设备侧安装的规则表额外并入 `app.tekit`。本地管理员窗口由 `LocalAdminController` 持有，VPN 服务将其当前值并入每次请求的策略。
+`PrimaryVpn` publishes an immutable `VpnConfig` through `PrimaryRuntime` and supplies the active configuration to the service through `VpnStateSource`. `findProcess`, `blockTelemetry`, `useLocalPolicy` and `localPolicy` come from `AppConfig`. Packages come from `AppState.managedApps` and the in-process `PendingInstalls` set. `VpnConfig.toPolicy()` combines the three package inputs, drops blanks and removes duplicates. Rewriter reads the policy for each request. The device installation rules also include `app.tekit`. The VPN service reads the current local administrator window from `LocalAdminController` for each request.
 
 `findProcess` 在启动和手动重载时应用。启用时，`ConnectionOwners` 注册为 `MihomoCore.ownerResolver`。Android 10 起查询 `ConnectivityManager.getConnectionOwnerUid`，较低版本通过 `ProcNetSockets` 查询。查询结果按 app id 映射为包名，多包共享 UID 时使用 `sharedUserId`。包变更广播使映射失效，关闭解析器时注销广播接收器。
 
@@ -93,6 +93,6 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 | [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/primary/VpnConfigMapping.kt)、[VpnStateSource.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | 策略快照与窗口 |
 | [ProfileStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProfileStore.kt)、[MihomoConfigStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoConfigStore.kt)、[UiAssets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/UiAssets.kt)、[MihomoRules.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoRules.kt) | profile、配置树、静态资源和域名规则 |
 | [MihomoCore.kt](../../mihomo/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt)、[kernel.go](../../mihomo/src/main/go/kernel.go) | JNI 与原生内核 |
-| [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt)、[ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) | 持久化 VPN 意图与每用户平台策略 |
+| [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt), [PrimaryVpn.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt) and [ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) | Saved VPN intent and per-user platform policy |
 
 Android 平台约束见 [状态 Primitive](../primitives/05-state.md)、[桥接 Primitive](../primitives/10-bridge.md) 和 [Rewriter Primitive](../primitives/11-rewriter.md)。

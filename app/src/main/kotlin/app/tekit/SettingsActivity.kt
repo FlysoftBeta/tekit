@@ -22,7 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.bootstrap.PrimaryStartupReceipt
 import app.tekit.protocol.Endpoints
 import app.tekit.ui.ManagementGatedActivity
@@ -34,11 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The Primary Activity. It only hosts the Compose shell; every product decision lives in
- * [ProductRuntime] and its owners. The management gate checks access before the shell is created.
- *
- * The bootstrap starts it explicitly with the installer appConfig; the launcher entry
- * [MainActivity] opens it for the Primary.
+ * Hosts the Primary's Compose shell after the management gate checks access.
+ * The bootstrap can pass an installer appConfig to [PrimaryRuntime] through this activity.
+ * [MainActivity] opens it from the launcher.
  */
 class SettingsActivity : ManagementGatedActivity() {
     private class StartupRequest(val token: String, val deadline: Long)
@@ -98,7 +96,7 @@ class SettingsActivity : ManagementGatedActivity() {
         }
     }
 
-    private fun acceptInstallerIntent(intent: Intent?, runtime: ProductRuntime, saved: Bundle? = null) {
+    private fun acceptInstallerIntent(intent: Intent?, runtime: PrimaryRuntime, saved: Bundle? = null) {
         preparation?.cancel()
         readyRequest = null
         preparationError = null

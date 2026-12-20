@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import app.tekit.companion.CompanionRuntime
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
@@ -19,8 +19,8 @@ class TekitApplication : Application() {
     internal val role: RuntimeRole
         get() = runtime?.role ?: RuntimeRole.UNSUPPORTED
 
-    internal val primaryRuntime: ProductRuntime
-        get() = checkNotNull(runtime as? ProductRuntime)
+    internal val primaryRuntime: PrimaryRuntime
+        get() = checkNotNull(runtime as? PrimaryRuntime)
 
     internal val companionRuntime: CompanionRuntime?
         get() = runtime as? CompanionRuntime
@@ -33,7 +33,7 @@ class TekitApplication : Application() {
         val resolvedRole = RoleResolver.resolve(this, authority::primaryAllowed)
         updateMainUserVpnEntry(resolvedRole)
         val assembled: MainProcessRuntime = when (resolvedRole) {
-            RuntimeRole.PRIMARY -> ProductRuntime(this)
+            RuntimeRole.PRIMARY -> PrimaryRuntime(this)
             RuntimeRole.COMPANION -> CompanionRuntime(this, authority)
             RuntimeRole.UNSUPPORTED -> return
         }

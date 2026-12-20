@@ -1,6 +1,6 @@
 # 状态与持久化
 
-Primary owns the product record, [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt), in the Managed Profile. `ProductRuntime` serializes writes and publishes the latest value through `Snapshot`. Daemon rebuilds device policy from its session and `system.policy`. Companion reads the Main User Activation mirror from system settings and Primary's two saved preferences through [status sharing](bridge.md#profile-status-sharing).
+Primary owns the product record, [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt), in the Managed Profile. `PrimaryState` serializes writes. `PrimaryRuntime` publishes the latest state through [`PrimarySnapshot`](../../app/src/main/kotlin/app/tekit/primary/PrimarySnapshot.kt). Daemon rebuilds device policy from its session and `system.policy`. Companion reads the Main User Activation mirror from system settings and Primary's two saved preferences through [status sharing](bridge.md#profile-status-sharing).
 
 ## 记录与恢复
 

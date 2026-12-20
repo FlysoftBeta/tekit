@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | BootstrapMain · ADB shell | [Node.js 安装器](../../boot/README.md) → [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) | [选定工作资料、部署 Primary、等待页面回执](bootstrap-helper.md) |
 | DaemonMain · system | [DaemonMain.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt) | [实例交接与用户范围](daemon.md) · [会话](bridge.md) · [消息与结果](protocol.md) |
-| Primary · Managed Profile | [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) | [产品记录和派生状态](state.md) · [业务命令与 Companion 设置](app.md#产品运行时与业务操作) · [VPN 核心](vpn-runtime.md) |
-| Companion · Main User | [Companion 实现](../../app/src/main/kotlin/app/tekit/companion) | [激活与入口转发](app.md) · [读取共享偏好](bridge.md#profile-status-sharing) · [VPN 转发](vpn-runtime.md) |
+| Primary · Managed Profile | [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) | [Product record and derived state](state.md) · [Commands and Companion setup](app.md#产品运行时与业务操作) · [VPN core](vpn-runtime.md) |
+| Companion · Main User | [CompanionRuntime.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) | [Activation and entry points](app.md) · [Shared preferences](bridge.md#profile-status-sharing) · [VPN forwarding](vpn-runtime.md) |
 | UX · App | [MainActivity.kt](../../app/src/main/kotlin/app/tekit/MainActivity.kt) · [设置](../../app/src/main/kotlin/app/tekit/ui) · [Dock](../../app/src/main/kotlin/app/tekit/dock) | [用户操作、页面状态和系统确认](ui.md) |
 
 ## 按操作核对结果

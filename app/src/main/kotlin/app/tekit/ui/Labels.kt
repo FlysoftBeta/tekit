@@ -12,7 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.primary.apps.SystemApp
 import app.tekit.logs.LogEvent
@@ -62,7 +62,7 @@ internal fun updatePhaseLabel(context: Context, phase: UpdatePhase): String =
     )
 
 /** The persisted update phase plus the message of the current or last run. */
-internal fun updateSummary(context: Context, snapshot: ProductRuntime.Snapshot): String {
+internal fun updateSummary(context: Context, snapshot: PrimarySnapshot): String {
     val update = snapshot.state.update
     val phase = context.getString(
         when (update.phase) {

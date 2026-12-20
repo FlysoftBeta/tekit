@@ -9,7 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.vpn.VpnStartupPolicy
 import app.tekit.vpn.VpnState
@@ -17,7 +17,7 @@ import app.tekit.vpn.VpnState
 /** The overall state with its one next step; an open [issue] adds the way to the status page. */
 @Composable
 internal fun OverviewScreen(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     issue: StatusIssue?,
     vpnState: VpnState,
     onStartVpn: () -> Unit,
@@ -68,7 +68,7 @@ internal fun OverviewScreen(
 internal enum class StatusIssue { Vpn, Daemon, Accessibility }
 
 internal fun statusIssue(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     vpnState: VpnState,
 ): StatusIssue? {
     return when {

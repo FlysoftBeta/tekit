@@ -10,11 +10,11 @@ The application stores the selected runtime before starting it, so callbacks can
 
 | 落点与管理检查 | 角色 | 进程装配 |
 | --- | --- | --- |
-| 指针指定的 Main User 工作资料，且管理检查通过 | Primary (`PRIMARY`) | `ProductRuntime`、`PrimaryVpnStartup`、`DockController`、跨资料 VPN 会话、`CORE` 模式 |
+| Selected Managed Profile of Main User with verified management authority | Primary (`PRIMARY`) | `PrimaryRuntime`, `PrimaryVpnStartup`, `DockController`, cross-profile VPN session and `CORE` mode |
 | Main User | Companion (`COMPANION`) | `CompanionRuntime` 和自动激活。主用户管理检查通过时装配跨资料 VPN 会话、`FORWARDER` 模式及 `CompanionVpnStartup` |
 | 非 Main User 且指针、资料归属或管理检查失败 | `UNSUPPORTED` | VPN 为 `DISABLED`，启动器提供只读重装状态页 |
 
-[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) starts Primary's cache cleanup, VPN session, product record and Dock. It uses device-protected storage and starts log capture after unlock. [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) starts the activation controller and sets up VPN forwarding when local authority is available. It uses `DaemonRegistry` and `DaemonClient` to request the fixed Primary Dock. [`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts the Daemon Binder connection.
+[`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) starts Primary's cache cleanup, VPN session, product record and Dock. It uses device-protected storage and starts log capture after unlock. [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) starts the activation controller and sets up VPN forwarding when local authority is available. It uses `DaemonRegistry` and `DaemonClient` to request the fixed Primary Dock. [`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts the Daemon Binder connection.
 
 Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit/primary/apps)、[MDM 目录与网络](../../app/src/main/kotlin/app/tekit/primary/mdm)和[自更新](../../app/src/main/kotlin/app/tekit/primary/update)。Companion 持有[自动激活](../../app/src/main/kotlin/app/tekit/companion/activation)。两侧使用 [IPC 客户端](../../app/src/main/kotlin/app/tekit/ipc)和[本地 VPN 策略](../../app/src/main/kotlin/app/tekit/vpn)。
 
@@ -28,14 +28,14 @@ The status sharing page, receiver and Provider run in `:status_sharing`. Primary
 
 ## 产品运行时与业务操作
 
-[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) 装配 Primary 的产品服务并接收业务操作。页面订阅 `snapshotFlow`，同步读取的 `snapshot` 取该流的当前值。快照包含产品记录、Daemon 接入代次和就绪状态、权限、错误及业务操作结果。
+[`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) assembles Primary's services and handles product commands. `snapshotFlow` publishes a `PrimarySnapshot` containing the saved state, Daemon generation and readiness, permissions, errors and operation results. `snapshot` reads the current value. Screens that only display data receive a snapshot. Dock observes the Bluetooth preference and receives a [task session](../../app/src/main/kotlin/app/tekit/primary/PrimaryDockTasks.kt) tied to one ready Daemon attachment.
 
 - [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) 串行加载、持久化和发布产品记录。首次发布完成后，`configLoaded` 才为真。启动回执和 VPN 策略检查都等待这一条件。启动时缺少记录的进程会创建记录，设置 `companionSetupIntent = PENDING`，并可在首次发布后应用一份有效的安装器 `appConfig`。
 - `persistState` 写入产品记录并发布快照，写入失败时向调用方抛出异常。`updateConfig` 保存用户配置后更新日志配置并向 Daemon 推送派生设备策略，保存失败时发布 `lastError`。
 - `startOemActivity` 在 Primary 会话不可用或服务端返回 `UNAVAILABLE` 时报告 `NEEDS_DAEMON`。`stopDaemon` 向当前接入请求 `system.stop`，收到回复后发布停止中状态。
 - [`DisplayTrials`](../../app/src/main/kotlin/app/tekit/primary/DisplayTrial.kt) 串行处理显示密度试调、确认和取消。每次试调绑定到读取基准时的 Daemon 会话。按钮和页面退出使用同一取消操作，针对已替换试调的确认或取消不会发出 RPC。
 - Primary uses Android APIs in its own profile for installation, launch and uninstall. Catalogue registration and deletion have separate entry points from Main User package installation and removal. `removeCompanion` and `deleteManagedProfile` return their own results directly to the requesting UI. See [installation](installation.md) and [removal](removal.md).
-- [`PrimaryAppList`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryAppList.kt) 通过 `ifly.login` 取得 OEM 登录信息，管理系统应用列表的计划、审核提交和屏蔽项。`ProductRuntime` 将操作消息和错误发布到同一份快照。参见 [应用列表计划与提交](mdm.md#应用列表计划与提交)。
+- [`PrimaryAppList`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryAppList.kt) obtains OEM login details through `ifly.login`, prepares the system app list, submits reviewed changes and manages the blocklist. `PrimaryRuntime` publishes operation messages and errors in `PrimarySnapshot`. See [app list planning and submission](mdm.md#应用列表计划与提交).
 - [`SelfUpdate`](../../app/src/main/kotlin/app/tekit/primary/update/SelfUpdate.kt) 负责 Primary 和已安装 Companion 的自更新。更新记录由 `PrimaryState` 持久化。Primary 加载记录和接入 Daemon 时触发[更新恢复](installation.md#tekit-安装更新)。
 
 ## Daemon 握手与 Companion 设置
@@ -72,6 +72,6 @@ Companion records automatic attempts in device-protected SharedPreferences under
 
 ## 日志采集与读取
 
-[`PrimaryLogs`](../../app/src/main/kotlin/app/tekit/primary/PrimaryLogs.kt) 在 Primary 解锁后打开共享存储 `/sdcard/tekit/logbuffer`，最多等待挂载 30 秒。容量由 `AppConfig.logCollect.bufferMegabytes` 指定，默认 64 MiB。`LogsState` 发布 `revision`、`collecting`、`lastError`，活跃采集期间的内容刷新间隔至少 250 ms。
+[`PrimaryLogs`](../../app/src/main/kotlin/app/tekit/primary/PrimaryLogs.kt) opens `/sdcard/tekit/logbuffer` after Primary unlocks, waiting up to 30 seconds for shared storage to mount. `AppConfig.logCollect.bufferMegabytes` sets the capacity and defaults to 64 MiB. `LogCaptureState` exposes `revision`, `collecting` and `lastError`. Content refreshes during active capture are at least 250 ms apart.
 
 `LogCollector` 启用后管理一条 Daemon logcat 流，先处理标记或时间边界内的积压，事件期间可读取 dmesg 和 logcat 快照。Primary 会话就绪时开始采集，接入变更时关闭该代次的流。在就绪期间遇到流失败时，按 1 到 32 秒退避重开。`LogSession` 写入 `LogBuffer`，`LogViewBuilder` 按持久化的 `AppState.logFilter` 生成带事件锚点的视图。`LogContentProvider` (`app.tekit.logs`) 是私有 provider，向获得读授权的 `ACTION_VIEW` 提供单个事件的 `text/plain` 内容。缓冲路径和格式的升级需同步 Bootstrap 与发布产物。代码见 [日志目录](../../app/src/main/kotlin/app/tekit/logs)。

@@ -27,7 +27,6 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
-import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.ErrorCode
@@ -35,7 +34,6 @@ import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
-import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.UpdateStatus
@@ -67,36 +65,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Assembles Primary services and publishes product state with daemon readiness.
+ * Assembles Primary services and publishes the product record and daemon session state.
  */
-internal class ProductRuntime(
+internal class PrimaryRuntime(
     private val application: Application,
 ) : MainProcessRuntime {
     override val role: RuntimeRole get() = RuntimeRole.PRIMARY
 
     private val appContext = application.createDeviceProtectedStorageContext()
-
-    data class Snapshot(
-        val state: AppState,
-        val daemonGeneration: Long?,
-        val daemonAttached: Boolean,
-        val daemonStatus: DaemonStatus?,
-        val permissions: PermissionSnapshot?,
-        val statusText: String,
-        val lastError: String?,
-        val lastUpdateMessage: String? = null,
-        val lastAppListMessage: String? = null,
-    ) {
-        val daemonReady: Boolean get() = daemonGeneration != null
-    }
-
-    /** The live capture state shown by the log screen. */
-    data class LogsState(
-        /** Changes with the stored lines and events; zero until the log buffer is open. */
-        val revision: Long = 0,
-        val collecting: Boolean = false,
-        val lastError: String? = null,
-    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -104,7 +80,7 @@ internal class ProductRuntime(
     private val publishLock = Any()
 
     private val mutableSnapshot = MutableStateFlow(
-        Snapshot(
+        PrimarySnapshot(
             state = AppState(),
             daemonGeneration = null,
             daemonAttached = false,
@@ -114,8 +90,8 @@ internal class ProductRuntime(
             lastError = null,
         ),
     )
-    val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
-    val snapshot: Snapshot get() = snapshotFlow.value
+    val snapshotFlow: StateFlow<PrimarySnapshot> = mutableSnapshot.asStateFlow()
+    val snapshot: PrimarySnapshot get() = snapshotFlow.value
 
     private val record = PrimaryState(
         store = AppStateStore(File(appContext.filesDir, AppStateStore.FILE_NAME)),
@@ -159,8 +135,8 @@ internal class ProductRuntime(
 
     internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
 
-    /** The capture state; the log screen collects this. */
-    val logs: StateFlow<LogsState> get() = logCapture.state
+    /** The capture state observed by the log screen. */
+    val logs: StateFlow<LogCaptureState> get() = logCapture.state
 
     /** True once the product record is loaded. */
     val configLoaded: Boolean get() = record.loaded
@@ -408,14 +384,14 @@ internal class ProductRuntime(
     /**
      * Fetches the OEM application list, uploads its gzip payload for `mdm.appListPlan` and returns
      * the changes it would make. Nothing is written; the outcome is published as
-     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
+     * [PrimarySnapshot.lastAppListMessage] and a failure is rethrown for the UI.
      */
     suspend fun appListPlan(): AppListPlan = appList.plan()
 
     /**
      * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
      * with the keep set of the current state. The result is published as
-     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
+     * [PrimarySnapshot.lastAppListMessage] and a failure is rethrown for the UI.
      */
     suspend fun appListApply(
         plan: AppListPlan,
@@ -442,7 +418,7 @@ internal class ProductRuntime(
     internal suspend fun refreshAppsCatalogue(): MdmApps? {
         val attachment = daemonSession.readyAttachment() ?: return null
         val daemon = daemonSession.clientFor(attachment)
-        val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(this@ProductRuntime, daemon) }
+        val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(this@PrimaryRuntime, daemon) }
         return catalogue.takeIf { daemon.isAvailable() }
     }
 
@@ -473,7 +449,7 @@ internal class ProductRuntime(
     /**
      * Updates the Primary and any installed Companion with the APK in [file] through
      * `update.install`. The caller waits for the result, which is published as
-     * [Snapshot.lastUpdateMessage]. Failures propagate to the UI.
+     * [PrimarySnapshot.lastUpdateMessage]. Failures propagate to the UI.
      *
      * [file] is the composite update package or its first volume. [nextVolume] is asked for each
      * following volume the zstd stream needs and returns the file the user picked. The persisted
@@ -571,7 +547,7 @@ internal class ProductRuntime(
         if (sharedPreferencesChanged) scope.launch { statusAccess.notifyPreferencesChanged() }
     }
 
-    private fun publish(transform: (Snapshot) -> Snapshot) {
+    private fun publish(transform: (PrimarySnapshot) -> PrimarySnapshot) {
         synchronized(publishLock) {
             mutableSnapshot.value = transform(snapshot)
         }
@@ -581,7 +557,7 @@ internal class ProductRuntime(
         /** One readable line for "there is no daemon that can serve this method". */
         const val NEEDS_DAEMON = "需要 daemon/暂不可用"
 
-        private const val TAG = "ProductRuntime"
+        private const val TAG = "PrimaryRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
     }
 }

@@ -51,7 +51,7 @@ import app.tekit.currentUserId
 import app.tekit.InstallActivity
 import app.tekit.primary.apps.InstallPackages
 import app.tekit.OutsideInstallActivity
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.R
 import app.tekit.primary.update.UpdatePackage
@@ -68,7 +68,7 @@ import kotlinx.coroutines.launch
  * state in [TekitUiState].
  */
 @Composable
-internal fun TekitApp(runtime: ProductRuntime) {
+internal fun TekitApp(runtime: PrimaryRuntime) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }

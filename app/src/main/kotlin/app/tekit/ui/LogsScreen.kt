@@ -63,7 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.LogCaptureState
 import app.tekit.R
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
@@ -97,7 +97,7 @@ private class LogPage(val view: LogView) {
 @Composable
 internal fun LogsScreen(
     config: LogCollectConfig,
-    logs: ProductRuntime.LogsState,
+    logs: LogCaptureState,
     savedFilter: LogFilter,
     onBack: () -> Unit,
     onFilterChange: (LogFilter) -> Unit,

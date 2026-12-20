@@ -1,13 +1,13 @@
 package app.tekit.ui
 
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.state.AppState
 import app.tekit.vpn.VpnState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class OverviewStatusIssueTest {
-    private val offline = ProductRuntime.Snapshot(
+    private val offline = PrimarySnapshot(
         state = AppState(vpnWanted = true),
         daemonGeneration = null,
         daemonAttached = false,

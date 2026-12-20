@@ -35,7 +35,7 @@ internal object PrimaryVpnStartup {
     private var lastProfile: String? = null
     private var lastProfileValid = false
 
-    fun start(context: Context, runtime: ProductRuntime) {
+    fun start(context: Context, runtime: PrimaryRuntime) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
             scope.launch { watchCoreVpn(unlocked, runtime) }
         }
@@ -45,7 +45,7 @@ internal object PrimaryVpnStartup {
         vpnChanges.trySend(Unit)
     }
 
-    private suspend fun watchCoreVpn(context: Context, runtime: ProductRuntime) {
+    private suspend fun watchCoreVpn(context: Context, runtime: PrimaryRuntime) {
         val policy = ProfileVpnPolicy(context)
         while (true) {
             try {

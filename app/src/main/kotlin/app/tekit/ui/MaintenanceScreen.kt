@@ -7,16 +7,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.LogCaptureState
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.state.CompanionSetupIntent
 
 /** tekit itself: its services, diagnostics, updates, setup retry and removal. */
 @Composable
 internal fun MaintenanceScreen(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     issue: StatusIssue?,
-    logs: ProductRuntime.LogsState,
+    logs: LogCaptureState,
     busy: Boolean,
     onOpenStatus: () -> Unit,
     onOpenLogs: () -> Unit,

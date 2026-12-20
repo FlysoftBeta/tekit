@@ -43,7 +43,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.primary.apps.OutsideApp
 import app.tekit.primary.apps.ProfileApp
 import app.tekit.primary.apps.ProfileApps
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.primary.apps.outsideAppsOf
 import app.tekit.primary.apps.systemAppsOf
 import app.tekit.protocol.MdmApps
@@ -55,7 +55,7 @@ import app.tekit.state.AppConfig
 
 @Composable
 internal fun AppsScreen(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     apps: AppsUiState,
     appListUpdate: AppListUpdateState,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
@@ -231,7 +231,7 @@ private fun ProfileAppsScreen() {
 
 @Composable
 private fun OutsideAppsScreen(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     catalogue: MdmApps?,
     loading: Boolean,
     error: String?,

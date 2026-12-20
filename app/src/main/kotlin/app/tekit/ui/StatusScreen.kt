@@ -18,7 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import app.tekit.ipc.DaemonCommand
 import app.tekit.currentUserId
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusSharingActivity
@@ -28,7 +28,7 @@ import app.tekit.vpn.VpnState
 /** Daemon session, activation, VPN connection and accessibility status. */
 @Composable
 internal fun StatusScreen(
-    snapshot: ProductRuntime.Snapshot,
+    snapshot: PrimarySnapshot,
     busy: Boolean,
     vpnState: VpnState,
     onOpenEngineerMode: () -> Unit,
@@ -160,7 +160,7 @@ internal fun StatusScreen(
 }
 
 @Composable
-private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
+private fun SessionSection(snapshot: PrimarySnapshot) {
     val context = LocalContext.current
     val status = snapshot.daemonStatus
     SettingsSection(stringResource(R.string.session_title)) {
@@ -183,7 +183,7 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
 }
 
 @Composable
-private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -> Unit) {
+private fun PermissionsSection(snapshot: PrimarySnapshot, onRepair: () -> Unit) {
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),

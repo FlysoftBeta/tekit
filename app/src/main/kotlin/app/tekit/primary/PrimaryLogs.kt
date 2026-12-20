@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Environment
 import android.os.UserManager
 import android.util.Log
-import app.tekit.primary.ProductRuntime.LogsState
 import app.tekit.UnlockState
 import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector
@@ -32,6 +31,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** The live capture state shown by the log screen. */
+internal data class LogCaptureState(
+    /** Changes with the stored lines and events. Zero until the log buffer is open. */
+    val revision: Long = 0,
+    val collecting: Boolean = false,
+    val lastError: String? = null,
+)
+
 /** Owns the Primary's log storage, capture and read views. */
 internal class PrimaryLogs(
     private val appContext: Context,
@@ -51,7 +58,7 @@ internal class PrimaryLogs(
         val viewLock = Mutex()
     }
 
-    private val mutableLogs = MutableStateFlow(LogsState())
+    private val mutableLogs = MutableStateFlow(LogCaptureState())
     val state = mutableLogs.asStateFlow()
 
     private val logsLock = Any()

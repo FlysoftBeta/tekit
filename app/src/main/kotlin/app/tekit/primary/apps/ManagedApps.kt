@@ -7,7 +7,7 @@ import android.os.Build
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.DaemonStreams
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstallFile
@@ -97,7 +97,7 @@ object ManagedApps {
         )
 
     internal suspend fun register(
-        runtime: ProductRuntime,
+        runtime: PrimaryRuntime,
         prepared: PreparedInstall,
         acceptUnknownVersion: Boolean,
         daemon: DaemonClient,
@@ -126,7 +126,7 @@ object ManagedApps {
         }
     }
 
-    internal suspend fun deleteRegistration(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) =
+    internal suspend fun deleteRegistration(runtime: PrimaryRuntime, packageName: String, daemon: DaemonClient) =
         PackageOperations.withLock {
             daemon.call(Methods.MdmRowDelete, PackageParams(packageName))
             persist(runtime, "域外目录已删除，但无法清除本地登记范围") { state ->
@@ -135,7 +135,7 @@ object ManagedApps {
         }
 
     internal suspend fun install(
-        runtime: ProductRuntime,
+        runtime: PrimaryRuntime,
         prepared: PreparedInstall,
         selected: Set<String>,
         daemon: DaemonClient,
@@ -203,7 +203,7 @@ object ManagedApps {
         installed
     }
 
-    internal suspend fun uninstall(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) {
+    internal suspend fun uninstall(runtime: PrimaryRuntime, packageName: String, daemon: DaemonClient) {
         require(packageName.isNotBlank())
         PackageOperations.withLock {
             try {
@@ -222,7 +222,7 @@ object ManagedApps {
     }
 
     /** Reads the catalogue and settles claimed versions observed in Main User. */
-    internal suspend fun readCatalogue(runtime: ProductRuntime, daemon: DaemonClient): MdmApps =
+    internal suspend fun readCatalogue(runtime: PrimaryRuntime, daemon: DaemonClient): MdmApps =
         PackageOperations.withLock {
             val catalogue = daemon.call(Methods.MdmApps, Unit)
             if (!daemon.isAvailable()) return@withLock catalogue
@@ -240,7 +240,7 @@ object ManagedApps {
             catalogue
         }
 
-    private fun clearPendingInstalls(runtime: ProductRuntime, packages: List<String>) {
+    private fun clearPendingInstalls(runtime: PrimaryRuntime, packages: List<String>) {
         val unresolved = runtime.state.installClaims.mapTo(mutableSetOf()) { it.packageName }
         (packages - unresolved).forEach(PendingInstalls::remove)
         runtime.refreshVpnConfig()
@@ -308,7 +308,7 @@ object ManagedApps {
         }
     }
 
-    private fun persist(runtime: ProductRuntime, message: String, update: (AppState) -> AppState) {
+    private fun persist(runtime: PrimaryRuntime, message: String, update: (AppState) -> AppState) {
         try {
             runtime.persistState(update)
         } catch (failure: RuntimeException) {

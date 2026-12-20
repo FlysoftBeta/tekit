@@ -21,7 +21,7 @@
 
 Daemon 继续服务其 Managed Profile。卸载回报成功却无法确认包缺位，或回读失败时，结果包含 `TIMEOUT`。系统拒绝卸载且包继续存在时，返回平台错误。
 
-`ProductRuntime.removeCompanion` 在 RPC 前持久化 `CompanionSetupIntent.MANUAL_ONLY`。写入失败时停止请求，进行中的设置需要先结束。此意图控制自动设置，与包的安装状态无关。Primary 等待回复最多 90 秒，超时、连接中断或回复无法解析时提示到 Android 设置核对。维护页可重试移除，或显式发起 Companion 设置。
+`PrimaryRuntime.removeCompanion` delegates to `PrimaryCompanionSetup.remove`. Before the RPC, Primary persists `CompanionSetupIntent.MANUAL_ONLY` to disable automatic setup. This records the setup preference independently of the installed package state. A failed write or a setup job in progress blocks the removal request. Primary waits up to 90 seconds for a reply. On timeout, disconnect or an unreadable reply, the UI asks the user to verify the result in Android settings. Maintenance offers a removal retry and an explicit Companion setup action.
 
 ## `managedProfile.delete`
 
@@ -50,4 +50,4 @@ Android 删除资料时可直接结束 Primary，因而回复可能无法送达�
 - Main User Ensure 循环在设置清理前停止。Companion 移除失败时尝试恢复循环，Managed Profile 删除在确认目标缺位后清理标记和镜像。
 - Each command uses the ready Daemon connection selected for that request. The UI takes its result directly from the call. Only an empty failure list confirms success. When the operation may have run but the reply cannot be verified, the UI asks the user to check Android settings before retrying. The UI releases its busy flag when the call ends. Keep the Primary deadline aligned with the uninstall observer and readback windows.
 - Daemon 入口见 [CompanionRemoveHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt)、[ManagedProfileDeleteHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt)、[ManagedProfileDelete.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt) 和 [ManagedProfileDeleteRules.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt)。
-- Primary 入口和页面状态见 [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt)、[Uninstall.kt](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt)、[MaintenanceScreen.kt](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 和 [TekitUiState.kt](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)。
+- Primary and UI entry points are [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt), [Uninstall.kt](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt), [MaintenanceScreen.kt](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) and [TekitUiState.kt](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).

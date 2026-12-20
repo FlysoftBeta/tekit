@@ -9,7 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.SystemApp
 import app.tekit.primary.apps.SystemApps
@@ -64,7 +64,7 @@ internal enum class SystemAppOperation(
  */
 @Stable
 internal class AppsUiState(
-    private val runtime: ProductRuntime,
+    private val runtime: PrimaryRuntime,
     private val context: Context,
     private val scope: CoroutineScope,
     settingsBusy: MutableState<Boolean>,
@@ -198,7 +198,7 @@ internal class AppsUiState(
     ) {
         val packageName = app.row.packageName
         if (!runtime.daemonReady) {
-            showMessage(ProductRuntime.NEEDS_DAEMON)
+            showMessage(PrimaryRuntime.NEEDS_DAEMON)
             return
         }
         if (catalogue == null || busy || packageName in busySystemPackages) return

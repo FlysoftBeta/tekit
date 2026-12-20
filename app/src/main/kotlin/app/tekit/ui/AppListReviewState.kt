@@ -7,7 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.describe
@@ -62,7 +62,7 @@ internal sealed interface AppListUpdateState {
 
 @Stable
 internal class AppListReviewState(
-    private val runtime: ProductRuntime,
+    private val runtime: PrimaryRuntime,
     private val context: Context,
     private val scope: CoroutineScope,
     settingsBusy: MutableState<Boolean>,

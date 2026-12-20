@@ -1,7 +1,7 @@
 package app.tekit.primary.apps
 
 import app.tekit.ipc.DaemonStreams
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.mdm.ApiClient
 import app.tekit.primary.mdm.requireDownloadedMd5
 import app.tekit.protocol.Endpoints
@@ -46,7 +46,7 @@ internal object SystemApps {
      * The result describes the version observed by the daemon.
      */
     suspend fun install(
-        runtime: ProductRuntime,
+        runtime: PrimaryRuntime,
         app: SystemApp,
         timeoutMs: Long = ManagedApps.DEFAULT_INSTALL_TIMEOUT_MS,
         api: ApiClient = ApiClient(),
@@ -119,7 +119,7 @@ internal object SystemApps {
     }
 
     /** Uninstalls one system-app package; its catalogue row is left untouched. */
-    suspend fun uninstall(runtime: ProductRuntime, packageName: String) {
+    suspend fun uninstall(runtime: PrimaryRuntime, packageName: String) {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
@@ -132,7 +132,7 @@ internal object SystemApps {
     /**
      * Packages tracked by outside app management use the outside apps actions.
      */
-    private fun requireNotManaged(runtime: ProductRuntime, packageName: String) {
+    private fun requireNotManaged(runtime: PrimaryRuntime, packageName: String) {
         if (packageName in runtime.state.outsideAppPackages()) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
