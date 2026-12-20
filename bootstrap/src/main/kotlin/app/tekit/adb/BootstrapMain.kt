@@ -22,7 +22,6 @@ private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
 private const val DAEMON_START_TIMEOUT_MS = 60_000L
 private const val DAEMON_POLL_INTERVAL_MS = 500L
-private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
 
@@ -184,7 +183,6 @@ private object Bootstrap {
             },
         )
         reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
-        removePushedApk(apkPath)
     }
 
     private fun reportDaemonAssistance(start: () -> Unit) {
@@ -326,21 +324,6 @@ private object Bootstrap {
                 )
             }
             pause(minOf(remaining, DAEMON_POLL_INTERVAL_MS), "waiting for ${Endpoints.DAEMON_NICE_NAME}")
-        }
-    }
-
-    private fun removePushedApk(apkPath: String) {
-        val apk = File(apkPath)
-        if (!apk.absolutePath.startsWith("$BOOTSTRAP_APK_DIR/")) {
-            Log.i(TAG, "not deleting $apkPath: it is not under $BOOTSTRAP_APK_DIR")
-            return
-        }
-        try {
-            if (!apk.delete()) {
-                Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it")
-            }
-        } catch (failure: SecurityException) {
-            Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it", failure)
         }
     }
 }

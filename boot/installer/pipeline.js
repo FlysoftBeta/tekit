@@ -137,7 +137,6 @@ function createRun(options) {
         apkPushed: false,
         appConfigPushed: false,
         appConfigTempDir: null,
-        appConfigFile: null,
     };
 }
 
@@ -405,26 +404,25 @@ async function unlockPhase(run, options) {
     endPhase(run, 'passed', `Main User ${MAIN_USER_ID} is running unlocked; ${keyguard}`, options.log);
 }
 
-function writeAppConfigFile(config) {
-    const text = appConfigText(config);
+function writeAppConfigFile(run) {
+    const text = appConfigText(run.config);
     if (typeof text !== 'string') {
         throw new InstallerFailure('config.appConfig cannot be serialized as JSON');
     }
-    let directory;
     try {
-        directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
+        run.appConfigTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     } catch (error) {
         throw new InstallerFailure(
             `cannot create a temporary directory for appConfig: ${error.message}`,
         );
     }
-    const file = path.join(directory, 'app-config.json');
+    const file = path.join(run.appConfigTempDir, 'app-config.json');
     try {
         fs.writeFileSync(file, text, 'utf8');
     } catch (error) {
         throw new InstallerFailure(`cannot write the appConfig temp file ${file}: ${error.message}`);
     }
-    return { directory, file };
+    return file;
 }
 
 async function pushPhase(run, options) {
@@ -438,11 +436,9 @@ async function pushPhase(run, options) {
     run.apkPushed = true;
     let detail = `pushed ${run.apkSize} bytes to ${REMOTE_APK}`;
     if (hasAppConfig(run.config)) {
-        const written = writeAppConfigFile(run.config);
-        run.appConfigTempDir = written.directory;
-        run.appConfigFile = written.file;
+        const file = writeAppConfigFile(run);
         options.log(`[installer] pushing appConfig to ${REMOTE_APP_CONFIG}`);
-        const configPush = run.adb.push(written.file, REMOTE_APP_CONFIG, pushTimeoutMs);
+        const configPush = run.adb.push(file, REMOTE_APP_CONFIG, pushTimeoutMs);
         if (!configPush.ok) {
             throw new InstallerFailure(
                 `adb push to ${REMOTE_APP_CONFIG} failed:\n${describeResult(configPush)}`,
@@ -717,15 +713,14 @@ function cleanupPushed(run, options) {
             options.log(`[installer] warning: cannot remove ${run.appConfigTempDir}`);
         }
         run.appConfigTempDir = null;
-        run.appConfigFile = null;
     }
 }
 
 async function execute(run, options) {
     await devicePhase(run, options);
     await unlockPhase(run, options);
-    await pushPhase(run, options);
     try {
+        await pushPhase(run, options);
         await bootstrapPhase(run, options);
     } finally {
         cleanupPushed(run, options);
@@ -832,16 +827,6 @@ async function runInstaller(options) {
         skipUnfinished(run);
         run.logcat = collectLogcat(run);
         throw new InstallerError(message, run);
-    } finally {
-        cleanupPushed(run, context);
-        if (run.appConfigTempDir !== null) {
-            try {
-                fs.rmSync(run.appConfigTempDir, { recursive: true, force: true });
-            } catch (error) {
-                log(`[installer] warning: cannot remove ${run.appConfigTempDir}`);
-            }
-            run.appConfigTempDir = null;
-        }
     }
 }
 

@@ -96,8 +96,9 @@ directory, and the first existing file wins.
 | `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
-On failure the remaining phases are marked `skipped`. The host removes the staged APK and appConfig
-from `/data/local/tmp`, including on failure. Use the helper output and filtered logcat for diagnosis.
+On failure the remaining phases are marked `skipped`. The host cleans up the APK and appConfig it
+staged in `/data/local/tmp`, including on failure. A caller running Bootstrap directly owns its input
+files. Use the helper output and filtered logcat for diagnosis.
 
 ### Bootstrap sequence
 
@@ -111,7 +112,7 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
    and any installer appConfig. The launch and receipt check share a 30-second deadline. A matching
    receipt produces `tekit-adb: primary-ready user=<id> versionCode=<code>`.
 4. Attempts Daemon startup on the engineering-mode page and reports the independent `daemon-assist`
-   result. The helper removes the pushed APK when it is under `/data/local/tmp`.
+   result.
 
 Android owns the profile and its management state. If Android refuses creation or an operation on
 the stored target fails, Bootstrap reports a deployment failure. On retry, a saved user ID is used
@@ -155,7 +156,7 @@ file fails Bootstrap during input validation.
 In Primary, `SettingsActivity` passes the extra to `PrimaryRuntime.prepareSettings`.
 `PrimaryState` accepts installer configuration only when `app-state.json` was absent at process
 startup and no configuration has been saved during this process. `InstallerAppConfig.decode`
-requires standard Base64 and strict JSON with known fields. Primary logs and ignores an invalid
+requires unwrapped standard Base64, valid UTF-8 and strict JSON with known fields. Primary logs and ignores an invalid
 payload. A valid payload replaces the whole `config` object, using defaults for omitted fields.
 
 The successful run prints the serial, available App version, managed profile user and either the

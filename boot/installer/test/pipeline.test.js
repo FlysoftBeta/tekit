@@ -255,8 +255,8 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     const removals = adb.calls.shell
         .filter((call) => call.args[0] === 'rm')
         .map((call) => call.args[2]);
-    assert.ok(removals.includes(REMOTE_APK));
-    assert.ok(removals.includes(REMOTE_APP_CONFIG));
+    assert.deepEqual(removals, [REMOTE_APK, REMOTE_APP_CONFIG]);
+    assert.equal(fs.existsSync(path.dirname(adb.calls.push[1].src)), false);
 
     assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
         'a successful run reads no logcat');
@@ -517,6 +517,26 @@ test('keeps only the last 100 matching logcat lines', async (t) => {
     assert.equal(logcatLines.length, 100);
 });
 
+test('cleans up a partial local config and only the staged APK when writing fails', async (t) => {
+    const { directory, apk } = fixture(t);
+    const adb = createFakeAdb();
+    const config = { apk, serial: 'SER1', appConfig: {}, timeouts: TIMEOUTS };
+    t.mock.method(os, 'tmpdir', () => directory);
+    const write = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file) => {
+        assert.equal(path.basename(file), 'app-config.json');
+        write(file, '{');
+        throw new Error('disk full');
+    });
+
+    const error = await failWith({ config, adb, log: () => {} });
+    assert.equal(error.run.failedPhase, 'push');
+    assert.match(error.message, /disk full/);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
+    assert.deepEqual(adb.calls.shell.filter(call => call.args[0] === 'rm').map(call => call.args[2]), [REMOTE_APK]);
+    assert.equal(adb.calls.shell.some(call => call.args.includes(BOOTSTRAP_CLASS)), false);
+});
+
 test('fails at bootstrap, prints helper stdout/stderr and still cleans up', async (t) => {
     const { apk, directory } = fixture(t);
     const adb = createFakeAdb({ bootstrap: 'fail' });
@@ -537,8 +557,8 @@ test('fails at bootstrap, prints helper stdout/stderr and still cleans up', asyn
     const removals = adb.calls.shell
         .filter((call) => call.args[0] === 'rm')
         .map((call) => call.args[2]);
-    assert.ok(removals.includes(REMOTE_APK));
-    assert.ok(removals.includes(REMOTE_APP_CONFIG));
+    assert.deepEqual(removals, [REMOTE_APK, REMOTE_APP_CONFIG]);
+    assert.equal(fs.existsSync(path.dirname(adb.calls.push[1].src)), false);
 });
 
 test('records a logcat failure without replacing the primary error', async (t) => {
