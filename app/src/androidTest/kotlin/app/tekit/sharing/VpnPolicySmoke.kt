@@ -50,7 +50,7 @@ internal class VpnPolicySmoke(
     fun verify(whileRunning: VpnPolicySmoke.() -> Unit = {}, assertSavedPreference: (Boolean) -> Unit = {}) {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
         assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
-            ManagementAuthority(app).mainUserVpnAllowed())
+            ManagementAuthority(app).companionAllowed())
         awaitBoth(wanted = false, phase = "before start")
         assertSavedPreference(false)
 

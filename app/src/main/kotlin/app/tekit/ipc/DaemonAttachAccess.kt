@@ -19,9 +19,13 @@ internal object DaemonAttachAccess {
         }
     }
 
-    fun targetAllowed(role: RuntimeRole, primaryAllowed: () -> Boolean): Boolean = when (role) {
+    fun targetAllowed(
+        role: RuntimeRole,
+        primaryAllowed: () -> Boolean,
+        companionAllowed: () -> Boolean,
+    ): Boolean = when (role) {
         RuntimeRole.PRIMARY -> primaryAllowed()
-        RuntimeRole.COMPANION -> true
+        RuntimeRole.COMPANION -> companionAllowed()
         RuntimeRole.UNSUPPORTED -> false
     }
 }

@@ -16,7 +16,7 @@ internal class ManagementAuthority(private val context: Context) {
         }
     }
 
-    fun mainUserVpnAllowed(): Boolean = verifyPolicyAuthority { manager ->
+    fun companionAllowed(): Boolean = verifyPolicyAuthority { manager ->
         hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
     }
 

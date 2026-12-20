@@ -41,16 +41,37 @@ class DaemonAttachAccessTest {
     }
 
     @Test
-    fun `unsupported runtime is denied and Companion needs no Primary authority`() {
-        val unexpectedQuery = { throw AssertionError("unexpected Primary authority query") }
-
-        assertFalse(DaemonAttachAccess.targetAllowed(RuntimeRole.UNSUPPORTED, unexpectedQuery))
-        assertTrue(DaemonAttachAccess.targetAllowed(RuntimeRole.COMPANION, unexpectedQuery))
+    fun `unsupported runtime is denied without checking management authority`() {
+        assertFalse(
+            DaemonAttachAccess.targetAllowed(
+                RuntimeRole.UNSUPPORTED,
+                primaryAllowed = { throw AssertionError("unexpected Primary authority query") },
+                companionAllowed = { throw AssertionError("unexpected Companion authority query") },
+            ),
+        )
     }
 
     @Test
     fun `Primary requires current management authority`() {
-        assertFalse(DaemonAttachAccess.targetAllowed(RuntimeRole.PRIMARY) { false })
-        assertTrue(DaemonAttachAccess.targetAllowed(RuntimeRole.PRIMARY) { true })
+        fun allowed(hasAuthority: Boolean): Boolean = DaemonAttachAccess.targetAllowed(
+            RuntimeRole.PRIMARY,
+            primaryAllowed = { hasAuthority },
+            companionAllowed = { throw AssertionError("unexpected Companion authority query") },
+        )
+
+        assertFalse(allowed(false))
+        assertTrue(allowed(true))
+    }
+
+    @Test
+    fun `Companion requires current management authority`() {
+        fun allowed(hasAuthority: Boolean): Boolean = DaemonAttachAccess.targetAllowed(
+            RuntimeRole.COMPANION,
+            primaryAllowed = { throw AssertionError("unexpected Primary authority query") },
+            companionAllowed = { hasAuthority },
+        )
+
+        assertFalse(allowed(false))
+        assertTrue(allowed(true))
     }
 }

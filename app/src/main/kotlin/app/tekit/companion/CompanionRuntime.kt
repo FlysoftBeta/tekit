@@ -29,13 +29,13 @@ internal class CompanionRuntime(
 
     override fun start() {
         ActivationController.start(application)
-        if (!authority.mainUserVpnAllowed()) return
+        if (!authority.companionAllowed()) return
 
         CrossProfileVpnSession.install(
             application,
             VpnProcessMode.FORWARDER,
             managedProfileUser = { ManagedProfilePointer.read(application) },
-            hasForwarderAuthority = authority::mainUserVpnAllowed,
+            hasForwarderAuthority = authority::companionAllowed,
         )
         CompanionVpnStartup.start(application)
     }

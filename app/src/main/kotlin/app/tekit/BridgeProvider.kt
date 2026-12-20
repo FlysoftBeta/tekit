@@ -98,13 +98,16 @@ class BridgeProvider : ContentProvider() {
 
     private fun requireAttachTarget(context: Context) {
         val role = (context.applicationContext as? TekitApplication)?.role ?: RuntimeRole.UNSUPPORTED
-        val allowed = DaemonAttachAccess.targetAllowed(role) {
-            val identity = Binder.clearCallingIdentity()
-            try {
-                ManagementAuthority(context).primaryAllowed()
-            } finally {
-                Binder.restoreCallingIdentity(identity)
-            }
+        val identity = Binder.clearCallingIdentity()
+        val allowed = try {
+            val authority = ManagementAuthority(context)
+            DaemonAttachAccess.targetAllowed(
+                role,
+                primaryAllowed = authority::primaryAllowed,
+                companionAllowed = authority::companionAllowed,
+            )
+        } finally {
+            Binder.restoreCallingIdentity(identity)
         }
         if (!allowed) throw SecurityException("daemon attach is unavailable for this App runtime")
     }

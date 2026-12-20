@@ -108,7 +108,7 @@ abstract class ManagementGatedActivity : ComponentActivity() {
             else -> entry.access(
                 (application as TekitApplication).role,
                 authority::primaryAllowed,
-                authority::mainUserVpnAllowed,
+                authority::companionAllowed,
             )
         }
         if (access == ManagementUiAccess.ALLOWED) return true

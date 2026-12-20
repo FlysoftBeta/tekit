@@ -33,7 +33,7 @@ class CrossProfileVpnAuthorizationActivity : ManagementGatedActivity() {
         val denied = AtomicBoolean()
         grantAttempt = lifecycleScope.launch {
             val connected = CrossProfileVpnSession.acceptGrant(grant) {
-                authority.mainUserVpnAllowed().also { if (!it) denied.set(true) }
+                authority.companionAllowed().also { if (!it) denied.set(true) }
             }
             if (denied.get()) {
                 closeForManagementAccess(ManagementUiAccess.REINSTALL_COMPANION)

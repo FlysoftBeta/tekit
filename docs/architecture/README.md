@@ -37,7 +37,7 @@ Managed Profile, have its designated admin component active and be able to read 
 An app process without a runtime reports `UNSUPPORTED`. In an unsupported non-Main User
 installation, the launcher opens the read-only work profile reinstall page.
 
-Companion starts its Activation controller in Main User. Its launcher, Assistant and VPN entry
+Companion starts its Activation controller in Main User. Its Daemon attachment, launcher, Assistant and VPN entry
 points require tekit to be Device Owner or Profile Owner there, with its designated admin active
 and local VPN policy readable. The status sharing process checks owner authority and the active
 admin independently. In Primary it also checks the profile group and pointer.
