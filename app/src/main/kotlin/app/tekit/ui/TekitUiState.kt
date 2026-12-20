@@ -299,7 +299,7 @@ internal class TekitUiState(
     fun setFindProcess(enabled: Boolean) {
         scope.launch {
             try {
-                runtime.setFindProcess(enabled)
+                runtime.vpn.setFindProcess(enabled)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -324,7 +324,7 @@ internal class TekitUiState(
             var volumeDirectory = file.parentFile
             try {
                 val status = withContext(Dispatchers.IO) {
-                    runtime.updateSelf(file) { number ->
+                    runtime.selfUpdate.update(file) { number ->
                         val picked = awaitVolume(number, volumeDirectory)
                         volumeDirectory = picked.parentFile
                         picked
@@ -417,7 +417,7 @@ internal class TekitUiState(
         busy = true
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { runtime.removeCompanion() }
+                val result = withContext(Dispatchers.IO) { runtime.companionSetup.remove() }
                 if (result.failures.isEmpty()) {
                     showMessage(RemovalAction.REMOVE_COMPANION.successMessage)
                 } else {
@@ -433,11 +433,7 @@ internal class TekitUiState(
         }
     }
 
-    /**
-     * Records the setup intent PENDING and drives the handshake whose policy push and permission
-     * read request `companion.setup` through the runtime. The Maintenance page offers explicit setup
-     * for every recorded intent.
-     */
+    /** Reports whether a daemon handshake scheduled Companion setup. */
     fun retryCompanionSetup() {
         if (busy) return
         if (!runtime.daemonAttached) {
@@ -447,7 +443,7 @@ internal class TekitUiState(
         busy = true
         scope.launch {
             try {
-                val started = withContext(Dispatchers.IO) { runtime.retryCompanionSetup() }
+                val started = withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
                 showMessage(
                     if (started) {
                         "已发起域外 Companion 设置"

@@ -120,6 +120,11 @@ internal class SelfUpdate(
 
     fun recover() = recovery.recover()
 
+    /**
+     * Installs [file], the composite update package or its first volume, and returns the Daemon's
+     * status. [nextVolume] supplies each additional volume when requested. Publishes a message
+     * for the current outcome and propagates failures to the caller.
+     */
     suspend fun update(
         file: File,
         nextVolume: suspend (number: Int) -> File,

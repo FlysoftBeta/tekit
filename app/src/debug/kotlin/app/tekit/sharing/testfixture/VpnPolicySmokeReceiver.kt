@@ -54,9 +54,9 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
             START -> {
                 val before = readVpnPolicySmokeState(app, runtime.state.vpnWanted)
                 if (before != VpnPolicySmokeState.expected(false)) return result.reject(before.report())
-                runtime.startVpn()
+                runtime.vpn.setWanted(true)
             }
-            DISABLE -> runtime.disableVpn()
+            DISABLE -> runtime.vpn.setWanted(false)
         }
 
         if (action != READ) {

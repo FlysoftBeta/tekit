@@ -16,7 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Schedules main-user Companion setup on the handshake that verified its daemon connection. */
+/** Schedules Main User Companion setup on a verified Daemon session and handles removal. */
 internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
@@ -34,7 +34,7 @@ internal class PrimaryCompanionSetup(
         setupJob = scope.launch { runSetup(attachment) }
     }
 
-    /** Returns whether a successful handshake scheduled setup. */
+    /** Saves the setup intent and returns whether a successful handshake scheduled setup. */
     suspend fun retry(): Boolean {
         if (!daemonSession.attached) {
             reportError("daemon 未连接，无法重试域外 Companion 设置", null)

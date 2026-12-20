@@ -21,7 +21,7 @@
 
 Daemon 继续服务其 Managed Profile。卸载回报成功却无法确认包缺位，或回读失败时，结果包含 `TIMEOUT`。系统拒绝卸载且包继续存在时，返回平台错误。
 
-`PrimaryRuntime.removeCompanion` delegates to `PrimaryCompanionSetup.remove`. Before the RPC, Primary persists `CompanionSetupIntent.MANUAL_ONLY` to disable automatic setup. This records the setup preference independently of the installed package state. A failed write or a setup job in progress blocks the removal request. Primary waits up to 90 seconds for a reply. On timeout, disconnect or an unreadable reply, the UI asks the user to verify the result in Android settings. Maintenance offers a removal retry and an explicit Companion setup action.
+Maintenance calls `PrimaryCompanionSetup.remove` through `PrimaryRuntime.companionSetup`. Before the RPC, Primary persists `CompanionSetupIntent.MANUAL_ONLY` to disable automatic setup. This records the setup preference independently of the installed package state. A failed write or a setup job in progress blocks the removal request. Primary waits up to 90 seconds for a reply. On timeout, disconnect or an unreadable reply, the UI asks the user to verify the result in Android settings. Maintenance offers a removal retry and an explicit Companion setup action.
 
 ## `managedProfile.delete`
 

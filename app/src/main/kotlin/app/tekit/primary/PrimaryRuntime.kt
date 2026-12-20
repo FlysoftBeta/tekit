@@ -11,13 +11,11 @@ import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.update.SelfUpdate
-import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
-import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusAccess
 import app.tekit.state.AppConfig
@@ -26,11 +24,8 @@ import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.CrossProfileVpnState
-import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
-import app.tekit.vpn.VpnState
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -85,9 +80,15 @@ internal class PrimaryRuntime(
         readPolicy = { if (record.loaded) state.config.toDevicePolicy() else null },
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
-    private val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
+    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
-    private val vpn = PrimaryVpn(scope, record) { reportError(it) }
+    val vpn = PrimaryVpn(
+        scope = scope,
+        record = record,
+        updateConfig = ::updateConfig,
+        requestReload = { VpnController.reload(appContext) },
+        reportError = { reportError(it) },
+    )
     val apps = ManagedApps(record, daemonSession, ::refreshVpnConfig)
     private val statusAccess = ProfileStatusAccess(appContext)
     val logs = PrimaryLogs(
@@ -100,7 +101,7 @@ internal class PrimaryRuntime(
     val appList = PrimaryAppList(record, daemonSession::requireReadyClient) { message, error ->
         publish { it.copy(lastAppListMessage = message, lastError = error) }
     }
-    private val selfUpdate = SelfUpdate(
+    val selfUpdate = SelfUpdate(
         context = appContext,
         record = record,
         scope = scope,
@@ -117,12 +118,6 @@ internal class PrimaryRuntime(
     val daemonReady: Boolean get() = daemonGeneration != null
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
-    val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
-
-    /** The live VPN service and cross-profile session state observed by settings. */
-    val vpnState: StateFlow<VpnState> get() = VpnController.state
-    val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
-    val vpnSession: StateFlow<CrossProfileVpnState> get() = CrossProfileVpnSession.state
 
     /** Starts the Primary's product record, VPN and Dock. */
     override fun start() {
@@ -212,24 +207,6 @@ internal class PrimaryRuntime(
         daemonSession.refresh()
     }
 
-    fun startVpn() = vpn.setWanted(true)
-
-    fun disableVpn() = vpn.setWanted(false)
-
-    fun reloadVpn() {
-        VpnController.reload(appContext)
-    }
-
-    fun dismissKernelReload() {
-        VpnController.dismissKernelReload()
-    }
-
-    /** Saves process lookup and applies it to the running kernel. */
-    suspend fun setFindProcess(enabled: Boolean) {
-        withContext(Dispatchers.IO) { updateConfig { it.copy(findProcess = enabled) } }
-        if (vpnState.value is VpnState.Running) reloadVpn()
-    }
-
     /** Republishes the VPN configuration after the process-local pending install set changes. */
     private fun refreshVpnConfig() {
         synchronized(publishLock) {
@@ -273,27 +250,6 @@ internal class PrimaryRuntime(
             throw failure
         }
     }
-
-    /**
-     * Updates the Primary and any installed Companion with the APK in [file] through
-     * `update.install`. The caller waits for the result, which is published as
-     * [PrimarySnapshot.lastUpdateMessage]. Failures propagate to the UI.
-     *
-     * [file] is the composite update package or its first volume. [nextVolume] is asked for each
-     * following volume the zstd stream needs and returns the file the user picked. The persisted
-     * `update` record is written by [SelfUpdate] before the daemon call, so a process death caused
-     * by replacing the managed App is recovered on the next start.
-     */
-    suspend fun updateSelf(
-        file: File,
-        nextVolume: suspend (number: Int) -> File,
-    ): UpdateStatus = selfUpdate.update(file, nextVolume)
-
-    /** Saves manual-only setup and asks the daemon to remove and confirm the Main User Companion. */
-    suspend fun removeCompanion(): CompanionRemoveResult = companionSetup.remove()
-
-    /** Persists the setup intent and drives it through a successful Primary handshake. */
-    suspend fun retryCompanionSetup(): Boolean = companionSetup.retry()
 
     /** Asks the ready daemon to delete its Managed Profile. Android can stop Primary during deletion. */
     suspend fun deleteManagedProfile(): ManagedProfileDeleteResult =

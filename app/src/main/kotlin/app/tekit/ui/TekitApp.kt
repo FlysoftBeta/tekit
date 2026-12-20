@@ -74,9 +74,10 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
         TekitUiState(runtime, context, scope, snackbarHostState)
     }
     val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
-    val vpnState by runtime.vpnState.collectAsStateWithLifecycle()
-    val kernelReload by runtime.kernelReload.collectAsStateWithLifecycle()
-    val vpnSession by runtime.vpnSession.collectAsStateWithLifecycle()
+    val vpn = runtime.vpn
+    val vpnState by vpn.state.collectAsStateWithLifecycle()
+    val kernelReload by vpn.kernelReload.collectAsStateWithLifecycle()
+    val vpnSession by vpn.session.collectAsStateWithLifecycle()
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
@@ -167,7 +168,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     vpnState = vpnState,
-                    onStartVpn = runtime::startVpn,
+                    onStartVpn = { vpn.setWanted(true) },
                     onRepair = ui::repairPermissions,
                     onOpenStatus = openStatus,
                 )
@@ -217,11 +218,11 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnState = vpnState,
                     kernelReload = kernelReload,
                     vpnSession = vpnSession,
-                    onEnableVpn = runtime::startVpn,
-                    onDisableVpn = runtime::disableVpn,
+                    onEnableVpn = { vpn.setWanted(true) },
+                    onDisableVpn = { vpn.setWanted(false) },
                     connectingCompanion = connectingCompanion,
                     onConnectCompanion = connectCompanion,
-                    onReload = runtime::reloadVpn,
+                    onReload = vpn::reload,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
                     onOpenLocalPolicy = { navigator.open(Route.LocalPolicy) },
@@ -302,7 +303,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
             Route.Proxy -> ProxyScreen(
                 vpnState = vpnState,
                 kernelReload = kernelReload,
-                onDismissReload = runtime::dismissKernelReload,
+                onDismissReload = vpn::dismissKernelReload,
                 onBack = back,
             )
             Route.Config -> ConfigEditorScreen(onBack = back)

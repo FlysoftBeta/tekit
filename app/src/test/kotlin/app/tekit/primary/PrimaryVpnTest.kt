@@ -23,7 +23,13 @@ class PrimaryVpnTest {
             var state = initial
             val store = AppStateStore(temp.root.resolve("app-state.json"))
             val record = PrimaryState(store, this, { state }, { next, _ -> state = next }) { error(it) }
-            val vpn = PrimaryVpn(this, record) { error(it) }
+            val vpn = PrimaryVpn(
+                scope = this,
+                record = record,
+                updateConfig = { error("unexpected configuration update") },
+                requestReload = { error("unexpected kernel reload") },
+                reportError = { error(it) },
+            )
             val previousConfig = VpnStateSource.config.value
             val pendingPackage = "sample.pending.install"
             try {
