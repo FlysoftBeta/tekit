@@ -7,7 +7,7 @@ const test = require('node:test');
 const { apkSha256 } = require('../../boot/installer/primary-receipt');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
+    pinPrimaryUpdateApks, runCrossProfileSmoke, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
@@ -693,6 +693,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const vpnOwners = 'INSTRUMENTATION_STATUS: tekitVpnOwners=passed';
     const vpnTraffic = 'INSTRUMENTATION_STATUS: tekitVpnTraffic=passed';
     const lifetime = 'INSTRUMENTATION_STATUS: tekitCompanionSessionLifetime=passed';
+    const restartPrepared = 'INSTRUMENTATION_STATUS: tekitCompanionRestartPrepared=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
     const pointerReport = 'INSTRUMENTATION_STATUS: tekitPrimaryPointer=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
@@ -720,10 +721,13 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const vpnSession = [vpnReport, liveRestart, vpnOwners].join('\r\n');
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnTraffic=passed/);
-    const vpnChecks = [vpnSession, vpnTraffic, lifetime].join('\r\n');
+    const vpnChecks = [vpnSession, vpnTraffic, lifetime, restartPrepared].join('\r\n');
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${vpnTraffic}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionSessionLifetime=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        `${vpnSession}\r\n${vpnTraffic}\r\n${lifetime}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
+        /tekitCompanionRestartPrepared=passed/);
     for (const [vpn, scenario] of [
         [false, `${profileSession}\r\n${duringSync}\r\n${homeGesture}`],
         [true, vpnChecks],
@@ -754,6 +758,94 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
         /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
+});
+
+test('restarts only Main User Companion after Primary turns off the disconnected VPN', async () => {
+    const profileUser = '13';
+    const testTimeout = 17_000;
+    const testClass = 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest';
+    const passingTest = `${status(0).replace('app.tekit.daemon.SomeTest', testClass)}\r\n${summary}`;
+    const report = (name) => `INSTRUMENTATION_STATUS: tekit${name}=passed`;
+    const common = ['StatusReader', 'VpnPointer', 'LivePreferenceSync', 'ConnectCompanion', 'DockForwarding',
+        'CompanionInstallRecord'];
+    const vpnReports = ['VpnSmoke', 'LiveProfileRestart', 'VpnOwners', 'VpnTraffic', 'CompanionSessionLifetime',
+        'CompanionRestartPrepared'];
+    const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture'];
+    const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
+    const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
+    const broadcast = (action) => [
+        'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
+        '-n', 'app.tekit/.sharing.testfixture.VpnPolicySmokeReceiver',
+    ];
+    const broadcastOk = 'Broadcast completed: result=-1';
+    const on = `${broadcastOk}, data="wanted=true readiness=READY service=Running connected=false"\r\r\n`;
+    const off = `${broadcastOk}, data="wanted=false readiness=INACTIVE service=Stopped connected=false"\r\n`;
+
+    async function exercise({
+        vpnSmoke = true, hostInstall = false, omitPrepared = false, delayedTransitions = false, onReply = on,
+        disableReply = broadcastOk, offReply = off, restartReply = passingRestart, restartCode = 0, failure, stoppedAt,
+    } = {}) {
+        const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
+            ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
+            ...(hostInstall ? ['-e', 'hostInstall', 'true'] : []),
+        ];
+        const target = ['-e', 'class', testClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'];
+        const reports = [
+            ...common, ...(vpnSmoke ? vpnReports : profileReports), ...(hostInstall ? ['HostPreferences'] : []),
+        ].filter((name) => !omitPrepared || name !== 'CompanionRestartPrepared');
+        const initial = [...reports.map(report), passingTest].join('\r\n');
+        const commands = [
+            ['initial', [...start, ...target], initial, testTimeout],
+            ...(vpnSmoke ? [
+                ['force-stop', stop, '', 10_000],
+                ...(delayedTransitions ? [['waiting for disconnect', broadcast('READ'),
+                    on.replace('connected=false', 'connected=true')]] : []),
+                ['read running', broadcast('READ'), onReply],
+                ['disable', broadcast('DISABLE'), disableReply, 10_000],
+                ...(delayedTransitions ? [['waiting for VPN stop', broadcast('READ'),
+                    off.replace('service=Stopped', 'service=Running')]] : []),
+                ['read stopped', broadcast('READ'), offReply],
+                ['restart', [...start, '-e', 'companionRestart', 'true', ...target], restartReply, testTimeout, restartCode],
+            ] : []),
+        ];
+        let calls = 0;
+        let lastCommand;
+        const adb = async (args, deadline) => {
+            assert.ok(calls < commands.length, `Unexpected ADB command ${args.join(' ')}`);
+            const [label, expected, stdout, timeout, code = 0] = commands[calls++];
+            lastCommand = label;
+            assert.deepEqual(args, expected, label);
+            if (timeout === undefined) {
+                assert.ok(deadline >= 1 && deadline <= 10_000, `${label} must have a bounded ADB deadline`);
+            } else {
+                assert.equal(deadline, timeout, label);
+            }
+            return { code, stdout, stderr: '' };
+        };
+        const result = runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout });
+        if (failure) {
+            await assert.rejects(result, failure);
+            assert.equal(lastCommand, stoppedAt);
+        } else {
+            await result;
+            assert.equal(calls, commands.length);
+        }
+    }
+
+    await exercise({ vpnSmoke: false });
+    await exercise({ delayedTransitions: true });
+    await exercise({ hostInstall: true });
+    await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });
+    await exercise({ onReply: `${on}${on}`, failure: /READ did not return a successful ordered result/,
+        stoppedAt: 'read running' });
+    await exercise({ disableReply: 'Broadcast completed: result=0, data="intent-not-saved"',
+        failure: /DISABLE did not return a successful ordered result\n.*intent-not-saved/, stoppedAt: 'disable' });
+    await exercise({ offReply: broadcastOk, failure: /READ did not return a successful ordered result/,
+        stoppedAt: 'read stopped' });
+    await exercise({ restartReply: passingTest, failure: /tekitCompanionRestart=passed/, stoppedAt: 'restart' });
+    await exercise({ restartReply: passingRestart.replace('INSTRUMENTATION_CODE: -1', 'INSTRUMENTATION_CODE: 0'),
+        failure: /did not finish successfully/, stoppedAt: 'restart' });
+    await exercise({ restartCode: 1, failure: /Companion restart instrumentation exited with 1/, stoppedAt: 'restart' });
 });
 
 test('requires the install result and the corresponding uninstall or offline UI checks', () => {

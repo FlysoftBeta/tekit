@@ -74,12 +74,24 @@ internal class VpnPolicySmoke(
         assertSavedPreference(false)
 
         withVpnDisable {
-            requestPrimary(VpnPolicySmokeReceiver.START)
-            awaitBoth(wanted = true, phase = "after start")
+            startBoth()
             assertSavedPreference(true)
             whileRunning()
         }
         assertSavedPreference(false)
+    }
+
+    fun prepareForCompanionRestart(saveCheckpoint: () -> Unit) {
+        awaitBoth(wanted = false, phase = "before preparing for Companion restart")
+        withVpnDisable(disableOnSuccess = false) {
+            startBoth()
+            saveCheckpoint()
+        }
+    }
+
+    private fun startBoth() {
+        requestPrimary(VpnPolicySmokeReceiver.START)
+        awaitBoth(wanted = true, phase = "after start")
     }
 
     fun <T> verifyDisconnectedStart(enable: () -> Unit, reconnect: () -> T): T {
@@ -97,7 +109,7 @@ internal class VpnPolicySmoke(
         }
     }
 
-    private inline fun <T> withVpnDisable(verify: () -> T): T {
+    private inline fun <T> withVpnDisable(disableOnSuccess: Boolean = true, verify: () -> T): T {
         var failure: Throwable? = null
         try {
             return verify()
@@ -105,12 +117,14 @@ internal class VpnPolicySmoke(
             failure = error
             throw error
         } finally {
-            try {
-                requestPrimary(VpnPolicySmokeReceiver.DISABLE)
-                if (failure == null) awaitBoth(wanted = false, phase = "after disable")
-            } catch (cleanupFailure: Throwable) {
-                if (failure == null) throw cleanupFailure
-                failure.addSuppressed(cleanupFailure)
+            if (disableOnSuccess || failure != null) {
+                try {
+                    requestPrimary(VpnPolicySmokeReceiver.DISABLE)
+                    if (failure == null) awaitBoth(wanted = false, phase = "after disable")
+                } catch (cleanupFailure: Throwable) {
+                    if (failure == null) throw cleanupFailure
+                    failure.addSuppressed(cleanupFailure)
+                }
             }
         }
     }

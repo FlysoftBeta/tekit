@@ -3,8 +3,11 @@ package app.tekit.sharing
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.UriPermission
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Binder
@@ -12,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
 import android.os.UserHandle
@@ -72,6 +76,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         InstrumentationRegistry.getArguments().getString("hostInstall") == "true"
     private val profileAvailabilitySmokeEnabled =
         InstrumentationRegistry.getArguments().getString("profileAvailabilitySmoke") == "true"
+    private val companionRestartEnabled = InstrumentationRegistry.getArguments().getString("companionRestart") == "true"
 
     @get:Rule
     val timeout: Timeout = Timeout.seconds(150)
@@ -123,6 +128,9 @@ class CrossProfileStatusSharingInstrumentedTest {
     @Test
     fun oneCompanionConnectionSharesPreferencesAndVpnUntilEitherSideDisconnects() {
         val profileArgument = InstrumentationRegistry.getArguments().getString("managedProfileUser")
+        require(!companionRestartEnabled || (vpnSmokeEnabled && profileArgument != null)) {
+            "Companion restart verification requires VPN smoke and a managedProfileUser argument"
+        }
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
         assertEquals(Endpoints.USER_ID, currentUserId())
@@ -140,6 +148,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         } else {
             null
         }
+        val savedPreferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        if (companionRestartEnabled) {
+            verifyCompanionRestart(profileUser, checkNotNull(profileSmoke), savedPreferences)
+            return
+        }
 
         startLauncher()
         assertStatusSharingCleared(profileUser)
@@ -152,7 +165,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnDisconnected()
         profileSmoke?.disableBeforeConnecting()
 
-        val savedPreferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val initialPreferences = savedPreferences.copy(autoActivation = !hostVpnSmokeEnabled)
         launchPrimarySettings(profileUser)
         openStatusFromPrimarySettings()
@@ -401,6 +413,86 @@ class CrossProfileStatusSharingInstrumentedTest {
             putString("tekitConnectCompanion", "passed")
             if (vpnSmoke != null) putString("tekitCompanionSessionLifetime", "passed")
         })
+        if (vpnSmoke != null) prepareCompanionRestart(profileUser, vpnSmoke, savedPreferences)
+    }
+
+    private fun prepareCompanionRestart(
+        profileUser: Int,
+        vpnSmoke: VpnPolicySmoke,
+        savedPreferences: SharedPrimaryPreferences,
+    ) {
+        val checkpoint = companionRestartCheckpoint()
+        openPrimaryNetwork(profileUser)
+        val permission = connectCompanion(profileUser, savedPreferences)
+        val connection = checkNotNull(companionRuntime.liveConnection())
+        vpnSmoke.prepareForCompanionRestart {
+            assertSame(connection, companionRuntime.liveConnection())
+            assertStatusReadGrantUnchanged(profileUser, permission)
+            assertTrue("Could not save the Companion restart checkpoint", checkpoint.edit()
+                .putString(RESTART_URI, permission.uri.toString())
+                .putLong(RESTART_PERSISTED_TIME, permission.persistedTime)
+                .putString(RESTART_NONCE, connection.nonce)
+                .putInt(RESTART_COMPANION_PID, Process.myPid())
+                .putInt(RESTART_PRIMARY_PID, primaryProcessId(profileUser))
+                .commit())
+        }
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitCompanionRestartPrepared", "passed") })
+    }
+
+    private fun verifyCompanionRestart(
+        profileUser: Int,
+        vpnSmoke: VpnPolicySmoke,
+        savedPreferences: SharedPrimaryPreferences,
+    ) {
+        val checkpoint = companionRestartCheckpoint()
+        val oldCompanionPid = checkpoint.getInt(RESTART_COMPANION_PID, 0)
+        val primaryPid = checkpoint.getInt(RESTART_PRIMARY_PID, 0)
+        check(oldCompanionPid > 0 && primaryPid > 0) { "The Companion restart checkpoint has no process IDs" }
+        assertNotEquals("Companion must run in a new process", oldCompanionPid, Process.myPid())
+        assertEquals("Primary must keep its process across Companion restart", primaryPid, primaryProcessId(profileUser))
+
+        val permission = singleStatusReadGrant(profileUser)
+        assertTrue("Companion's persisted grant URI changed",
+            permission.uri.toString() == checkpoint.getString(RESTART_URI, null))
+        assertEquals("Companion's grant persistence time changed",
+            checkpoint.getLong(RESTART_PERSISTED_TIME, -1), permission.persistedTime)
+        val oldNonce = checkNotNull(checkpoint.getString(RESTART_NONCE, null)) {
+            "The restart checkpoint has no session nonce"
+        }
+
+        // Wait for startup to sync the persisted grant before opening UI or querying the Provider.
+        awaitStoppedWithPreferences(savedPreferences)
+        val connection = checkNotNull(companionRuntime.liveConnection())
+        assertTrue("Companion reused its expired session nonce", oldNonce != connection.nonce)
+        val uri = qualifiedStatusUri(permission.uri, profileUser)
+        val bridge = assertProviderBridge(uri)
+        assertArrayEquals("Primary accepted the previous Companion nonce", longArrayOf(), bridge.readPreferences(oldNonce))
+
+        openCompanionStatusSharing(connected = true)
+        vpnSmoke.verify { wanted ->
+            val expected = savedPreferences.copy(vpnWanted = wanted)
+            assertSame(connection, companionRuntime.liveConnection())
+            assertShownPreferences(expected)
+            assertBridgePreferences(bridge, expected)
+            assertStatusReadGrantUnchanged(profileUser, permission)
+        }
+
+        click(R.string.status_sharing_revoke)
+        assertStatusSharingCleared(profileUser, uri)
+        assertBridgeDenied(bridge, connection.nonce)
+        assertConnectionClosed(connection)
+        assertVpnDisconnected()
+        assertEquals("Primary changed process during restart verification", primaryPid, primaryProcessId(profileUser))
+        assertTrue("Could not clear the Companion restart checkpoint", checkpoint.edit().clear().commit())
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitCompanionRestart", "passed") })
+    }
+
+    private fun companionRestartCheckpoint(): SharedPreferences {
+        assertEquals("${app.packageName}.test", instrumentation.context.packageName)
+        assertTrue("Companion restart requires a debug target APK",
+            app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        // Instrumentation runs under the target UID, so its private checkpoint belongs in target storage.
+        return app.getSharedPreferences("tekit-instrumentation-companion-restart", Context.MODE_PRIVATE)
     }
 
     private fun withDockAssistant(verify: () -> Unit) {
@@ -1073,6 +1165,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         val USER_LIST_ENTRY = Regex("""UserInfo\{(\d+):[^{}]+:[\da-fA-F]+\}(?: running)?""")
         val RESUMED_COMPONENT = Regex("""\bu\d+ [\w.]+/[\w.$]+""")
         const val ASSISTANT_SETTING = "assistant"
+        const val RESTART_URI = "uri"
+        const val RESTART_PERSISTED_TIME = "persisted_time"
+        const val RESTART_NONCE = "nonce"
+        const val RESTART_COMPANION_PID = "companion_pid"
+        const val RESTART_PRIMARY_PID = "primary_pid"
         const val UI_TIMEOUT_MS = 10_000L
     }
 }

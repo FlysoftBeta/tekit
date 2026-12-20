@@ -21,6 +21,8 @@ const loopback = '127.0.0.1';
 const adbTimeout = 10_000;
 const installTimeout = 120_000;
 const cleanupTimeout = 5_000;
+const vpnSettleTimeout = 25_000;
+const vpnPollInterval = 250;
 const outputLimit = 8 * 1024 * 1024;
 const managedProfileFixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
 const profileInstallFixture = '/data/local/tmp/tekit-install-fixture.apk';
@@ -531,11 +533,12 @@ function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = fal
     return user;
 }
 
-function crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall) {
+function crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall, companionRestart) {
     return [
         'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
         ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
         ...(hostInstall ? ['-e', 'hostInstall', 'true'] : []),
+        ...(companionRestart ? ['-e', 'companionRestart', 'true'] : []),
         '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
         appInstrumentationRunner,
     ];
@@ -563,7 +566,7 @@ function standaloneInstrumentationCount(output, runner) {
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall) {
     const required = vpnSmoke
         ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed',
-            'tekitCompanionSessionLifetime=passed']
+            'tekitCompanionSessionLifetime=passed', 'tekitCompanionRestartPrepared=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed',
             'tekitHomeGesture=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
@@ -730,6 +733,54 @@ function checkedAdb(adb) {
     };
 }
 
+async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout }) {
+    const instrument = async (scenario, companionRestart) => {
+        const result = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall, companionRestart),
+            testTimeout);
+        process.stdout.write(result.stdout);
+        process.stderr.write(result.stderr);
+        if (result.code !== 0) throw new Error(`${scenario} instrumentation exited with ${result.code}`);
+        return result.stdout;
+    };
+    const test = await instrument('Status sharing');
+    requireCrossProfileInstrumentationSuccess(test, vpnSmoke, hostInstall);
+    if (!vpnSmoke) return;
+
+    const requireAdb = checkedAdb(adb);
+    const requestPrimary = async (action, timeout = adbTimeout) => {
+        const output = await requireAdb([
+            'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
+            '-n', 'app.tekit/.sharing.testfixture.VpnPolicySmokeReceiver',
+        ], timeout);
+        const lines = adbLines(output).filter((line) => line.startsWith('Broadcast completed:'));
+        const reply = lines.length === 1 && /^Broadcast completed: result=-1(?:, data="([^"]+)")?$/.exec(lines[0]);
+        if (!reply || (action === 'READ') !== (reply[1] !== undefined)) {
+            throw new Error(`Primary VPN ${action} did not return a successful ordered result\n${output}`);
+        }
+        return reply[1];
+    };
+    const awaitPrimaryVpnState = async (expected) => {
+        const deadline = performance.now() + Math.min(testTimeout, vpnSettleTimeout);
+        let actual;
+        do {
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            actual = await requestPrimary('READ', Math.min(adbTimeout, remaining));
+            if (actual === expected) return;
+            const wait = Math.min(vpnPollInterval, deadline - performance.now());
+            if (wait <= 0) break;
+            await delay(wait);
+        } while (performance.now() < deadline);
+        throw new Error(`Expected Primary VPN ${expected}. Received ${actual}`);
+    };
+
+    await requireAdb(['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'], adbTimeout);
+    await awaitPrimaryVpnState('wanted=true readiness=READY service=Running connected=false');
+    await requestPrimary('DISABLE');
+    await awaitPrimaryVpnState('wanted=false readiness=INACTIVE service=Stopped connected=false');
+    const restarted = await instrument('Companion restart', true);
+    requireInstrumentationReports(restarted, 'Companion restart', ['tekitCompanionRestart=passed']);
+}
+
 async function runManagedProfileSmoke(adb, target, testApk, {
     testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller, hostInstall,
     expectedVersion,
@@ -830,11 +881,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
     }
 
-    const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall), testTimeout);
-    process.stdout.write(test.stdout);
-    process.stderr.write(test.stderr);
-    if (test.code !== 0) throw new Error(`Status sharing instrumentation exited with ${test.code}`);
-    requireCrossProfileInstrumentationSuccess(test.stdout, vpnSmoke, hostInstall);
+    await runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout });
 }
 
 async function runPrimaryUpdateSmoke(adb, target, testApk, {
@@ -1014,7 +1061,7 @@ async function main() {
 
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
+    pinPrimaryUpdateApks, runCrossProfileSmoke, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
