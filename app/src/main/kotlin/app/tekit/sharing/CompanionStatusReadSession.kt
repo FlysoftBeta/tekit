@@ -18,6 +18,10 @@ internal class CompanionStatusReadSession : AutoCloseable {
         }
     }
 
+    /** Consumes a pending invalidation. A null result requests another read immediately. */
+    fun takeDisplayableView(view: CompanionStatusView): CompanionStatusView? =
+        view.takeUnless { invalidations.tryReceive().isSuccess }
+
     suspend fun awaitRefresh(fallbackMs: Long) {
         withTimeoutOrNull(fallbackMs) { invalidations.receive() }
     }

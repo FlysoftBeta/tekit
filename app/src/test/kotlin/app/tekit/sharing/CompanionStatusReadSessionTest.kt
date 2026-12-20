@@ -4,6 +4,7 @@ import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CompanionStatusReadSessionTest {
@@ -56,6 +57,34 @@ class CompanionStatusReadSessionTest {
             notifyChange()
             withTimeout(5_000) { session.awaitRefresh(60_000) }
             assertEquals(ready(false, false), session.poll("first") { throw AssertionError("Expected the existing Binder") })
+        }
+    }
+
+    @Test
+    fun `an invalidation during a read discards its reply and the immediate reread uses the existing Binder`() {
+        CompanionStatusReadSession().use { session ->
+            lateinit var notifyChange: () -> Unit
+            var vpnWanted = false
+            val snapshot = PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) {
+                val reply = longArrayOf(1, if (vpnWanted) 1 else 0)
+                if (!vpnWanted) {
+                    vpnWanted = true
+                    notifyChange()
+                }
+                reply
+            }
+            assertEquals(ready(true, false), session.takeDisplayableView(session.poll("first") { snapshot }))
+            session.updateObservation { _, invalidate ->
+                notifyChange = invalidate
+                AutoCloseable {}
+            }
+
+            fun readExisting() = session.poll("first") { throw AssertionError("Expected the existing Binder") }
+
+            val invalidated = readExisting()
+            assertEquals(ready(true, false), invalidated)
+            assertNull(session.takeDisplayableView(invalidated))
+            assertEquals(ready(true, true), session.takeDisplayableView(readExisting()))
         }
     }
 

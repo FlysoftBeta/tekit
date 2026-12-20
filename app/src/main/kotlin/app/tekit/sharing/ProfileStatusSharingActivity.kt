@@ -163,13 +163,14 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                         val next = withContext(Dispatchers.IO) { companionSharing.view(session.reader) }
                         if (!checkManagementAccess()) break
                         session.updateObservation(companionSharing::observe)
-                        companionStatus = next
+                        val current = session.takeDisplayableView(next)
+                        companionStatus = current ?: CompanionStatusView.Unavailable
                         expiry?.cancel()
-                        expiry = if (next is CompanionStatusView.Ready) launch {
+                        expiry = if (current is CompanionStatusView.Ready) launch {
                             delay(DISPLAY_LIFETIME_MS)
                             companionStatus = CompanionStatusView.Unavailable
                         } else null
-                        session.awaitRefresh(REFRESH_MS)
+                        if (current != null) session.awaitRefresh(REFRESH_MS)
                     }
                 }
             } finally {

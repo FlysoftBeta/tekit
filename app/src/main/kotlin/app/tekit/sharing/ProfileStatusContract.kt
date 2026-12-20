@@ -28,8 +28,22 @@ internal data class OutgoingStatusGrant(val token: String, val deadlineMs: Long,
 }
 
 internal class IncomingStatusApproval(private val uri: String) {
-    fun canComplete(current: IncomingStatusApproval?, recordedUri: String?): Boolean =
-        current === this && recordedUri == uri
+    fun canComplete(
+        current: IncomingStatusApproval?,
+        recordedUri: String?,
+        verifyGrant: () -> Boolean,
+        stillAccepting: () -> Boolean,
+    ): Boolean = current === this && recordedUri == uri && verifyGrant() && stillAccepting()
+}
+
+internal inline fun acceptStatusGrant(tryAccept: () -> Boolean, discard: () -> Unit): StatusGrantAcceptance {
+    var accepted = false
+    try {
+        accepted = tryAccept()
+        return if (accepted) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
+    } finally {
+        if (!accepted) discard()
+    }
 }
 
 internal data class StatusPairingReceipt(val requestCode: Int, val token: String) {

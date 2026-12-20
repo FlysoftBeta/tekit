@@ -33,18 +33,14 @@ internal class CompanionStatusSharing(private val context: Context) {
         return companionStatusOperation(StatusGrantAcceptance.Failed) {
             val uri = access.qualifiedUri(grant)
             val attempt = IncomingStatusApproval(uri.toString())
-            var accepted = false
             // Android 9 verifies the monitor regions in the individual grant operations.
-            try {
-                if (!reserveGrant(uri, grant, attempt, stillAccepting) || grant.userId != access.managedProfileUser) {
-                    return@companionStatusOperation StatusGrantAcceptance.Failed
-                }
-                if (queryReader(uri) == null) return@companionStatusOperation StatusGrantAcceptance.Failed
-                accepted = canCompleteGrant(uri, grant, attempt, stillAccepting)
-                if (accepted) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
-            } finally {
-                finishGrant(uri, attempt, accepted)
-            }
+            acceptStatusGrant(
+                tryAccept = {
+                    reserveGrant(uri, grant, attempt, stillAccepting) && grant.userId == access.managedProfileUser &&
+                        queryReader(uri) != null && completeGrant(uri, grant, attempt, stillAccepting)
+                },
+                discard = { discardUnfinishedGrant(uri, attempt) },
+            )
         }
     }
 
@@ -66,21 +62,26 @@ internal class CompanionStatusSharing(private val context: Context) {
         true
     }
 
-    private fun canCompleteGrant(
+    private fun completeGrant(
         uri: Uri,
         grant: StatusGrant,
         attempt: IncomingStatusApproval,
         stillAccepting: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        attempt.canComplete(approval, settings.getString(GRANT, null)) && stillAccepting() && access.companionAllowed() &&
-            isReadable(uri, grant) && isPersisted(uri)
+        val accepted = attempt.canComplete(
+            current = approval,
+            recordedUri = settings.getString(GRANT, null),
+            verifyGrant = { access.companionAllowed() && isReadable(uri, grant) && isPersisted(uri) },
+            stillAccepting = stillAccepting,
+        )
+        if (accepted) approval = null
+        accepted
     }
 
-    private fun finishGrant(uri: Uri, attempt: IncomingStatusApproval, accepted: Boolean) {
+    private fun discardUnfinishedGrant(uri: Uri, attempt: IncomingStatusApproval) {
         synchronized(grantLock) {
             if (approval !== attempt) return
             approval = null
-            if (accepted) return
             revokeRecordedGrant(uri)
         }
     }

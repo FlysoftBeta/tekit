@@ -52,11 +52,18 @@ class ProfileStatusContractTest {
         val original = IncomingStatusApproval("original")
         val next = IncomingStatusApproval("next")
 
-        assertTrue(original.canComplete(original, "original"))
-        assertFalse(original.canComplete(null, null))
-        assertFalse(original.canComplete(next, "next"))
-        assertFalse(original.canComplete(IncomingStatusApproval("original"), "original"))
-        assertFalse(original.canComplete(original, "next"))
+        fun canComplete(current: IncomingStatusApproval?, recordedUri: String?) = original.canComplete(
+            current = current,
+            recordedUri = recordedUri,
+            verifyGrant = { error("No matching grant to verify") },
+            stillAccepting = { true },
+        )
+
+        assertTrue(original.canComplete(original, "original", verifyGrant = { true }, stillAccepting = { true }))
+        assertFalse(canComplete(null, null))
+        assertFalse(canComplete(next, "next"))
+        assertFalse(canComplete(IncomingStatusApproval("original"), "original"))
+        assertFalse(canComplete(original, "next"))
     }
 
     @Test
