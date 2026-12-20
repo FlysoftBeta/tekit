@@ -12,28 +12,73 @@ class PrimaryStartupReceiptTest {
 
     @Test
     fun returnsOnlyTheMatchingUnexpiredRequestInItsTargetUserAndVersion() {
-        PrimaryStartupReceipt.publish(request, 100)
+        val owner = PrimaryStartupReceipt.begin(request, 50)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 99))
+
+        PrimaryStartupReceipt.publish(owner, 100)
         assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 101))
         assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 0, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 11, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 10, 109, 101))
+        assertNull(PrimaryStartupReceipt.read("$request:extra", 10, 110, 101))
         assertNull(PrimaryStartupReceipt.read(request, 10, 110, 100 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
     }
 
     @Test
-    fun rejectsMalformedStartupRequests() {
-        for (invalid in listOf("arbitrary:10:110", "$request:extra", request.replace(":10:", ":010:"))) {
-            PrimaryStartupReceipt.publish(invalid, 100)
-            assertNull(PrimaryStartupReceipt.read(invalid, 10, 110, 101))
-        }
+    fun aNewRequestSupersedesTheReadyWindowBeforePreparation() {
+        val first = PrimaryStartupReceipt.begin(request, 100)
+        PrimaryStartupReceipt.publish(first, 110)
+        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 111))
+
+        val second = PrimaryStartupReceipt.begin(otherRequest, 120)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 120))
+        assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 120))
+        PrimaryStartupReceipt.publish(first, 125)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 125))
+
+        PrimaryStartupReceipt.publish(second, 130)
+        val restored = PrimaryStartupReceipt.begin(request, 140, first.deadline)
+        PrimaryStartupReceipt.publish(restored, 140)
+        PrimaryStartupReceipt.release(first)
+        PrimaryStartupReceipt.release(restored)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 140))
+        assertEquals(otherRequest, PrimaryStartupReceipt.read(otherRequest, 10, 110, 140))
     }
 
     @Test
-    fun repeatedPublicationKeepsTheOriginalExpiry() {
-        PrimaryStartupReceipt.publish(otherRequest, 100)
-        PrimaryStartupReceipt.publish(otherRequest, 200)
-        assertEquals(otherRequest, PrimaryStartupReceipt.read(otherRequest, 10, 110, 201))
-        assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 100 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
+    fun releasingTheWindowRevokesItsReceiptAndPreventsLatePublication() {
+        val owner = PrimaryStartupReceipt.begin(request, 100)
+        PrimaryStartupReceipt.publish(owner, 110)
+        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 111))
+
+        PrimaryStartupReceipt.release(owner)
+        PrimaryStartupReceipt.publish(owner, 120)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 121))
+    }
+
+    @Test
+    fun recreatedWindowKeepsTheRequestDeadlineAndFirstReceiptExpiry() {
+        val original = PrimaryStartupReceipt.begin(request, 100)
+        PrimaryStartupReceipt.publish(original, 110)
+        PrimaryStartupReceipt.release(original)
+
+        val recreated = PrimaryStartupReceipt.begin(request, 200, original.deadline)
+        assertEquals(100 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS, recreated.deadline)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 200))
+        PrimaryStartupReceipt.publish(recreated, 210)
+        PrimaryStartupReceipt.release(original)
+        assertEquals(request, PrimaryStartupReceipt.read(request, 10, 110, 211))
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, 110 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
+    }
+
+    @Test
+    fun lateRecreationCannotPublishAfterTheOriginalRequestDeadline() {
+        val original = PrimaryStartupReceipt.begin(request, 100)
+        PrimaryStartupReceipt.release(original)
+
+        val recreated = PrimaryStartupReceipt.begin(request, original.deadline - 1, original.deadline)
+        PrimaryStartupReceipt.publish(recreated, original.deadline)
+        assertNull(PrimaryStartupReceipt.read(request, 10, 110, original.deadline))
     }
 }

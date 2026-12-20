@@ -779,7 +779,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
                 requireInstrumentationReports(output, 'Primary record', reports);
             };
             await checkRecord('verify', ['tekitUnreadablePrimary=preserved', 'tekitTransientRead=staged']);
-            await checkRecord('retry', ['tekitTransientRead=recovered']);
+            await checkRecord('retry', ['tekitTransientRead=recovered', 'tekitStartupReceipt=replaced']);
         }
         if (confirmedInstall) {
             const profilePackages = await requireAdb(['shell', 'pm', 'list', 'packages', '--user', profileUser]);

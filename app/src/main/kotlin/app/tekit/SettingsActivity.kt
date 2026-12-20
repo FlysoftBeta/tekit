@@ -40,11 +40,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [MainActivity] opens it from the launcher.
  */
 class SettingsActivity : ManagementGatedActivity() {
-    private class StartupRequest(val token: String, val deadline: Long)
-
     private var preparation: Job? = null
-    private var startupRequest: StartupRequest? = null
-    private var readyRequest by mutableStateOf<StartupRequest?>(null)
+    private var startupRequest: PrimaryStartupReceipt.Request? = null
+    private var readyRequest by mutableStateOf<PrimaryStartupReceipt.Request?>(null)
     private var settingsReady by mutableStateOf(false)
     private var preparationError by mutableStateOf<String?>(null)
 
@@ -85,8 +83,14 @@ class SettingsActivity : ManagementGatedActivity() {
     }
 
     override fun onProductAccessLost() {
+        startupRequest?.let(PrimaryStartupReceipt::release)
         preparation?.cancel()
         readyRequest = null
+    }
+
+    override fun onDestroy() {
+        startupRequest?.let(PrimaryStartupReceipt::release)
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -98,23 +102,21 @@ class SettingsActivity : ManagementGatedActivity() {
     }
 
     private fun acceptInstallerIntent(intent: Intent?, runtime: PrimaryRuntime, saved: Bundle? = null) {
+        val token = intent?.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
+            PrimaryStartupRequest.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
+        }
+        // A recreated window can acknowledge the request it saved.
+        val request = token?.takeIf { saved == null || saved.getString(STATE_STARTUP_TOKEN) == it }?.let {
+            PrimaryStartupReceipt.begin(it, SystemClock.elapsedRealtime(), saved?.getLong(STATE_STARTUP_DEADLINE))
+        }
+        startupRequest?.let(PrimaryStartupReceipt::release)
+        startupRequest = request
         preparation?.cancel()
         readyRequest = null
         preparationError = null
-        val request = intent?.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
-            PrimaryStartupRequest.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
-        }?.let { token ->
-            val deadline = if (saved != null && saved.getString(STATE_STARTUP_TOKEN) == token) {
-                saved.getLong(STATE_STARTUP_DEADLINE)
-            } else {
-                SystemClock.elapsedRealtime() + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS
-            }
-            StartupRequest(token, deadline)
-        }
-        startupRequest = request
-        val installerConfig = request?.let { intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
+        val installerConfig = token?.let { intent.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
         // A new installer request can reach an already visible Settings window.
-        if (request != null) settingsReady = false
+        if (token != null) settingsReady = false
         preparation = lifecycleScope.launch {
             val error = runtime.prepareSettings(installerConfig)
             preparationError = error
@@ -123,7 +125,7 @@ class SettingsActivity : ManagementGatedActivity() {
         }
     }
 
-    private suspend fun acknowledgeStartup(request: StartupRequest) {
+    private suspend fun acknowledgeStartup(request: PrimaryStartupReceipt.Request) {
         withTimeoutOrNull(request.deadline - SystemClock.elapsedRealtime()) {
             while (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
                 !hasWindowFocus() || !UnlockState.isUserUnlocked(this@SettingsActivity)
@@ -131,8 +133,7 @@ class SettingsActivity : ManagementGatedActivity() {
                 delay(100)
             }
             if (readyRequest === request && checkManagementAccess()) {
-                val now = SystemClock.elapsedRealtime()
-                if (now < request.deadline) PrimaryStartupReceipt.publish(request.token, now)
+                PrimaryStartupReceipt.publish(request, SystemClock.elapsedRealtime())
             }
         }
     }
