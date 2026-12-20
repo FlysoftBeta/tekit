@@ -79,6 +79,10 @@ The installation record is independent of the setup intent and current connectio
 
 Primary sends `system.repair` through the ready session and publishes the returned permission readings only to that session. Daemon runs a policy pass when Companion is installed in Main User and returns a read-only snapshot when Companion is absent. The repair pass and periodic policy application use the same accessibility ensurer to restore both the tekit accessibility service component and the enabled flag. [Daemon policy](daemon.md)
 
+The Daemon snapshot reports Android's accessibility configuration. Companion tracks the actual service binding in its own process. Android can leave the component enabled while the service is unbound. In that state the [connection page](ui.md#manage-the-connection-and-read-saved-preferences) reports the missing binding even when the configuration check passes.
+
+On unbind or destruction, [the service](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt) clears its own connection before releasing the receiver and overlay. It cancels pending work and stops the current attempt. Destruction of a previous instance leaves a replacement's connection intact.
+
 Restore the Managed Profile's storage or install-source grants through [Bootstrap deployment grants](bootstrap-helper.md#部署授权). Authority checks at the product entry points determine when to open the read-only reinstall page. [UX entry points](ui.md)
 
 <a id="解锁vpn-与激活"></a>

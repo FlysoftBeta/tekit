@@ -48,6 +48,7 @@ import app.tekit.protocol.describe
 class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
 
+    private var userPresentRegistered = false
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var automator: EngineerModeAutomator? = null
@@ -58,6 +59,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private var tapCount = 0
     private var tapGeneration = 0
 
+    private val openEngineeringMode = Runnable { startEngineeringMode() }
     private val poll = Runnable { tick() }
     private val finishOnDone = Runnable { finishActivation(MSG_DONE) }
     private val waitForExit = Runnable { awaitEngineeringModeExit() }
@@ -73,7 +75,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     private val userPresent = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_USER_PRESENT) {
+            if (instance === this@EngineerModeActivationService && intent.action == Intent.ACTION_USER_PRESENT) {
                 ActivationController.onUserPresent()
             }
         }
@@ -82,7 +84,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     override fun onServiceConnected() {
         super.onServiceConnected()
         if ((application as TekitApplication).companionRuntime == null) return
-        if (instance !== this) {
+        if (!userPresentRegistered) {
             // SystemUI sends this protected broadcast.
             ContextCompat.registerReceiver(
                 this,
@@ -90,8 +92,9 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
                 IntentFilter(Intent.ACTION_USER_PRESENT),
                 ContextCompat.RECEIVER_EXPORTED,
             )
-            instance = this
+            userPresentRegistered = true
         }
+        instance = this
         val info = serviceInfo
         if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -108,17 +111,40 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        if (running) {
-            finishActivation("无障碍服务已断开")
-        }
-        main.removeCallbacks(waitForExit)
+        disconnect()
+        super.onDestroy()
+    }
+
+    private fun disconnect() {
         if (instance === this) {
-            unregisterReceiver(userPresent)
             instance = null
         }
+        val wasRunning = running
+        running = false
+        finishing = false
+        automator = null
+        tapGeneration++
+        DaemonRegistry.removeListener(daemonChanged)
+        main.removeCallbacksAndMessages(null)
+
+        if (userPresentRegistered) {
+            userPresentRegistered = false
+            try {
+                unregisterReceiver(userPresent)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not unregister the user-present receiver", failure)
+            }
+        }
         removeOverlay()
-        super.onDestroy()
+        if (wasRunning) {
+            ActivationController.finished("无障碍服务已断开")
+        }
     }
 
     /** Starts one activation; called from [ActivationController] on the main thread. */
@@ -235,7 +261,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             windowManager.addView(view, params)
             overlay = view
             overlayParams = params
-            view.post { startEngineeringMode() }
+            view.post(openEngineeringMode)
             true
         } catch (failure: RuntimeException) {
             Log.w(TAG, "could not add the activation overlay: ${failure.describe()}", failure)
@@ -391,8 +417,9 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         val view = overlay ?: return
         overlay = null
         overlayParams = null
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        view.removeCallbacks(openEngineeringMode)
         try {
+            val windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
             windowManager.removeView(view)
         } catch (failure: RuntimeException) {
             Log.w(TAG, "could not remove the activation overlay: ${failure.describe()}", failure)

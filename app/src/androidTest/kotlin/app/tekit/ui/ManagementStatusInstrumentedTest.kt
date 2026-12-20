@@ -8,6 +8,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import app.tekit.DockActivity
+import app.tekit.EngineerModeActivationService
 import app.tekit.MainActivity
 import app.tekit.MainUserVpnActivity
 import app.tekit.R
@@ -52,6 +53,32 @@ class ManagementStatusInstrumentedTest {
         assertEquals(RuntimeRole.UNSUPPORTED, application.role)
         assertNull(application.companionRuntime)
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+    }
+
+    @Test
+    fun unbindClearsTheServiceBeforeDestroyEvenIfReceiverCleanupFails() {
+        // An unattached service cannot unregister a receiver. Exercise that failure without
+        // enabling accessibility or starting a Companion runtime on the test device.
+        val service = EngineerModeActivationService()
+        val type = service.javaClass
+        val instance = type.getDeclaredField("instance").apply { isAccessible = true }
+        val registered = type.getDeclaredField("userPresentRegistered").apply { isAccessible = true }
+        assertNull(EngineerModeActivationService.current())
+        try {
+            instance.set(null, service)
+            registered.setBoolean(service, true)
+            assertTrue(EngineerModeActivationService.isConnected())
+            service.onUnbind(Intent())
+            assertFalse(EngineerModeActivationService.isConnected())
+            assertFalse(registered.getBoolean(service))
+
+            val replacement = EngineerModeActivationService()
+            instance.set(null, replacement)
+            service.onDestroy()
+            assertEquals(replacement, EngineerModeActivationService.current())
+        } finally {
+            instance.set(null, null)
+        }
     }
 
     @Test
