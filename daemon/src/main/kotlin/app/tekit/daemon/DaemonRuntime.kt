@@ -232,10 +232,11 @@ internal class DaemonRuntime {
         }
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
+        // Restoring an open trial needs the window manager from a live App session.
+        lifecycle.onExit("main display density") { mainScope.display.close() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
-        lifecycle.onExit("main display density") { mainScope.display.close() }
         // Announce the replacement before asking the holder to leave so the App can switch to it.
         val announcement = if (acquired == null) bridge.announce(ANNOUNCE_TIMEOUT_MS) else null
         if (announcement == Announcement.NO_ANSWER) {

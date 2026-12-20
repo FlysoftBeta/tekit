@@ -20,11 +20,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 /**
  * Pushes the daemon binder into the App through the App's exported bridge provider.
@@ -41,7 +39,7 @@ import kotlinx.coroutines.launch
 internal class AppBridge(
     private val providers: ProviderClient,
     private val daemon: IBinder,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val providerUserId: Int,
     private val expectedUserId: Int,
     private val onAttached: (AppSession) -> Unit,
@@ -55,21 +53,15 @@ internal class AppBridge(
         }
     }
 
-    private val guard = Any()
-    private var job: Job? = null
-
-    @Volatile
-    private var current: Attachment? = null
+    private val connection = AppBridgeConnection<Attachment>(
+        scope = CoroutineScope(scope.coroutineContext + Dispatchers.IO),
+        publishSession = { onAttached(it.session) },
+        withdrawSession = ::withdrawSession,
+        release = ::unlink,
+    )
 
     /** Starts the attach loop; a second call while it runs is ignored. */
-    fun start() {
-        synchronized(guard) {
-            if (job?.isActive == true) {
-                return
-            }
-            job = scope.launch(Dispatchers.IO) { run() }
-        }
-    }
+    fun start() = connection.start(::run)
 
     /**
      * Pushes the daemon binder into the App once, before this instance owns the lock, and waits up
@@ -132,67 +124,44 @@ internal class AppBridge(
         }
     }
 
-    /** Stops the loop and drops the current death recipient. */
-    fun stop() {
-        val running = synchronized(guard) {
-            val active = job
-            job = null
-            active
-        }
-        running?.cancel()
-        val attachment = current
-        current = null
-        if (attachment != null) {
-            unlink(attachment)
-        }
-    }
+    /** Permanently stops the loop and withdraws any published session. */
+    fun stop() = connection.stop()
 
     private suspend fun run() {
-        try {
-            while (currentCoroutineContext().isActive) {
-                val next = try {
-                    attach()
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: RpcException) {
-                    Log.d(TAG, "App bridge attach pending: ${failure.describe()}")
-                    null
-                } catch (failure: Throwable) {
-                    Log.w(TAG, "App bridge attach failed: ${failure.describe()}", failure)
-                    null
-                }
-                if (next == null) {
-                    delay(RETRY_MS)
-                    continue
-                }
-                current = next
-                try {
-                    onAttached(next.session)
-                    Log.i(TAG, "attached to ${next.session.packageName} (uid ${next.session.appUid})")
-                } catch (failure: Throwable) {
-                    Log.e(TAG, "could not publish the App session: ${failure.describe()}", failure)
-                }
+        while (currentCoroutineContext().isActive) {
+            val next = try {
+                attach()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RpcException) {
+                Log.d(TAG, "App bridge attach pending: ${failure.describe()}")
+                null
+            } catch (failure: Throwable) {
+                Log.w(TAG, "App bridge attach failed: ${failure.describe()}", failure)
+                null
+            }
+            if (next == null || !publish(next)) {
+                delay(RETRY_MS)
+                continue
+            }
+            try {
+                Log.i(TAG, "attached to ${next.session.packageName} (uid ${next.session.appUid})")
                 next.gone.await()
                 Log.i(TAG, "the App went away; attaching again")
-                clearIfCurrent(next)
-            }
-        } finally {
-            val attachment = current
-            current = null
-            if (attachment != null) {
-                unlink(attachment)
+            } finally {
+                connection.detach(next)
             }
         }
     }
 
-    private fun clearIfCurrent(attachment: Attachment) {
-        synchronized(guard) {
-            if (current !== attachment) {
-                return
-            }
-            current = null
-        }
-        unlink(attachment)
+    private fun publish(attachment: Attachment): Boolean = try {
+        connection.publish(attachment)
+    } catch (failure: Throwable) {
+        Log.e(TAG, "could not publish the App session: ${failure.describe()}", failure)
+        false
+    }
+
+    private fun withdrawSession() {
         try {
             onDetached()
         } catch (failure: Throwable) {
@@ -201,33 +170,37 @@ internal class AppBridge(
     }
 
     private fun attach(): Attachment {
-        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, providerUserId)
-        try {
-            val provider = handle.provider
-            val extras = Bundle().apply {
-                putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
-                putInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE, DaemonVersion.code)
-                putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
-                putInt(Endpoints.BRIDGE_EXTRA_UID, Process.myUid())
+        var linked: Attachment? = null
+        return try {
+            providers.open(Endpoints.BRIDGE_AUTHORITY, providerUserId).use { handle ->
+                val provider = handle.provider
+                val extras = Bundle().apply {
+                    putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
+                    putInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE, DaemonVersion.code)
+                    putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
+                    putInt(Endpoints.BRIDGE_EXTRA_UID, Process.myUid())
+                }
+                val reply = providers.call(
+                    provider,
+                    Endpoints.BRIDGE_AUTHORITY,
+                    Endpoints.BRIDGE_METHOD_ATTACH,
+                    null,
+                    extras,
+                ) ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge attach returned no reply")
+                val session = sessionFrom(reply)
+                val binder = provider.asBinder()
+                val attachment = Attachment(binder, session)
+                try {
+                    binder.linkToDeath(attachment, 0)
+                } catch (failure: RemoteException) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "the App died while attaching", failure)
+                }
+                linked = attachment
+                attachment
             }
-            val reply = providers.call(
-                provider,
-                Endpoints.BRIDGE_AUTHORITY,
-                Endpoints.BRIDGE_METHOD_ATTACH,
-                null,
-                extras,
-            ) ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge attach returned no reply")
-            val session = sessionFrom(reply)
-            val binder = provider.asBinder()
-            val attachment = Attachment(binder, session)
-            try {
-                binder.linkToDeath(attachment, 0)
-            } catch (failure: RemoteException) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "the App died while attaching", failure)
-            }
-            return attachment
-        } finally {
-            handle.close()
+        } catch (failure: Throwable) {
+            linked?.let(::unlink)
+            throw failure
         }
     }
 
@@ -330,7 +303,7 @@ internal class AppBridge(
         } catch (failure: RemoteException) {
             // The App is already gone; there is no local death recipient left.
         } catch (failure: RuntimeException) {
-            // The recipient was already unlinked by another path.
+            Log.w(TAG, "could not unlink the App death recipient: ${failure.describe()}", failure)
         }
     }
 
