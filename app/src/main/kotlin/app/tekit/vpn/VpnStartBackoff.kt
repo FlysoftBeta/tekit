@@ -5,11 +5,17 @@ import android.os.SystemClock
 
 internal const val VPN_RETRY_MS = 5_000L
 
-internal class VpnStartBackoff {
+internal class VpnStartBackoff(private val now: () -> Long = SystemClock::elapsedRealtime) {
     private var failureBackoffMs = 0L
     private var nextStartAttemptAt = 0L
 
-    fun waiting(): Boolean = SystemClock.elapsedRealtime() < nextStartAttemptAt
+    fun waiting(): Boolean = now() < nextStartAttemptAt
+
+    /** Clears the retry delay when a prerequisite for startup becomes unavailable. */
+    fun canAttempt(available: Boolean): Boolean {
+        if (!available) reset()
+        return available && !waiting()
+    }
 
     /**
      * Arms the delay before the next start attempt. It is armed on every attempt, so a service that
@@ -22,7 +28,7 @@ internal class VpnStartBackoff {
             } else {
                 (failureBackoffMs * 2).coerceAtMost(60_000L)
             }
-        nextStartAttemptAt = SystemClock.elapsedRealtime() + failureBackoffMs
+        nextStartAttemptAt = now() + failureBackoffMs
     }
 
     fun reset() {

@@ -102,8 +102,11 @@ internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreference
         val afterPolicy = VpnController.state.value
         if (VpnStartupPolicy.isLive(afterPolicy)) {
             backoff.reset()
-        } else if (VpnStartupPolicy.followForwarder(wanted, enabled, afterPolicy) == ForwarderAction.START &&
-            !backoff.waiting() && stillCurrent()
+            return
+        }
+        if (!stillCurrent()) return
+        if (backoff.canAttempt(connection.endpoint.isReady()) &&
+            VpnStartupPolicy.followForwarder(wanted, enabled, afterPolicy) == ForwarderAction.START
         ) {
             backoff.arm()
             VpnController.start(context)
