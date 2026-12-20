@@ -7,9 +7,11 @@ import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 
 /** A private callback for each active PackageInstaller session. */
 class InstallStatusReceiver : BroadcastReceiver() {
@@ -22,7 +24,7 @@ class InstallStatusReceiver : BroadcastReceiver() {
 
         internal suspend fun awaitResult(
             context: Context,
-            operation: suspend (IntentSender, Channel<Intent>) -> Unit,
+            operation: suspend (IntentSender, ReceiveChannel<Intent>) -> Unit,
         ) {
             val key = Uri.fromParts("tekit-install", UUID.randomUUID().toString(), null)
             val status = Intent(context, InstallStatusReceiver::class.java).setData(key)
@@ -33,9 +35,13 @@ class InstallStatusReceiver : BroadcastReceiver() {
             try {
                 operation(pending.intentSender, results)
             } finally {
-                pending.cancel()
                 callbacks.remove(key)
-                results.close()
+                results.cancel()
+                try {
+                    pending.cancel()
+                } catch (failure: RuntimeException) {
+                    Log.w("InstallStatusReceiver", "could not cancel the install status callback", failure)
+                }
             }
         }
     }

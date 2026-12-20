@@ -75,6 +75,17 @@ class AppDomainsTest {
         assertEquals(ProfileInstallOutcome.CANCELLED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_ABORTED))
         assertEquals(ProfileInstallOutcome.BLOCKED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_BLOCKED))
         assertEquals(ProfileInstallOutcome.FAILED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_CONFLICT))
+        assertEquals(ProfileInstallOutcome.FAILED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_TIMEOUT))
+    }
+
+    @Test
+    fun missingAndUnknownProfileInstallStatusesLeaveTheResultUnconfirmed() {
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            profileInstallOutcome(Int.MIN_VALUE)
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            profileInstallOutcome(99)
+        }
     }
 
     @Test

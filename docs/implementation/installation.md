@@ -26,11 +26,14 @@ On AOSP Android 9, a new ordinary app install requested by tekit as an unaffilia
 
 | Android status | Window outcome |
 | --- | --- |
-| `STATUS_PENDING_USER_ACTION` | Opens the system confirmation and waits for the session result. A missing or unusable confirmation intent produces a failure. |
+| `STATUS_PENDING_USER_ACTION` | Opens Android's confirmation window and waits for a terminal status. A missing confirmation Intent leaves the outcome unconfirmed. |
 | `STATUS_SUCCESS` | Reads the package through the profile's `PackageManager`. Both package name and `longVersionCode` must match. |
-| `STATUS_FAILURE_ABORTED` | Reports cancellation. |
+| `STATUS_FAILURE_ABORTED` | Reports cancellation and keeps the package available for an explicit retry. |
 | `STATUS_FAILURE_BLOCKED` | Reports a system block or the applicable source policy restriction. |
-| Other failure | Reports a system install failure. |
+| Other Android failure status | Reports a system install failure, including Android's own `STATUS_FAILURE_TIMEOUT`. |
+| Missing or unrecognized status | Reports an unconfirmed outcome. |
+
+Primary waits up to five minutes for each PackageInstaller callback. The first wait starts after submission. If Android requests confirmation, the next wait starts when the installer window launches. A missing callback or an uncertain submission leaves the result unconfirmed. The user can close the window and check My Apps. Primary never resubmits the package automatically.
 
 The window can include Android's `EXTRA_STATUS_MESSAGE` and offers Retry on install failure. After a success receipt, a failed read, missing package or version mismatch produces an unconfirmed result with Finish as the sole action. Verified success writes any bundled OBBs under `Android/obb/<package>` in the profile's shared storage. An OBB write error adds a warning to the success result. The Open action requires a launcher intent. [Android 9 policy rejection](emulator.md#android-9-域内安装受限) · [Android 9 install confirmation](emulator.md#android-9-域内安装确认)
 

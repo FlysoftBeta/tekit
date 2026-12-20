@@ -15,7 +15,11 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val PROFILE_INSTALL_CALLBACK_TIMEOUT_MS = 300_000L
 
 internal data class ProfileApp(
     val packageName: String,
@@ -59,6 +63,7 @@ internal object ProfileApps {
             setSize(apks.sumOf { it.size })
         }
         val id = installer.createSession(params)
+        var commitAttempted = false
         try {
             InstallStatusReceiver.awaitResult(context) { status, results ->
                 installer.openSession(id).use { session ->
@@ -76,10 +81,11 @@ internal object ProfileApps {
                         }
                     }
                     coroutineContext.ensureActive()
+                    commitAttempted = true
                     session.commit(status)
                 }
                 while (true) {
-                    val result = results.receive()
+                    val result = results.awaitProfileInstallCallback()
                     val outcome = profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))
                     if (outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) {
                         val users = context.getSystemService(UserManager::class.java)
@@ -92,7 +98,8 @@ internal object ProfileApps {
                     when (outcome) {
                         ProfileInstallOutcome.CONFIRM -> {
                             val confirmation = result.confirmationIntent()
-                                ?: throw InstallPackageException(context.getString(R.string.install_confirmation_missing))
+                                ?: throw ProfileInstallUnconfirmedException()
+                            // Wait for the UI to launch Android's prompt before starting the next callback deadline.
                             confirm(confirmation)
                         }
                         ProfileInstallOutcome.SUCCESS -> break
@@ -111,6 +118,11 @@ internal object ProfileApps {
                     }
                 }
             }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RuntimeException) {
+            if (!commitAttempted) throw failure
+            throw ProfileInstallUnconfirmedException(failure)
         } finally {
             runCatching { installer.abandonSession(id) }
         }
@@ -140,6 +152,10 @@ internal object ProfileApps {
 internal class ProfileInstallException(val messageId: Int, val detail: String? = null) : IOException()
 
 internal class ProfileInstallUnconfirmedException(cause: Exception? = null) : IOException(cause)
+
+internal suspend fun <T : Any> ReceiveChannel<T>.awaitProfileInstallCallback(
+    timeoutMs: Long = PROFILE_INSTALL_CALLBACK_TIMEOUT_MS,
+): T = withTimeoutOrNull(timeoutMs) { receive() } ?: throw ProfileInstallUnconfirmedException()
 
 internal fun LocalApk.confirmProfileInstall(readInstalled: () -> Pair<String?, Long>) {
     val (installedPackage, installedVersion) = try {
@@ -173,5 +189,11 @@ internal fun profileInstallOutcome(status: Int): ProfileInstallOutcome = when (s
     PackageInstaller.STATUS_SUCCESS -> ProfileInstallOutcome.SUCCESS
     PackageInstaller.STATUS_FAILURE_ABORTED -> ProfileInstallOutcome.CANCELLED
     PackageInstaller.STATUS_FAILURE_BLOCKED -> ProfileInstallOutcome.BLOCKED
-    else -> ProfileInstallOutcome.FAILED
+    PackageInstaller.STATUS_FAILURE,
+    PackageInstaller.STATUS_FAILURE_INVALID,
+    PackageInstaller.STATUS_FAILURE_CONFLICT,
+    PackageInstaller.STATUS_FAILURE_STORAGE,
+    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
+    PackageInstaller.STATUS_FAILURE_TIMEOUT -> ProfileInstallOutcome.FAILED
+    else -> throw ProfileInstallUnconfirmedException()
 }

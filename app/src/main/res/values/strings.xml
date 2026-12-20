@@ -108,7 +108,6 @@
     <string name="install_splits_change">修改分片</string>
     <string name="install_tag_expansion">数据包 %1$s</string>
     <string name="install_downgrade_hint">旧版本可能无法读取现有的应用数据。</string>
-    <string name="install_confirmation_missing">系统未返回安装确认界面。</string>
     <string name="install_cancelled">此次安装已中止。</string>
     <string name="install_blocked">Android 阻止了此次安装。</string>
     <string name="install_apps_restricted">工作资料策略禁止安装应用。</string>
