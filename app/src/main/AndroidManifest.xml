@@ -244,6 +244,13 @@
             android:exported="true" />
 
         <provider
+            android:name=".primary.bootstrap.PrimaryStartupProvider"
+            android:authorities="app.tekit.primary-startup"
+            android:directBootAware="false"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <provider
             android:name=".logs.LogContentProvider"
             android:authorities="app.tekit.logs"
             android:exported="false"

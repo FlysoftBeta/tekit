@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import app.tekit.R
+import app.tekit.UnlockState
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 
@@ -60,6 +61,10 @@ class ProfileProvisioningActivity : ComponentActivity() {
         try {
             val request = provisioningIntent()
             if (request == null) {
+                showResult(R.string.profile_provisioning_unavailable)
+                return
+            }
+            if (currentUserId() != Endpoints.USER_ID || !UnlockState.isScreenUnlocked(this)) {
                 showResult(R.string.profile_provisioning_unavailable)
                 return
             }

@@ -67,13 +67,16 @@ function createFakeAdb(options = {}) {
         props: { ...PROPS, ...(options.props ?? {}) },
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
+        daemonAssist: options.daemonAssist ?? 'process-observed',
         profileUser: options.profileUser ?? '10',
         managedInstall: options.managedInstall ?? 'ok',
+        installedVersion: options.installedVersion ?? 55,
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
         /** Lock screen state per read; the last one repeats. */
         keyguard: [...(options.keyguard ?? [false])],
+        userDump: [...(options.userDump ?? ['Started users state: [0=RUNNING_UNLOCKED, 10=RUNNING_UNLOCKED]'])],
     };
     // No `pm path app.tekit` branch: the installer verifies the managed package only, so a
     // main-user path lookup would fall through and be caught by the explicit command assertions.
@@ -102,7 +105,8 @@ function createFakeAdb(options = {}) {
                 return ok({ stdout: `${state.props[list[1]] ?? ''}\n` });
             }
             if (command === 'dumpsys user') {
-                return ok({ stdout: 'UserInfo{0:Owner} state=RUNNING_UNLOCKED\n' });
+                const userDump = state.userDump.length > 1 ? state.userDump.shift() : state.userDump[0];
+                return ok({ stdout: `${userDump}\n` });
             }
             if (command === 'dumpsys window policy') {
                 const showing = state.keyguard.length > 1 ? state.keyguard.shift() : state.keyguard[0];
@@ -121,7 +125,7 @@ function createFakeAdb(options = {}) {
                 });
             }
             if (command === 'dumpsys package app.tekit') {
-                return ok({ stdout: 'versionCode=55 versionName=2.0.0\n' });
+                return ok({ stdout: `versionCode=${state.installedVersion} versionName=2.0.0\n` });
             }
             if (command === 'settings get global tekit_managed_profile_user') {
                 if (state.profileUser === 'command-fail') {
@@ -151,13 +155,35 @@ function createFakeAdb(options = {}) {
                 return ok();
             }
             if (list.includes(BOOTSTRAP_CLASS)) {
+                const receipt = 'tekit-adb: primary-ready user=10 versionCode=55';
                 if (state.bootstrap === 'fail') {
                     return failure({ stdout: 'partial stdout', stderr: 'bootstrap exploded' });
                 }
                 if (state.bootstrap === 'timeout') {
-                    return { ...failure(), timedOut: true, code: null, error: null };
+                    return failure({ timedOut: true, code: null });
                 }
-                return ok({ stdout: 'bootstrap ok\n' });
+                if (state.bootstrap === 'timeout-after-ready') {
+                    return failure({ timedOut: true, code: null, stdout: `${receipt}\n` });
+                }
+                if (state.bootstrap === 'no-result') {
+                    return ok({ stdout: 'bootstrap ok\n' });
+                }
+                if (state.bootstrap === 'legacy-launch') {
+                    return ok({ stdout: 'tekit-adb: primary-launched user=10\n' });
+                }
+                if (state.bootstrap === 'stderr-receipt') {
+                    return ok({ stderr: `${receipt}\n` });
+                }
+                if (state.bootstrap === 'duplicate-receipt') {
+                    return ok({ stdout: `${receipt}\n${receipt}\n` });
+                }
+                if (state.bootstrap === 'malformed-receipt') {
+                    return ok({ stdout: `${receipt} extra\n` });
+                }
+                if (state.bootstrap === 'nonzero-after-ready') {
+                    return failure({ code: 1, stdout: `${receipt}\n`, stderr: 'bootstrap exploded' });
+                }
+                return ok({ stdout: `${receipt}\ntekit-adb: daemon-assist ${state.daemonAssist}\n` });
             }
             return ok();
         },
@@ -209,6 +235,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
     assert.equal(run.serial, 'SER1');
     assert.equal(run.daemonPid, 4242);
+    assert.equal(run.daemonAssist, 'process-observed');
     assert.equal(run.versionCode, 55);
     assert.equal(run.versionName, '2.0.0');
     assert.equal(run.profileUserId, 10);
@@ -315,7 +342,7 @@ test('verifies only the managed profile and App, with no main-user package check
 });
 
 test('fails install when the bootstrap marker is missing or invalid', async (t) => {
-    for (const value of ['null', '', 'abc', '0', '-1', '1.5', '010']) {
+    for (const value of ['null', '', 'abc', '0', '-1', '1.5', '010', '100000']) {
         const { apk } = fixture(t);
         const adb = createFakeAdb({ profileUser: value });
         const error = await failWith({
@@ -378,51 +405,86 @@ test('fails install when app.tekit is not installed for the managed profile user
     }
 });
 
-test('fails at daemon, prints the phase, error and filtered logcat tail', async (t) => {
-    const { apk, directory } = fixture(t);
+test('reports a missing daemon process after verifying deployed Primary', async (t) => {
+    const { apk } = fixture(t);
     const adb = createFakeAdb({ daemon: 'missing' });
     let clock = 0;
-    const now = () => {
-        clock += 5_000;
-        return clock;
-    };
-    const config = { apk, serial: 'SER1', appConfig: { x: 1 }, timeouts: TIMEOUTS };
+    const now = () => clock += 5_000;
+    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
 
-    const error = await failWith({ config, adb, log: () => {}, now, sleep: async () => {} });
+    const run = await runInstaller({ config, adb, log: () => {}, now, sleep: async () => {} });
 
-    assert.equal(error instanceof InstallerError, true);
-    assert.equal(error.run.failedPhase, 'daemon');
-    assert.equal(error.run.outDir, undefined);
-    assert.equal(error.outDir, undefined);
-    assert.match(error.message, /tekit-daemon is not running/);
-    assert.match(error.message, /EngineerMode/);
-    assert.match(error.message, /target=managed/);
-    assert.match(error.message, /bootstrap log/);
-    assert.match(error.message, /profile marker/);
-    assert.match(error.message, /logcat/);
-    assert.doesNotMatch(error.message, /accessibility|Open the App/);
-    assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the failure writes no files');
+    assert.equal(run.profileUserId, 10);
+    assert.equal(run.daemonAssist, 'process-unobserved');
+    assert.equal(run.daemonPid, null);
+    assert.equal(run.phases.find((phase) => phase.name === 'install').status, 'passed');
+    assert.equal(run.phases.find((phase) => phase.name === 'daemon').status, 'warning');
+    assert.equal(run.phases.at(-1).status, 'passed');
+});
 
-    const logcatCall = adb.calls.shell.find((call) => call.args[0] === 'logcat');
-    assert.deepEqual(logcatCall.args, ['logcat', '-d', '-v', 'threadtime', '-t', '4000']);
-    assert.equal(logcatCall.timeoutMs, 30_000);
+test('verifies the deployment after optional assistance fails or times out', async (t) => {
+    const { apk } = fixture(t);
+    for (const scenario of [
+        { options: { daemonAssist: 'failed' }, outcome: 'failed' },
+        { options: { bootstrap: 'timeout-after-ready' }, outcome: 'timed-out' },
+    ]) {
+        const adb = createFakeAdb(scenario.options);
+        const run = await runInstaller({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
 
-    const report = formatFailureReport(error.run);
-    assert.match(report, /^installer: failed at daemon\n/);
-    assert.match(report, /tekit-daemon is not running/);
-    assert.match(report, /ActivityManager: Start proc 4242:tekit-daemon/);
-    assert.match(report, /AndroidRuntime: FATAL EXCEPTION/);
-    assert.match(report, /app\.tekit: activation failed/);
-    assert.match(report, /PackageManager: Package app\.tekit installed/);
-    assert.doesNotMatch(report, /unrelated noise/, 'unrelated logcat lines are filtered out');
-    assert.match(report, /installer: logcat \(last 5 of 5 matching lines, logcat -d -v threadtime -t 4000\):/);
-    assert.doesNotMatch(report, /diagnostics|summary\.json|\.png|\.xml/);
+        assert.equal(run.daemonAssist, scenario.outcome);
+        assert.equal(run.profileUserId, 10);
+        assert.equal(run.daemonPid, null);
+        assert.equal(run.phases.find((phase) => phase.name === 'daemon').status, 'warning');
+        const commands = adb.calls.shell.map((call) => call.args.join(' '));
+        assert.ok(commands.includes('settings get global tekit_managed_profile_user'));
+        assert.ok(commands.includes('pm list packages --user 10 app.tekit'));
+    }
+});
 
-    const removals = adb.calls.shell
-        .filter((call) => call.args[0] === 'rm')
-        .map((call) => call.args[2]);
-    assert.ok(removals.includes(REMOTE_APK));
-    assert.ok(removals.includes(REMOTE_APP_CONFIG));
+test('fails on a marker for a different target after optional assistance fails', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ profileUser: '11', daemonAssist: 'failed' });
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+
+    assert.equal(error.run.failedPhase, 'install');
+    assert.match(error.message, /managed profile user 11.*verified Primary readiness in user 10/);
+    assert.equal(adb.calls.shell.some((call) => call.args[0] === 'pidof'), false);
+});
+
+test('fails without exactly one valid Primary readiness result on helper stdout', async (t) => {
+    const { apk } = fixture(t);
+    for (const bootstrap of [
+        'timeout',
+        'no-result',
+        'legacy-launch',
+        'stderr-receipt',
+        'duplicate-receipt',
+        'malformed-receipt',
+    ]) {
+        const adb = createFakeAdb({
+            bootstrap,
+            logcat: ['01-02 12:34:56.000  1000  1000 I tekit-adb: primary-ready user=10 versionCode=55'],
+        });
+        const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+        assert.equal(error.run.failedPhase, 'bootstrap');
+        assert.match(error.message, /Primary readiness/);
+    }
+});
+
+test('fails when the helper exits nonzero after printing readiness', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ bootstrap: 'nonzero-after-ready' });
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+    assert.equal(error.run.failedPhase, 'bootstrap');
+    assert.match(error.message, /bootstrap helper failed \(exit 1\)/);
+});
+
+test('fails when the installed version differs from the Primary readiness result', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ installedVersion: 56 });
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+    assert.equal(error.run.failedPhase, 'install');
+    assert.match(error.message, /installed APK has versionCode=56.*readiness with versionCode=55/);
 });
 
 test('keeps only the last 100 matching logcat lines', async (t) => {
@@ -431,7 +493,7 @@ test('keeps only the last 100 matching logcat lines', async (t) => {
     for (let index = 0; index < 150; index += 1) {
         lines.push(`01-01 00:00:01.000  100  200 I app.tekit: entry ${String(index).padStart(3, '0')}`);
     }
-    const adb = createFakeAdb({ daemon: 'missing', logcat: lines });
+    const adb = createFakeAdb({ bootstrap: 'fail', logcat: lines });
     let clock = 0;
     const now = () => {
         clock += 5_000;
@@ -476,21 +538,17 @@ test('fails at bootstrap, prints helper stdout/stderr and still cleans up', asyn
 
 test('records a logcat failure without replacing the primary error', async (t) => {
     const { apk } = fixture(t);
-    const adb = createFakeAdb({ daemon: 'missing', logcat: 'fail' });
-    let clock = 0;
-    const now = () => {
-        clock += 5_000;
-        return clock;
-    };
+    const adb = createFakeAdb({ bootstrap: 'fail', logcat: 'fail' });
     const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
 
-    const error = await failWith({ config, adb, log: () => {}, now, sleep: async () => {} });
+    const error = await failWith({ config, adb, log: () => {} });
     const report = formatFailureReport(error.run);
 
-    assert.equal(error.run.failedPhase, 'daemon');
-    assert.match(error.message, /tekit-daemon is not running/);
-    assert.match(report, /^installer: failed at daemon\n/);
-    assert.match(report, /tekit-daemon is not running/);
+    assert.ok(error instanceof InstallerError);
+    assert.equal(error.run.failedPhase, 'bootstrap');
+    assert.match(error.message, /bootstrap exploded/);
+    assert.match(report, /^installer: failed at bootstrap\n/);
+    assert.match(report, /bootstrap exploded/);
     assert.match(report, /installer: logcat unavailable: .*logcat exploded/);
     assert.doesNotMatch(report, /installer: logcat \(/);
 });
@@ -539,6 +597,36 @@ test('waits until the lock screen of an unlocked user is dismissed', async (t) =
 
     assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
     assert.equal(lines.filter((line) => line.includes('dismiss the lock screen')).length, 1);
+});
+
+test('a running unlocked work profile cannot satisfy the main user preflight', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({
+        userDump: ['UserInfo{0:Owner:13} state=RUNNING_LOCKED\nUserInfo{10:Work:30} state=RUNNING_UNLOCKED'],
+    });
+    let clock = 0;
+    const now = () => clock += 5_000;
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, now, log: () => {} });
+
+    assert.equal(error.run.failedPhase, 'unlock');
+    assert.match(error.message, /Main User 0 is not running unlocked \(RUNNING_LOCKED\)/);
+    assert.equal(adb.calls.push.length, 0);
+});
+
+test('resumes when Main User unlocks while the work profile is already unlocked', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({
+        userDump: [
+            'Started users state: [0=RUNNING_LOCKED, 10=RUNNING_UNLOCKED]',
+            'Started users state: {0=1, 10=3}',
+            'Started users state: [0=RUNNING_UNLOCKED, 10=RUNNING_UNLOCKED]',
+        ],
+    });
+    const run = await runInstaller({ config: { apk, timeouts: TIMEOUTS }, adb, sleep: async () => {}, log: () => {} });
+
+    assert.equal(run.profileUserId, 10);
+    assert.equal(adb.calls.shell.filter((call) => call.args.join(' ') === 'dumpsys user').length, 4);
+    assert.equal(adb.calls.push.length, 1);
 });
 
 test('a lock screen that stays fails the unlock phase before anything is pushed', async (t) => {

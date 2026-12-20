@@ -6,7 +6,7 @@ run on the build machine, never on the device.
 
 | Tool | Entry | Role |
 | --- | --- | --- |
-| Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies the managed profile marker and `app.tekit` in the managed profile, and waits for `tekit-daemon` |
+| Installer | `node boot/installer/index.js` | Runs the device-side `tekit-adb` helper, verifies Primary readiness and installation in the managed profile, and reports optional Daemon startup assistance |
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
 The composite release package carries this directory under `tekit/boot/`. The architecture,
@@ -55,12 +55,13 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 
 ## Installer
 
-On the main user, an authorized administrator installs the signed APK through an approved channel
-and opens **tekit 管理员部署**. The entry point opens Android's work profile setup when the device
-supports managed users, the app sees no other profile, and device policy permits enrollment. Cancel
-if Android asks to remove an existing work profile. Android determines the initial set of enabled
-system apps in the profile. Finish enrollment and enable and unlock the work profile before running
-the installer with the same signed APK.
+In the unlocked Main User, an authorized administrator installs the signed APK through an approved
+channel and opens **tekit 管理员部署**. The entry point opens Android's work profile setup when the
+device supports managed users, the app sees no other profile, and device policy permits enrollment.
+Cancel if Android asks to remove an existing work profile. Android determines the initial set of
+enabled system apps in the profile. After enrollment, enable the work profile. The device user
+unlocks both users, dismisses the lock screen, leaves the Main User in the foreground, and authorizes
+the host's ADB connection on the device. Run the installer with the same signed APK.
 
 ```powershell
 # from the project root
@@ -68,8 +69,9 @@ node boot/installer/index.js
 node boot/installer/index.js --config C:\path\to\installer.json
 ```
 
-`--help` prints the usage. The run exits 0 only when every phase passed; otherwise it exits 1 and
-prints the failed phase, the error and a filtered logcat tail to stderr.
+`--help` prints the usage. The run exits 0 after verifying the Primary deployment, including when
+the Daemon assistance phase reports a warning. A deployment failure exits 1 and reports the failed
+phase, the error and a filtered logcat tail to stderr.
 
 ### Installer config
 
@@ -89,12 +91,12 @@ directory, and the first existing file wins.
 | Phase | What it does | Pass condition |
 | --- | --- | --- |
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
-| `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
+| `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
-| `bootstrap` | Runs the pushed APK's `BootstrapMain` as uid 2000: `CLASSPATH=/data/local/tmp/tekit-install.apk app_process /system/bin --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config /data/local/tmp/tekit-installer-app-config.json]` | Helper exits 0 within `bootstrapSec` |
-| `install` | Reads `settings get global tekit_managed_profile_user`, then `pm list packages --user <id> app.tekit`, then `dumpsys package app.tekit` | The marker is a positive integer, the managed package is listed and the package metadata is readable |
-| `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec`; the helper starts it through the engineering mode with target=managed |
-| `done` | Records completion | All previous phases passed |
+| `bootstrap` | Runs the pushed APK's `BootstrapMain` as uid 2000: `CLASSPATH=/data/local/tmp/tekit-install.apk app_process /system/bin --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config /data/local/tmp/tekit-installer-app-config.json]` | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
+| `install` | Reads `settings get global tekit_managed_profile_user`, then `pm list packages --user <id> app.tekit`, then `dumpsys package app.tekit` | The marker matches the reported Primary user and the package is installed there. The package dump succeeds and any parsed version code matches the reported version. |
+| `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
+| `done` | Records verified Primary deployment | The required deployment phases passed |
 
 On failure the remaining phases are marked `skipped`. The host removes the staged APK and appConfig
 from `/data/local/tmp`, including on failure. Use the helper output and filtered logcat for diagnosis.
@@ -103,27 +105,30 @@ from `/data/local/tmp`, including on failure. Use the helper output and filtered
 
 The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed APK. In order it:
 
-1. Reads the APK metadata and requires package `app.tekit`.
+1. Verifies that Main User is in the foreground, running and unlocked, with the lock screen
+   dismissed. Reads the APK metadata and requires package `app.tekit`.
 2. Verifies that the main user has exactly one managed profile, with an active tekit Profile Owner,
    and that the profile is enabled, initialized, running, unlocked, and out of quiet mode.
-3. Prepares the install conditions and installs the single base APK into the verified profile with a
-   shell-owned PackageInstaller session.
-4. Reads the installed source directory, rechecks the profile, and records its user ID as
+3. Rechecks Main User, prepares the install conditions and installs the single base APK into the
+   verified profile with a shell-owned PackageInstaller session. The helper attempts to hold a
+   partial wake lock for deployment, with a 180 s limit. A wake lock failure produces a warning.
+4. Checks the installed version and APK source path, rechecks the profile, and records its user ID as
    `Settings.Global.tekit_managed_profile_user` when the marker is absent. An existing marker must
    match that user ID.
 5. Grants the managed App both storage permissions and the `android:activate_vpn` AppOp.
-6. Starts the managed Primary `app.tekit/.SettingsActivity` as the managed user with the optional
-   installer appConfig.
-7. Submits the daemon command for the managed user on the engineering-mode page and waits for
-   `pidof tekit-daemon`.
-8. Verifies the managed install and profile again, then deletes the pushed APK when it is under
-   `/data/local/tmp`.
+6. Rechecks the profile and Main User, then starts `app.tekit/.SettingsActivity` as the managed
+   user with a startup request and any installer appConfig. Waits up to 30 s for a matching receipt
+   from the resumed, focused Primary page with a loaded record and verified management authority.
+7. Rechecks the managed install, profile and marker, then reports
+   `tekit-adb: primary-ready user=<id> versionCode=<code>`.
+8. Attempts Daemon startup assistance on the engineering-mode page, reports the independent
+   `daemon-assist` result and deletes the pushed APK when it is under `/data/local/tmp`.
 
 Android owns profile enrollment and the Profile Owner assignment. Bootstrap stops on a missing or
 ambiguous profile, an unavailable policy query, a missing or third-party owner, or a conflicting
 marker. An authorized administrator verifies the device state and resolves enrollment or marker
 conflicts. A failed Bootstrap leaves completed steps in place, and a rerun verifies the target again.
-The app's Companion setup configures the main user after the managed Primary handshake.
+The app's Companion setup is available after Primary establishes a Daemon session.
 
 ### Engineering-mode page
 
@@ -143,8 +148,9 @@ the engineering-mode page:
 ```
 
 The source directory is the installed managed App's `sourceDir`; it must be whitespace-free. The
-command is not stored under `/sdcard`. The helper waits up to 60 s for `pidof tekit-daemon`; the
-installer's `daemon` phase observes the process within `daemonSec`.
+command is not stored under `/sdcard`. The helper waits up to 60 s for `pidof tekit-daemon` and
+reports `process-observed` or `failed`. After `process-observed`, the host checks again within
+`daemonSec`. Both checks identify a process by name. The host reports the session status as unknown.
 
 ### appConfig pass-through
 
@@ -153,11 +159,10 @@ installer's `daemon` phase observes the process within `daemonSec`.
 a temporary file. The installer pushes the file and appends `--app-config <remote path>` to the
 helper command; it never parses the payload into an installer shape.
 
-The helper reads the file as raw bytes, Base64-encodes them without line wrapping and starts the
-managed Primary with `am start -W -n app.tekit/.SettingsActivity --user <id> --es
-app.tekit.installer.APP_CONFIG <base64>`. The extra goes only to the managed Primary; the bootstrap
-starts and configures no main Companion. A missing, unreadable or larger-than-64 KiB `appConfig`
-file fails the bootstrap before the engineering mode is opened.
+The helper reads the file as raw bytes, Base64-encodes them without line wrapping and passes them
+to the managed Primary's `SettingsActivity` in the `app.tekit.installer.APP_CONFIG` extra. Companion
+configuration is handled by Companion setup. A missing, unreadable or larger-than-64 KiB `appConfig`
+file fails Bootstrap during input validation.
 
 The App is the only validator. In the managed Primary, `SettingsActivity` hands the extra to
 `ProductRuntime.applyInstallerConfig`, which decodes it strictly as `AppConfig` (standard Base64,
@@ -166,21 +171,18 @@ the process started, and at most once per process. A payload that does not decod
 ignored; an existing state record is never overwritten. Absent `AppConfig` fields keep their
 defaults, so the payload replaces the whole `config` object.
 
-The successful run prints the serial, the App version, the managed profile user and the daemon pid.
+The successful run prints the serial, available App version, managed profile user and either the
+observed Daemon PID or the assistance outcome.
 
 ### Installer diagnostics
 
-A failed run needs no manual adb command and writes no files: the CLI prints the failed phase, the
-primary error, the helper output when the bootstrap ran, and a filtered logcat tail to stderr.
+A failure report includes the failed phase, the error, the helper output if the helper ran and a
+filtered logcat tail on stderr. For example, a helper timeout before Primary reports readiness can
+produce this message.
 
 ```text
-installer: failed at daemon
-tekit-daemon is not running after 120s. The bootstrap helper starts the daemon through
-EngineerMode with target=managed; the install likely succeeded but the daemon did not start.
-Check the bootstrap log, the tekit_managed_profile_user profile marker and logcat, then rerun.
-installer: logcat (last 100 of 100 matching lines, logcat -d -v threadtime -t 4000):
-01-01 00:00:01.000  100  200 I ActivityManager: Start proc 4242:tekit-daemon/u0a200 for app.tekit
-01-01 00:00:01.010  100  200 E AndroidRuntime: FATAL EXCEPTION: main
+installer: failed at bootstrap
+the bootstrap helper did not report verified Primary readiness within 300s.
 ```
 
 The device command is `logcat -d -v threadtime -t 4000`: `-t` bounds the read to the most recent
@@ -296,7 +298,8 @@ tekit/
 The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output, and the
 packaging step rewrites the example certificate path to the package-local `../../cert/iflytek.pem`.
 
-Run it on a host with Node.js 20+, adb and a device with the tekit work profile enrolled and unlocked:
+Run it on a host with Node.js 20+ and adb after completing work profile enrollment, unlocking both
+users and authorizing the host on the device.
 
 ```powershell
 tar -xf (Get-Item develop\release\out\tekit-*.tar.zst)

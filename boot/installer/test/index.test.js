@@ -71,9 +71,24 @@ test('prints the success summary without a diagnostics path', () => {
 
     const text = capture('log', () => printSuccess(run));
 
-    assert.match(text, /installer: success on SER1/);
+    assert.match(text, /installer: Primary deployed on SER1/);
     assert.match(text, /app\.tekit 2\.0\.0 \(versionCode 55\)/);
     assert.match(text, /managed profile user 10/);
-    assert.match(text, /tekit-daemon pid 4242/);
+    assert.match(text, /tekit-daemon pid 4242 observed by name; daemon session status unknown/);
     assert.doesNotMatch(text, /summary|diagnostics/);
+});
+
+test('prints daemon assistance failure alongside deployed Primary', () => {
+    const run = {
+        serial: 'SER1',
+        versionName: null,
+        profileUserId: 10,
+        daemonPid: null,
+        daemonAssist: 'failed',
+    };
+
+    const text = capture('log', () => printSuccess(run));
+
+    assert.match(text, /installer: Primary deployed on SER1/);
+    assert.match(text, /daemon assistance failed; daemon session status unknown/);
 });

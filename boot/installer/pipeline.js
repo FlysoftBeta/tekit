@@ -2,10 +2,8 @@
 
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
-// managed profile and starts the managed Primary, verifies app.tekit in the managed profile and
-// waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
-// device. A failed run prints the failed phase, the primary error, the helper output and a bounded
-// logcat tail; it writes no files.
+// Primary in an administrator-provisioned work profile. The installer verifies the managed App
+// package and target marker, and reports the optional daemon process observation.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -16,6 +14,8 @@ const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = r
 const { DEFAULT_TIMEOUTS } = require('./config');
 
 const APP_PACKAGE = 'app.tekit';
+const MAIN_USER_ID = 0;
+const MAX_PROFILE_USER_ID = 99_999;
 const MANAGED_PROFILE_USER_KEY = 'tekit_managed_profile_user';
 const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
@@ -126,6 +126,8 @@ function createRun(options) {
         versionName: null,
         versionCode: null,
         profileUserId: null,
+        readyPrimary: null,
+        daemonAssist: null,
         daemonPid: null,
         phases: [],
         active: null,
@@ -350,38 +352,43 @@ async function devicePhase(run, options) {
     );
 }
 
-/**
- * Reads why the screen cannot be driven yet, or null when it can. A user without a credential is
- * RUNNING_UNLOCKED right after boot while the lock screen still shows, so both are checked. A build
- * whose window policy dump has no keyguard state is judged by the user state alone.
- */
-function lockedReason(run) {
+function readUnlockState(run) {
     const user = run.adb.shell(['dumpsys', 'user'], QUICK_TIMEOUT_MS);
     if (!user.ok) {
-        return `dumpsys user failed: ${describeResult(user)}`;
+        return { reason: `dumpsys user failed: ${describeResult(user)}` };
     }
-    if (!user.stdout.includes('RUNNING_UNLOCKED')) {
-        return `the user is not running unlocked:\n${user.stdout.trim()}`;
+    const startedUsers = /^[ \t]*Started users state: (?:\[([^\]\r\n]*)\]|\{([^}\r\n]*)\})/m.exec(user.stdout);
+    const userState = startedUsers === null
+        ? /^\s*UserInfo\{0:[^}\r\n]*\}[^\r\n]*\bstate=([A-Z_]+)\b/m.exec(user.stdout)?.[1]
+        : /(?:^|,\s*)0=([A-Z_]+|\d+)(?=,|$)/.exec(startedUsers[1] ?? startedUsers[2])?.[1];
+    // Android user state dumps can contain the symbolic state or the numeric UserState value.
+    if (userState !== 'RUNNING_UNLOCKED' && userState !== '3') {
+        return { reason: `Main User ${MAIN_USER_ID} is not running unlocked (${userState ?? 'state unavailable'})` };
     }
     const policy = run.adb.shell(['dumpsys', 'window', 'policy'], QUICK_TIMEOUT_MS);
     if (!policy.ok) {
-        return `dumpsys window policy failed: ${describeResult(policy)}`;
+        return { reason: `dumpsys window policy failed: ${describeResult(policy)}` };
     }
-    return /\bmIsShowing=true\b/.test(policy.stdout) ? 'the lock screen is showing' : null;
+    const monitor = /^[ \t]*mIsShowing=(true|false)[ \t]*\r?$/m.exec(policy.stdout);
+    const delegate = /^[ \t]*KeyguardServiceDelegate[ \t]*\r?\n[ \t]+showing=(true|false)[ \t]*\r?$/m.exec(policy.stdout);
+    const showing = (monitor ?? delegate)?.[1];
+    return showing === 'true'
+        ? { reason: 'the lock screen is showing' }
+        : { reason: null, keyguardKnown: showing === 'false' };
 }
 
 async function waitForUnlock(run, options) {
     const timeoutSec = timeoutOf(run.config, 'unlockSec');
     const deadline = options.now() + timeoutSec * 1000;
     for (let asked = false; ; asked = true) {
-        const reason = lockedReason(run);
-        if (reason === null) {
-            return;
+        const state = readUnlockState(run);
+        if (state.reason === null) {
+            return state;
         }
         if (options.now() >= deadline) {
             throw new InstallerFailure(
-                `the device is still locked after ${timeoutSec}s; the bootstrap and the activation ` +
-                `drive the screen. Dismiss the lock screen and rerun.\nLast state: ${reason}`,
+                `the unlock preflight did not pass within ${timeoutSec}s. Switch to Main User ` +
+                `${MAIN_USER_ID}, unlock it and dismiss the lock screen.\nLast state: ${state.reason}`,
             );
         }
         if (!asked) {
@@ -393,8 +400,9 @@ async function waitForUnlock(run, options) {
 
 async function unlockPhase(run, options) {
     startPhase(run, 'unlock', options.log);
-    await waitForUnlock(run, options);
-    endPhase(run, 'passed', 'the user is unlocked and the lock screen is dismissed', options.log);
+    const { keyguardKnown } = await waitForUnlock(run, options);
+    const keyguard = keyguardKnown ? 'keyguard dismissed' : 'keyguard pending device verification';
+    endPhase(run, 'passed', `Main User ${MAIN_USER_ID} is running unlocked; ${keyguard}`, options.log);
 }
 
 function writeAppConfigFile(config) {
@@ -481,20 +489,39 @@ async function bootstrapPhase(run, options) {
     const args = bootstrapArgs(REMOTE_APK, remoteAppConfig);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
     run.bootstrapLog = bootstrapLogText(run, result);
-    if (result.timedOut) {
+    const lines = result.stdout.split(/\r?\n/);
+    const receipts = lines.filter((line) => /^tekit-adb: primary-ready(?:\s|$)/.test(line));
+    const receipt = receipts.length === 1
+        ? /^tekit-adb: primary-ready user=([1-9]\d{0,4}) versionCode=([1-9]\d{0,9})$/.exec(receipts[0])
+        : null;
+    const versionCode = Number(receipt?.[2]);
+    const ready = receipt !== null && versionCode <= 0x7fffffff;
+    if (result.timedOut && !ready) {
         throw new InstallerFailure(
-            `the bootstrap helper did not finish within ${timeoutOf(run.config, 'bootstrapSec')}s; ` +
-            'the engineering-mode session may be stuck. The helper output and the logcat tail are ' +
-            'printed below.',
+            `the bootstrap helper did not report verified Primary readiness within ` +
+            `${timeoutOf(run.config, 'bootstrapSec')}s.`,
         );
     }
-    if (!result.ok) {
+    if (!result.ok && !result.timedOut) {
+        const reason = result.error == null ? `exit ${result.code}` : result.error.message;
         throw new InstallerFailure(
-            `the bootstrap helper failed (exit ${result.code}). Helper output:\n` +
+            `the bootstrap helper failed (${reason}). Helper output:\n` +
             helperOutput(result),
         );
     }
-    endPhase(run, 'passed', 'the helper exited 0', options.log);
+    if (!ready) {
+        throw new InstallerFailure('the bootstrap helper returned no valid managed Primary readiness result');
+    }
+    run.readyPrimary = { userId: Number(receipt[1]), versionCode };
+    const outcomes = lines.filter((line) => line.startsWith('tekit-adb: daemon-assist '));
+    const outcome = outcomes.length === 1 ? /^tekit-adb: daemon-assist (process-observed|failed)$/.exec(outcomes[0]) : null;
+    run.daemonAssist = result.timedOut ? 'timed-out' : outcome?.[1] ?? 'unreported';
+    for (const line of result.stderr.split(/\r?\n/)) {
+        if (/^tekit-adb: (Deployment WakeLock unavailable|Could not release the deployment WakeLock)\b/.test(line)) {
+            options.log(`[installer] warning: ${oneLine(line)}`);
+        }
+    }
+    endPhase(run, 'passed', `Primary is ready in managed profile user ${run.readyPrimary.userId} (versionCode=${versionCode})`, options.log);
 }
 
 /**
@@ -516,7 +543,7 @@ function readProfileUserId(run) {
     const text = result.stdout.trim();
     const profileUserId = Number(text);
     if (!/^[1-9]\d*$/.test(text) ||
-        !Number.isSafeInteger(profileUserId) || profileUserId <= 0) {
+        !Number.isSafeInteger(profileUserId) || profileUserId > MAX_PROFILE_USER_ID) {
         const shown = text === '' ? 'empty' : JSON.stringify(text);
         throw new InstallerFailure(
             `the bootstrap marker ${MANAGED_PROFILE_USER_KEY} was not written or is invalid ` +
@@ -554,7 +581,14 @@ function verifyManagedPackage(run) {
 
 async function installPhase(run, options) {
     startPhase(run, 'install', options.log);
-    run.profileUserId = readProfileUserId(run);
+    const profileUserId = readProfileUserId(run);
+    if (profileUserId !== run.readyPrimary.userId) {
+        throw new InstallerFailure(
+            `the bootstrap marker points to managed profile user ${profileUserId}, but the helper ` +
+            `verified Primary readiness in user ${run.readyPrimary.userId}. Ask the administrator to reconcile the target.`,
+        );
+    }
+    run.profileUserId = profileUserId;
     verifyManagedPackage(run);
     const dumpResult = run.adb.shell(['dumpsys', 'package', APP_PACKAGE], DUMPSYS_TIMEOUT_MS);
     if (!dumpResult.ok) {
@@ -564,12 +598,18 @@ async function installPhase(run, options) {
     }
     const versionCodeText = /versionCode=(\d+)/.exec(dumpResult.stdout)?.[1];
     const versionName = /versionName=(\S+)/.exec(dumpResult.stdout)?.[1] ?? null;
-    const versionCode = Number(versionCodeText);
-    run.versionCode = Number.isSafeInteger(versionCode) && versionCode > 0 ? versionCode : null;
+    const installedVersion = Number(versionCodeText);
+    if (Number.isSafeInteger(installedVersion) && installedVersion !== run.readyPrimary.versionCode) {
+        throw new InstallerFailure(
+            `the installed APK has versionCode=${installedVersion}, but Primary reported readiness with ` +
+            `versionCode=${run.readyPrimary.versionCode}.`,
+        );
+    }
+    run.versionCode = run.readyPrimary.versionCode;
     run.versionName = versionName;
     const versionDetail = run.versionCode !== null && run.versionName !== null
         ? `versionName=${run.versionName} versionCode=${run.versionCode}`
-        : 'version unknown';
+        : `versionCode=${run.versionCode}`;
     endPhase(
         run,
         'passed',
@@ -613,13 +653,24 @@ function findDaemonPid(run) {
 
 async function daemonPhase(run, options) {
     startPhase(run, 'daemon', options.log);
+    if (run.daemonAssist !== 'process-observed') {
+        endPhase(run, 'warning', `daemon assistance ${run.daemonAssist}; session unverified`, options.log);
+        return;
+    }
     const timeoutSec = timeoutOf(run.config, 'daemonSec');
     const deadline = options.now() + timeoutSec * 1000;
     for (;;) {
-        const pid = findDaemonPid(run);
+        let pid;
+        try {
+            pid = findDaemonPid(run);
+        } catch (error) {
+            run.daemonAssist = 'process-unobserved';
+            endPhase(run, 'warning', `daemon process check failed: ${error.message}`, options.log);
+            return;
+        }
         if (pid !== null) {
             run.daemonPid = pid;
-            endPhase(run, 'passed', `${DAEMON_NAME} pid ${pid}`, options.log);
+            endPhase(run, 'passed', `${DAEMON_NAME} pid ${pid} observed by name; session unverified`, options.log);
             return;
         }
         if (options.now() >= deadline) {
@@ -627,17 +678,18 @@ async function daemonPhase(run, options) {
         }
         await options.sleep(options.pollIntervalMs);
     }
-    throw new InstallerFailure(
-        `${DAEMON_NAME} is not running after ${timeoutSec}s. The bootstrap helper starts the ` +
-        'daemon through EngineerMode with target=managed; the install likely succeeded but the ' +
-        'daemon did not start. Check the bootstrap log, the tekit_managed_profile_user profile ' +
-        'marker and logcat, then rerun.',
+    run.daemonAssist = 'process-unobserved';
+    endPhase(
+        run,
+        'warning',
+        `${DAEMON_NAME} process not observed within ${timeoutSec}s; session unverified`,
+        options.log,
     );
 }
 
 function donePhase(run, options) {
     startPhase(run, 'done', options.log);
-    endPhase(run, 'passed', 'all phases passed', options.log);
+    endPhase(run, 'passed', 'verified managed Primary deployment', options.log);
 }
 
 function cleanupPushed(run, options) {

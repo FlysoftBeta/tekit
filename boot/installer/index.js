@@ -15,10 +15,10 @@ const {
 
 const USAGE = `Usage: node boot/installer/index.js [options]
 
-Pushes the App APK (and an optional opaque appConfig) over adb, runs the shell-side bootstrap
-helper app.tekit.adb.BootstrapMain, which prepares the managed profile and starts the managed
-Primary, verifies app.tekit in the managed profile and waits for tekit-daemon. It never uses a
-host shell and keeps no deployment state on the device.
+An authorized administrator first completes Android work profile provisioning with tekit as
+Profile Owner and unlocks both the main user and the work profile. The installer pushes the App
+APK (and an optional opaque appConfig) over adb. The helper verifies the provisioned profile,
+deploys Primary, verifies that its page is ready, and reports optional daemon assistance.
 
 Options:
   --config <path>   Installer config. Default: boot/config/installer.json.
@@ -32,8 +32,9 @@ Config fields:
                     value.
   "timeouts"        Optional { deviceSec, unlockSec, pushSec, bootstrapSec, daemonSec }.
 
-Exit status: 0 only when every phase passes, 1 otherwise. On failure it prints the failed phase, the
-error, the helper output and a filtered logcat tail.`;
+Exit status 0 indicates verified Primary deployment. Required phase failures return 1 with the
+failed phase, error, helper output and a filtered logcat tail. Daemon assistance has its own
+result and process observation supplies no session receipt.`;
 
 class UsageError extends Error {}
 
@@ -77,12 +78,15 @@ function printSuccess(run) {
         ? '(version unknown)'
         : `${run.versionName}${run.versionCode === null ? '' : ` (versionCode ${run.versionCode})`}`;
     console.log('');
-    console.log(`installer: success on ${run.serial}`);
+    console.log(`installer: Primary deployed on ${run.serial}`);
     console.log(`  ${APP_PACKAGE} ${version}`);
     if (Number.isSafeInteger(run.profileUserId) && run.profileUserId > 0) {
         console.log(`  managed profile user ${run.profileUserId}`);
     }
-    console.log(`  ${DAEMON_NAME} pid ${run.daemonPid}`);
+    const daemon = run.daemonPid === null
+        ? `daemon assistance ${run.daemonAssist}`
+        : `${DAEMON_NAME} pid ${run.daemonPid} observed by name`;
+    console.log(`  ${daemon}; daemon session status unknown`);
 }
 
 function printFailure(error) {

@@ -70,6 +70,14 @@ internal class ProvisionedProfile(private val context: Context) {
         }
     }
 
+    fun requireRecordedTarget(userId: Int) {
+        val marker = readMarker()
+        verifyTargetMarker(marker, userId)
+        if (marker == null) {
+            throw BootstrapFailure("The deployment marker for managed profile user $userId is missing. $REDEPLOY_PROFILE")
+        }
+    }
+
     private fun readMarker(): String? = query("read ${Endpoints.MANAGED_PROFILE_USER_KEY}") {
         ShellSettings.getGlobal(Endpoints.MANAGED_PROFILE_USER_KEY)
     }

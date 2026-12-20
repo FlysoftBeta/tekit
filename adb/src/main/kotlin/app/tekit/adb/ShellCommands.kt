@@ -65,30 +65,29 @@ internal object ShellCommands {
         run(listOf(AM) + args, timeoutMs)
 
     /**
-     * Starts [component]; [userId] is passed as `--user <id>` for a profile target and [extra] as
-     * one `--es <key> <value>` pair after it.
+     * Starts [component] and delivers the bootstrap intent when the activity already exists.
      */
     fun startApp(
         component: String,
-        extra: Pair<String, String>? = null,
+        extras: List<Pair<String, String>> = emptyList(),
         userId: Int? = null,
-    ): ShellResult = am(startAppArgs(component, extra, userId))
+    ): ShellResult = am(startAppArgs(component, extras, userId))
 
     internal fun startAppArgs(
         component: String,
-        extra: Pair<String, String>? = null,
+        extras: List<Pair<String, String>> = emptyList(),
         userId: Int? = null,
     ): List<String> {
-        val args = mutableListOf("start", "-W", "-n", component)
+        val args = mutableListOf("start", "-W", "--activity-clear-top", "--activity-single-top", "-n", component)
         if (userId != null) {
             requireValidUserId(userId)
             args += "--user"
             args += userId.toString()
         }
-        if (extra != null) {
+        for ((key, value) in extras) {
             args += "--es"
-            args += extra.first
-            args += extra.second
+            args += key
+            args += value
         }
         return args
     }

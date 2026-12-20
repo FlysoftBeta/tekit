@@ -36,6 +36,11 @@ object Endpoints {
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"
     const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
+    const val EXTRA_PRIMARY_STARTUP_REQUEST = "app.tekit.installer.PRIMARY_STARTUP_REQUEST"
+    const val PRIMARY_STARTUP_AUTHORITY = "app.tekit.primary-startup"
+    const val PRIMARY_STARTUP_METHOD = "receipt"
+    const val PRIMARY_STARTUP_RECEIPT = "receipt"
+    const val PRIMARY_STARTUP_TIMEOUT_MS = 30_000L
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"
     const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.EngineerModeActivationService"

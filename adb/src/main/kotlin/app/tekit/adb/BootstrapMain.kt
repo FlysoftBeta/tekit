@@ -39,8 +39,8 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  *
  * Bootstrap verifies the Android Profile Owner and readiness of the main user's managed profile
  * before installing the APK into that user. It records the verified target, configures the managed
- * Primary's permissions and VPN AppOp, and starts Primary and its daemon. On success it deletes the
- * pushed APK.
+ * Primary's permissions and VPN AppOp, then starts Primary. It reports the optional daemon
+ * assistance after the formal deployment result.
  */
 object BootstrapMain {
     @JvmStatic
@@ -180,6 +180,7 @@ private object Bootstrap {
         // The system Context reports `android` (uid 1000); settings and AppOps must be attributed
         // to com.android.shell (uid 2000), so they use its package Context.
         val shellContext = ShellContext.shellContext(systemContext)
+        requireMainUserUnlocked(shellContext)
         val metadata = ApkMetadata.read(systemContext.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure(
@@ -196,20 +197,49 @@ private object Bootstrap {
         val profiles = ProvisionedProfile(shellContext)
         val managedUserId = profiles.requireReady()
         Log.i(TAG, "verified the Android Profile Owner for managed profile user $managedUserId")
+        requireMainUserUnlocked(shellContext)
         ensureInstallWhitelist()
-        installApk(apkPath, managedUserId)
-        val managedSourceDir = verifyManagedInstalled(managedUserId)
-        profiles.requireReady(managedUserId)
-        profiles.recordTarget(managedUserId)
-        grantStoragePermissions(managedUserId)
-        // The managed Primary runs its own VPN core, so the AppOp is set before it launches.
-        allowVpnAppOp(shellContext, managedUserId)
-        profiles.requireReady(managedUserId)
-        startManagedPrimary(managedUserId, appConfigBase64)
-        startManagedDaemon(managedSourceDir, managedUserId)
-        verifyManagedInstalled(managedUserId)
-        profiles.requireReady(managedUserId)
+        val managedSourceDir = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) {
+            installApk(apkPath, managedUserId)
+            verifyManagedInstalled(managedUserId, metadata.versionCode)
+            profiles.requireReady(managedUserId)
+            profiles.recordTarget(managedUserId)
+            grantStoragePermissions(managedUserId)
+            // The managed Primary runs its own VPN core, so the AppOp is set before it launches.
+            allowVpnAppOp(shellContext, managedUserId)
+            profiles.requireReady(managedUserId)
+            requireMainUserUnlocked(shellContext)
+            val startup = PrimaryStartup(managedUserId, metadata.versionCode)
+            startManagedPrimary(managedUserId, appConfigBase64, startup.request)
+            startup.awaitReceipt()
+            verifyManagedInstalled(managedUserId, metadata.versionCode).also {
+                profiles.requireReady(managedUserId)
+                profiles.requireRecordedTarget(managedUserId)
+            }
+        }
+        System.out.println("$TAG: primary-ready user=$managedUserId versionCode=${metadata.versionCode}")
+        System.out.flush()
+        reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
         removePushedApk(apkPath)
+    }
+
+    private fun warnWakeLock(message: String) {
+        Log.w(TAG, message)
+        System.err.println("$TAG: $message")
+    }
+
+    private fun reportDaemonAssistance(start: () -> Unit) {
+        val outcome = try {
+            start()
+            "process-observed"
+        } catch (failure: Exception) {
+            Log.w(TAG, "optional daemon assistance failed", failure)
+            "failed"
+        } catch (failure: LinkageError) {
+            Log.w(TAG, "optional daemon assistance failed", failure)
+            "failed"
+        }
+        System.out.println("$TAG: daemon-assist $outcome")
     }
 
     /**
@@ -349,8 +379,13 @@ private object Bootstrap {
         )
     }
 
-    private fun verifyManagedInstalled(userId: Int): String {
+    private fun verifyManagedInstalled(userId: Int, expectedVersionCode: Int): String {
         val info = managedPackageInfo(userId)
+        if (info.longVersionCode != expectedVersionCode.toLong()) {
+            throw BootstrapFailure(
+                "installed APK in user $userId has versionCode ${info.longVersionCode}; expected $expectedVersionCode",
+            )
+        }
         val sourceDir = sourceDirOf(info, userId)
         Log.i(
             TAG,
@@ -382,23 +417,27 @@ private object Bootstrap {
     }
 
     /** Starts the managed Primary with the installer extra; its launch is part of the bootstrap. */
-    private fun startManagedPrimary(userId: Int, appConfigBase64: String?) {
+    private fun startManagedPrimary(userId: Int, appConfigBase64: String?, startupRequest: String) {
         val component = ComponentName(
             Endpoints.APP_PACKAGE,
             "${Endpoints.APP_PACKAGE}.SettingsActivity",
         ).flattenToShortString()
-        val extra = appConfigBase64?.let { value ->
-            Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")
-            Endpoints.EXTRA_INSTALLER_APP_CONFIG to value
+        val extras = buildList {
+            add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startupRequest)
+            appConfigBase64?.let { value ->
+                Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")
+                add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to value)
+            }
         }
-        val result = ShellCommands.startApp(component, extra, userId)
-        if (result.succeeded && !result.output.contains("Error:")) {
-            Log.i(TAG, "started $component as user $userId")
-            return
+        val result = ShellCommands.startApp(component, extras, userId)
+        val failure = when {
+            result.timedOut || result.output.contains("Status: timeout") -> "am start timed out"
+            !result.succeeded -> "am start exited with code ${result.exitCode}"
+            result.output.contains("Error:") -> "Android refused the activity start"
+            else -> null
         }
-        throw BootstrapFailure(
-            "could not start $component as user $userId: ${result.describe()}",
-        )
+        if (failure != null) throw BootstrapFailure("could not start $component as user $userId: $failure")
+        Log.i(TAG, "requested start of $component as user $userId")
     }
 
     /**
@@ -447,8 +486,12 @@ private object Bootstrap {
             Log.i(TAG, "not deleting $apkPath: it is not under $BOOTSTRAP_APK_DIR")
             return
         }
-        if (!apk.delete()) {
-            Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it")
+        try {
+            if (!apk.delete()) {
+                Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it")
+            }
+        } catch (failure: SecurityException) {
+            Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it", failure)
         }
     }
 }
