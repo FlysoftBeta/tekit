@@ -21,13 +21,6 @@
             android:name=".sharing.testfixture.StatusGrantLauncherActivity"
             android:excludeFromRecents="true"
             android:exported="false" />
-        <activity
-            android:name=".sharing.testfixture.PrimaryVpnPairingLauncherActivity"
-            android:directBootAware="false"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:permission="android.permission.DUMP"
-            android:theme="@android:style/Theme.NoDisplay" />
         <receiver
             android:name=".sharing.testfixture.StatusSharingPreferenceReceiver"
             android:directBootAware="false"
