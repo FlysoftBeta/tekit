@@ -10,6 +10,10 @@
             android:exported="false"
             android:process=":registry_binder_second" />
         <activity
+            android:name=".dock.DockFixtureActivity"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+        <activity
             android:name=".sharing.testfixture.StatusGrantLauncherActivity"
             android:excludeFromRecents="true"
             android:exported="false" />

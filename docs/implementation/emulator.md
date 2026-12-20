@@ -223,6 +223,8 @@ The [service lifecycle tests](../../app/src/androidTest/kotlin/app/tekit/ui/Mana
 
 The [Primary handoff test](../../app/src/androidTest/kotlin/app/tekit/sharing/PrimaryConnectionInstrumentedTest.kt) simulates two windows trying to launch the same prepared Intent. Only one launch callback may run. The test supplies the Android result locally and checks that Primary verifies the original token once.
 
+The [Dock disconnect test](../../app/src/androidTest/kotlin/app/tekit/dock/DockDisconnectInstrumentedTest.kt) renders the production Dock screen in a private Debug activity. It supplies a task and a synthetic thumbnail, then changes the session to disconnected. The local grid must replace the task controls and late replies must leave the thumbnail cache empty. The separate Files entry test sends a valid Dock shortcut to an unmanaged installation and requires reinstall guidance without launching Dock.
+
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 node tools/emulator/run.js --avd tekit28_aosp `
