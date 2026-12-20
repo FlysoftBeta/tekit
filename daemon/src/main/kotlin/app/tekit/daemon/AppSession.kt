@@ -16,7 +16,7 @@ import android.view.IWindowManager
  * validated against the reply. [sourceDir] is the installed APK the App process runs.
  */
 internal data class AppSession(
-    val appUid: Int,
+    override val appUid: Int,
     val userId: Int,
     val packageName: String,
     val sourceDir: String,
@@ -30,4 +30,4 @@ internal data class AppSession(
     val windowManager: IWindowManager,
     val activityTaskManager: IActivityTaskManager?,
     val usageStatsManager: IUsageStatsManager,
-)
+) : DaemonCaller

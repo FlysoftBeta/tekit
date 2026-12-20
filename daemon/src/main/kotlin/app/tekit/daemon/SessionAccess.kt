@@ -1,5 +1,10 @@
 package app.tekit.daemon
 
+/** The identity of an attachment and the UID authorized to use it. */
+internal interface DaemonCaller {
+    val appUid: Int
+}
+
 /** The attached App session a daemon call belongs to. */
 internal enum class CallerRole {
     /** The App in the daemon target user; it can call every registered generic method. */
@@ -18,6 +23,17 @@ internal enum class CallerRole {
  * authorized call. Typed Binder methods check their roles directly.
  */
 internal object SessionAccess {
+    class Caller(val role: CallerRole, val attachment: DaemonCaller)
+
+    fun caller(callerUid: Int, primary: DaemonCaller?, companion: DaemonCaller?): Caller? {
+        val role = role(callerUid, primary?.appUid, companion?.appUid) ?: return null
+        val attachment = when (role) {
+            CallerRole.PRIMARY -> primary
+            CallerRole.COMPANION -> companion
+        }
+        return attachment?.let { Caller(role, it) }
+    }
+
     fun role(callerUid: Int, primaryAppUid: Int?, companionAppUid: Int?): CallerRole? {
         val primary = primaryAppUid != null && callerUid == primaryAppUid
         val companion = companionAppUid != null && callerUid == companionAppUid

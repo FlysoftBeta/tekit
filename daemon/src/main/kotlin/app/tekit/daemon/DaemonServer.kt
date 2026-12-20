@@ -37,15 +37,13 @@ import kotlinx.serialization.json.JsonNull
  * typed binder method checks the role it requires directly: task snapshots and log streams belong
  * to the primary. Typed methods bypass [handlers] and the exclusive gate.
  *
- * Generic mutating methods take the lifecycle exclusively before their handler runs and are
- * refused with UNAVAILABLE while another exclusive operation holds it or the instance is stopping;
- * read-only methods are dispatched directly. The params JSON is parsed strictly and dispatched
- * through [handlers]; file methods use the separate [fileHandlers] table. Received generic-call
- * descriptors are closed on this side after the handler and before the reply.
+ * Generic mutating methods take the lifecycle exclusively and revalidate the caller's attachment
+ * before dispatch. A failed gate acquisition returns UNAVAILABLE. Read-only methods are
+ * dispatched directly. The dispatcher parses params JSON strictly and uses the [handlers] and
+ * [fileHandlers] tables. This server closes received generic-call descriptors before sending the reply.
  *
  * The App can hold this binder before the first session is published, while this instance still
- * takes over from another one. Such a generic call waits for [firstSession] instead of being
- * refused.
+ * takes over from another one. Such a generic call waits for the first Primary session.
  *
  * A log stream sink belongs to [LogStreams] until the stream ends. This class closes the sink
  * when the request is rejected.
@@ -56,11 +54,15 @@ internal class DaemonServer(
     val fileHandlers: FileHandlers,
     private val tasks: SystemTasks,
     private val logs: LogStreams,
-    private val session: () -> AppSession?,
-    private val companionSession: () -> AppSession?,
-    private val firstSession: Job,
-    private val exclusive: (String) -> AutoCloseable,
+    session: () -> DaemonCaller?,
+    companionSession: () -> DaemonCaller?,
+    firstSession: Job,
+    exclusive: (String) -> AutoCloseable,
 ) : IDaemonService.Stub() {
+    private val dispatcher = DaemonCallDispatcher(
+        handlers, fileHandlers, session, companionSession, firstSession, exclusive,
+    )
+
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
         submit(
             callerUid = Binder.getCallingUid(),
@@ -122,7 +124,7 @@ internal class DaemonServer(
      * synchronous because the descriptor travels in this transaction, not in a reply frame.
      */
     override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
-        if (!isPrimaryCaller(Binder.getCallingUid())) {
+        if (!dispatcher.isPrimaryCaller(Binder.getCallingUid())) {
             return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
         }
         if (snapshot == null || snapshot.size != 1) {
@@ -178,7 +180,7 @@ internal class DaemonServer(
             Log.w(TAG, "dropping a log stream without a callback")
             return
         }
-        if (!isPrimaryCaller(Binder.getCallingUid())) {
+        if (!dispatcher.isPrimaryCaller(Binder.getCallingUid())) {
             sink?.let(::closeFd)
             reply(
                 callback,
@@ -198,12 +200,6 @@ internal class DaemonServer(
         }
         start(sink, callback)
     }
-
-    private fun callerRole(callerUid: Int): CallerRole? =
-        SessionAccess.role(callerUid, session()?.appUid, companionSession()?.appUid)
-
-    private fun isPrimaryCaller(callerUid: Int): Boolean =
-        callerRole(callerUid) == CallerRole.PRIMARY
 
     private fun encodeFailure(code: ErrorCode, message: String): String =
         FrameCodec.encode(Frame.Failure(0, RpcError(code, message)))
@@ -236,7 +232,7 @@ internal class DaemonServer(
         }
         scope.launch {
             val frame = try {
-                dispatch(callerUid, method, paramsJson, files, requiresFile)
+                dispatcher.dispatch(callerUid, method, paramsJson, files, requiresFile)
             } finally {
                 files.forEach(::closeFd)
             }
@@ -244,7 +240,44 @@ internal class DaemonServer(
         }
     }
 
-    private suspend fun dispatch(
+    private fun reply(callback: IDaemonCallback, frame: Frame) {
+        try {
+            callback.onFrame(FrameCodec.encode(frame))
+        } catch (failure: RemoteException) {
+            Log.w(TAG, "could not deliver the reply: ${failure.describe()}")
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not deliver the reply: ${failure.describe()}", failure)
+        }
+    }
+
+    private fun closeFd(fd: ParcelFileDescriptor) {
+        try {
+            fd.close()
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not close a call descriptor: ${failure.describe()}", failure)
+        }
+    }
+
+    private companion object {
+        const val TAG = "tekit-daemon-service"
+    }
+}
+
+/** Authorizes Binder callers and dispatches generic calls under the appropriate lifecycle gate. */
+internal class DaemonCallDispatcher(
+    private val handlers: Handlers,
+    private val fileHandlers: FileHandlers,
+    private val session: () -> DaemonCaller?,
+    private val companionSession: () -> DaemonCaller?,
+    private val firstSession: Job,
+    private val exclusive: (String) -> AutoCloseable,
+) {
+    private fun attachedCaller(callerUid: Int): SessionAccess.Caller? =
+        SessionAccess.caller(callerUid, session(), companionSession())
+
+    fun isPrimaryCaller(callerUid: Int): Boolean = attachedCaller(callerUid)?.role == CallerRole.PRIMARY
+
+    suspend fun dispatch(
         callerUid: Int,
         method: String?,
         paramsJson: String?,
@@ -252,29 +285,16 @@ internal class DaemonServer(
         requiresFile: Boolean,
     ): Frame {
         withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
-        val primary = session()
-        val companion = companionSession()
-        val role = SessionAccess.role(callerUid, primary?.appUid, companion?.appUid)
-        val app = when (role) {
-            CallerRole.PRIMARY -> primary
-            CallerRole.COMPANION -> companion
-            null -> null
-        }
-        if (role == null || app == null) {
-            return Frame.Failure(
-                0,
-                RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
-            )
-        }
+        val caller = attachedCaller(callerUid) ?: return deniedCaller()
         val name = method?.takeIf { it.isNotBlank() }
             ?: return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the method name is required"))
-        if (!SessionAccess.allows(role, name)) {
+        if (!SessionAccess.allows(caller.role, name)) {
             return Frame.Failure(
                 0,
                 RpcError(ErrorCode.PERMISSION_DENIED, "the attached session may not call $name"),
             )
         }
-        if (role == CallerRole.COMPANION && requiresFile) {
+        if (caller.role == CallerRole.COMPANION && requiresFile) {
             return Frame.Failure(
                 0,
                 RpcError(ErrorCode.PERMISSION_DENIED, "the companion session may not use file calls"),
@@ -283,24 +303,27 @@ internal class DaemonServer(
         if (requiresFile && files.isEmpty()) {
             return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a file descriptor is required"))
         }
-        // A write is refused before its handler runs while another exclusive operation holds the
-        // instance, the instance is starting or stopping, or the wait times out. Read-only methods
-        // bypass the gate so status and hello stay answerable during a long operation.
-        val gate = if (MutatingMethods.requiresExclusive(name)) {
-            try {
-                exclusive(name)
-            } catch (failure: RpcException) {
-                return Frame.Failure(0, failure.toError())
-            }
-        } else {
-            null
+        if (!MutatingMethods.requiresExclusive(name)) {
+            return dispatchHandler(name, paramsJson, files, requiresFile)
         }
-        return try {
+        val gate = try {
+            exclusive(name)
+        } catch (failure: RpcException) {
+            return Frame.Failure(0, failure.toError())
+        }
+        return gate.use {
+            val current = attachedCaller(callerUid)
+            if (current == null || current.role != caller.role || current.attachment !== caller.attachment) {
+                return@use deniedCaller()
+            }
             dispatchHandler(name, paramsJson, files, requiresFile)
-        } finally {
-            gate?.close()
         }
     }
+
+    private fun deniedCaller(): Frame.Failure = Frame.Failure(
+        0,
+        RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+    )
 
     private suspend fun dispatchHandler(
         name: String,
@@ -347,27 +370,7 @@ internal class DaemonServer(
         }
     }
 
-    private fun reply(callback: IDaemonCallback, frame: Frame) {
-        try {
-            callback.onFrame(FrameCodec.encode(frame))
-        } catch (failure: RemoteException) {
-            Log.w(TAG, "could not deliver the reply: ${failure.describe()}")
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not deliver the reply: ${failure.describe()}", failure)
-        }
-    }
-
-    private fun closeFd(fd: ParcelFileDescriptor) {
-        try {
-            fd.close()
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not close a call descriptor: ${failure.describe()}", failure)
-        }
-    }
-
     private companion object {
-        const val TAG = "tekit-daemon-service"
-
         /** Below the App's 30 s call deadline, so the App gets an answer instead of a timeout. */
         const val FIRST_SESSION_TIMEOUT_MS = 20_000L
     }

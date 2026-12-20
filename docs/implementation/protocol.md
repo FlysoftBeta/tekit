@@ -163,7 +163,7 @@ Malformed frames, unknown frame types and malformed method results surface as `P
 
 `Methods` defines each wire name and its parameter and result serializers. All three generic transports send the same JSON parameter format and return one callback frame. `callWithFile` carries one descriptor and `callWithFiles` carries the base APK before the splits. Daemon closes its received file descriptors before replying. The App closes the copies it passed to its client when the call ends. [RPC and descriptor ownership](bridge.md#rpc-and-descriptor-ownership)
 
-The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Main User service scope. Methods listed in `MutatingMethods` wait up to five seconds to acquire exclusivity and return `UNAVAILABLE` on timeout or when Daemon is starting or stopping. Other methods dispatch without the exclusive gate. [Daemon lifecycle and dispatch](daemon.md#lifecycle-and-dispatch)
+The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Main User service scope. Methods listed in `MutatingMethods` wait up to five seconds to acquire exclusivity and return `UNAVAILABLE` on timeout or when Daemon is starting or stopping. Once the gate opens, the same caller UID must still identify the original attachment and role. Detach, replacement and ambiguous identity return `PERMISSION_DENIED` before the handler runs. Other methods dispatch without the exclusive gate. [Daemon lifecycle and dispatch](daemon.md#lifecycle-and-dispatch)
 
 | Method | Parameters | Result | Transport | Scope | Exclusive | Session |
 | --- | --- | --- | --- | --- | --- | --- |
