@@ -57,6 +57,12 @@ if (process.exitValue() != 0) {
 
 组件名形如 `package/activity`，恰好一个 `/`，两段非空且不含空白。组件名整体作为一个 argv 元素传递。
 
+### Android 9 的 ADB shell 调用
+
+Android 9 的 [Activity Manager shell 命令](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/am/ActivityManagerShellCommand.java#L450-L460) 支持直接向 `IActivityManager.startActivityAsUser` 提交启动请求。独立 shell 进程没有已登记的应用线程，`caller` 和 `callingPackage` 可为空。Android 通过 Binder 取得实际调用者身份，[检查目标用户](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/am/ActivityManagerService.java#L4782-L4800)和组件权限。
+
+[`IActivityManager.aidl`](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/IActivityManager.aidl#L332-L335) 的参数顺序为 `caller, callingPackage, intent, resolvedType, resultTo, resultWho, requestCode, startFlags, profilerInfo, options, userId`。任务栈标志写入 Intent。返回值为 [ActivityManager 的启动结果码](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/ActivityManager.java#L298-L343)，其中 `0` 表示成功，`2` 表示任务移到前台，`3` 表示交给栈顶实例。该调用不等待窗口获得焦点。
+
 ## 9.3 坑
 
 - `contentResolver`、`Context.startActivity` 和 `registerReceiver` 依赖 ActivityManager 的进程登记。

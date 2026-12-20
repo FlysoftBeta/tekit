@@ -37,13 +37,15 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 接收安装配置的 `SettingsActivity` 要求外部调用方持有 `android.permission.DUMP`。ADB shell 可携带安装参数直接启动该页面。普通启动器通过 `MainActivity` 打开应用，Primary 使用新的显式 Intent 进入设置页。
 
-Bootstrap 为本次启动生成绑定资料用户与 APK 版本的请求，随 `SettingsActivity` 的 Intent 传入，并在目标资料中最多等待 30 秒的匹配回执。设置页处理可选安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，再核对管理权限并发布内存回执。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
+Bootstrap 以 ADB shell 身份调用 [Android 9 的 `IActivityManager.startActivityAsUser`](../primitives/09-system-context.md#android-9-的-adb-shell-调用)，向目标资料中的 `app.tekit/.SettingsActivity` 发送显式 Intent。Intent 使用 `NEW_TASK`、`CLEAR_TOP` 和 `SINGLE_TOP`，携带本次启动请求和可选安装配置。请求绑定资料用户与 APK 版本。
+
+启动调用和等待匹配回执共用 30 秒期限。系统报告启动成功、任务移到前台、请求交给栈顶实例或暂缓切换应用时，Bootstrap 继续等待回执。其他返回码使部署失败，错误包含目标组件、资料用户和系统返回码。
+
+设置页处理安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，再核对管理权限并发布内存回执。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
 
 首次安装时，有效的安装配置须保存并发布后才允许返回本次回执。保存失败时，Primary 显示错误，Bootstrap 等待回执超时。已有产品记录和无效配置的处理见[状态与配置](state.md)。
 
 设置页收到新的启动请求时取消前一次等待。窗口重建沿用该请求的就绪截止时间。重复发布同一请求的回执时，保留首次发布的有效期。
-
-如果 `am start -W` 正常退出且仅报告 `Status: timeout`，Bootstrap 继续查询页面就绪回执。命令进程超时、非零退出或报告启动错误时，部署失败。
 
 Bootstrap 读取匹配回执后输出 `primary-ready`。主机核对回执、资料指针和安装结果。回执超时或不匹配属于正式部署失败。
 

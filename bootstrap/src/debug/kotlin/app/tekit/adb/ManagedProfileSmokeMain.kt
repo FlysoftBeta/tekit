@@ -86,6 +86,11 @@ object ManagedProfileSmokeMain {
             applyPrimaryPermissions(shell, packages, created)
             val initialConfig = if (statusSharing) null else """{"autoActivation":false}"""
             awaitPrimaryStartup(created.userId, versionCode, statusSharing, initialConfig)
+            if (!statusSharing) {
+                requireWakeLock()
+                PrimaryStartup(created.userId, versionCode).open(PrimaryPage.Settings)
+                println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
+            }
 
             val reused = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
                 check(!freshProfile) { "The deployment pointer did not select the existing profile" }
@@ -115,22 +120,13 @@ object ManagedProfileSmokeMain {
         )
     }
 
+    private object StatusSharingPage : PrimaryPage(
+        "${Endpoints.APP_PACKAGE}.sharing.testfixture.StatusSharingPrimaryLauncherActivity",
+    )
+
     private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean, appConfig: String?) {
-        val startup = PrimaryStartup(userId, versionCode)
-        val activity = if (statusSharing) ".sharing.testfixture.StatusSharingPrimaryLauncherActivity" else ".SettingsActivity"
-        val component = "${Endpoints.APP_PACKAGE}/$activity"
-        val result = ShellCommands.startApp(
-            component,
-            extras = buildList {
-                add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request)
-                if (appConfig != null) {
-                    add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to Base64.getEncoder().encodeToString(appConfig.toByteArray()))
-                }
-            },
-            userId = userId,
-        )
-        requirePrimaryLaunchAccepted(result, component, userId)
-        startup.awaitReceipt()
+        val page = if (statusSharing) StatusSharingPage else PrimaryPage.Settings
+        PrimaryStartup(userId, versionCode).open(page, appConfig?.let { Base64.getEncoder().encodeToString(it.toByteArray()) })
     }
 
     private fun applyPrimaryPermissions(shell: Context, packages: IPackageManager, installed: InstalledPrimary) {

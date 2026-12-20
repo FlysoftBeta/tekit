@@ -96,7 +96,7 @@
 
 Bootstrap 以 `<UUID v4>:<userId>:<versionCode>` 作为本次启动的请求，写入 `EXTRA_PRIMARY_STARTUP_REQUEST`。资料用户 ID 的范围为 `1..99999`，`versionCode` 为正的 32 位整数。Primary 在设置页就绪后发布匹配当前用户和版本的内存回执，发布时间起 30 秒内有效。配置、页面及权限条件见 [Bootstrap 实现](bootstrap-helper.md#primary-就绪)。
 
-请求方在目标资料向 `app.tekit.primary-startup` 调用 `receipt`，参数为原请求字符串。Provider 在用户解锁后可用，声明 `android.permission.DUMP` 并检查 Binder 调用 UID 为 `SHELL_UID`。匹配时返回 `Bundle`，其 `receipt` 值为原请求字符串。尚无匹配的有效回执时返回 `null`。Bootstrap 在启动请求发出后最多等待 30 秒，要求返回值完整匹配。
+请求方在目标资料向 `app.tekit.primary-startup` 调用 `receipt`，参数为原请求字符串。Provider 在用户解锁后可用，声明 `android.permission.DUMP` 并检查 Binder 调用 UID 为 `SHELL_UID`。匹配时返回 `Bundle`，其 `receipt` 值为原请求字符串。尚无匹配的有效回执时返回 `null`。Bootstrap 从提交启动任务到收到完整匹配的回执，期限为 30 秒。
 
 收到指定资料的启动回执后，设备端输出 `tekit-adb: primary-ready user=<userId> versionCode=<versionCode>`，供主机核对指针及安装结果。设备端单独输出 `tekit-adb: daemon-assist <outcome>`，其中 `outcome` 为 `process-observed` 或 `failed`。`process-observed` 表示观察到同名进程，Daemon 会话状态由 [Bridge](bridge.md) 管理。
 

@@ -50,6 +50,8 @@
 -dontwarn android.app.IActivityManager$*
 -dontwarn android.app.IActivityTaskManager
 -dontwarn android.app.IActivityTaskManager$*
+-dontwarn android.app.IApplicationThread
+-dontwarn android.app.ProfilerInfo
 -dontwarn android.app.admin.IDevicePolicyManager
 -dontwarn android.app.admin.IDevicePolicyManager$Stub
 -dontwarn android.app.usage.IUsageStatsManager

@@ -49,7 +49,13 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 测试从空指针创建工作资料、写入指针、安装 Primary 并注册 Profile Owner。测试复用 Bootstrap 的[部署授权](bootstrap-helper.md#部署授权)步骤，核对包权限和 AppOps 后，由 ADB shell 启动设置页并等待就绪回执。系统包集合按镜像提供的包和 14 项保留清单核对。建置用例不调用 OEM 接口或 Daemon 辅助启动，双侧 VPN 运行状态由独立用例验证。
 
-只提供 Debug APK 或运行域内安装用例时，初装携带 Base64 编码的 `{"autoActivation":false}` 安装配置。测试再次读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。它会重新核对已安装版本和部署授权，传入默认配置 `{}` 并等待新的 Primary 就绪回执，输出 `MANAGED_PROFILE_REINSTALL_OK`。双用户用例在第二次选择目标时只核对资料复用。
+只提供 Debug APK 或运行域内安装用例时，测试覆盖同一工作资料中的三次启动。
+
+1. 初装携带 Base64 编码的 `{"autoActivation":false}` 安装配置，等待设置页就绪。
+2. 设置页处于前台时，发送独立的启动请求，收到本次请求的回执后输出 `MANAGED_PROFILE_RELAUNCH_OK`。
+3. 重新读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。测试复核版本和部署授权，传入默认配置 `{}`，等待新的回执后输出 `MANAGED_PROFILE_REINSTALL_OK`。
+
+运行器按顺序核对两条标记与最终报告中的用户 ID。双用户用例使用同一启动接口打开 Debug 偏好初始化入口并转到设置页，第二次选择目标时只核对资料复用。
 
 ## Android 9 域内安装受限
 

@@ -1,5 +1,6 @@
 package android.app;
 
+import android.content.Intent;
 import android.content.pm.ParceledListSlice;
 import android.os.Binder;
 import android.os.Bundle;
@@ -31,6 +32,11 @@ public interface IActivityManager extends IInterface {
     ParceledListSlice getRecentTasks(int maxNum, int flags, int userId) throws RemoteException;
 
     int startActivityFromRecents(int taskId, Bundle options) throws RemoteException;
+
+    /** Android 9 AIDL. The result describes dispatch, not the state of the target window. */
+    int startActivityAsUser(IApplicationThread caller, String callingPackage, Intent intent,
+            String resolvedType, IBinder resultTo, String resultWho, int requestCode, int startFlags,
+            ProfilerInfo profilerInfo, Bundle options, int userId) throws RemoteException;
 
     boolean removeTask(int taskId) throws RemoteException;
 

@@ -119,7 +119,7 @@ object BootstrapMain {
     }
 
     /**
-     * Reads the installer appConfig file as raw bytes and Base64-encodes it for the `am` extra.
+     * Reads the installer appConfig file as raw bytes and Base64-encodes it for the Intent extra.
      * The bootstrap does not decode the JSON; the App is the only validator. A missing, oversized
      * or unreadable file fails the bootstrap instead of silently dropping the config.
      */
@@ -215,9 +215,10 @@ private object Bootstrap {
                 ShellPermissions.applyToPrimary(shellContext, installed)
                 requireMainUserUnlocked(shellContext)
                 requireWakeLock()
-                val startup = PrimaryStartup(installed.userId, metadata.versionCode)
-                startManagedPrimary(installed.userId, appConfigBase64, startup.request)
-                startup.awaitReceipt()
+                appConfigBase64?.let {
+                    Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
+                }
+                PrimaryStartup(installed.userId, metadata.versionCode).open(PrimaryPage.Settings, appConfigBase64)
                 installed
             }
         }
@@ -253,11 +254,7 @@ private object Bootstrap {
         System.out.println("$TAG: daemon-assist $outcome")
     }
 
-    /**
-     * Activity launch is the only step without a shell-usable Android API: a shell `app_process`
-     * has no ActivityManager ProcessRecord, so `Context.startActivity` and
-     * `IActivityManager.startActivity` are unusable.
-     */
+    /** Opens the OEM engineering-mode page for optional Daemon assistance. */
     private fun openEngineeringMode() {
         val component = ComponentName(
             Endpoints.ENGINEER_MODE_PACKAGE,
@@ -414,24 +411,6 @@ private object Bootstrap {
             )
         }
         return sourceDir
-    }
-
-    /** Starts the managed Primary with the installer extra; its launch is part of the bootstrap. */
-    private fun startManagedPrimary(userId: Int, appConfigBase64: String?, startupRequest: String) {
-        val component = ComponentName(
-            Endpoints.APP_PACKAGE,
-            "${Endpoints.APP_PACKAGE}.SettingsActivity",
-        ).flattenToShortString()
-        val extras = buildList {
-            add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startupRequest)
-            appConfigBase64?.let { value ->
-                Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")
-                add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to value)
-            }
-        }
-        val result = ShellCommands.startApp(component, extras, userId)
-        requirePrimaryLaunchAccepted(result, component, userId)
-        Log.i(TAG, "requested start of $component as user $userId")
     }
 
     /**

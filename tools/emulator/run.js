@@ -376,14 +376,23 @@ function requireOnlyMainUser(output) {
     }
 }
 
-function requireManagedProfileSuccess(output) {
-    const reports = adbLines(output).filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
+function requireManagedProfileSuccess(output, verifyRelaunch = false) {
+    const lines = adbLines(output);
+    const reports = lines.filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
     const report = reports.length === 1 &&
         /^MANAGED_PROFILE_SMOKE_OK user=([1-9]\d{0,4}) retained=(?:[1-9]|1[0-4]) primaryVersionCode=([1-9]\d{0,9})$/.exec(reports[0]);
     if (!report || Number(report[2]) > 2_147_483_647) {
         throw new Error('The managed profile test did not report a verified profile and a ready Primary version');
     }
-    return report[1];
+    const user = report[1];
+    if (verifyRelaunch) {
+        const relaunch = lines.indexOf(`MANAGED_PROFILE_RELAUNCH_OK user=${user}`);
+        const reinstall = lines.indexOf(`MANAGED_PROFILE_REINSTALL_OK user=${user}`);
+        if (relaunch < 0 || reinstall <= relaunch || reinstall >= lines.indexOf(reports[0])) {
+            throw new Error(`Expected a Primary relaunch and reinstall for work profile user ${user}`);
+        }
+    }
+    return user;
 }
 
 function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
@@ -438,15 +447,16 @@ async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSm
     await requireAdb(['push', target, managedProfileFixture], installTimeout);
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
+    const statusSharing = Boolean(testApk && !installFixture);
     const result = await adb([
         'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
         managedProfileEntry, managedProfileFixture,
-        ...(testApk && !installFixture ? ['--status-sharing'] : []),
+        ...(statusSharing ? ['--status-sharing'] : []),
     ], testTimeout);
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
-    const profileUser = requireManagedProfileSuccess(result.stdout);
+    const profileUser = requireManagedProfileSuccess(result.stdout, !statusSharing);
     if (!testApk) return;
 
     if (installFixture) {

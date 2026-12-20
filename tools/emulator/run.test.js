@@ -139,6 +139,19 @@ test('checks the Main User inventory for exact Primary and fixture package names
     assert.throws(() => requireNoMainUserTestPackages('Error: unable to list packages'), /Could not read/);
 });
 
+test('requires the same Primary user for the warm launch and the reinstall before completion', () => {
+    const launch = 'MANAGED_PROFILE_RELAUNCH_OK user=10';
+    const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
+    const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
+    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), true);
+    assert.equal(verify(launch, reinstall, report), '10');
+    assert.throws(() => verify(reinstall, report), /relaunch and reinstall/);
+    assert.throws(() => verify(launch, report), /relaunch and reinstall/);
+    assert.throws(() => verify(launch.replace('=10', '=11'), reinstall, report), /relaunch and reinstall/);
+    assert.throws(() => verify(reinstall, launch, report), /relaunch and reinstall/);
+    assert.throws(() => verify(launch, report, reinstall), /relaunch and reinstall/);
+});
+
 test('requires one verified managed profile and Primary version from the device', () => {
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
     assert.equal(requireManagedProfileSuccess(`${report}\r\r\n`), '10');

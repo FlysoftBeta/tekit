@@ -44,16 +44,7 @@ internal data class ShellResult(
     }
 }
 
-/**
- * Runs `am start -W` and `pidof` with separate arguments.
- *
- * Activity launch is the only step without a shell-usable Android API: an `app_process` started by
- * adb has no ActivityManager ProcessRecord, so neither `Context.startActivity` nor
- * `IActivityManager.startActivity` can be used. Settings, AppOps and package installation go
- * through their system services instead.
- *
- * The child inherits the bootstrap's uid (shell, 2000).
- */
+/** Runs the optional Daemon assistance commands with the bootstrap's shell UID. */
 internal object ShellCommands {
     const val AM = "/system/bin/am"
     const val PIDOF = "/system/bin/pidof"
@@ -61,34 +52,6 @@ internal object ShellCommands {
 
     fun am(args: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult =
         run(listOf(AM) + args, timeoutMs)
-
-    /**
-     * Starts [component] and delivers the bootstrap intent when the activity already exists.
-     */
-    fun startApp(
-        component: String,
-        extras: List<Pair<String, String>> = emptyList(),
-        userId: Int? = null,
-    ): ShellResult = am(startAppArgs(component, extras, userId))
-
-    internal fun startAppArgs(
-        component: String,
-        extras: List<Pair<String, String>> = emptyList(),
-        userId: Int? = null,
-    ): List<String> {
-        val args = mutableListOf("start", "-W", "--activity-clear-top", "--activity-single-top", "-n", component)
-        if (userId != null) {
-            requireValidUserId(userId)
-            args += "--user"
-            args += userId.toString()
-        }
-        for ((key, value) in extras) {
-            args += "--es"
-            args += key
-            args += value
-        }
-        return args
-    }
 
     /** Looks up the running process ids of [name]. */
     fun pidof(name: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {
