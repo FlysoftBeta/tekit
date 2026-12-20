@@ -203,25 +203,7 @@ class ProductRuntime internal constructor(
             null
         }
 
-    /**
-     * Persists a state change, publishes it and pushes the derived policy to a live daemon.
-     */
-    fun updateState(block: (AppState) -> AppState) {
-        try {
-            persistState(block)
-        } catch (failure: RuntimeException) {
-            reportError("保存状态失败：${failure.describe()}")
-            return
-        }
-        scope.launch { pushCurrentPolicy() }
-    }
-
-    /**
-     * Applies a state change and publishes it, throwing when the Primary's store write fails.
-     *
-     * A caller that must not continue without the record (a self update) uses this instead of
-     * [updateState], which only reports the failure. Performs blocking I/O.
-     */
+    /** Persists and publishes a product record on the caller's I/O thread. Write errors propagate. */
     internal fun persistState(block: (AppState) -> AppState): AppState = record.persist(block)
 
     /** Persists the config and reconciles device policy when the Primary session is ready. */
@@ -238,18 +220,6 @@ class ProductRuntime internal constructor(
             logCapture.applyConfig()
         }.join()
         return next
-    }
-
-    /** Runs one business RPC through the ready Primary session. */
-    suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R {
-        try {
-            return daemonClient.call(method, params)
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.UNAVAILABLE) {
-                throw RpcException(failure.code, NEEDS_DAEMON, failure)
-            }
-            throw failure
-        }
     }
 
     /** Requests a deliberate daemon stop on the current Primary session. */
@@ -393,7 +363,14 @@ class ProductRuntime internal constructor(
      * A missing daemon or a daemon without `system.startActivity` becomes [NEEDS_DAEMON].
      */
     suspend fun startOemActivity(component: String) {
-        daemonCall(Methods.SystemStartActivity, StartActivityParams(component))
+        try {
+            daemonClient.call(Methods.SystemStartActivity, StartActivityParams(component))
+        } catch (failure: RpcException) {
+            if (failure.code == ErrorCode.UNAVAILABLE) {
+                throw RpcException(failure.code, NEEDS_DAEMON, failure)
+            }
+            throw failure
+        }
     }
 
     /**
