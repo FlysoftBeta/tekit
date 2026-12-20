@@ -20,11 +20,17 @@ import java.lang.reflect.InvocationTargetException
  * handles installer confirmation when the corresponding features are used.
  */
 internal object ShellAppOps {
-    fun applyToPrimary(shellContext: Context, uid: Int, userId: Int) {
+    fun applyToPrimary(shellContext: Context, uid: Int, userId: Int) =
+        checkPrimaryModes(shellContext, uid, userId, setAllowed = true)
+
+    fun verifyPrimary(shellContext: Context, uid: Int, userId: Int) =
+        checkPrimaryModes(shellContext, uid, userId, setAllowed = false)
+
+    private fun checkPrimaryModes(shellContext: Context, uid: Int, userId: Int, setAllowed: Boolean) {
         val manager = shellContext.getSystemService(AppOpsManager::class.java)
             ?: throw BootstrapFailure("the app ops manager is unavailable")
-        allowAndVerify(manager, AppOpsManager.OPSTR_WRITE_SETTINGS, uid, userId)
-        allowAndVerify(manager, OP_ACTIVATE_VPN, uid, userId)
+        checkMode(manager, AppOpsManager.OPSTR_WRITE_SETTINGS, uid, userId, setAllowed)
+        checkMode(manager, OP_ACTIVATE_VPN, uid, userId, setAllowed)
 
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
             val users = shellContext.getSystemService(UserManager::class.java)
@@ -33,18 +39,20 @@ internal object ShellAppOps {
             if (restrictions.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) ||
                 restrictions.getBoolean(UserManager.DISALLOW_INSTALL_APPS)
             ) {
-                val message = "Android policy blocks external app installation in work profile user $userId"
-                Log.i(TAG, message)
-                System.err.println("$TAG: $message")
+                if (setAllowed) {
+                    val message = "Android policy blocks external app installation in work profile user $userId"
+                    Log.i(TAG, message)
+                    System.err.println("$TAG: $message")
+                }
             } else {
-                allowAndVerify(manager, OP_REQUEST_INSTALL_PACKAGES, uid, userId)
+                checkMode(manager, OP_REQUEST_INSTALL_PACKAGES, uid, userId, setAllowed)
             }
         }
     }
 
-    private fun allowAndVerify(manager: AppOpsManager, operation: String, uid: Int, userId: Int) {
+    private fun checkMode(manager: AppOpsManager, operation: String, uid: Int, userId: Int, setAllowed: Boolean) {
         val packageName = Endpoints.APP_PACKAGE
-        setMode(manager, operation, uid, packageName, AppOpsManager.MODE_ALLOWED)
+        if (setAllowed) setMode(manager, operation, uid, packageName, AppOpsManager.MODE_ALLOWED)
         val observed = try {
             manager.checkOpNoThrow(operation, uid, packageName)
         } catch (failure: RuntimeException) {

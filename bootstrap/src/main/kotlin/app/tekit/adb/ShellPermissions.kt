@@ -18,16 +18,28 @@ import java.lang.reflect.Method
 internal object ShellPermissions {
     fun applyToPrimary(shellContext: Context, installed: InstalledPrimary) {
         val userId = installed.userId
-        if (userId !in 1..Endpoints.MAX_USER_ID) {
-            throw BootstrapFailure("Primary permissions require a work profile user, got $userId")
-        }
-        val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
-            ?: throw BootstrapFailure("the package service is unavailable")
-
+        val packageManager = primaryPackageManager(userId)
         val grant = grantRuntimePermission()
         for (permission in PERMISSION_GRANTS) {
             invoke(grant, packageManager, permission, userId)
         }
+        ShellAppOps.applyToPrimary(shellContext, verifyGrants(packageManager, userId), userId)
+    }
+
+    fun verifyPrimary(shellContext: Context, installed: InstalledPrimary) {
+        val userId = installed.userId
+        ShellAppOps.verifyPrimary(shellContext, verifyGrants(primaryPackageManager(userId), userId), userId)
+    }
+
+    private fun primaryPackageManager(userId: Int): IPackageManager {
+        if (userId !in 1..Endpoints.MAX_USER_ID) {
+            throw BootstrapFailure("Primary permissions require a work profile user, got $userId")
+        }
+        return IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+            ?: throw BootstrapFailure("the package service is unavailable")
+    }
+
+    private fun verifyGrants(packageManager: IPackageManager, userId: Int): Int {
         val packageInfo = primaryPackageInfo(packageManager, userId)
         for (permission in PERMISSION_GRANTS) {
             val index = packageInfo.requestedPermissions?.indexOf(permission) ?: -1
@@ -39,7 +51,7 @@ internal object ShellPermissions {
         }
         val application = packageInfo.applicationInfo
             ?: throw BootstrapFailure("${Endpoints.APP_PACKAGE} has no application info for user $userId")
-        ShellAppOps.applyToPrimary(shellContext, application.uid, userId)
+        return application.uid
     }
 
     private fun primaryPackageInfo(packageManager: IPackageManager, userId: Int): PackageInfo {

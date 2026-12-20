@@ -77,12 +77,13 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         return InstalledPrimary(userId, sourceDir)
     }
 
-    fun requirePointerMatches(userId: Int) {
+    fun requireSelectedProfileReady(userId: Int) {
         if (readPointer() != userId.toString()) {
             throw BootstrapFailure(
                 "The ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer does not match work profile user $userId",
             )
         }
+        requireProfileReady(userId)
     }
 
     fun requireExistingProfile(): Int {
@@ -94,6 +95,11 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     private fun requireExistingProfile(pointer: String): Int {
         val userId = Endpoints.parseManagedProfileUserId(pointer)
             ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
+        requireProfileReady(userId)
+        return userId
+    }
+
+    private fun requireProfileReady(userId: Int) {
         val profile = requireWorkProfile(userId)
         requireTekitOwner(userId)
         if (!profile.initialized || !platformStep("read work profile user $userId availability") {
@@ -102,7 +108,6 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         ) {
             throw BootstrapFailure("Work profile user $userId must be initialized, running and unlocked")
         }
-        return userId
     }
 
     private fun readPointer(): String? =

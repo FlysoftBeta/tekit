@@ -69,9 +69,12 @@ internal class PrimaryDeployment(
                 }
                 PrimaryStartup(primary.userId, versionCode).open(appConfigBase64)
                 requireWakeLock()
-                profiles.requirePointerMatches(primary.userId)
                 val installedApk = verifyInstalledPrimary(primary.userId)
-                primary to installedApk.deploymentReceipt(primary, versionCode, stagedApkSha256)
+                val receipt = installedApk.deploymentReceipt(primary, versionCode, stagedApkSha256)
+                ShellPermissions.verifyPrimary(shellContext, primary)
+                requireMainUserUnlocked(shellContext)
+                profiles.requireSelectedProfileReady(primary.userId)
+                primary to receipt
             }
             System.out.println(receipt)
             System.out.flush()

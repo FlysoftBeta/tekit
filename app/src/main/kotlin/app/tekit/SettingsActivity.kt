@@ -113,14 +113,13 @@ class SettingsActivity : ManagementGatedActivity() {
         }
         startupRequest = request
         val installerConfig = request?.let { intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
+        // A new installer request can reach an already visible Settings window.
+        if (request != null) settingsReady = false
         preparation = lifecycleScope.launch {
             val error = runtime.prepareSettings(installerConfig)
-            if (error != null) {
-                preparationError = error
-                return@launch
-            }
-            settingsReady = true
-            readyRequest = request
+            preparationError = error
+            settingsReady = error == null
+            if (settingsReady) readyRequest = request
         }
     }
 

@@ -79,14 +79,36 @@ class ProvisionedProfileTest {
         val android = readyAndroid()
         val profiles = ProvisionedProfile(android)
         val primary = install(android)
-        profiles.requirePointerMatches(primary.userId)
+        profiles.requireSelectedProfileReady(primary.userId)
 
+        android.owners[11] = EXPECTED_PROFILE_OWNER
+        android.users[11] = ProfileUser(11, enabledWorkProfileOfMain = true, initialized = true)
         for (pointer in listOf("11", "010", null)) {
             android.pointer = pointer
-            assertThrows(BootstrapFailure::class.java) { profiles.requirePointerMatches(primary.userId) }
+            assertThrows(BootstrapFailure::class.java) { profiles.requireSelectedProfileReady(primary.userId) }
             assertEquals(pointer, android.pointer)
         }
         assertEquals(listOf("install:10:false"), android.operations)
+    }
+
+    @Test
+    fun rejectsChangedAuthorityOrAvailabilityBeforeReportingReadiness() {
+        listOf<FakeAndroid.() -> Unit>(
+            { owners.remove(10) },
+            { adminActive = false },
+            { runningAndUnlocked = false },
+        ).forEach { change ->
+            val android = readyAndroid()
+            val profiles = ProvisionedProfile(android)
+            val primary = install(android)
+
+            android.apply(change)
+
+            assertThrows(BootstrapFailure::class.java) { profiles.requireSelectedProfileReady(primary.userId) }
+            assertEquals("10", android.pointer)
+            assertEquals(listOf("install:10:false"), android.operations)
+            assertEquals(0, android.policyQueries)
+        }
     }
 
     @Test
