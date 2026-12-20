@@ -12,14 +12,16 @@ import android.os.UserHandle
 import android.os.UserManager
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import app.tekit.MainUserVpnActivity
 import app.tekit.R
+import app.tekit.SettingsActivity
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
-import app.tekit.sharing.testfixture.StatusSharingPrimaryLauncherActivity
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
@@ -47,21 +49,33 @@ class CrossProfileStatusSharingInstrumentedTest {
     private val vpnSmokeEnabled = InstrumentationRegistry.getArguments().getString("vpnSmoke") == "true"
 
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(if (vpnSmokeEnabled) 120 else 75)
+    val timeout: Timeout = Timeout.seconds(if (vpnSmokeEnabled) 150 else 120)
 
     @get:Rule
     val uiOnFailure: TestWatcher = object : TestWatcher() {
         override fun failed(error: Throwable, description: Description) {
             if (vpnSmokeEnabled) return
             val visible = runCatching {
+                val labels = listOf(
+                    R.string.maintenance_diagnostics,
+                    R.string.status_title,
+                    R.string.activation_title,
+                    R.string.vpn_connection,
+                    R.string.permissions_title,
+                    R.string.vpn_main_title,
+                    R.string.status_sharing_title,
+                    R.string.status_sharing_outgoing,
+                    R.string.status_sharing_receive,
+                    R.string.status_sharing_incoming,
+                    R.string.status_sharing_unpaired,
+                    R.string.status_sharing_pair_instructions,
+                ).associateBy(app::getString)
                 device.findObjects(By.pkg(app.packageName)).asSequence()
-                    .mapNotNull { it.text ?: it.contentDescription }
-                    .filter { it.isNotBlank() }
+                    .mapNotNull { it.text?.let(labels::get) }
                     .distinct()
-                    .take(8)
-                    .joinToString(" | ") { it.take(80) }
+                    .joinToString(" | ", transform = app.resources::getResourceEntryName)
             }.getOrElse { "unavailable (${it.javaClass.simpleName})" }
-            error.addSuppressed(AssertionError("Visible Tekit controls: ${visible.ifBlank { "none" }}"))
+            error.addSuppressed(AssertionError("Visible Tekit navigation labels: ${visible.ifBlank { "none" }}"))
         }
     }
 
@@ -81,6 +95,18 @@ class CrossProfileStatusSharingInstrumentedTest {
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
 
+        openPrimaryStatusSharing(profileUser)
+        requestStatusSharing(profileUser)
+        val cancel = By.pkg(app.packageName).res("android", "button2")
+        checkNotNull(device.wait(Until.findObject(cancel), UI_TIMEOUT_MS)) {
+            "Companion did not offer cancellation"
+        }.click()
+        findText(R.string.status_sharing_unpaired)
+        openCompanionStatusSharing()
+        assertStatusSharingCleared(profileUser)
+        assertVpnUnpairedAndOff(profileUser)
+
+        openPrimaryStatusSharing(profileUser)
         confirmStatusSharing(profileUser)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
@@ -106,6 +132,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val vpnSmoke = if (vpnSmokeEnabled) VpnPolicySmoke(app, profileUser, ::shell) else null
         openCompanionStatusSharing()
         findText(R.string.status_sharing_auto_activation)
+        assertStatusReadGrantUnchanged(profileUser, firstPermission)
         vpnSmoke?.verify { wanted ->
             val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
             assertShownPreference(R.string.status_sharing_vpn_switch, value)
@@ -145,22 +172,35 @@ class CrossProfileStatusSharingInstrumentedTest {
     }
 
     private fun openPrimaryStatusSharing(profileUser: Int) {
-        val component = ComponentName(app, StatusSharingPrimaryLauncherActivity::class.java).flattenToShortString()
-        val output = shell("am start -W --user $profileUser -a app.tekit.test.OPEN_STATUS_SHARING -n $component")
+        val component = ComponentName(app, SettingsActivity::class.java).flattenToShortString()
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+        val output = shell("am start -W --user $profileUser -f $flags -n $component")
         assertTrue(output, !output.contains("Error:") && !output.contains("Status: timeout"))
+        click(R.string.tab_maintenance)
+        findText(R.string.maintenance_diagnostics)
+        clickPageLink(R.string.status_title)
+        findText(R.string.activation_title)
+        clickPageLink(R.string.status_sharing_outgoing)
     }
 
     private fun openCompanionStatusSharing() {
-        app.startActivity(ProfileStatusSharingActivity.intent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        app.startActivity(Intent(app, MainUserVpnActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+        findText(R.string.vpn_main_title)
+        clickPageLink(R.string.status_sharing_receive)
     }
 
     private fun confirmStatusSharing(profileUser: Int) {
+        requestStatusSharing(profileUser)
+        click(R.string.status_sharing_receive_action, dialogButton = true)
+    }
+
+    private fun requestStatusSharing(profileUser: Int) {
         findText(R.string.status_sharing_unpaired)
         click(R.string.status_sharing_pair_action)
         click(R.string.status_sharing_pair_action, dialogButton = true)
         findText(R.string.status_sharing_receive_explanation)
         assertTrue(statusGrants(profileUser).isEmpty())
-        click(R.string.status_sharing_receive_action, dialogButton = true)
     }
 
     private fun singleStatusReadGrant(profileUser: Int): UriPermission = statusGrants(profileUser).single().also {
@@ -275,6 +315,25 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun findText(label: Int) = checkNotNull(device.wait(
         Until.findObject(By.pkg(app.packageName).textContains(app.getString(label))), UI_TIMEOUT_MS,
     )) { "Tekit did not show ${app.getString(label)}" }
+
+    private fun clickPageLink(label: Int) {
+        val link = exactText(label)
+        val page = By.pkg(app.packageName).scrollable(true)
+        val deadline = SystemClock.elapsedRealtime() + UI_TIMEOUT_MS
+        do {
+            try {
+                val target = device.wait(Until.findObject(link), 200L)
+                if (target != null) {
+                    target.click()
+                    return
+                }
+                device.findObject(page)?.scroll(Direction.DOWN, 0.7f)
+            } catch (_: StaleObjectException) {
+                // Scrolling can replace Compose accessibility nodes. Resolve them again on the next pass.
+            }
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Tekit did not offer ${app.getString(label)}")
+    }
 
     private fun click(label: Int, dialogButton: Boolean = false) {
         val button = exactText(label)

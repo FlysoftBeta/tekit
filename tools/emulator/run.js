@@ -462,11 +462,6 @@ async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSm
     if (!/^Success\b/m.test(owner)) throw new Error(`Could not register the Companion test Profile Owner\n${owner}`);
     const testInstall = await requireAdb(['install', '--user', '0', '-t', testApk], installTimeout);
     if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the status sharing test APK\n${testInstall}`);
-    const launch = await requireAdb([
-        'shell', 'am', 'start', '-W', '--user', profileUser, '-a', 'app.tekit.test.OPEN_STATUS_SHARING',
-        '-n', 'app.tekit/.sharing.testfixture.StatusSharingPrimaryLauncherActivity',
-    ], testTimeout);
-    if (/Error:|Status: timeout/.test(launch)) throw new Error(`Could not open Primary status sharing\n${launch}`);
 
     const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke), testTimeout);
     process.stdout.write(test.stdout);

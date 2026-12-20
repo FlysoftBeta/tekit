@@ -78,7 +78,9 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为关。Primary 返回就绪回执后，启动器直接打开状态共享页。用例通过两侧的确认界面建立授权，检查 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
+Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为关，并将启动请求交给正式设置页。Primary 返回就绪回执后，用例从设置的「维护 → 运行状态 → 向域外共享状态」发起配对，从 Companion 的「域外 VPN → 查看域内状态」查看结果。
+
+用例第一次在 Companion 取消确认，检查 Primary 显示未共享、Companion 显示配对指引、持久读授权为空且 VPN 未配对。再次发起并在双方确认后，用例核对 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
 
 Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
 
@@ -87,7 +89,7 @@ Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收
 1. Companion 撤销后，双方再次在界面确认。新授权只允许读取新的状态 URI，首次授权的 URI 应拒绝查询。
 2. Primary 撤销后，Companion 回到配对指引，两次授权的 URI 均应拒绝查询。
 
-每次撤销后，测试检查 Companion 的持久状态授权和偏好显示已清空，VPN 的读授权和 Binder 会话继续有效，VPN 服务保持停止。默认用例到此结束。测试范围不含从设置首页进入共享页的导航或自动激活执行。
+每次撤销后，测试检查 Companion 的持久状态授权和偏好显示已清空，VPN 的读授权和 Binder 会话继续有效，VPN 服务保持停止。默认用例到此结束。自动激活只验证偏好读写。
 
 ## Android 9 双侧 VPN 策略与 TUN 交接
 
