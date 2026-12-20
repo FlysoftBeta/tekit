@@ -79,6 +79,8 @@
 
 ## 文档与注释
 
+Write all new and revised documentation in English.
+
 按产品维度和业务语义组织内容，严格遵守下表的分层。整体重写时按业务链和文档层次重组全文，核对依赖表、入口和交叉引用。
 
 | 层次 | 内容 |
