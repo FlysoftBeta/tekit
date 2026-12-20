@@ -317,13 +317,12 @@ internal object InstallPackages {
     }
 
     private fun StreamedApk.toLocalApk(label: String): LocalApk {
-        val code = manifest.versionCode
+        val longVersionCode = manifest.versionCode
             ?: throw InstallPackageException("${manifest.packageName} 的清单没有 versionCode")
-        val versionCode = code.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         return LocalApk(
             packageName = manifest.packageName,
-            versionCode = versionCode,
-            versionName = manifest.versionName ?: versionCode.toString(),
+            longVersionCode = longVersionCode,
+            manifestVersionName = manifest.versionName,
             signature = signature
                 ?: throw InstallPackageException("${manifest.packageName} 没有签名证书"),
             md5 = md5,

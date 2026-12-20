@@ -113,6 +113,7 @@
     <string name="install_blocked">Android 阻止了此次安装。</string>
     <string name="install_source_restricted">工作资料策略禁止从未知来源安装应用，无法授权 tekit 安装此应用。</string>
     <string name="install_system_failure">Android 未能完成安装。</string>
+    <string name="install_profile_unconfirmed">无法确认域内安装结果。</string>
     <string name="install_source_missing">缺少安装来源授权。请重新运行安装程序。</string>
     <string name="install_source_changed">安装包内容已变化，请重新选择文件。</string>
     <string name="install_expansion_failed">应用已安装，数据包（OBB）写入失败：%1$s</string>

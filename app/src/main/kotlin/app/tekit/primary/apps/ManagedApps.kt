@@ -33,13 +33,16 @@ import java.util.concurrent.ConcurrentHashMap
  */
 data class LocalApk(
     val packageName: String,
-    val versionCode: Int,
-    val versionName: String,
+    val longVersionCode: Long,
+    private val manifestVersionName: String?,
     val signature: String,
     val md5: String,
     val size: Long,
     val label: String,
-)
+) {
+    val versionCode: Int get() = longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val versionName: String get() = manifestVersionName ?: versionCode.toString()
+}
 
 /** The install succeeded, but its local result could not be saved. */
 internal class OutsideInstallRecordException(cause: RuntimeException) :
@@ -64,11 +67,10 @@ object ManagedApps {
         if (packageName.isNullOrBlank()) {
             throw IllegalArgumentException("${file.path} has no package name")
         }
-        val versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         return LocalApk(
             packageName = packageName,
-            versionCode = versionCode,
-            versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
+            longVersionCode = info.longVersionCode,
+            manifestVersionName = info.versionName?.takeIf { it.isNotBlank() },
             signature = signatureMd5(info)
                 ?: throw IllegalArgumentException("${file.path} has no signing certificate"),
             md5 = md5Hex(file),

@@ -13,8 +13,8 @@ class ManagedAppsTest {
         val local =
             LocalApk(
                 packageName = "com.example.app",
-                versionCode = 42,
-                versionName = "1.2.3",
+                longVersionCode = 42L,
+                manifestVersionName = "1.2.3",
                 signature = "00112233",
                 md5 = "aabbccdd",
                 size = 1234L,

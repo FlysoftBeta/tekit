@@ -43,7 +43,8 @@ flowchart LR
 | 功能 | 是否依赖 Daemon 在线 | 执行者与前提 |
 | --- | --- | --- |
 | Primary 设置、状态和资料内 dock 入口 | 否 | Primary 通过 Android 管理权限检查。权限缺失时只显示重装指引。 |
-| 域内包列表、启动、安装和卸载 | 否 | Primary 使用当前资料的系统包服务和安装、卸载界面。Android 决定安装来源权限、用户确认和系统结果。 |
+| 域内包列表、启动和卸载 | 否 | Primary 使用当前资料的包服务和卸载界面，卸载后核对该包是否已从资料内移除。 |
+| 域内安装 | 否 | Primary 向当前资料的 `PackageInstaller` 提交请求。Android 决定是否需要用户确认。Primary 收到成功回执后核对资料内的包名和版本。 |
 | 域外包状态、安装和卸载 | 是 | Daemon 使用 Main User 的包服务。域外安装要求 OEM 目录有匹配的包名和版本。 |
 | OEM MDM 数据库读取、登记、删除、审核应用和刷新 | 是 | Daemon 在 Main User 调用 OEM Provider 及目录刷新接口。 |
 | 域内 VPN 配置、启停和核心运行 | 否 | Primary 保存开启意图和核心配置，管理本用户 VPN。运行需要已解锁的资料、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。核心可单独运行。 |
@@ -192,7 +193,7 @@ Primary 发起跨资料授权，用户在 Main User 确认连接。Companion 通
 
 ## MDM 目录与应用安装
 
-域内的「我的应用」由 Primary 使用当前 Managed Profile 的包服务查询。安装通过本用户的 PackageInstaller 提交，由系统回执结算。卸载经本用户的 Android 卸载界面确认。域外的「域外应用」显示 Primary 跟踪的 Main User 软件包及其登记、安装状态，「系统应用」显示跟踪范围以外的目录条目。OEM Provider 是域外目录事实来源，Main User 包服务是域外安装事实来源。
+「我的应用」展示当前 Managed Profile 内的应用。Primary 根据 Android 回执和当前资料的包服务读数确认安装与卸载结果。「域外应用」显示 Primary 跟踪的 Main User 软件包及其登记、安装状态。「系统应用」显示跟踪范围以外的目录条目。OEM Provider 是域外目录事实来源，Main User 包服务是域外安装事实来源。
 
 Primary 负责域外跟踪范围、安装认领与审核。应用列表同步先获取设备型号和登录授权对应的数据，Daemon 按实时目录状态计算候选变更，Primary 审核后，Daemon 重新计算并应用选中项目、请求目录刷新。登录或拉取失败时目录不变。批量应用允许部分成功，后续可重新审核。已跟踪的域外安装、MDM 范围和未结算安装认领组成保留集合，保护对应目录行。
 

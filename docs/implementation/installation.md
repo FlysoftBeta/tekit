@@ -23,12 +23,12 @@ Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个�
 | 系统回执 | 安装页结果 |
 | --- | --- |
 | `STATUS_PENDING_USER_ACTION` | 打开系统确认界面并继续等待。确认 Intent 缺失或无法打开时报告失败 |
-| `STATUS_SUCCESS` | 安装成功，随后尝试写入所附 OBB |
+| `STATUS_SUCCESS` | 通过工作资料的 `PackageManager` 读回包名和 `longVersionCode`。两者均与安装包一致时才确认成功并写入所附 OBB |
 | `STATUS_FAILURE_ABORTED` | 安装已取消 |
 | `STATUS_FAILURE_BLOCKED` | 安装被系统阻止 |
 | 其他状态 | 系统安装失败 |
 
-系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。
+读回失败、包缺失或版本不符时，安装页提示无法确认结果。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。
 
 “我的应用”通过系统卸载界面提出请求，在回到前台后通过当前资料的 `PackageManager` 查询应用列表。收到 `RESULT_OK` 时按本次请求的包名判断，列表中缺少该包才显示已卸载，列表中仍有该包则显示应用仍在域内。目标包名缺失或查询失败时显示结果无法确认，查询失败时提供重试。系统取消、拒绝和其他失败按回执提示。
 

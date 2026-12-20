@@ -74,6 +74,19 @@ class AppDomainsTest {
     }
 
     @Test
+    fun profileInstallRequiresTheObservedPackageAndFullVersion() {
+        val longVersionCode = (1L shl 32) or 7L
+        val apk = LocalApk("example", longVersionCode, "1.7", "signature", "digest", 1L, "Example")
+
+        assertEquals(Int.MAX_VALUE, ManagedApps.toMdmRow(apk).versionCode)
+        assertFalse(apk.matchesProfileInstall(null, null))
+        assertFalse(apk.matchesProfileInstall("another.package", longVersionCode))
+        assertFalse(apk.matchesProfileInstall("example", apk.versionCode.toLong()))
+        assertFalse(apk.matchesProfileInstall("example", longVersionCode + 1L))
+        assertTrue(apk.matchesProfileInstall("example", longVersionCode))
+    }
+
+    @Test
     fun aFreshCatalogueObservationControlsRegistration() {
         val row = row("example")
         val absent = MdmApps(listOf(MdmApp(row))).observeOutsideInstall("example")

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.UserManager
@@ -49,7 +50,8 @@ internal object ProfileApps {
         selected: Set<String>,
         confirm: suspend (Intent) -> Unit,
     ): String? {
-        val installer = context.packageManager.packageInstaller
+        val packageManager = context.packageManager
+        val installer = packageManager.packageInstaller
         val apks = prepared.files(selected)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(prepared.base.packageName)
@@ -79,7 +81,7 @@ internal object ProfileApps {
                     val result = results.receive()
                     val outcome = profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))
                     if ((outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) &&
-                        !context.packageManager.canRequestPackageInstalls()
+                        !packageManager.canRequestPackageInstalls()
                     ) {
                         val restricted = context.getSystemService(UserManager::class.java)
                             ?.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) == true
@@ -112,6 +114,16 @@ internal object ProfileApps {
         } finally {
             runCatching { installer.abandonSession(id) }
         }
+        val installed = try {
+            packageManager.getPackageInfo(prepared.base.packageName, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        if (!prepared.base.matchesProfileInstall(installed?.packageName, installed?.longVersionCode)) {
+            throw ProfileInstallException(R.string.install_profile_unconfirmed)
+        }
         return try {
             prepared.writeExpansions()
             null
@@ -132,6 +144,9 @@ internal object ProfileApps {
 }
 
 internal class ProfileInstallException(val messageId: Int, val detail: String? = null) : IOException()
+
+internal fun LocalApk.matchesProfileInstall(packageName: String?, longVersionCode: Long?): Boolean =
+    this.packageName == packageName && this.longVersionCode == longVersionCode
 
 internal enum class ProfileInstallOutcome { CONFIRM, SUCCESS, CANCELLED, BLOCKED, FAILED }
 
