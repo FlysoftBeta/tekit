@@ -81,6 +81,88 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
+    fun `both VPN switch values require the local grant even with a live Binder`() {
+        for (wanted in listOf(false, true)) {
+            val live = PrimaryPreferenceSync { 0L }
+            var allowed = true
+            val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) { allowed }
+            assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)))
+            assertTrue(connection.canApplyVpnIntent(wanted))
+
+            allowed = false
+            assertTrue(connection.matchesVpnIntent(wanted))
+            assertFalse(connection.canApplyVpnIntent(wanted))
+            assertNull(live.preferences.value)
+            assertFalse(connection.isOpen())
+        }
+    }
+
+    @Test
+    fun `an exception verifying the local grant closes the matching VPN intent connection`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+            throw SecurityException("Grant unavailable")
+        }
+        assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)))
+
+        assertFalse(connection.canApplyVpnIntent(true))
+        assertNull(live.preferences.value)
+        assertFalse(connection.isOpen())
+    }
+
+    @Test
+    fun `VPN intent verification rejects a session that expires during the grant check`() {
+        var now = 0L
+        val live = PrimaryPreferenceSync { now }
+        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+            now = 6_000L
+            true
+        }
+        assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)))
+
+        assertFalse(connection.canApplyVpnIntent(false))
+        assertNull(live.preferences.value)
+    }
+
+    @Test
+    fun `a grant result from the old connection preserves a replacement with the same VPN intent`() {
+        for (allowed in listOf(false, true)) {
+            val live = PrimaryPreferenceSync { 0L }
+            val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+            val sharedBridge = bridge()
+            lateinit var replacement: PrimaryPreferenceSync.Connection
+            val previous = live.open("grant", StatusGrant(10, "grant"), sharedBridge) {
+                replacement = live.open("grant", StatusGrant(10, "grant"), sharedBridge) { true }
+                assertTrue(replacement.accept(preferences))
+                allowed
+            }
+            assertTrue(previous.accept(preferences))
+
+            assertFalse(previous.canApplyVpnIntent(true))
+            assertSame(replacement, live.liveConnection())
+            assertEquals(preferences, live.preferences.value)
+            assertTrue(replacement.canApplyVpnIntent(true))
+        }
+    }
+
+    @Test
+    fun `VPN intent changes on the current connection invalidate a pending policy check`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val enabled = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+        val disabled = enabled.copy(vpnWanted = false)
+        lateinit var connection: PrimaryPreferenceSync.Connection
+        connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+            assertTrue(connection.accept(disabled))
+            true
+        }
+        assertTrue(connection.accept(enabled))
+
+        assertFalse(connection.canApplyVpnIntent(true))
+        assertSame(connection, live.liveConnection())
+        assertEquals(disabled, live.preferences.value)
+    }
+
+    @Test
     fun `a sync refreshes the deadline and an expired connection requires a replacement`() {
         var now = 0L
         val live = PrimaryPreferenceSync { now }

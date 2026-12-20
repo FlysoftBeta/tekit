@@ -31,9 +31,7 @@ import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnStartupPolicy
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Shows Main User VPN state and the Companion connection. */
 class MainUserVpnActivity : ManagementGatedActivity() {
@@ -85,9 +83,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                             if (!checkManagementAccess()) return@LinkItem
                                             scope.launch {
                                                 try {
-                                                    withContext(Dispatchers.IO) {
-                                                        CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
-                                                    }
+                                                    CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
                                                 } catch (failure: CancellationException) {
                                                     throw failure
                                                 } catch (failure: Exception) {

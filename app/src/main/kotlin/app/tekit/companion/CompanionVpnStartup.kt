@@ -24,16 +24,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Reconciles Main User VPN policy with the intent confirmed by the Primary. */
 internal object CompanionVpnStartup {
     private const val TAG = "CompanionVpnStartup"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Watcher ticks and foreground retries serialize their policy operations here.
+    private val worker = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + worker)
     private val backoff = VpnStartBackoff()
-    private val forwarderLock = Mutex()
 
     fun start(context: Context) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
@@ -48,11 +48,9 @@ internal object CompanionVpnStartup {
                 stopDisconnectedForwarder(context)
                 return@collectLatest
             }
-            forwarderLock.withLock { backoff.reset() }
+            backoff.reset()
             while (true) {
-                reconcileSafely {
-                    forwarderLock.withLock { reconcileForwarder(context, policy, wanted) }
-                }
+                reconcileSafely { reconcileForwarder(context, policy, wanted) }
                 delay(VPN_RETRY_MS)
             }
         }
@@ -62,15 +60,13 @@ internal object CompanionVpnStartup {
         // A pending start request may reach the service after the connection closes.
         VpnController.state.first(VpnStartupPolicy::isLive)
         reconcileSafely {
-            forwarderLock.withLock {
-                if (livePrimaryPreferences.value == null && VpnStartupPolicy.isLive(VpnController.state.value)) {
-                    VpnController.stop(context)
-                }
+            if (livePrimaryPreferences.value == null && VpnStartupPolicy.isLive(VpnController.state.value)) {
+                VpnController.stop(context)
             }
         }
     }
 
-    private suspend fun reconcileSafely(action: suspend () -> Unit) {
+    private fun reconcileSafely(action: () -> Unit) {
         try {
             action()
         } catch (failure: CancellationException) {
@@ -81,18 +77,16 @@ internal object CompanionVpnStartup {
     }
 
     /** Retries the same Companion policy and service operation from the foreground UI. */
-    suspend fun retryForwarder(context: Context) {
-        forwarderLock.withLock {
-            if (livePrimaryPreferences.value?.vpnWanted != true) return
-            backoff.reset()
-            reconcileForwarder(context, ProfileVpnPolicy(context), wanted = true)
-        }
+    suspend fun retryForwarder(context: Context) = withContext(worker) {
+        if (livePrimaryPreferences.value?.vpnWanted != true) return@withContext
+        backoff.reset()
+        reconcileForwarder(context, ProfileVpnPolicy(context), wanted = true)
     }
 
     private fun reconcileForwarder(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
         val connection = primaryPreferenceSync.liveConnection() ?: return
-        val stillCurrent = { connection.matchesVpnIntent(wanted) }
-        if (!stillCurrent()) return
+        if (!connection.matchesVpnIntent(wanted)) return
+        val stillCurrent = { connection.canApplyVpnIntent(wanted) }
         val state = VpnController.state.value
         val ready = wanted && policy.readiness() == ProfileVpnReadiness.READY
         if (!stillCurrent()) return

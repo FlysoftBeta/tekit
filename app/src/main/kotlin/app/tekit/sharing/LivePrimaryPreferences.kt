@@ -45,9 +45,13 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         val binder: IBinder get() = bridge.asBinder()
         private var lastResponseAt = now()
 
+        /** Checks the Binder lifetime and synchronized intent. */
         fun matchesVpnIntent(wanted: Boolean): Boolean = synchronized(this@PrimaryPreferenceSync) {
             isOpenAt(now()) && mutablePreferences.value?.vpnWanted == wanted
         }
+
+        /** Checks the local grant as well as the intent for Companion policy and startup. */
+        fun canApplyVpnIntent(wanted: Boolean): Boolean = checkWithGrant { matchesVpnIntent(wanted) }
 
         fun sync(nonce: String, companion: IBinder): PrimarySyncReply? = companionStatusOperation(null) {
             if (!isOpen()) return@companionStatusOperation null
@@ -62,15 +66,21 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         }
 
         fun readPreferences(): SharedPrimaryPreferences? {
-            if (!isLive()) return null
+            if (!checkWithGrant(::isLive)) return null
             val preferences = companionStatusOperation(null) {
-                if (!isGrantActive() || !isLive()) return@companionStatusOperation null
-                val decoded = bridge.readPreferences()?.let(::decodeStatusValues)
-                    ?: return@companionStatusOperation null
-                decoded.takeIf { isGrantActive() && isLive() }
+                bridge.readPreferences()?.let(::decodeStatusValues)
             }
             if (preferences == null) close()
-            return preferences
+            return preferences?.takeIf { checkWithGrant(::isLive) }
+        }
+
+        private inline fun checkWithGrant(stillCurrent: () -> Boolean): Boolean {
+            if (!stillCurrent()) return false
+            if (!companionStatusOperation(false, isGrantActive)) {
+                close()
+                return false
+            }
+            return stillCurrent()
         }
 
         fun isLive(): Boolean = synchronized(this@PrimaryPreferenceSync) {
