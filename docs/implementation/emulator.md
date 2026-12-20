@@ -49,7 +49,7 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 测试从空指针创建工作资料、写入指针、安装 Primary 并注册 Profile Owner。测试复用 Bootstrap 的[部署授权](bootstrap-helper.md#部署授权)步骤，核对包权限和 AppOps 后，由 ADB shell 启动设置页并等待就绪回执。系统包集合按镜像提供的包和 14 项保留清单核对。建置用例不调用 OEM 接口或 Daemon 辅助启动，双侧 VPN 运行状态由独立用例验证。
 
-只提供 Debug APK 或指定 `--blocked-install-apk` 时，初装携带 Base64 编码的 `{"autoActivation":false}` 安装配置。测试再次读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。它会重新核对已安装版本和部署授权，传入默认配置 `{}` 并等待新的 Primary 就绪回执，输出 `MANAGED_PROFILE_REINSTALL_OK`。双用户用例在第二次选择目标时只核对资料复用。
+只提供 Debug APK 或运行域内安装用例时，初装携带 Base64 编码的 `{"autoActivation":false}` 安装配置。测试再次读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。它会重新核对已安装版本和部署授权，传入默认配置 `{}` 并等待新的 Primary 就绪回执，输出 `MANAGED_PROFILE_REINSTALL_OK`。双用户用例在第二次选择目标时只核对资料复用。
 
 ## Android 9 域内安装受限
 
@@ -65,7 +65,24 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 运行器将样本推送到模拟器的临时目录，在新建的工作资料内运行[安装用例](../../app/src/androidTest/kotlin/app/tekit/primary/apps/ProfileInstallInstrumentedTest.kt)。用例先读回 Primary 保存的自动激活偏好，确认初装写入的关闭值在重装后得到保留。用例要求 Primary 是未关联的 Profile Owner，Daemon 未连接，资料有 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 限制，且 tekit 缺少安装来源授权。
 
-Primary 通过 `InstallPackages.prepare` 和 `ProfileApps.install` 提交安装请求。用例要求返回安装来源受限错误、未调用确认回调，且 `PackageManager` 与域内应用列表均查不到样本。运行器检查 `tekitProfileInstall=blockedByPolicy`、instrumentation 成功结果和 Main User 中 tekit 与样本均未安装。允许安装时的成功路径需要另行验证。
+Primary 通过 `InstallPackages.prepare` 和 `ProfileApps.install` 提交安装请求。用例要求返回安装来源受限错误、未调用确认回调，且 `PackageManager` 与域内应用列表均查不到样本。运行器检查 `tekitProfileInstall=blockedByPolicy`、instrumentation 成功结果和 Main User 中 tekit 与样本均未安装。
+
+## Android 9 域内安装确认
+
+使用与受限用例相同的三个 Debug APK，在独立的临时工作资料中运行。
+
+```powershell
+node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk `
+  --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk `
+  --confirmed-install-apk tools/emulator/install-fixture/build/outputs/apk/debug/install-fixture-debug.apk
+```
+
+Google APIs 镜像的安装确认界面由 `com.google.android.packageinstaller` 提供。运行器在完成系统包保留清单检查后，单独为测试资料启用该系统包。样本由 Primary 的安装会话提交。资料中的 tekit 是未关联的 Profile Owner，测试期间 Daemon 未连接。
+
+测试检查样本的调试签名、包名、版本和标签，并要求样本没有代码、权限或组件。测试管理员只调整自己在临时工作资料中设置的[安装来源限制](../primitives/03-install.md#工作资料的安装策略)，在用例退出时恢复。其他来源的限制生效时，用例失败。
+
+用例依赖镜像的英文界面。UI Automator 在 Android 设置中选择 tekit 作为安装来源，核对系统安装界面的宿主和样本标签后点击“Install”。测试要求收到系统确认请求和成功结果，并核对 `PackageManager` 与域内应用列表中的版本。运行器检查 `tekitProfileInstall=confirmedByUser`、instrumentation 成功结果和工作资料中的样本安装记录，并核对 Main User 中没有 tekit 和样本。
 
 ## Android 9 双用户状态共享与 VPN 配对
 

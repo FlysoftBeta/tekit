@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    profileInstallInstrumentationArguments, requireBlockedInstallInstrumentationSuccess,
+    profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireNoMainUserTestPackages,
     requireOnlyMainUser,
 } = require('./run');
@@ -66,22 +66,33 @@ test('allows VPN smoke only on Android 9 with both managed profile APKs', () => 
     ]), /requires tekit28_test/);
 });
 
-test('allows the blocked install fixture only on Android 9 with both managed profile APKs', () => {
-    const fixture = ['--blocked-install-apk', 'install fixture.apk'];
-    const args = [...api28, ...managed, ...appTestApk];
-    assert.equal(parseOptions(args).blockedInstallApk, undefined);
-    assert.equal(parseOptions([...args, ...fixture]).blockedInstallApk, 'install fixture.apk');
-    assert.throws(() => parseOptions([...args, '--vpn-smoke', ...fixture]), /cannot be combined with --vpn-smoke/);
-    assert.throws(() => parseOptions([...args, '--blocked-install-apk=']), /requires a nonempty value/);
-    assert.throws(() => parseOptions([...api28, '--smoke', ...fixture]), /--managed-profile-smoke/);
-    assert.throws(() => parseOptions([...api28, ...instrumentation, ...fixture]), /--managed-profile-smoke/);
-    assert.throws(() => parseOptions([...api28, ...managed, ...fixture]), /--test-apk/);
+for (const [flag, option] of [
+    ['--blocked-install-apk', 'blockedInstallApk'],
+    ['--confirmed-install-apk', 'confirmedInstallApk'],
+]) {
+    test(`allows ${flag} only on Android 9 with both managed profile APKs`, () => {
+        const fixture = [flag, 'install fixture.apk'];
+        const args = [...api28, ...managed, ...appTestApk];
+        assert.equal(parseOptions(args)[option], undefined);
+        assert.equal(parseOptions([...args, ...fixture])[option], 'install fixture.apk');
+        assert.throws(() => parseOptions([...args, '--vpn-smoke', ...fixture]), /cannot be combined with --vpn-smoke/);
+        assert.throws(() => parseOptions([...args, `${flag}=`]), /requires a nonempty value/);
+        assert.throws(() => parseOptions([...api28, '--smoke', ...fixture]), /--managed-profile-smoke/);
+        assert.throws(() => parseOptions([...api28, ...instrumentation, ...fixture]), /--managed-profile-smoke/);
+        assert.throws(() => parseOptions([...api28, ...managed, ...fixture]), /--test-apk/);
+        assert.throws(() => parseOptions([
+            ...api28, '--managed-profile-smoke', ...appTestApk, ...fixture,
+        ]), /--target-apk/);
+        assert.throws(() => parseOptions([
+            '--avd', 'tekit36', ...managed, ...appTestApk, ...fixture,
+        ]), /requires tekit28_test/);
+    });
+}
+
+test('rejects combining the blocked and confirmed install checks', () => {
     assert.throws(() => parseOptions([
-        ...api28, '--managed-profile-smoke', ...appTestApk, ...fixture,
-    ]), /--target-apk/);
-    assert.throws(() => parseOptions([
-        '--avd', 'tekit36', ...managed, ...appTestApk, ...fixture,
-    ]), /requires tekit28_test/);
+        ...api28, ...managed, ...appTestApk, '--blocked-install-apk', 'fixture.apk', '--confirmed-install-apk', 'fixture.apk',
+    ]), /--confirmed-install-apk cannot be combined with --blocked-install-apk/);
 });
 
 test('passes only the selected smoke check to cross-profile instrumentation', () => {
@@ -99,12 +110,14 @@ test('passes only the selected smoke check to cross-profile instrumentation', ()
     ]);
 });
 
-test('runs the blocked install instrumentation in the verified profile user', () => {
-    assert.deepEqual(profileInstallInstrumentationArguments('11'), [
-        'shell', 'am', 'instrument', '--user', '11', '-w', '-r', '-e', 'managedProfileUser', '11',
-        '-e', 'profileInstallSmoke', 'true', '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
-        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
-    ]);
+test('runs the selected install instrumentation in the verified profile user', () => {
+    for (const [confirmed, mode] of [[false, 'true'], [true, 'confirmed']]) {
+        assert.deepEqual(profileInstallInstrumentationArguments('11', confirmed), [
+            'shell', 'am', 'instrument', '--user', '11', '-w', '-r', '-e', 'managedProfileUser', '11',
+            '-e', 'profileInstallSmoke', mode, '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+            'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+        ]);
+    }
 });
 
 test('requires the fresh emulator user inventory to contain only user 0', () => {
@@ -184,15 +197,21 @@ test('requires the selected smoke completion report in addition to a passing tes
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
 });
 
-test('requires a blocked-by-policy report and a passing test', () => {
+test('requires the selected install report and a passing test', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
-    const report = 'INSTRUMENTATION_STATUS: tekitProfileInstall=blockedByPolicy';
-    assert.throws(() => requireBlockedInstallInstrumentationSuccess(ordinaryOutput), /tekitProfileInstall=blockedByPolicy/);
-    assert.throws(() => requireBlockedInstallInstrumentationSuccess(
-        `INSTRUMENTATION_STATUS: tekitProfileInstall=passed\r\n${ordinaryOutput}`,
-    ), /tekitProfileInstall=blockedByPolicy/);
-    assert.doesNotThrow(() => requireBlockedInstallInstrumentationSuccess(`${report}\r\r\n${ordinaryOutput}`));
-    assert.throws(() => requireBlockedInstallInstrumentationSuccess(`${report}\r\n${summary}`), /at least one/);
+    for (const [confirmed, result, otherResult] of [
+        [false, 'blockedByPolicy', 'confirmedByUser'],
+        [true, 'confirmedByUser', 'blockedByPolicy'],
+    ]) {
+        const expected = `tekitProfileInstall=${result}`;
+        const report = `INSTRUMENTATION_STATUS: ${expected}`;
+        const otherReport = `INSTRUMENTATION_STATUS: tekitProfileInstall=${otherResult}`;
+        assert.throws(() => requireProfileInstallInstrumentationSuccess(ordinaryOutput, confirmed), new RegExp(expected));
+        assert.throws(() => requireProfileInstallInstrumentationSuccess(`${otherReport}\r\n${ordinaryOutput}`, confirmed),
+            new RegExp(expected));
+        assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(`${report}\r\r\n${ordinaryOutput}`, confirmed));
+        assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);
+    }
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

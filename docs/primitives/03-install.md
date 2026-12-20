@@ -9,6 +9,12 @@ Android 的公开 `PackageInstaller` 接口为 APK 创建安装会话。调用�
 
 公开安装会话作用于调用者所在的 Android 用户。系统按用户记录软件包的安装状态，并可在设备上的多个用户之间共享同包名应用的代码和版本。用当前用户的 `PackageManager` 读取本用户的安装状态。
 
+### 工作资料的安装策略
+
+[`DISALLOW_INSTALL_APPS`](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) 限制用户安装应用。[`DISALLOW_INSTALL_UNKNOWN_SOURCES`](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_UNKNOWN_SOURCES) 限制用户启用未知来源安装。[Android 9 的设备策略服务](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L2158-L2173) 为新工作资料的 Profile Owner 记录后一项默认限制。
+
+[`DevicePolicyManager.getUserRestrictions(admin)`](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#getUserRestrictions(android.content.ComponentName)) 返回该管理员设置的限制。管理员通过 `addUserRestriction(admin, key)` 和 `clearUserRestriction(admin, key)` 管理自己的限制。[用户当前生效的限制](https://developer.android.com/reference/android/os/UserManager#hasUserRestriction(java.lang.String)) 还包括系统和其他管理员设置的限制。[`PackageManager.canRequestPackageInstalls()`](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls()) 表示当前调用包是否获准作为安装来源。
+
 Android Enterprise 为具备相应管理身份的安装器提供免交互能力。全托管设备上的 Device Owner 在
 Android 6.0（API 23）起受支持。全托管设备上已关联的次用户或工作资料的 Profile Owner 在 Android 9
 （API 28）起受支持。普通工作资料的 Profile Owner 身份本身不满足 affiliated profile owner 条件。
