@@ -1,12 +1,16 @@
 # 实现索引
 
-## 从进程入口追踪调用
+## 入口与职责
 
-| 起点 | 负责的契约 | 关联实现 |
+[`TekitApplication`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 在 App 主进程中按 Android 用户和管理身份装配 Primary 或 Companion。UX 使用所在用户的运行时。[角色与管理权限](app.md#进程与角色)说明各入口的管理条件和独立进程的检查方式。
+
+| 入口 | 代码落点 | 职责与契约 |
 | --- | --- | --- |
-| Host → BootstrapMain | [设备部署、目标资料和安装结果](bootstrap-helper.md) | [Host 配置](../../boot/README.md) |
-| App 启动 | [角色解析、进程初始化与管理权限](app.md) | [界面入口、应用页和网络页](ui.md) · [持久化与派生状态](state.md) |
-| DaemonMain | [实例与用户范围](daemon.md) | [连接与释放](bridge.md) · [端点、消息与结果](protocol.md) |
+| BootstrapMain · ADB shell | [Node.js 安装器](../../boot/README.md) → [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) | [选定工作资料、部署 Primary、等待页面回执](bootstrap-helper.md) |
+| DaemonMain · system | [DaemonMain.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt) | [实例交接与用户范围](daemon.md) · [会话](bridge.md) · [消息与结果](protocol.md) |
+| Primary · Managed Profile | [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) | [产品记录和派生状态](state.md) · [业务命令与 Companion 设置](app.md#产品运行时与业务操作) · [VPN 核心](vpn-runtime.md) |
+| Companion · Main User | [Companion 实现](../../app/src/main/kotlin/app/tekit/companion) | [激活与入口转发](app.md) · [读取共享偏好](bridge.md#profile-status-sharing) · [VPN 转发](vpn-runtime.md) |
+| UX · App | [MainActivity.kt](../../app/src/main/kotlin/app/tekit/MainActivity.kt) · [设置](../../app/src/main/kotlin/app/tekit/ui) · [Dock](../../app/src/main/kotlin/app/tekit/dock) | [用户操作、页面状态和系统确认](ui.md) |
 
 ## 按操作核对结果
 
