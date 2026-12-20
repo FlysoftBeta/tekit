@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import app.tekit.bridge.IDaemonService
+import app.tekit.ipc.DaemonAttachAccess
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.ipc.DaemonVersionCheck
 import app.tekit.protocol.Endpoints
@@ -49,27 +50,23 @@ class BridgeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val callerUid = Binder.getCallingUid()
-        if (callerUid != Endpoints.SYSTEM_UID) {
-            throw SecurityException("the bridge method $method requires UID ${Endpoints.SYSTEM_UID}")
-        }
+        DaemonAttachAccess.requireSystemCaller(callerUid)
         return when (method) {
-            Endpoints.BRIDGE_METHOD_ATTACH -> attach(extras)
+            Endpoints.BRIDGE_METHOD_ATTACH -> attach(extras, Binder.getCallingPid(), callerUid)
             else -> throw UnsupportedOperationException("unsupported bridge method: $method")
         }
     }
 
-    private fun attach(extras: Bundle?): Bundle {
+    private fun attach(extras: Bundle?, callerPid: Int, callerUid: Int): Bundle {
         val data = extras ?: throw SecurityException("the bridge attach has no extras")
+        DaemonAttachAccess.requireMatchingCaller(
+            pid = requiredInt(data, Endpoints.BRIDGE_EXTRA_PID),
+            uid = requiredInt(data, Endpoints.BRIDGE_EXTRA_UID),
+            callerPid = callerPid,
+            callerUid = callerUid,
+        )
         val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON)
             ?: throw SecurityException("the bridge attach has no daemon binder")
-        val pid = requiredInt(data, Endpoints.BRIDGE_EXTRA_PID)
-        if (pid <= 0) {
-            throw IllegalArgumentException("the daemon pid $pid is invalid")
-        }
-        val uid = requiredInt(data, Endpoints.BRIDGE_EXTRA_UID)
-        if (uid != Binder.getCallingUid()) {
-            throw SecurityException("the daemon uid $uid does not match the caller ${Binder.getCallingUid()}")
-        }
         val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
         val info = selfPackageInfo(appContext)
         val sourceDir = info.applicationInfo?.sourceDir
@@ -83,13 +80,33 @@ class BridgeProvider : ContentProvider() {
                 putInt(Endpoints.BRIDGE_REPLY_VERSION_CODE, BuildConfig.VERSION_CODE)
             }
         }
+        requireAttachTarget(appContext)
         val daemon = IDaemonService.Stub.asInterface(binder)
             ?: throw SecurityException("the bridge attach has no daemon service")
         return DaemonRegistry.attaching {
-            val reply = buildReply(appContext, info, sourceDir)
+            val source = File(sourceDir)
+            if (!source.isFile) {
+                throw IllegalStateException("the App APK is missing at $sourceDir")
+            }
+            val digest = apkDigest(source, sourceDir)
+            requireAttachTarget(appContext)
+            val reply = buildReply(appContext, info, sourceDir, digest)
             DaemonRegistry.attach(daemon)
             reply
         }
+    }
+
+    private fun requireAttachTarget(context: Context) {
+        val role = (context.applicationContext as? TekitApplication)?.role ?: RuntimeRole.UNSUPPORTED
+        val allowed = DaemonAttachAccess.targetAllowed(role) {
+            val identity = Binder.clearCallingIdentity()
+            try {
+                ManagementAuthority(context).primaryAllowed()
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
+        if (!allowed) throw SecurityException("daemon attach is unavailable for this App runtime")
     }
 
     override fun query(
@@ -114,13 +131,13 @@ class BridgeProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
     ): Int = throw UnsupportedOperationException()
 
-    private fun buildReply(appContext: Context, info: PackageInfo, sourceDir: String): Bundle {
-        val source = File(sourceDir)
-        if (!source.isFile) {
-            throw IllegalStateException("the App APK is missing at $sourceDir")
-        }
+    private fun buildReply(
+        appContext: Context,
+        info: PackageInfo,
+        sourceDir: String,
+        digest: ApkDigest,
+    ): Bundle {
         val (packageManager, packageInstaller) = packageBinders()
-        val digest = apkDigest(source, sourceDir)
         return Bundle().apply {
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER, packageManager)
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_INSTALLER, packageInstaller)

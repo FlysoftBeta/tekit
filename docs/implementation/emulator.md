@@ -161,6 +161,6 @@ node tools/emulator/run.js --avd tekit28_test `
 
 单用户用例要求 Main User 中的 tekit 未登记为管理员。测试分别打开域外 VPN 和状态共享页面，检查页面只显示管理权限缺失和重装指引，且进程的 VPN 模式为 `DISABLED`。
 
-启动回执测试在 Main User 验证普通应用调用被拒绝、shell 可查询、资料用户不匹配时读不到回执。匹配的资料用户由内存记录模拟。
+The startup receipt tests in Main User check that ordinary callers are denied, shell can query and a different user receives no receipt. The matching profile uses an in-memory record. A [separate provider test](../../app/src/androidTest/kotlin/app/tekit/ipc/BridgeProviderInstrumentedTest.kt) verifies that a request from the ordinary app UID cannot register a Daemon Binder by claiming system identity in the request.
 
 状态共享测试启动独立 UID 的测试 Activity。它向正式 Provider 查询，验证拿到 Android URI 读授权的异包调用方也会被拒绝。Debug 专用 Provider 提供固定的偏好数据，用于验证读授权的精确路径、持久化、游标内容和撤销。两个 APK 位于同一 Android 用户，跨资料用例在缺少工作资料参数时跳过。

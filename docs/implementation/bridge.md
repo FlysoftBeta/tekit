@@ -15,16 +15,18 @@ Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安
 
 ## Attach 请求
 
-Provider 仅接受 Binder 调用 UID 为 `SYSTEM_UID` 的 `attach`。
+[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) checks the actual Binder caller for `SYSTEM_UID` before reading the attach request. The caller supplies its process identity in the same synchronous call.
 
-| Bundle 字段 | 类型 | 含义 |
+| Bundle field | Type | Requirement |
 | --- | --- | --- |
 | `daemon` | Binder | `IDaemonService` |
-| `versionCode` | Int | Daemon 的编译版本，必须等于 App 进程的 `BuildConfig.VERSION_CODE` |
-| `pid` | Int | Daemon 进程 ID，必须大于 0 |
-| `uid` | Int | Daemon UID，必须等于 Binder 调用 UID |
+| `versionCode` | Int | The Daemon build must match the running app's `BuildConfig.VERSION_CODE` to establish a session. |
+| `pid` | Int | Positive and equal to the Binder caller's PID. |
+| `uid` | Int | Equal to the Binder caller's UID. |
 
-Provider 核对调用身份和运行中 APK。请求缺少有效版本或版本不等时，仅回复 App 的 `versionCode`。条件满足后，Provider 在 `DaemonRegistry.attaching` 内生成会话回复，再向 `DaemonRegistry` 注册 Binder。App 通过 `isAttaching()` 跟踪正在进行的连接。首轮回复需要计算 APK 摘要，App 会延长等待。
+After verifying the caller and running APK, the provider replies with only the app's version code if the Daemon version is missing or mismatched. A full reply requires an assembled app runtime. Primary must still be the selected work profile with management authority. Companion must run in Main User.
+
+The provider checks eligibility before preparing the full reply and again before registering the Binder. This covers changes during the initial APK digest calculation. `DaemonRegistry.isAttaching()` reports the in-flight operation.
 
 ## Attach 回复
 
