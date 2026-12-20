@@ -361,8 +361,33 @@ class CrossProfileStatusSharingInstrumentedTest {
         app.startActivity(Intent(app, MainUserVpnActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
         findText(R.string.vpn_main_title)
+        findText(R.string.companion_connection_status)
         findText(if (connected) R.string.companion_connection_connected else R.string.companion_connection_disconnected)
+        findText(R.string.vpn_intent_title)
         findText(if (connected) R.string.vpn_intent_off else R.string.vpn_intent_unknown)
+        if (connected) {
+            findText(R.string.vpn_policy_title)
+            findText(R.string.vpn_state_stopped)
+            assertTrue("Connected Companion did not show its VPN service row",
+                device.hasObject(exactText(R.string.network_vpn_state)))
+        } else {
+            for (label in listOf(
+                R.string.vpn_policy_title, R.string.vpn_policy_unavailable,
+                R.string.network_vpn_state, R.string.vpn_state_stopped,
+                R.string.vpn_intent_on, R.string.vpn_intent_off,
+            )) {
+                assertFalse("Disconnected Companion showed ${app.getString(label)}", device.hasObject(exactText(label)))
+            }
+        }
+        for (label in listOf(
+            R.string.network_vpn_switch, R.string.network_vpn_start, R.string.network_vpn_retry,
+            R.string.vpn_recovery_authorize, R.string.vpn_recovery_settings,
+        )) {
+            assertFalse(
+                "Companion offered ${app.getString(label)} without a live on value",
+                device.hasObject(exactText(label)),
+            )
+        }
         clickPageLink(R.string.status_sharing_receive)
     }
 

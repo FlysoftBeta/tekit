@@ -43,14 +43,8 @@ class MainUserVpnActivity : ManagementGatedActivity() {
             TekitTheme {
                 Scaffold { insets ->
                     Box(Modifier.padding(insets)) {
-                        val state by VpnController.state.collectAsStateWithLifecycle()
                         val preferences by livePrimaryPreferences.collectAsStateWithLifecycle()
                         val wanted = preferences?.vpnWanted
-                        val readiness = if (wanted == null) {
-                            ProfileVpnReadiness.UNAVAILABLE
-                        } else {
-                            localVpnReadiness(wanted)
-                        }
                         val scope = rememberCoroutineScope()
                         val retryForwarder: () -> Unit = retry@{
                             if (!checkManagementAccess()) return@retry
@@ -70,14 +64,6 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                         }
                         PageContent {
                             SettingsSection(stringResource(R.string.vpn_main_title)) {
-                                SettingsItem(
-                                    title = stringResource(R.string.vpn_policy_title),
-                                    summary = stringResource(readiness.label),
-                                )
-                                SettingsItem(
-                                    title = stringResource(R.string.network_vpn_state),
-                                    summary = vpnStateLabel(this@MainUserVpnActivity, state),
-                                )
                                 CompanionConnectionStatus(connected = preferences != null)
                                 SettingsItem(
                                     title = stringResource(R.string.vpn_intent_title),
@@ -89,16 +75,28 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                         },
                                     ),
                                 )
-                                if (wanted == true && !VpnStartupPolicy.isLive(state) &&
-                                    readiness in retryablePolicyStates
-                                ) {
-                                    LinkItem(
-                                        title = stringResource(R.string.network_vpn_start),
-                                        icon = TekitIcons.Vpn,
-                                        onClick = retryForwarder,
+                                if (wanted != null) {
+                                    val state by VpnController.state.collectAsStateWithLifecycle()
+                                    val readiness = localVpnReadiness(wanted)
+                                    SettingsItem(
+                                        title = stringResource(R.string.vpn_policy_title),
+                                        summary = stringResource(readiness.label),
                                     )
+                                    SettingsItem(
+                                        title = stringResource(R.string.network_vpn_state),
+                                        summary = vpnStateLabel(this@MainUserVpnActivity, state),
+                                    )
+                                    if (wanted && !VpnStartupPolicy.isLive(state) &&
+                                        readiness in retryablePolicyStates
+                                    ) {
+                                        LinkItem(
+                                            title = stringResource(R.string.network_vpn_start),
+                                            icon = TekitIcons.Vpn,
+                                            onClick = retryForwarder,
+                                        )
+                                    }
+                                    VpnRecovery(wanted, readiness, onRetry = retryForwarder)
                                 }
-                                VpnRecovery(wanted, readiness, onRetry = retryForwarder)
                             }
                             SettingsSection(stringResource(R.string.status_sharing_title)) {
                                 LinkItem(

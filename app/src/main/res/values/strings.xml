@@ -317,10 +317,10 @@
     <string name="companion_connection_status">Companion 连接状态</string>
     <string name="companion_connection_disconnected">未连接</string>
     <string name="companion_connection_connected">已连接</string>
-    <string name="vpn_intent_title">域内的 VPN 设置</string>
-    <string name="vpn_intent_on">已设为开启。在域内的 Tekit 网络页调整。</string>
-    <string name="vpn_intent_off">已设为关闭。在域内的 Tekit 网络页调整。</string>
-    <string name="vpn_intent_unknown">等待连接到域内 Tekit</string>
+    <string name="vpn_intent_title">域内 VPN 开关</string>
+    <string name="vpn_intent_on">已设为开启。在域内 Tekit 的「网络」→「高级」调整。</string>
+    <string name="vpn_intent_off">已设为关闭。在域内 Tekit 的「网络」→「高级」调整。</string>
+    <string name="vpn_intent_unknown">连接域内 Tekit 后可读取 VPN 开关状态。</string>
     <string name="network_vpn_state">状态</string>
     <string name="network_vpn_start">启动 VPN</string>
     <string name="network_vpn_retry">重试</string>
