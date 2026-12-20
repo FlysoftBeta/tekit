@@ -52,6 +52,7 @@ internal class MaintenanceUiState(
     private val showMessage: (String) -> Unit,
 ) {
     private var busy by settingsBusy
+    private val actionsBusy: Boolean get() = busy || runtime.companionSetup.operation.value != null
 
     var removalFailure by mutableStateOf<RemovalFailure?>(null)
         private set
@@ -66,7 +67,7 @@ internal class MaintenanceUiState(
      * through [volumeRequest] when the stream crosses a volume boundary.
      */
     fun updatePackage(file: File) {
-        if (busy) return
+        if (actionsBusy) return
         if (!runtime.daemonReady) {
             showMessage(NEEDS_DAEMON)
             return
@@ -127,7 +128,7 @@ internal class MaintenanceUiState(
 
     /** Removes the main-user Companion; the managed profile stays. */
     fun removeCompanion() {
-        if (busy) return
+        if (actionsBusy) return
         if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
@@ -153,7 +154,7 @@ internal class MaintenanceUiState(
 
     /** Shows the outcome of the requested Companion installation and configuration. */
     fun retryCompanionSetup() {
-        if (busy) return
+        if (actionsBusy) return
         if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
@@ -175,7 +176,7 @@ internal class MaintenanceUiState(
 
     /** Deletes the current managed profile, which also removes this App. */
     fun deleteManagedProfile() {
-        if (busy) return
+        if (actionsBusy) return
         if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return

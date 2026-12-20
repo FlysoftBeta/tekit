@@ -74,6 +74,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
         TekitUiState(runtime, context, scope, snackbarHostState)
     }
     val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
+    val companionOperation by runtime.companionSetup.operation.collectAsStateWithLifecycle()
     val vpn = runtime.vpn
     val vpnState by vpn.state.collectAsStateWithLifecycle()
     val kernelReload by vpn.kernelReload.collectAsStateWithLifecycle()
@@ -96,6 +97,11 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     // The package dialogs run the App's own browser; the system document picker does not work on the
     // target ROM. The target is cleared when the dialog closes or a file is picked.
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
+    LaunchedEffect(companionOperation, filePickerTarget) {
+        if (companionOperation != null && filePickerTarget == FilePickerTarget.Update) {
+            filePickerTarget = null
+        }
+    }
 
     val (connectingCompanion, connectCompanion) = rememberCompanionConnection(snackbarHostState)
 
@@ -250,6 +256,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     issue = issue,
                     logs = logs,
                     busy = ui.busy,
+                    companionOperation = companionOperation,
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },

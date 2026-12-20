@@ -15,7 +15,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+internal enum class CompanionOperation { SETUP, REMOVE }
 
 /** Owns Main User Companion setup and removal on verified Daemon sessions. */
 internal class PrimaryCompanionSetup(
@@ -24,20 +29,22 @@ internal class PrimaryCompanionSetup(
     private val daemonSession: PrimaryDaemonSession,
     private val reportError: (String, Attachment?) -> Unit,
 ) {
-    // Covered by the record lock together with the persisted setup intent.
+    // The record lock covers admission and release together with the persisted setup intent.
     private var requested = false
-    private var activeOperation: ActiveOperation? = null
+    private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
+    val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
 
-    private enum class Operation { SETUP, REMOVE }
-
-    private class ActiveOperation(val kind: Operation, val job: Job)
-
-    private fun runningOperation(): Operation? =
-        activeOperation?.takeUnless { it.job.isCompleted }?.kind
+    /** Reserves the operation under the record lock before the lazy job can start. */
+    private fun <T : Job> T.reserve(kind: CompanionOperation): T = apply {
+        mutableOperation.value = kind
+        // Only this completion handler releases the reservation. Until then, admission rejects
+        // a replacement. The handler also runs if cancellation prevents the job from starting.
+        invokeOnCompletion { record.withStateLock { mutableOperation.value = null } }
+    }
 
     fun onDaemonReady(attachment: Attachment) {
-        val operation = record.withStateLock {
-            if (daemonSession.readyAttachment() !== attachment || runningOperation() != null) {
+        val job = record.withStateLock {
+            if (daemonSession.readyAttachment() !== attachment || operation.value != null) {
                 return@withStateLock null
             }
             if (!CompanionSetupTrigger.shouldRequest(record.state.companionSetupIntent, requested)) {
@@ -49,19 +56,19 @@ internal class PrimaryCompanionSetup(
                     Log.w(TAG, message)
                     reportError(message, attachment)
                 }
-            }.also { activeOperation = ActiveOperation(Operation.SETUP, it) }
+            }.reserve(CompanionOperation.SETUP)
         }
-        operation?.start()
+        job?.start()
     }
 
     /** Saves the setup intent and returns a failure message, or null after setup completes. */
     suspend fun retry(): String? {
-        val operation = try {
+        val setup = try {
             record.withStateLock {
                 val attachment = daemonSession.requireReadyAttachment()
-                when (runningOperation()) {
-                    Operation.SETUP -> throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 设置正在进行")
-                    Operation.REMOVE -> throw RpcException(
+                when (operation.value) {
+                    CompanionOperation.SETUP -> throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 设置正在进行")
+                    CompanionOperation.REMOVE -> throw RpcException(
                         ErrorCode.UNAVAILABLE,
                         "域外 Companion 移除正在进行，请在移除结束后重试设置",
                     )
@@ -74,34 +81,34 @@ internal class PrimaryCompanionSetup(
                 }
                 requested = true
                 scope.async(start = CoroutineStart.LAZY) { runSetup(attachment) }
-                    .also { activeOperation = ActiveOperation(Operation.SETUP, it) }
+                    .reserve(CompanionOperation.SETUP)
             }
         } catch (failure: RpcException) {
             return failure.describe()
         }
         // The accepted operation belongs to the App even if the UI stops waiting.
-        operation.start()
-        return operation.await()
+        setup.start()
+        return setup.await()
     }
 
     /** Saves manual-only setup before requesting removal on the selected attachment. */
     suspend fun remove(): CompanionRemoveResult {
-        val operation = record.withStateLock {
+        val removal = record.withStateLock {
             val attachment = daemonSession.requireReadyAttachment()
-            val running = runningOperation()
-            if (running == Operation.REMOVE) {
+            val running = operation.value
+            if (running == CompanionOperation.REMOVE) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 移除正在进行")
             }
             record.persist { it.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY) }
-            if (running == Operation.SETUP) {
+            if (running == CompanionOperation.SETUP) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 正在设置，请在设置结束后重试移除")
             }
             scope.async(start = CoroutineStart.LAZY) {
                 daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
-            }.also { activeOperation = ActiveOperation(Operation.REMOVE, it) }
+            }.reserve(CompanionOperation.REMOVE)
         }
-        operation.start()
-        return operation.await()
+        removal.start()
+        return removal.await()
     }
 
     private suspend fun runSetup(attachment: Attachment): String? {

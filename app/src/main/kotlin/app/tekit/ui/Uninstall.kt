@@ -45,7 +45,7 @@ internal enum class RemovalAction(
     ),
     ;
 
-    /** Both actions need a live daemon and the page's single-operation lock. */
+    /** Both actions require a ready Daemon and idle maintenance controls. */
     fun available(daemonConnected: Boolean, busy: Boolean): Boolean = daemonConnected && !busy
 
     fun failureMessage(failure: Exception): String {
