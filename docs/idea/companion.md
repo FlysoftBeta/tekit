@@ -1,43 +1,39 @@
-# Companion 设置
+# Companion setup and connection
 
-Primary 请求 Daemon 安装 Main User 落点并配置主侧启动入口和 Activation。设置操作需要已连接的 Daemon 和已记录的 Primary 设备策略。Main User 中的 Companion 提供 Daemon 会话入口和 Activation。主侧 Android 管理检查通过后可使用 Assistant 跳转和 VPN 转发，检查失败时对应入口显示只读权限状态。
+Companion lives in Main User. It provides the Assistant entry to Primary's Dock, automatic Activation, Main User VPN forwarding and a read-only view of Primary's shared preferences.
 
 ```mermaid
 flowchart LR
-  pending["Primary 记录待设置"] --> connect["Daemon 接入并记录设备策略"]
-  retry["维护页显式重试"] --> pending
-  connect --> setup["Daemon 安装或重新登记 Companion"]
-  setup --> proof["应用并核验 Main User 策略"]
-  proof --> clean["完成临时保护窗口的恢复"]
-  clean --> done["Primary 记录设置完成"]
+  primary["Primary"] -->|"Set up Companion"| daemon["Daemon installs and configures Companion"]
+  daemon --> companion["Companion in Main User"]
+  primary -->|"Start sharing"| status["Read saved preferences"]
+  primary -->|"Connect Companion"| status
+  primary -->|"Connect Companion"| vpn["Forward Main User traffic"]
+  status --> companion
+  vpn --> companion
 ```
 
-> 构想 → Intent：把 Main User 的 Companion 安装、登记和关键策略核验合为一次可重试的操作。
+> **Intent** Set up the Main User app through Daemon, then connect it directly to Primary for shared preferences and VPN forwarding.
 
-## 何时设置
+<a id="何时设置"></a>
+<a id="如何完成"></a>
 
-首次运行的 Primary 记录 `PENDING`，握手并提交策略后尝试设置。同一进程中的一次自动尝试失败时，维护页可显式重试。维护页也可以重建被移除的 Companion，或重新配置已安装的 Companion。设置成功后产品记录为 `DONE`。主侧移除请求会先记录 `MANUAL_ONLY`，用户可明确重新设置以回到 `PENDING`。
+## Set up Companion in Main User
 
-设置信息保存在 Primary，表示产品是否需要安排设置。Daemon 日常应用主侧策略时，以 Main User 中 Companion 的实际安装作为条件。已设置的 Companion 被外部移除后，通过维护页重新建立。
+Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or reconfigures Companion and checks its Main User accessibility service, Assistant entry and automatic Activation setting. Use Primary's Maintenance page to retry setup, reinstall a missing Companion or reconfigure it. Removing Companion through Maintenance makes setup manual until you request it again.
 
-## 如何完成
-
-During a temporary protection window, Daemon registers tekit in the catalogue, installs it in Main User if needed and applies Primary's policy. Daemon verifies the package, accessibility service, Assistant entry and Activation mirror. Once setup is complete, automatic Activation follows its trigger conditions. Assistant navigation and VPN forwarding also require Main User management authority. Android manages Always-on VPN, Lockdown and VPN permission.
-
-临时修改前，Daemon 记录恢复所需的设备值。开启新窗口前必须完成现有操作日志的恢复。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
-
-相关职责见 [首次安装](first-install.md) 与 [架构](../architecture/README.md)。设置完成后的主侧功能见 [Activation](activation.md) 和 [VPN](vpn.md)。
+Restricted Main User entry points require tekit to be Device Owner or Profile Owner there, with its admin active. The launcher, Assistant and VPN also require access to Main User's VPN policy. If a check fails, Companion shows read-only guidance for restoring access. Opening Primary's Dock from Assistant also requires Daemon. [Setup in Maintenance](../implementation/ui.md#update-tekit-set-up-companion-or-remove-an-installation)
 
 ## Connect Companion
 
-On Primary's Network page, tap “连接 Companion” to let Companion read the saved automatic Activation and VPN preferences and establish the session for Main User VPN forwarding and connection owner lookup. The VPN switch keeps its saved value. Access to each channel can be revoked independently. [Network UI](../implementation/ui.md#network-ui)
+On Primary's Network page, tap **Connect Companion** (连接 Companion). Primary establishes status sharing or reuses its active grant, then connects the VPN channel for Main User forwarding and connection owner lookup. Companion validates and accepts each grant on arrival, so the tap in Primary is the only confirmation tekit asks for. Android may show a system chooser.
+
+Both channels work while Daemon is offline and either grant can be revoked independently. A failed VPN handoff leaves accepted status sharing available. Connecting keeps Primary's saved VPN switch at its current value. Main User forwarding follows that switch and requires the Primary core, the live VPN channel and Android's local VPN policy and permission. [Network UI](../implementation/ui.md#network-ui) · [VPN](vpn.md)
 
 <a id="查看域内保存的偏好"></a>
 
 ## View saved preferences from Main User
 
-> **Intent** Let users check Primary's saved automatic Activation and VPN preferences in Companion, including when Daemon is offline.
+Tap **Start sharing** (开始共享) on Primary's status sharing page to open Companion's read-only view of Primary's saved automatic Activation and VPN preferences. Companion also links to this view from its Main User VPN page. If the selected work profile is locked or unavailable, Companion shows that it cannot read the values.
 
-Use “开始共享” on Primary's status sharing page to share preferences and open the read-only view in Companion. “连接 Companion” on Primary's Network page also shares the preferences. Either side can revoke the status sharing grant. When the work profile is unavailable, Companion shows that it cannot read the preferences.
-
-Primary owns both preferences. An automatic Activation attempt requires an enabled Main User mirror and a fresh authorized read of the saved automatic Activation preference set to on. Companion uses the same status sharing grant even when the page is closed. Revoking status sharing blocks automatic attempts. VPN operation depends on Android policy, both VPN services and the separate VPN channel grant. [Status sharing UI](../implementation/ui.md#profile-status-sharing-ui)
+Before an automatic Activation attempt, Companion checks the enabled Main User mirror and uses the same grant to verify that Primary's saved preference is on. This check runs with the page closed. Revoking status sharing blocks future automatic attempts. [Status sharing UI](../implementation/ui.md#profile-status-sharing-ui) · [Activation](activation.md)

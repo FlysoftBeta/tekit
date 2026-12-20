@@ -1,21 +1,23 @@
-# 实现索引
+# Implementation guide
 
-## 入口与职责
+Start with the [Daemon dependency table](../architecture/README.md#daemon-dependencies) to see which operations work offline. [Build dependencies](build.md) explain how the app packages the two standalone entry points.
 
-[`TekitApplication`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 在 App 主进程中按 Android 用户和管理身份装配 Primary 或 Companion。UX 使用所在用户的运行时。[角色与管理权限](app.md#进程与角色)说明各入口的管理条件和独立进程的检查方式。
+## Entry points
 
-| 入口 | 代码落点 | 职责与契约 |
+[`TekitApplication`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) selects the runtime for the current Android user. The UX uses that runtime. [Role and management checks](app.md#进程与角色) cover the main app process and the separate status sharing process.
+
+| Entry point | Code | Contracts |
 | --- | --- | --- |
-| BootstrapMain · ADB shell | [Node.js 安装器](../../boot/README.md) → [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) | [选定工作资料、部署 Primary、等待页面回执](bootstrap-helper.md) |
-| DaemonMain · system | [DaemonMain.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt) | [实例交接与用户范围](daemon.md) · [会话](bridge.md) · [消息与结果](protocol.md) |
-| Primary · Managed Profile | [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) | [Product record and derived state](state.md) · [Commands and Companion setup](app.md#产品运行时与业务操作) · [VPN core](vpn-runtime.md) |
-| Companion · Main User | [CompanionRuntime.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) | [Activation and entry points](app.md) · [Shared preferences](bridge.md#profile-status-sharing) · [VPN forwarding](vpn-runtime.md) |
-| UX · App | [MainActivity.kt](../../app/src/main/kotlin/app/tekit/MainActivity.kt) · [设置](../../app/src/main/kotlin/app/tekit/ui) · [Dock](../../app/src/main/kotlin/app/tekit/dock) | [用户操作、页面状态和系统确认](ui.md) |
+| BootstrapMain · ADB shell | [Node.js installer](../../boot/README.md) → [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) | [Work profile selection, Primary deployment and Settings receipt](bootstrap-helper.md) |
+| DaemonMain · system UID | [DaemonMain.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt) | [Instance handoff and user scope](daemon.md) · [App sessions](bridge.md) · [RPC methods and results](protocol.md) |
+| Primary · Managed Profile | [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) | [Product record](state.md) · [Command owners](app.md#primary-commands) · [VPN core](vpn-runtime.md) |
+| Companion · Main User | [CompanionRuntime.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) | [Activation and system entry points](app.md) · [Shared preferences](bridge.md#profile-status-sharing) · [VPN forwarding](vpn-runtime.md) |
+| UX · App | [MainActivity.kt](../../app/src/main/kotlin/app/tekit/MainActivity.kt) · [Settings](../../app/src/main/kotlin/app/tekit/ui) · [Dock](../../app/src/main/kotlin/app/tekit/dock) | [Navigation, status and system confirmation](ui.md) |
 
-## 按操作核对结果
+## Follow an operation
 
-- 安装或更新时，按[域内或域外目标与回执](installation.md)定位。域外安装另有 [OEM 目录状态](mdm.md)，包管理器和目录分别报告结果。
-- 移除前查[操作范围与异步收尾](removal.md)，区分 Main User 中的应用和整个 Managed Profile。
-- 排查网络时，在 [VPN 运行时](vpn-runtime.md) 确认每用户的 Android 策略、跨资料会话、TUN 和连接归属。请求处理见 [Rewriter](rewriter-runtime.md)。
-- 核对 Companion 显示的域内偏好时，查[查询与授权](bridge.md#profile-status-sharing)、[产品记录读取](state.md#shared-preference-record)和[刷新与反馈](ui.md#profile-status-sharing-ui)。
-- 在开发环境中查[构建与测试](build.md)。生成交付物及上传分别见[发布操作](release.md)。
+- **Deploy Primary.** Match the [startup request](protocol.md#bootstrap-回执) with the [Settings receipt](bootstrap-helper.md#primary-就绪) and check [installer configuration eligibility](state.md#installer-configuration).
+- **Connect Companion.** Follow the [two handoffs](bridge.md#cross-profile-handoff). For saved values, trace the [committed record](state.md#shared-preference-record), [authorized read](bridge.md#profile-status-sharing) and [status page](ui.md#profile-status-sharing-ui). For live traffic, trace the [TUN and owner lookups](vpn-runtime.md) and the [Rewriter](rewriter-runtime.md).
+- **Manage apps.** Check the target Android user and [package result](installation.md). The [OEM catalogue](mdm.md) reports registration separately from installation.
+- **Remove an installation.** Check the [scope, cleanup and completion conditions](removal.md) for removing Companion or deleting the Managed Profile.
+- **Build and test.** See [local builds](build.md), [Android 9 emulator tests](emulator.md) and [packaging and publishing](release.md).
