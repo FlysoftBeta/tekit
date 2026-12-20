@@ -13,11 +13,13 @@ internal data class StatusGrant(val userId: Int, val token: String)
 
 internal const val PAIRING_WINDOW_MS = 120_000L
 
+internal fun pairingTimeRemainingMs(deadlineMs: Long, nowMs: Long): Long =
+    (deadlineMs - nowMs).takeIf { deadlineMs > nowMs && it in 1..PAIRING_WINDOW_MS } ?: 0L
+
 internal enum class PrimarySharingView { Unavailable, Inactive, Pending, Shared }
 
 internal data class OutgoingStatusGrant(val token: String, val deadlineMs: Long, val confirmed: Boolean) {
-    fun acceptsQuery(nowMs: Long): Boolean = confirmed ||
-        (deadlineMs >= nowMs && deadlineMs - nowMs in 1..PAIRING_WINDOW_MS)
+    fun acceptsQuery(nowMs: Long): Boolean = confirmed || pairingTimeRemainingMs(deadlineMs, nowMs) > 0
 
     fun view(nowMs: Long, hasGrant: Boolean): PrimarySharingView = when {
         confirmed && hasGrant -> PrimarySharingView.Shared

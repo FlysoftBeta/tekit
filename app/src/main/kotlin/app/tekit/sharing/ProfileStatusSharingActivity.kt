@@ -81,6 +81,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                 requestCode = savedInstanceState?.getInt(PAIRING_REQUEST_CODE) ?: 0,
                 token = savedInstanceState?.getString(PAIRING_TOKEN),
                 closeWithoutReceipt = connectCompanion && savedInstanceState != null,
+                deadlineMs = savedInstanceState?.getLong(PAIRING_DEADLINE, Long.MIN_VALUE) ?: Long.MIN_VALUE,
             )
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -111,6 +112,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     override fun onProductResume() {
         foreground = true
+        if (primary) connection.expireIfDue()
         if (connectCompanion) {
             beginConnection()
         } else {
@@ -127,8 +129,12 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (primary) {
+            val waiting = connection.state.value as? PrimaryConnectionState.Waiting
             outState.putInt(PAIRING_REQUEST_CODE, connection.lastRequestCode)
-            outState.putString(PAIRING_TOKEN, connection.receipt?.token)
+            if (waiting != null) {
+                outState.putString(PAIRING_TOKEN, waiting.receipt.token)
+                outState.putLong(PAIRING_DEADLINE, waiting.deadlineMs)
+            }
         }
     }
 
@@ -292,12 +298,12 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                 when (state.outcome) {
                     PrimaryConnectionOutcome.Shared -> if (connectCompanion) setResult(Activity.RESULT_OK)
                     PrimaryConnectionOutcome.LaunchFailed -> showConnectionFailure()
-                    PrimaryConnectionOutcome.Unverified -> if (connectCompanion) showConnectionFailure()
+                    PrimaryConnectionOutcome.Unverified, PrimaryConnectionOutcome.Expired ->
+                        if (connectCompanion) showConnectionFailure()
                     PrimaryConnectionOutcome.Cancelled -> Unit
                 }
                 if (connectCompanion) finish()
             }
-            else -> Unit
         }
     }
 
@@ -327,6 +333,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     companion object {
         private const val PAIRING_REQUEST_CODE = "statusSharingRequestCode"
         private const val PAIRING_TOKEN = "statusSharingPairingToken"
+        private const val PAIRING_DEADLINE = "statusSharingPairingDeadline"
         private const val REFRESH_MS = 1_000L
 
         internal fun intent(context: Context): Intent = Intent(context, ProfileStatusSharingActivity::class.java)

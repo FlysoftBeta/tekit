@@ -22,6 +22,11 @@ class ProfileStatusContractTest {
     fun `a pending attempt blocks overlapping pairing and expires without an authorized query`() {
         val pending = OutgoingStatusGrant("current", 150_000L, confirmed = false)
 
+        assertEquals(PAIRING_WINDOW_MS, pairingTimeRemainingMs(pending.deadlineMs, 30_000L))
+        assertEquals(1L, pairingTimeRemainingMs(pending.deadlineMs, 149_999L))
+        assertEquals(0L, pairingTimeRemainingMs(pending.deadlineMs, 150_000L))
+        assertEquals(0L, pairingTimeRemainingMs(pending.deadlineMs, 29_999L))
+        assertEquals(0L, pairingTimeRemainingMs(Long.MIN_VALUE, 30_000L))
         assertEquals(PrimarySharingView.Pending, pending.view(100_000L, hasGrant = true))
         assertTrue(pending.acceptsQuery(149_999L))
         assertFalse(pending.acceptsQuery(150_000L))

@@ -66,7 +66,7 @@ Companion receives the Intent in `ProfileStatusAuthorizationActivity`, protected
 
 Primary's [connection ViewModel](../../app/src/main/kotlin/app/tekit/sharing/PrimaryConnectionViewModel.kt) retains the user's request during preparation, Android's handoff and result verification. After window recreation, the resumed window can launch a prepared Intent once or wait for the existing request. Primary matches the Android result to the request code and verifies the original token against the persisted grant before returning success. A new connection cannot satisfy an earlier request.
 
-Companion retains acceptance across rotation and cancels it on loss of management access. Failed or canceled acceptance releases the new grant. Primary discards only the matching unconfirmed request on cancellation or launch failure. A pending request expires after two minutes.
+Companion retains acceptance across rotation and cancels it on loss of management access. Failed or canceled acceptance releases the new grant. Primary gives the prepared Intent, the pending URI grant and the Android result a single two-minute deadline. A recreated window uses the original deadline. After expiry, Primary rejects late launches and results. Expiry, cancellation and launch failure discard only the matching unconfirmed request. A confirmed grant has its own lifetime.
 
 <a id="profile-status-sharing"></a>
 <a id="status-sharing"></a>

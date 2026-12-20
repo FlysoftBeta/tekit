@@ -135,14 +135,82 @@ class PrimaryConnectionViewModelTest {
         }
     }
 
+    @Test
+    fun `restored waiting request expires on its original deadline without an Android result`() = runBlocking {
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val model = pendingResult(nowMs = { DEADLINE - 1 }) { token, verify ->
+            calls.add(token to verify)
+            true
+        }
+        try {
+            val completed = model.completed()
+            assertEquals(PrimaryConnectionOutcome.Expired, completed.outcome)
+            assertNull(model.receipt)
+            model.receiveResult(7, accepted = true)
+            assertEquals(listOf("original" to false), calls)
+            assertTrue(model.consume(completed, close = true))
+            assertEquals(PrimaryConnectionState.Closed, model.state.value)
+        } finally {
+            model.close()
+        }
+    }
+
+    @Test
+    fun `restoring after the deadline does not wait for a result or consume a replacement grant`() = runBlocking {
+        val replacement = OutgoingStatusGrant("replacement", DEADLINE + 500, confirmed = false)
+        var record: OutgoingStatusGrant? = replacement
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val model = pendingResult(nowMs = { DEADLINE + 1 }) { token, verify ->
+            calls.add(token to verify)
+            if (record?.canDiscard(token) == true) record = null
+            false
+        }
+        try {
+            model.receiveResult(7, accepted = true)
+            assertEquals(PrimaryConnectionOutcome.Expired, model.completed().outcome)
+            assertEquals(listOf("original" to false), calls)
+            assertEquals(replacement, record)
+        } finally {
+            model.close()
+        }
+    }
+
+    @Test
+    fun `result delivered at the deadline expires even when the timer has not run`() = runBlocking {
+        var now = DEADLINE - PAIRING_WINDOW_MS
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val model = pendingResult(nowMs = { now }) { token, verify ->
+            calls.add(token to verify)
+            false
+        }
+        try {
+            now = DEADLINE
+            model.receiveResult(8, accepted = true)
+            assertEquals(StatusPairingReceipt(7, "original"), model.receipt)
+            model.receiveResult(7, accepted = true)
+            model.receiveResult(7, accepted = true)
+            assertEquals(PrimaryConnectionOutcome.Expired, model.completed().outcome)
+            assertEquals(listOf("original" to false), calls)
+        } finally {
+            model.close()
+        }
+    }
+
     private suspend fun PrimaryConnectionViewModel.completed(): PrimaryConnectionState.Completed =
         withTimeout(5_000) { state.filterIsInstance<PrimaryConnectionState.Completed>().first() }
 
-    private fun CoroutineScope.pendingResult(finishAuthorization: (String, Boolean) -> Boolean): PrimaryConnectionViewModel =
-        PrimaryConnectionViewModel(
-            prepare = { error("The restored request already has a grant") },
-            isSharing = { error("Verification must check the request's grant") },
-            finishAuthorization = finishAuthorization,
-            scope = this,
-        ).apply { restore(7, "original", closeWithoutReceipt = true) }
+    private fun CoroutineScope.pendingResult(
+        nowMs: () -> Long = { DEADLINE - 10_000 },
+        finishAuthorization: (String, Boolean) -> Boolean,
+    ): PrimaryConnectionViewModel = PrimaryConnectionViewModel(
+        prepare = { error("The restored request already has a grant") },
+        isSharing = { error("Verification must check the request's grant") },
+        finishAuthorization = finishAuthorization,
+        scope = this,
+        nowMs = nowMs,
+    ).apply { restore(7, "original", closeWithoutReceipt = true, deadlineMs = DEADLINE) }
+
+    private companion object {
+        const val DEADLINE = 150_000L
+    }
 }

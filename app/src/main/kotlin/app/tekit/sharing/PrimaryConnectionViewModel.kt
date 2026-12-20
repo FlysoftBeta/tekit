@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -19,13 +21,13 @@ internal sealed interface PrimaryConnectionState {
     data object Idle : PrimaryConnectionState
     data object Preparing : PrimaryConnectionState
     class Ready(val pairing: StatusPairingLaunch) : PrimaryConnectionState
-    data class Waiting(val receipt: StatusPairingReceipt) : PrimaryConnectionState
+    data class Waiting(val receipt: StatusPairingReceipt, val deadlineMs: Long) : PrimaryConnectionState
     data object Verifying : PrimaryConnectionState
     class Completed(val outcome: PrimaryConnectionOutcome) : PrimaryConnectionState
     data object Closed : PrimaryConnectionState
 }
 
-internal enum class PrimaryConnectionOutcome { Shared, LaunchFailed, Unverified, Cancelled }
+internal enum class PrimaryConnectionOutcome { Shared, LaunchFailed, Unverified, Cancelled, Expired }
 
 /** Retains the user request across Activity recreation and owns cleanup of its pending grant. */
 internal class PrimaryConnectionViewModel(
@@ -33,6 +35,7 @@ internal class PrimaryConnectionViewModel(
     private val isSharing: () -> Boolean,
     private val finishAuthorization: (String, Boolean) -> Boolean,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel(scope) {
     private val mutableState = MutableStateFlow<PrimaryConnectionState>(PrimaryConnectionState.Idle)
     val state = mutableState.asStateFlow()
@@ -41,14 +44,17 @@ internal class PrimaryConnectionViewModel(
     val receipt get() = (state.value as? PrimaryConnectionState.Waiting)?.receipt
     private var initialized = false
     private var operation: Job? = null
-    private var result: CompletableDeferred<AndroidResult>? = null
+    private var result: CompletableDeferred<AttemptResult>? = null
 
-    fun restore(requestCode: Int, token: String?, closeWithoutReceipt: Boolean) {
+    fun restore(requestCode: Int, token: String?, closeWithoutReceipt: Boolean, deadlineMs: Long = Long.MIN_VALUE) {
         if (initialized) return
         initialized = true
         lastRequestCode = requestCode
         if (token != null) {
-            runAttempt(StatusPairingReceipt(requestCode, token), allowExistingConnection = false)
+            runAttempt(
+                PrimaryConnectionState.Waiting(StatusPairingReceipt(requestCode, token), deadlineMs),
+                allowExistingConnection = false,
+            )
         } else if (closeWithoutReceipt) {
             close()
         }
@@ -58,12 +64,12 @@ internal class PrimaryConnectionViewModel(
         if (state.value == PrimaryConnectionState.Idle) runAttempt(null, allowExistingConnection)
     }
 
-    private fun runAttempt(restored: StatusPairingReceipt?, allowExistingConnection: Boolean) {
-        val reply = CompletableDeferred<AndroidResult>()
+    private fun runAttempt(restored: PrimaryConnectionState.Waiting?, allowExistingConnection: Boolean) {
+        val reply = CompletableDeferred<AttemptResult>()
         result = reply
-        mutableState.value = restored?.let { PrimaryConnectionState.Waiting(it) } ?: PrimaryConnectionState.Preparing
+        mutableState.value = restored ?: PrimaryConnectionState.Preparing
         operation = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            var token = restored?.token
+            var token = restored?.receipt?.token
             val outcome = try {
                 val pairing = if (restored == null) withContext(Dispatchers.IO) {
                     prepare().also { token = it?.token }
@@ -78,19 +84,22 @@ internal class PrimaryConnectionViewModel(
                     }
                 } else {
                     if (pairing != null) mutableState.value = PrimaryConnectionState.Ready(pairing)
-                    val androidResult = reply.await()
+                    val deadlineMs = pairing?.deadlineMs ?: checkNotNull(restored).deadlineMs
+                    val attemptResult = awaitResult(reply, deadlineMs)
                     val shared = withContext(Dispatchers.IO) {
-                        finishAuthorization(checkNotNull(token), androidResult == AndroidResult.Accepted)
-                            .also { token = null }
+                        val finished = checkNotNull(token)
+                        token = null
+                        finishAuthorization(finished, attemptResult == AttemptResult.Accepted)
                     }
-                    when (androidResult) {
-                        AndroidResult.Accepted -> if (shared) {
+                    when (attemptResult) {
+                        AttemptResult.Accepted -> if (shared) {
                             PrimaryConnectionOutcome.Shared
                         } else {
                             PrimaryConnectionOutcome.Unverified
                         }
-                        AndroidResult.LaunchFailed -> PrimaryConnectionOutcome.LaunchFailed
-                        AndroidResult.Cancelled -> PrimaryConnectionOutcome.Cancelled
+                        AttemptResult.LaunchFailed -> PrimaryConnectionOutcome.LaunchFailed
+                        AttemptResult.Cancelled -> PrimaryConnectionOutcome.Cancelled
+                        AttemptResult.Expired -> PrimaryConnectionOutcome.Expired
                     }
                 }
             } finally {
@@ -102,26 +111,52 @@ internal class PrimaryConnectionViewModel(
         }
     }
 
+    private suspend fun awaitResult(reply: CompletableDeferred<AttemptResult>, deadlineMs: Long): AttemptResult =
+        coroutineScope {
+            val expiry = launch(start = CoroutineStart.UNDISPATCHED) {
+                delay(pairingTimeRemainingMs(deadlineMs, nowMs()))
+                complete(AttemptResult.Expired)
+            }
+            try {
+                reply.await()
+            } finally {
+                expiry.cancel()
+            }
+        }
+
     fun launch(request: PrimaryConnectionState.Ready, dispatch: (Intent, Int) -> Unit) {
-        if (state.value !== request) return
+        if (state.value !== request || expireIfDue()) return
         lastRequestCode = lastRequestCode % 0xffff + 1
         val receipt = StatusPairingReceipt(lastRequestCode, request.pairing.token)
-        mutableState.value = PrimaryConnectionState.Waiting(receipt)
+        mutableState.value = PrimaryConnectionState.Waiting(receipt, request.pairing.deadlineMs)
         try {
             dispatch(request.pairing.intent, receipt.requestCode)
         } catch (_: RuntimeException) {
-            complete(receipt.requestCode, AndroidResult.LaunchFailed)
+            if (this.receipt === receipt) complete(AttemptResult.LaunchFailed)
         }
     }
 
     fun receiveResult(requestCode: Int, accepted: Boolean) {
-        complete(requestCode, if (accepted) AndroidResult.Accepted else AndroidResult.Cancelled)
+        if (receipt?.tokenFor(requestCode) == null || expireIfDue()) return
+        complete(if (accepted) AttemptResult.Accepted else AttemptResult.Cancelled)
     }
 
-    private fun complete(requestCode: Int, androidResult: AndroidResult) {
-        if (receipt?.tokenFor(requestCode) == null) return
+    fun expireIfDue(): Boolean {
+        val deadlineMs = when (val current = state.value) {
+            is PrimaryConnectionState.Ready -> current.pairing.deadlineMs
+            is PrimaryConnectionState.Waiting -> current.deadlineMs
+            else -> return false
+        }
+        if (pairingTimeRemainingMs(deadlineMs, nowMs()) > 0) return false
+        complete(AttemptResult.Expired)
+        return true
+    }
+
+    private fun complete(attemptResult: AttemptResult) {
+        val current = state.value
+        if (current !is PrimaryConnectionState.Ready && current !is PrimaryConnectionState.Waiting) return
         mutableState.value = PrimaryConnectionState.Verifying
-        checkNotNull(result).complete(androidResult)
+        checkNotNull(result).complete(attemptResult)
     }
 
     fun consume(completed: PrimaryConnectionState.Completed, close: Boolean): Boolean {
@@ -137,5 +172,5 @@ internal class PrimaryConnectionViewModel(
 
     override fun onCleared() = close()
 
-    private enum class AndroidResult { Accepted, LaunchFailed, Cancelled }
+    private enum class AttemptResult { Accepted, LaunchFailed, Cancelled, Expired }
 }

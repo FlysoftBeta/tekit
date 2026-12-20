@@ -24,13 +24,14 @@ internal class PrimaryStatusSharing(private val context: Context) {
                 context, STATUS_AUTHORIZATION_ACTION, uri, PATH_PREFIX, ProfileStatusAuthorizationActivity::class.java,
             ) ?: return@synchronized null
             if (access.managedProfileUser != access.userId) return@synchronized null
+            val pairing = StatusPairingLaunch(grant.token, intent)
             try {
                 check(settings.edit()
                     .putString(GRANT, uri.toString())
-                    .putLong(DEADLINE, System.currentTimeMillis() + PAIRING_WINDOW_MS)
+                    .putLong(DEADLINE, pairing.deadlineMs)
                     .putBoolean(CONFIRMED, false)
                     .commit())
-                StatusPairingLaunch(grant.token, intent)
+                pairing
             } catch (failure: RuntimeException) {
                 revokeRecordedGrant(uri)
                 throw failure
@@ -46,7 +47,9 @@ internal class PrimaryStatusSharing(private val context: Context) {
                 revokeRecordedGrant(uri)
                 return@synchronized false
             }
-            verify && grant.token == token && access.primaryAllowed() && readSharingState() == PrimarySharingView.Shared
+            verify && grant.token == token && grant.confirmed && access.primaryAllowed() &&
+                access.managedProfileUser == access.userId &&
+                access.isPersisted(uri, resolver.outgoingPersistedUriPermissions) && hasCompanionReadGrant(uri)
         }
     }
 
@@ -61,12 +64,14 @@ internal class PrimaryStatusSharing(private val context: Context) {
         val uri = access.recordedUri(GRANT) ?: return PrimarySharingView.Inactive
         val outgoing = access.parseQualifiedUri(uri)?.let(::outgoingGrant)
         val hasGrant = outgoing?.confirmed == true && access.isPersisted(uri, resolver.outgoingPersistedUriPermissions)
-        val companionUid = access.uid % Endpoints.USER_ID_RANGE
-        if (hasGrant && !access.hasReadGrant(access.localUri(uri), -1, companionUid)) return PrimarySharingView.Unavailable
+        if (hasGrant && !hasCompanionReadGrant(uri)) return PrimarySharingView.Unavailable
         val view = outgoing?.view(System.currentTimeMillis(), hasGrant) ?: PrimarySharingView.Inactive
         if (view == PrimarySharingView.Inactive && !revokeRecordedGrant(uri)) return PrimarySharingView.Unavailable
         return view
     }
+
+    private fun hasCompanionReadGrant(uri: Uri): Boolean =
+        access.hasReadGrant(access.localUri(uri), -1, access.uid % Endpoints.USER_ID_RANGE)
 
     fun revoke(): Boolean = statusOperation(false) {
         synchronized(grantLock) {
@@ -157,4 +162,8 @@ internal class PrimaryStatusSharing(private val context: Context) {
     }
 }
 
-internal data class StatusPairingLaunch(val token: String, val intent: Intent)
+internal data class StatusPairingLaunch(
+    val token: String,
+    val intent: Intent,
+    val deadlineMs: Long = System.currentTimeMillis() + PAIRING_WINDOW_MS,
+)

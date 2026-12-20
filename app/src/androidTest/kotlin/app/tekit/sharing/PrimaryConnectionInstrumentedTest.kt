@@ -13,6 +13,37 @@ import org.junit.Test
 
 class PrimaryConnectionInstrumentedTest {
     @Test
+    fun expiredPreparedIntentCannotBeDispatchedByTheResumedWindow() = runBlocking {
+        withContext(Dispatchers.Main.immediate) {
+            withTimeout(5_000) {
+                val finished = mutableListOf<Pair<String, Boolean>>()
+                var now = 1_000L
+                val request = StatusPairingLaunch("original", Intent("app.tekit.test.CONNECT"), now + PAIRING_WINDOW_MS)
+                val model = PrimaryConnectionViewModel(
+                    prepare = { request },
+                    isSharing = { error("An expired request cannot use a different connection") },
+                    finishAuthorization = { token, accepted ->
+                        finished.add(token to accepted)
+                        false
+                    },
+                    nowMs = { now },
+                )
+                try {
+                    model.begin(allowExistingConnection = true)
+                    val ready = model.state.filterIsInstance<PrimaryConnectionState.Ready>().first()
+                    now = request.deadlineMs
+                    model.launch(ready) { _, _ -> error("Expired Intent was dispatched") }
+                    val result = model.state.filterIsInstance<PrimaryConnectionState.Completed>().first()
+                    assertEquals(PrimaryConnectionOutcome.Expired, result.outcome)
+                    assertEquals(listOf("original" to false), finished)
+                } finally {
+                    model.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun onlyOneWindowCanDispatchThePreparedIntent() = runBlocking {
         withTimeout(5_000) {
             withContext(Dispatchers.Main.immediate) {
