@@ -119,6 +119,7 @@ function createRun(options) {
         device: null,
         versionName: null,
         versionCode: null,
+        productVersion: null,
         profileUserId: null,
         daemonAssist: null,
         daemonPid: null,
@@ -506,7 +507,7 @@ async function bootstrapPhase(run, options) {
 
 function installPhase(run, options, receipt) {
     startPhase(run, 'install', options.log);
-    const { userId, versionCode, versionName, sha256 } = receipt;
+    const { userId, versionCode, versionName, productVersion, sha256 } = receipt;
     if (sha256 !== run.apkSha256) {
         throw new InstallerFailure(
             `the installed APK SHA-256 differs from the local APK. ` +
@@ -516,13 +517,11 @@ function installPhase(run, options, receipt) {
     run.profileUserId = userId;
     run.versionCode = versionCode;
     run.versionName = versionName;
-    const versionDetail = versionName === null
-        ? `versionCode=${versionCode}`
-        : `versionName=${versionName} versionCode=${versionCode}`;
+    run.productVersion = productVersion;
     endPhase(
         run,
         'passed',
-        `${versionDetail}; managed profile user ${userId}`,
+        `productVersion=${productVersion} versionCode=${versionCode}; managed profile user ${userId}`,
         options.log,
     );
 }

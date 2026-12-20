@@ -26,7 +26,9 @@ const TIMEOUTS = {
 
 const APK_BYTES = 'APK-BYTES';
 const APK_SHA256 = createHash('sha256').update(APK_BYTES).digest('hex');
-const READY_LINE = `tekit-adb: primary-ready user=10 versionCode=55 sha256=${APK_SHA256}`;
+const READY_PREFIX = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${APK_SHA256}`;
+const PRODUCT_VERSION_FIELD = 'productVersion=3.0.0';
+const READY_LINE = `${READY_PREFIX} ${PRODUCT_VERSION_FIELD}`;
 
 const PROPS = {
     'ro.product.model': 'Pixel',
@@ -71,7 +73,7 @@ function createFakeAdb(options = {}) {
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
         daemonAssist: options.daemonAssist ?? 'process-observed',
-        receipt: options.receipt ?? `${READY_LINE} versionName=2.0.0`,
+        receipt: options.receipt ?? `${READY_PREFIX} versionName=tekit ${PRODUCT_VERSION_FIELD}`,
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
@@ -153,7 +155,7 @@ function createFakeAdb(options = {}) {
                     return ok({ stdout: 'tekit-adb: primary-launched user=10\n' });
                 }
                 if (state.bootstrap === 'legacy-receipt') {
-                    return ok({ stdout: 'tekit-adb: primary-ready user=10 versionCode=55\n' });
+                    return ok({ stdout: `${READY_PREFIX} versionName=tekit\n` });
                 }
                 if (state.bootstrap === 'stderr-receipt') {
                     return ok({ stderr: `${receipt}\n` });
@@ -236,8 +238,9 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(run.serial, 'SER1');
     assert.equal(run.daemonPid, 4242);
     assert.equal(run.daemonAssist, 'process-observed');
-    assert.equal(run.versionCode, 55);
-    assert.equal(run.versionName, '2.0.0');
+    assert.equal(run.versionCode, 110);
+    assert.equal(run.versionName, 'tekit');
+    assert.equal(run.productVersion, '3.0.0');
     assert.equal(run.profileUserId, 10);
 
     assert.equal(adb.calls.push.length, 2);
@@ -400,14 +403,15 @@ test('verifies the deployment from the receipt without shell settings or package
     });
 
     assert.equal(run.profileUserId, 10);
-    assert.equal(run.versionCode, 55);
+    assert.equal(run.versionCode, 110);
     assert.equal(run.versionName, null);
+    assert.equal(run.productVersion, '3.0.0');
     const commands = adb.calls.shell.map((call) => call.args.join(' '));
     assert.equal(commands.some((command) => /^(settings |pm |dumpsys package\b)/.test(command)), false);
 
     const installPhase = run.phases.find((phase) => phase.name === 'install');
     assert.equal(installPhase.status, 'passed');
-    assert.match(installPhase.detail, /versionCode=55; managed profile user 10/);
+    assert.equal(installPhase.detail, 'productVersion=3.0.0 versionCode=110; managed profile user 10');
 });
 
 test('reports a missing daemon process after verifying deployed Primary', async (t) => {
@@ -448,7 +452,7 @@ test('verifies the deployment after optional assistance fails or times out', asy
 test('rejects an APK digest mismatch even after an assistance timeout', async (t) => {
     const { apk } = fixture(t);
     const otherDigest = '0'.repeat(64);
-    const receipt = `${READY_LINE.replace(APK_SHA256, otherDigest)} versionName=2.0.0`;
+    const receipt = READY_LINE.replace(APK_SHA256, otherDigest);
     for (const bootstrap of ['ok', 'timeout-after-ready']) {
         const adb = createFakeAdb({ bootstrap, receipt });
         const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
@@ -457,6 +461,7 @@ test('rejects an APK digest mismatch even after an assistance timeout', async (t
         assert.equal(error.run.profileUserId, null);
         assert.equal(error.run.versionCode, null);
         assert.equal(error.run.versionName, null);
+        assert.equal(error.run.productVersion, null);
         assert.match(error.message, /installed APK SHA-256 differs from the local APK/);
         assert.ok(error.message.includes(otherDigest));
         assert.ok(error.message.includes(APK_SHA256));

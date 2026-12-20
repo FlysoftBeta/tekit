@@ -23,7 +23,7 @@ const instrumentation = ['--test-apk', 'daemon-debug-androidTest.apk', '--runner
 const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
 const appTestApk = ['--test-apk', 'app-debug-androidTest.apk'];
 const targetSha256 = 'a'.repeat(64);
-const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256}`;
+const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256} productVersion=3.0.0`;
 
 test('requires an explicitly selected test AVD and mode', () => {
     assert.throws(() => parseOptions(['--smoke']), /--avd/);
@@ -338,7 +338,8 @@ test('requires ordered Primary deployment receipts and the same APK on reinstall
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
     const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
-    assert.equal(verify(ready, launch, `${ready} versionName=1.1.0`, reinstall, report), '10');
+    assert.equal(verify(ready, launch, ready.replace(' productVersion=', ' versionName=tekit productVersion='), reinstall, report), '10');
+    assert.throws(() => verify(ready, launch, ready.replace('3.0.0', '3.0.1'), reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, ready.replace('=110', '=111'), reinstall, report), /deployment receipts/);
     const wrongApk = ready.replace(targetSha256, 'b'.repeat(64));

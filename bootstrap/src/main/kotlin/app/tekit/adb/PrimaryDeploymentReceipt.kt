@@ -23,6 +23,7 @@ internal data class InstalledPrimaryApk(
         return buildString {
             append("tekit-adb: primary-ready user=$userId versionCode=$versionCode sha256=$sha256")
             if (name != null) append(" versionName=$name")
+            append(" productVersion=${BuildConfig.PRODUCT_VERSION}")
         }
     }
 }

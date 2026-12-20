@@ -458,7 +458,8 @@ function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = fal
         ? [{ index, receipt: parsePrimaryReceipt(line) }]
         : []);
     if (ready.length !== (verifyRelaunch ? 2 : 1) || ready.at(-1).index >= completion ||
-        ready.some(({ receipt }) => receipt?.userId !== userId || receipt.versionCode !== versionCode)) {
+        ready.some(({ receipt }) => receipt?.userId !== userId || receipt.versionCode !== versionCode ||
+            receipt.productVersion !== ready[0].receipt.productVersion)) {
         throw new Error(`Expected matching Primary deployment receipts for work profile user ${user}`);
     }
     for (const { receipt } of ready) {

@@ -23,6 +23,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import app.tekit.BuildConfig
 import app.tekit.DockActivity
 import app.tekit.InstallActivity
 import app.tekit.R
@@ -94,6 +95,12 @@ class ProfileInstallInstrumentedTest {
         )
         assertFalse("The test requires an unaffiliated Profile Owner", policy.isAffiliatedUser)
         assertEquals("Tekit must run as Primary", RuntimeRole.PRIMARY, app.role)
+        val ownApk = File(app.applicationInfo.sourceDir).inputStream().use {
+            ApkStream.read(it, readTekitVersion = true)
+        }
+        assertEquals(BuildConfig.VERSION_CODE.toLong(), ownApk.manifest.versionCode)
+        assertEquals(BuildConfig.VERSION_NAME, ownApk.manifest.versionName)
+        assertEquals(BuildConfig.PRODUCT_VERSION, ownApk.productVersion)
         assertFalse("The profile install smoke requires no Daemon connection", DaemonRegistry.isConnected())
 
         val storage = app.createDeviceProtectedStorageContext()

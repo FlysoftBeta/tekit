@@ -75,13 +75,9 @@ function parseArgs(argv) {
 }
 
 function printSuccess(run) {
-    const versionCodeText = `(versionCode ${run.versionCode})`;
-    const version = run.versionName === null
-        ? versionCodeText
-        : `${run.versionName} ${versionCodeText}`;
     console.log('');
     console.log(`installer: Primary deployed on ${run.serial}`);
-    console.log(`  ${APP_PACKAGE} ${version}`);
+    console.log(`  ${APP_PACKAGE} ${run.productVersion} (versionCode ${run.versionCode})`);
     if (Number.isSafeInteger(run.profileUserId) && run.profileUserId > 0) {
         console.log(`  managed profile user ${run.profileUserId}`);
     }

@@ -14,20 +14,20 @@ class PrimaryDeploymentReceiptTest {
     val files = TemporaryFolder()
 
     @Test
-    fun reportsTheInstalledDigestAndValidVersionName() {
+    fun reportsTheInstalledDigestAndBothVersions() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         val name = "v3.0+build_1-beta"
-        assertEquals("$RECEIPT versionName=$name", receipt(base, name))
+        assertEquals("$RECEIPT versionName=$name$PRODUCT_VERSION_FIELD", receipt(base, name))
 
         val longestName = "a".repeat(128)
-        assertEquals("$RECEIPT versionName=$longestName", receipt(base, longestName))
+        assertEquals("$RECEIPT versionName=$longestName$PRODUCT_VERSION_FIELD", receipt(base, longestName))
     }
 
     @Test
     fun omitsMissingOrUnsafeVersionNames() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         for (name in listOf(null, "", "3.0 beta", "v3\n", "é", "a".repeat(129))) {
-            assertEquals(RECEIPT, receipt(base, name))
+            assertEquals("$RECEIPT$PRODUCT_VERSION_FIELD", receipt(base, name))
         }
     }
 
@@ -73,5 +73,6 @@ class PrimaryDeploymentReceiptTest {
     private companion object {
         const val EXPECTED_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         const val RECEIPT = "tekit-adb: primary-ready user=10 versionCode=123 sha256=$EXPECTED_SHA256"
+        const val PRODUCT_VERSION_FIELD = " productVersion=${BuildConfig.PRODUCT_VERSION}"
     }
 }

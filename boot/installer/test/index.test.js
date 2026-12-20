@@ -63,8 +63,9 @@ test('prints the helper output and an unavailable logcat notice on failure', () 
 test('prints the success summary without a diagnostics path', () => {
     const run = {
         serial: 'SER1',
-        versionName: '2.0.0',
-        versionCode: 55,
+        versionName: 'tekit',
+        versionCode: 110,
+        productVersion: '3.0.0',
         profileUserId: 10,
         daemonPid: 4242,
     };
@@ -72,17 +73,18 @@ test('prints the success summary without a diagnostics path', () => {
     const text = capture('log', () => printSuccess(run));
 
     assert.match(text, /installer: Primary deployed on SER1/);
-    assert.match(text, /app\.tekit 2\.0\.0 \(versionCode 55\)/);
+    assert.match(text, /^  app\.tekit 3\.0\.0 \(versionCode 110\)$/m);
     assert.match(text, /managed profile user 10/);
     assert.match(text, /tekit-daemon pid 4242 observed by name; daemon session status unknown/);
     assert.doesNotMatch(text, /summary|diagnostics/);
 });
 
-test('prints the version code and daemon assistance failure when the version name is absent', () => {
+test('prints the product version and daemon assistance failure when the Android package version name is absent', () => {
     const run = {
         serial: 'SER1',
         versionName: null,
-        versionCode: 55,
+        versionCode: 110,
+        productVersion: '3.1.4',
         profileUserId: 10,
         daemonPid: null,
         daemonAssist: 'failed',
@@ -91,6 +93,6 @@ test('prints the version code and daemon assistance failure when the version nam
     const text = capture('log', () => printSuccess(run));
 
     assert.match(text, /installer: Primary deployed on SER1/);
-    assert.match(text, /app\.tekit \(versionCode 55\)/);
+    assert.match(text, /^  app\.tekit 3\.1\.4 \(versionCode 110\)$/m);
     assert.match(text, /daemon assistance failed; daemon session status unknown/);
 });
