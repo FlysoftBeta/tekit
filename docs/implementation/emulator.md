@@ -117,6 +117,8 @@ Add `--host-install` to the blocked-install command to exercise the [Node instal
 1. The runner points `tekit_managed_profile_user` at a missing user. Bootstrap must reject that target without emitting a readiness receipt, changing the pointer, creating a user or installing tekit.
 2. The runner removes the test pointer and runs the installer with `appConfig` set to `{"autoActivation":false}`. The installer stages the APK and JSON file, launches Bootstrap and checks the installed APK digest against its local file. The runner requires deployment on the reserved serial, a valid Managed Profile user ID and the expected failure of optional Daemon assistance.
 3. The in-profile test verifies the saved preference, policy rejection and offline UI on that first deployment.
+4. The test sets aside the valid fixture record and stages malformed JSON in its place. The runner stops the test profile's App process. The Debug fixture calls `PrimaryStartup.open()` on the same profile and requires a readiness timeout at the 30-second deadline. The runner rejects any `primary-ready` output for that request.
+5. [Primary startup instrumentation](../../app/src/androidTest/kotlin/app/tekit/primary/bootstrap/UnreadablePrimaryInstrumentedTest.kt) opens Settings in a fresh process, checks the preparation error and verifies that shared preferences are unavailable. It checks the malformed bytes and restores the valid fixture record. The runner requires `tekitUnreadablePrimary=staged`, `MANAGED_PROFILE_UNREADY_OK` for the selected user and `tekitUnreadablePrimary=preserved`.
 
 <a id="android-9-域内安装确认"></a>
 

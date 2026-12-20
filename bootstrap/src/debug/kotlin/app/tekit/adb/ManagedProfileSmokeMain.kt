@@ -29,7 +29,7 @@ object ManagedProfileSmokeMain {
             val scenario = args.getOrNull(1)
             val validArguments = when (scenario) {
                 null -> args.size == 1
-                STATUS_SHARING, LOCKED_PREFLIGHT -> args.size == 2
+                STATUS_SHARING, LOCKED_PREFLIGHT, UNREADABLE_STATE -> args.size == 2
                 else -> false
             }
             check(args.firstOrNull() == FIXTURE_PATH && validArguments) { "Use the emulator test runner" }
@@ -56,7 +56,7 @@ object ManagedProfileSmokeMain {
         check(!keyguard.isDeviceSecure) {
             "The test requires an emulator without a lock-screen credential"
         }
-        checkNoDeployment(platform, packages)
+        if (scenario != UNREADABLE_STATE) checkNoDeployment(platform, packages)
 
         val fixture = checkNotNull(system.packageManager.getPackageArchiveInfo(apk.path, 0)) {
             "Cannot read the debug APK at ${apk.path}"
@@ -66,6 +66,21 @@ object ManagedProfileSmokeMain {
         ) { "The fixture must be the tekit debug APK" }
         check(fixture.longVersionCode in 1L..Int.MAX_VALUE.toLong()) {
             "The fixture must have a valid Primary version code"
+        }
+
+        if (scenario == UNREADABLE_STATE) {
+            val userId = ProvisionedProfile(platform).requireExistingProfile()
+            val timeout = Endpoints.PRIMARY_STARTUP_TIMEOUT_MS
+            try {
+                PrimaryStartup(userId, fixture.longVersionCode.toInt()).open()
+                error("Primary reported readiness with an unreadable product record")
+            } catch (failure: BootstrapFailure) {
+                if (failure.message != "Primary in user $userId did not report startup readiness within $timeout ms") {
+                    throw failure
+                }
+            }
+            println("MANAGED_PROFILE_UNREADY_OK user=$userId")
+            return
         }
 
         var reinstallPreparations = 0
@@ -201,6 +216,7 @@ object ManagedProfileSmokeMain {
     private const val FIXTURE_PATH = "/data/local/tmp/tekit-managed-profile-smoke.apk"
     private const val STATUS_SHARING = "--status-sharing"
     private const val LOCKED_PREFLIGHT = "--locked-preflight"
+    private const val UNREADABLE_STATE = "--unreadable-state"
     private const val LOCKED_READINESS_TIMEOUT_MS = 15_000L
     private const val LOCKED_READINESS_POLL_MS = 100L
 }

@@ -6,7 +6,7 @@ const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 } = require('./run');
 
@@ -256,6 +256,9 @@ test('runs the selected install instrumentation in the verified profile user', (
     assert.deepEqual(profileInstallInstrumentationArguments('11'), [
         ...start, '-e', 'profileInstallSmoke', 'true', ...target,
     ]);
+    assert.deepEqual(profileInstallInstrumentationArguments('11', undefined, true), [
+        ...start, '-e', 'profileInstallSmoke', 'true', '-e', 'unreadablePrimary', 'stage', ...target,
+    ]);
     for (const installer of ['com.android.packageinstaller', 'com.google.android.packageinstaller']) {
         assert.deepEqual(profileInstallInstrumentationArguments('11', installer), [
             ...start, '-e', 'profileInstallSmoke', 'confirmed', '-e', 'systemInstaller', installer, ...target,
@@ -295,26 +298,28 @@ test('requires the fresh emulator user inventory to contain only user 0', () => 
     assert.throws(() => requireOnlyMainUser('Error: unable to get users'), /only Android user 0/);
 });
 
-test('requires one exact locked rejection marker and no deployment success reports', () => {
-    const marker = 'MANAGED_PROFILE_LOCKED_OK user=0';
-    assert.doesNotThrow(() => requireLockedPreflightSuccess(`diagnostic\r\r\n${marker}\r\r\n`, 'shell warning\n'));
-    for (const output of ['', marker.replace('user=0', 'user=10'), `${marker} extra`, ` ${marker}`]) {
-        assert.throws(() => requireLockedPreflightSuccess(output, ''), /locked deployment preflight/);
-    }
-    assert.throws(() => requireLockedPreflightSuccess('', marker), /locked deployment preflight/);
-    for (const extra of [
-        marker,
-        ` ${marker}`,
-        `${marker} extra`,
-        primaryReady,
-        'MANAGED_PROFILE_RELAUNCH_OK user=10',
-        'MANAGED_PROFILE_REINSTALL_OK user=10',
-        'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110',
-    ]) {
-        assert.throws(() => requireLockedPreflightSuccess(`${marker}\n${extra}\n`, ''), /locked deployment preflight/);
-        assert.throws(() => requireLockedPreflightSuccess(marker, extra), /locked deployment preflight/);
-    }
-});
+for (const marker of ['MANAGED_PROFILE_LOCKED_OK user=0', 'MANAGED_PROFILE_UNREADY_OK user=10']) {
+    test(`requires only ${marker} and rejects any readiness receipt`, () => {
+        const verify = (stdout, stderr = '') => requireDeploymentRejection({ stdout, stderr }, marker);
+        assert.doesNotThrow(() => verify(`diagnostic\r\r\n${marker}\r\r\n`, 'shell warning\n'));
+        for (const output of ['', marker.replace(/user=\d+/, 'user=11'), `${marker} extra`, ` ${marker}`]) {
+            assert.throws(() => verify(output), /deployment rejection/);
+        }
+        assert.throws(() => verify('', marker), /deployment rejection/);
+        for (const extra of [
+            marker,
+            ` ${marker}`,
+            `${marker} extra`,
+            primaryReady,
+            'MANAGED_PROFILE_RELAUNCH_OK user=10',
+            'MANAGED_PROFILE_REINSTALL_OK user=10',
+            'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110',
+        ]) {
+            assert.throws(() => verify(`${marker}\n${extra}\n`), /deployment rejection/);
+            assert.throws(() => verify(marker, extra), /deployment rejection/);
+        }
+    });
+}
 
 test('checks the Main User inventory for exact Primary and fixture package names', () => {
     const systemPackages = 'package:com.android.settings\r\r\npackage:android\r\r\n';

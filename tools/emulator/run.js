@@ -433,12 +433,12 @@ function requireOnlyMainUser(output) {
     }
 }
 
-function requireLockedPreflightSuccess(stdout, stderr) {
+function requireDeploymentRejection({ stdout, stderr }, expected) {
     const reports = (output) => adbLines(output)
         .filter((line) => /^\s*(?:MANAGED_PROFILE_|tekit-adb: primary-ready)/.test(line));
     const markers = reports(stdout);
-    if (markers.length !== 1 || markers[0] !== 'MANAGED_PROFILE_LOCKED_OK user=0' || reports(stderr).length !== 0) {
-        throw new Error('Expected only MANAGED_PROFILE_LOCKED_OK user=0 from the locked deployment preflight');
+    if (markers.length !== 1 || markers[0] !== expected || reports(stderr).length !== 0) {
+        throw new Error(`Expected only ${expected} from the deployment rejection check`);
     }
 }
 
@@ -514,11 +514,12 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     ]);
 }
 
-function profileInstallInstrumentationArguments(profileUser, systemInstaller) {
+function profileInstallInstrumentationArguments(profileUser, systemInstaller, stageUnreadable = false) {
     return [
         'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r', '-e', 'managedProfileUser', profileUser,
         '-e', 'profileInstallSmoke', systemInstaller ? 'confirmed' : 'true',
         ...(systemInstaller ? ['-e', 'systemInstaller', systemInstaller] : []),
+        ...(stageUnreadable ? ['-e', 'unreadablePrimary', 'stage'] : []),
         '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
         appInstrumentationRunner,
     ];
@@ -663,7 +664,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
             await requireAdb(['shell', 'locksettings', 'set-disabled', 'false']);
             await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_SLEEP']);
             const result = await runFixture('Managed profile locked preflight', '--locked-preflight');
-            requireLockedPreflightSuccess(result.stdout, result.stderr);
+            requireDeploymentRejection(result, 'MANAGED_PROFILE_LOCKED_OK user=0');
             requireOnlyMainUser(await requireAdb(listUsers));
         }
     }
@@ -686,11 +687,26 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         const testInstall = await requireAdb(['install', '--user', profileUser, '-t', testApk], installTimeout);
         if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the profile test APK\n${testInstall}`);
         await requireAdb(['push', installFixture, profileInstallFixture], installTimeout);
-        const test = await adb(profileInstallInstrumentationArguments(profileUser, installer), testTimeout);
+        const test = await adb(profileInstallInstrumentationArguments(profileUser, installer, hostInstall), testTimeout);
         process.stdout.write(test.stdout);
         process.stderr.write(test.stderr);
         if (test.code !== 0) throw new Error(`Profile install instrumentation exited with ${test.code}`);
         requireProfileInstallInstrumentationSuccess(test.stdout, confirmedInstall);
+        if (hostInstall) {
+            requireInstrumentationReports(test.stdout, 'Primary record', ['tekitUnreadablePrimary=staged']);
+            await requireAdb(['push', target, managedProfileFixture], installTimeout);
+            await requireAdb(['shell', 'am', 'force-stop', '--user', profileUser, 'app.tekit']);
+            const rejected = await runFixture('Unreadable Primary record', '--unreadable-state');
+            requireDeploymentRejection(rejected, `MANAGED_PROFILE_UNREADY_OK user=${profileUser}`);
+            const verified = await requireAdb([
+                'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                '-e', 'managedProfileUser', profileUser, '-e', 'unreadablePrimary', 'verify',
+                '-e', 'class', 'app.tekit.primary.bootstrap.UnreadablePrimaryInstrumentedTest',
+                appInstrumentationRunner,
+            ], testTimeout);
+            console.log(verified);
+            requireInstrumentationReports(verified, 'Primary record', ['tekitUnreadablePrimary=preserved']);
+        }
         if (confirmedInstall) {
             const profilePackages = await requireAdb(['shell', 'pm', 'list', 'packages', '--user', profileUser]);
             if (!adbLines(profilePackages).includes(`package:${profileInstallFixturePackage}`)) {
@@ -847,7 +863,7 @@ module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 };
 

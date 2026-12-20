@@ -7,6 +7,11 @@ import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 
+/** Parser exceptions can contain the input JSON. Only this diagnostic leaves the store. */
+internal class InvalidAppStateRecord : IllegalStateException(
+    "无法解析 ${AppStateStore.FILE_NAME}，请检查文件格式和版本。原文件已保留。",
+)
+
 /** Serializes initialization, reads and updates of the Primary's `app-state.json`. */
 class AppStateStore(
     private val file: File,
@@ -47,8 +52,8 @@ class AppStateStore(
         val (sourceVersion, state) =
             try {
                 AppStateCodec.decodeVersionedRecord(bytes)
-            } catch (failure: IllegalArgumentException) {
-                throw IllegalStateException("cannot decode app state $file", failure)
+            } catch (_: IllegalArgumentException) {
+                throw InvalidAppStateRecord()
             }
         if (sourceVersion < AppStateCodec.CURRENT_VERSION) {
             val backupDir = File(file.parentFile, "backup")

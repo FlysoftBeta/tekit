@@ -32,6 +32,7 @@ import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.primary.bootstrap.UnreadablePrimaryFixture
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
@@ -61,6 +62,11 @@ class ProfileInstallInstrumentedTest {
         val mode = arguments.getString("profileInstallSmoke")
         assumeTrue(mode != null)
         require(mode == "true" || mode == "confirmed") { "Unknown profileInstallSmoke mode: $mode" }
+        val unreadablePrimary = arguments.getString(UnreadablePrimaryFixture.ARGUMENT)
+        val stageUnreadablePrimary = unreadablePrimary == "stage"
+        require(unreadablePrimary == null || (mode == "true" && stageUnreadablePrimary)) {
+            "Staging an unreadable Primary record requires the blocked install smoke"
+        }
         val profileUser = checkNotNull(arguments.getString("managedProfileUser")?.toIntOrNull()) {
             "Profile install smoke requires an integer managedProfileUser argument"
         }
@@ -174,6 +180,7 @@ class ProfileInstallInstrumentedTest {
             if (mode == "true") assertOfflineUi(app, UiDevice.getInstance(instrumentation))
 
             assertFalse("The profile install smoke finished with a Daemon connection", DaemonRegistry.isConnected())
+            if (stageUnreadablePrimary) UnreadablePrimaryFixture(app).stage()
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("tekitProfileInstall", receipt)
                 if (mode == "confirmed") {
@@ -181,6 +188,7 @@ class ProfileInstallInstrumentedTest {
                 } else {
                     putString("tekitOfflineUi", "passed")
                 }
+                if (stageUnreadablePrimary) putString(UnreadablePrimaryFixture.STATUS, "staged")
             })
         } finally {
             apk.delete()

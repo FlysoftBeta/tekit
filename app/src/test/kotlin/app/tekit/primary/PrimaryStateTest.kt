@@ -74,7 +74,7 @@ class PrimaryStateTest {
 
     @Test(timeout = 5_000)
     fun startupReportsMalformedJsonWithoutPublishingOrApplyingInstallerConfig() {
-        assertStartupFailed("{")
+        assertStartupFailed("""{"managedApps":["private.fixture.app"],"config":""")
     }
 
     @Test(timeout = 5_000)
@@ -106,6 +106,7 @@ class PrimaryStateTest {
         assertFalse(record.saveInstallerConfigIfEligible { error("unreadable state accepts no installer config") })
         assertEquals(errors.single(), failure)
         assertTrue(errors.single().contains("app-state.json"))
+        assertFalse("The startup page must not include record contents", errors.single().contains("private.fixture.app"))
         assertEquals(original, file.readText())
     }
 

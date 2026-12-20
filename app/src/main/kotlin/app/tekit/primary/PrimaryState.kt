@@ -6,6 +6,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallerAppConfig
+import app.tekit.state.InvalidAppStateRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
@@ -44,7 +45,10 @@ internal class PrimaryState(
             val initial = try {
                 store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
             } catch (failure: RuntimeException) {
-                val message = "读取或初始化 app-state.json 失败：${failure.describe()}"
+                val message = when (failure) {
+                    is InvalidAppStateRecord -> checkNotNull(failure.message)
+                    else -> "读取或初始化 ${AppStateStore.FILE_NAME} 失败：${failure.describe()}"
+                }
                 reportError(message)
                 initialLoad.complete(message)
                 return@launch
