@@ -132,6 +132,20 @@ class ProfileConnectionTest {
     }
 
     @Test
+    fun failedDescriptorCloseStillReleasesTheOwnerLookupOnce() {
+        val published = PublishedTun<Closeable, Descriptor>(::Descriptor, Descriptor::close)
+        published.publish("offer") { Closeable { throw IOException("close failed") } }
+        val lookup = checkNotNull(published.ownerLookup())
+
+        published.clear()
+        published.clear()
+
+        assertEquals(1, lookup.closes)
+        assertNull(published.token)
+        assertNull(published.ownerLookup())
+    }
+
+    @Test
     fun withdrawingAnUnusedPublicationDoesNotOpenAnOwnerLookup() {
         val published = PublishedTun<Descriptor, Descriptor>(
             openOwnerLookup = { error("Owner lookup requires a request") },

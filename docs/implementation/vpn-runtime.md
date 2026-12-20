@@ -23,7 +23,14 @@ Each user's VPN page offers Android recovery actions while that user's VPN inten
 
 ## Service entry and state
 
-The App owns [ProfileConnection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) in each user. It checks the local user and app identity and installs the VPN service mode and [VpnBackhaul](../../vpn/src/main/kotlin/app/tekit/vpn/VpnBackhaul.kt) together. Primary uses `CORE`, Companion uses `FORWARDER`, and processes without a valid role stay `DISABLED`. The service uses this interface to exchange TUN descriptors, report core readiness and resolve Main User connection owners. The App manages Binder lifetimes and checks each peer's identity and authority. [Runtime selection and authority](app.md#runtime-selection-and-authority)
+[ProfileConnection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) checks the local user and app identity before installing one side of the [Companion connection](bridge.md#grant-and-endpoint-exchange). The installed [interface](../../vpn/src/main/kotlin/app/tekit/vpn/VpnBackhaul.kt) determines the [VPN process mode](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt). A process without a valid installation stays `DISABLED`.
+
+| App endpoint | Service interface | Responsibility |
+| --- | --- | --- |
+| [Primary](../../app/src/main/kotlin/app/tekit/sharing/PrimaryProfileConnection.kt) | `CoreBackhaul` · `CORE` | Reports core readiness, takes a copy of the Main User TUN and asks Companion to resolve owners for traffic from that TUN. |
+| [Companion](../../app/src/main/kotlin/app/tekit/sharing/CompanionProfileConnection.kt) | `ForwarderBackhaul` · `FORWARDER` | Publishes and withdraws the Main User TUN, checks whether Primary mounted it and handles attachment timeouts. |
+
+Both endpoints use the same Binder session as preference sync and Dock. Each checks its peer's identity and authority. [Runtime selection and authority](app.md#runtime-selection-and-authority)
 
 `VpnController` reads VPN authorization and sends `ACTION_START`, `ACTION_STOP` and `ACTION_RELOAD` to `TekitVpnService`. The service declines starts in `DISABLED` mode or before user unlock. A null Intent, `ACTION_START` or the system VPN action enters the foreground and schedules startup with `START_STICKY`. Stop, reload and unrecognized actions return `START_NOT_STICKY`. Lifecycle and kernel operations run on the single-threaded `tekit-vpn` dispatcher. The foreground notification uses channel `vpn` and ID `9097`, with service type `specialUse` on Android 14 and later.
 
@@ -91,5 +98,5 @@ Android VPN revocation, stop requests and service destruction all release runtim
 | --- | --- |
 | Switch and per-user policy | [PrimaryVpn.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt) · [PrimaryVpnStartup.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt) · [CompanionVpnStartup.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt) · [ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) |
 | Service and app control | [TekitVpnService.kt](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt) · [VpnController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt) |
-| Lease, attachment and owner routing | [ProfileConnection.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt) · [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt) |
+| Lease, attachment and owner routing | [CompanionProfileConnection.kt](../../app/src/main/kotlin/app/tekit/sharing/CompanionProfileConnection.kt) · [PrimaryProfileConnection.kt](../../app/src/main/kotlin/app/tekit/sharing/PrimaryProfileConnection.kt) · [CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt) · [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt) |
 | Profile, settings and native kernel | [ProfileStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProfileStore.kt) · [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/primary/VpnConfigMapping.kt) · [MihomoCore.kt](../../mihomo/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt) · [kernel.go](../../mihomo/src/main/go/kernel.go) |

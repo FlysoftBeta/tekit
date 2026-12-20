@@ -7,20 +7,44 @@ enum class VpnProcessMode {
     FORWARDER;
 
     companion object {
+        private val installation = Installation()
+
+        val current: VpnProcessMode get() = installation.mode
+        internal val core: CoreBackhaul? get() = installation.core
+        internal val forwarder: ForwarderBackhaul? get() = installation.forwarder
+
+        /** Installs the Core VPN capability once after the App verifies the Primary role. */
+        fun installCore(backhaul: CoreBackhaul) = installation.installCore(backhaul)
+
+        /** Installs the forwarder VPN capability once after the App verifies the Companion role. */
+        fun installForwarder(backhaul: ForwarderBackhaul) = installation.installForwarder(backhaul)
+    }
+
+    internal class Installation {
         @Volatile
-        private var installation: Installation? = null
+        private var installed: Installed? = null
 
-        val current: VpnProcessMode get() = installation?.mode ?: DISABLED
-        internal val backhaul: VpnBackhaul get() = checkNotNull(installation).backhaul
+        val mode: VpnProcessMode
+            get() = when (installed) {
+                null -> DISABLED
+                is Installed.Core -> CORE
+                is Installed.Forwarder -> FORWARDER
+            }
+        val core: CoreBackhaul? get() = (installed as? Installed.Core)?.backhaul
+        val forwarder: ForwarderBackhaul? get() = (installed as? Installed.Forwarder)?.backhaul
 
-        /** Installs the VPN capability once after the App verifies the local process role. */
+        fun installCore(backhaul: CoreBackhaul) = install(Installed.Core(backhaul))
+        fun installForwarder(backhaul: ForwarderBackhaul) = install(Installed.Forwarder(backhaul))
+
         @Synchronized
-        fun install(mode: VpnProcessMode, backhaul: VpnBackhaul) {
-            require(mode != DISABLED)
-            check(installation == null)
-            installation = Installation(mode, backhaul)
+        private fun install(backhaul: Installed) {
+            check(installed == null) { "VPN process mode is already installed" }
+            installed = backhaul
         }
 
-        private class Installation(val mode: VpnProcessMode, val backhaul: VpnBackhaul)
+        private sealed interface Installed {
+            class Core(val backhaul: CoreBackhaul) : Installed
+            class Forwarder(val backhaul: ForwarderBackhaul) : Installed
+        }
     }
 }

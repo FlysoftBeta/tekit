@@ -1,9 +1,29 @@
 package app.tekit.vpn
 
-/** The App's backhaul for the local VPN service. */
-interface VpnBackhaul : CompanionTunChannel, CompanionOwnerBridge {
+import android.os.ParcelFileDescriptor
+
+/** A duplicated companion TUN descriptor together with the token of the offer that produced it. */
+data class CompanionTunLease(
+    val fd: ParcelFileDescriptor,
+    val token: String,
+)
+
+/** The App's backhaul for the Core VPN service in the Managed Profile. */
+interface CoreBackhaul : CompanionOwnerBridge {
+    /** Returns a reader-owned duplicate and the publication's token when a TUN is available. */
+    fun take(): CompanionTunLease?
+
     /** Reports core readiness and the token of the mounted Companion TUN, when present. */
     fun reportCoreTun(ready: Boolean, token: String?)
+}
+
+/** The App's backhaul for the forwarder VPN service in Main User. */
+interface ForwarderBackhaul {
+    /** Publishes a separately owned duplicate tagged with [token]. The caller retains [tun]. */
+    suspend fun offer(tun: ParcelFileDescriptor, token: String)
+
+    /** Releases the publication. */
+    suspend fun withdraw()
 
     /** Whether the forwarder has a backhaul ready to take its TUN. */
     fun isReady(): Boolean

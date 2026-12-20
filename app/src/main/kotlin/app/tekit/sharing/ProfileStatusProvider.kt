@@ -66,7 +66,7 @@ class ProfileStatusProvider : ContentProvider() {
                 }
             }
             if (preferences == null || nonce == null || companion == null) return null
-            val coreTun = ProfileConnection.coreTunStatus(connectionId, nonce, companion) ?: return null
+            val coreTun = ProfileConnection.syncCompanion(connectionId, nonce, companion) ?: return null
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())
                 putString(SYNC_CORE_TUN, coreTun)

@@ -1,0 +1,199 @@
+package app.tekit.sharing
+
+import android.content.Context
+import android.os.Binder
+import android.os.IBinder
+import android.os.SystemClock
+import app.tekit.protocol.Endpoints
+import app.tekit.vpn.CompanionTunLease
+import app.tekit.vpn.CoreBackhaul
+import java.net.InetSocketAddress
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+/** Serves Primary's bridge and reads the Main User TUN from the current Companion peer. */
+internal class PrimaryProfileConnection(
+    context: Context,
+    private val access: ProfileStatusAccess,
+    private val companionSessionId: MutableStateFlow<Long?>,
+) : CoreBackhaul {
+    private val sharing by lazy { PrimaryStatusSharing(context) }
+
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    private var currentPeer: CompanionPeer? = null
+    private var bindAttempt = 0L
+    private var lastBoundAttempt = 0L
+
+    @Volatile
+    private var coreTun = CORE_STOPPED
+
+    override fun reportCoreTun(ready: Boolean, token: String?) {
+        coreTun = if (ready) token ?: CORE_READY else CORE_STOPPED
+    }
+
+    fun monitor() {
+        worker.launch {
+            while (true) {
+                activePeer()
+                delay(PROFILE_REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    /** Binds or refreshes the Companion endpoint and reports the current core TUN status. */
+    fun syncCompanion(connectionId: String, nonce: String, companion: ICompanionEndpoint): String? {
+        if (!matchesStatusPeer(access.uid, Binder.getCallingUid(), Endpoints.USER_ID) ||
+            !validNonce(nonce) || !isConnectionActive(connectionId)
+        ) return null
+
+        val binder = companion.asBinder()
+        val (existing, attempt) = synchronized(lock) {
+            val matching = currentPeer?.takeIf {
+                it.connectionId == connectionId && it.nonce == nonce && it.binder === binder
+            }
+            matching to if (matching == null) ++bindAttempt else bindAttempt
+        }
+        val peer = existing ?: bindPeer(connectionId, nonce, companion, attempt) ?: return null
+        if (existing != null && !peer.isActive()) {
+            dropPeer(peer)
+            return null
+        }
+        if (!validatePeer(peer, refresh = existing != null)) return null
+        val tun = coreTun
+        return if (tun == CORE_STOPPED || tun.startsWith("$nonce/")) tun else CORE_READY
+    }
+
+    fun hasActiveCompanion(connectionId: String, nonce: String): Boolean {
+        val peer = activePeer()?.takeIf { it.connectionId == connectionId && it.nonce == nonce }
+            ?: return false
+        if (!peer.isActive()) {
+            dropPeer(peer)
+            return false
+        }
+        return activePeer() === peer
+    }
+
+    private fun bindPeer(
+        connectionId: String,
+        nonce: String,
+        companion: ICompanionEndpoint,
+        attempt: Long,
+    ): CompanionPeer? {
+        val peer = CompanionPeer(companion, connectionId, nonce)
+        if (!peer.isActive() || !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
+        val active = isConnectionActive(connectionId)
+        var previous: CompanionPeer? = null
+        val installed = synchronized(lock) {
+            if (!active || attempt <= lastBoundAttempt || !peer.binder.isBinderAlive ||
+                !peer.deadline.refresh(SystemClock.elapsedRealtime())
+            ) return@synchronized false
+            previous = currentPeer
+            currentPeer = peer
+            lastBoundAttempt = attempt
+            companionSessionId.value = attempt
+            true
+        }
+        if (!installed) {
+            peer.unlink()
+            return null
+        }
+        previous?.unlink()
+        return peer
+    }
+
+    override fun take(): CompanionTunLease? {
+        val peer = activePeer() ?: return null
+        val token = arrayOfNulls<String>(1)
+        val fd = runCatching { peer.endpoint.take(token) }.getOrElse {
+            dropPeer(peer)
+            return null
+        } ?: return null
+        val tag = token[0]
+        if (tag == null || !tag.startsWith("${peer.nonce}/") || activePeer() !== peer) {
+            closeTunDescriptor(fd)
+            return null
+        }
+        return CompanionTunLease(fd, tag)
+    }
+
+    override fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String? {
+        val peer = activePeer() ?: return null
+        val sourceBytes = source.address?.address ?: return null
+        val targetBytes = target.address?.address ?: return null
+        val answer = runCatching {
+            peer.endpoint.resolve(protocol, sourceBytes, source.port, targetBytes, target.port)
+        }.getOrElse {
+            dropPeer(peer)
+            return null
+        }
+        return answer?.takeIf { activePeer() === peer }
+    }
+
+    private fun isConnectionActive(connectionId: String): Boolean = withLocalStatusIdentity {
+        profileConnectionActive(connectionId) { sharing.connectionId() }
+    }
+
+    private fun activePeer(): CompanionPeer? {
+        val peer = synchronized(lock) { currentPeer } ?: return null
+        return peer.takeIf { validatePeer(it) }
+    }
+
+    private fun validatePeer(peer: CompanionPeer, refresh: Boolean = false): Boolean {
+        val active = peer.binder.isBinderAlive && isConnectionActive(peer.connectionId)
+        synchronized(lock) {
+            if (currentPeer !== peer) return false
+            val now = SystemClock.elapsedRealtime()
+            if (active && (if (refresh) peer.deadline.refresh(now) else peer.deadline.isFresh(now))) return true
+            clearPeer()
+        }
+        peer.unlink()
+        return false
+    }
+
+    private fun dropPeer(peer: CompanionPeer) {
+        synchronized(lock) {
+            if (currentPeer !== peer) return
+            clearPeer()
+        }
+        peer.unlink()
+    }
+
+    private fun clearPeer() {
+        currentPeer = null
+        companionSessionId.value = null
+    }
+
+    private inner class CompanionPeer(
+        val endpoint: ICompanionEndpoint,
+        val connectionId: String,
+        val nonce: String,
+    ) : IBinder.DeathRecipient {
+        val binder: IBinder get() = endpoint.asBinder()
+        val deadline = ProfileSyncDeadline(SystemClock.elapsedRealtime())
+        override fun binderDied() = dropPeer(this)
+        fun unlink() { binder.unlinkToDeath(this, 0) }
+
+        fun isActive(): Boolean =
+            runCatching { withLocalStatusIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)
+    }
+}
+
+private fun validNonce(value: String): Boolean =
+    value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
+
+/** A missed sync expires the peer even when the Binder remains alive. Lock at the call site. */
+internal class ProfileSyncDeadline(private var lastSyncAt: Long) {
+    fun isFresh(now: Long): Boolean = profileResponseFresh(lastSyncAt, now)
+
+    fun refresh(now: Long): Boolean {
+        if (!isFresh(now)) return false
+        lastSyncAt = now
+        return true
+    }
+}
