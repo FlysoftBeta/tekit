@@ -12,12 +12,19 @@ import android.os.UserHandle
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val GRANT = "incoming"
 
@@ -27,6 +34,8 @@ internal class CompanionStatusSharing(
     private val preferenceSync: PrimaryPreferenceSync,
 ) {
     private val grantLock = Any()
+    // One stalled query can finish in the background while a replacement request proceeds.
+    private val grantQueries = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private var approval: IncomingStatusApproval? = null
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
@@ -40,21 +49,24 @@ internal class CompanionStatusSharing(
         return access.parseQualifiedUri(uri)?.takeIf { isReadable(uri, it) }
     }
 
-    fun acceptGrant(intent: Intent, caller: ComponentName?, stillAccepting: () -> Boolean): StatusGrantAcceptance {
+    suspend fun acceptGrant(intent: Intent, caller: ComponentName?): StatusGrantAcceptance {
         val grant = companionStatusOperation(null) { incomingGrant(intent, caller) }
             ?: return StatusGrantAcceptance.Rejected
+        val deadlineMs = companionStatusOperation(Long.MIN_VALUE) {
+            intent.getLongExtra(EXTRA_PAIRING_DEADLINE, Long.MIN_VALUE)
+        }
+        if (pairingTimeRemainingMs(deadlineMs, System.currentTimeMillis()) == 0L) return StatusGrantAcceptance.Rejected
         return companionStatusOperation(StatusGrantAcceptance.Failed) {
             val uri = access.qualifiedUri(grant)
             val attempt = IncomingStatusApproval(uri.toString())
             // Android 9 verifies the monitor regions in the individual grant operations.
             acceptStatusGrant(
-                tryAccept = {
-                    if (!reserveGrant(uri, grant, attempt, stillAccepting) || grant.userId != access.managedProfileUser) {
-                        return@acceptStatusGrant false
-                    }
-                    if (queryPrimary(uri) == null) return@acceptStatusGrant false
-                    completeGrant(uri, grant, attempt, stillAccepting)
-                },
+                queryScope = grantQueries,
+                deadlineMs = deadlineMs,
+                nowMs = System::currentTimeMillis,
+                reserve = { reserveGrant(uri, grant, attempt, it) && grant.userId == access.managedProfileUser },
+                query = { queryPrimary(uri) != null },
+                complete = { completeGrant(uri, grant, attempt, it) },
                 discard = { discardUnfinishedGrant(uri, attempt) },
             )
         }
@@ -218,6 +230,36 @@ internal class CompanionStatusSharing(
     private companion object {
         const val FORBIDDEN_FLAGS = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         const val REVOKING = "incoming_revoking"
+    }
+}
+
+internal suspend fun acceptStatusGrant(
+    queryScope: CoroutineScope,
+    deadlineMs: Long,
+    nowMs: () -> Long,
+    reserve: (() -> Boolean) -> Boolean,
+    query: () -> Boolean,
+    complete: (() -> Boolean) -> Boolean,
+    discard: () -> Unit,
+): StatusGrantAcceptance {
+    val acceptance = currentCoroutineContext()
+    val stillAccepting = { acceptance.isActive && pairingTimeRemainingMs(deadlineMs, nowMs()) > 0 }
+    var accepted = false
+    try {
+        if (!reserve(stillAccepting)) return StatusGrantAcceptance.Failed
+        val verified = withTimeoutOrNull(pairingTimeRemainingMs(deadlineMs, nowMs())) {
+            // The synchronous Provider call can outlive the wait and owns no grant state.
+            val pending = queryScope.async { stillAccepting() && query() }
+            try {
+                pending.await()
+            } finally {
+                pending.cancel()
+            }
+        }
+        accepted = verified == true && complete(stillAccepting)
+        return if (accepted) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
+    } finally {
+        if (!accepted) discard()
     }
 }
 

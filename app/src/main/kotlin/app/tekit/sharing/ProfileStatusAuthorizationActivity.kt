@@ -15,7 +15,6 @@ import app.tekit.ui.ManagementGatedActivity
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Accepts the Companion connection grant Android forwards from Primary. */
@@ -27,9 +26,7 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
         val sharing = checkNotNull((application as TekitApplication).companionRuntime).statusSharing
         val request = intent
         val caller = callingActivity
-        val acceptance = grantModel.accept { stillAccepting ->
-            sharing.acceptGrant(request, caller, stillAccepting)
-        }
+        val acceptance = grantModel.accept { sharing.acceptGrant(request, caller) }
         lifecycleScope.launch {
             val result = acceptance.await()
             lifecycle.withResumed { showGrantResult(result) }
@@ -56,8 +53,8 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
 internal class ProfileStatusGrantViewModel : ViewModel() {
     private var acceptance: Deferred<StatusGrantAcceptance>? = null
 
-    fun accept(acceptGrant: (() -> Boolean) -> StatusGrantAcceptance): Deferred<StatusGrantAcceptance> =
-        acceptance ?: viewModelScope.async(Dispatchers.IO) { acceptGrant { isActive } }.also { acceptance = it }
+    fun accept(acceptGrant: suspend () -> StatusGrantAcceptance): Deferred<StatusGrantAcceptance> =
+        acceptance ?: viewModelScope.async(Dispatchers.IO) { acceptGrant() }.also { acceptance = it }
 
     fun cancelAcceptance() {
         acceptance?.cancel()

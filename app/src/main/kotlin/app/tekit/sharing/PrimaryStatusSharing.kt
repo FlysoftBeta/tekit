@@ -28,6 +28,7 @@ internal class PrimaryStatusSharing(
             if (access.managedProfileUser != access.userId) return@synchronized null
             val pairing = StatusPairingLaunch(grant.token, intent)
             try {
+                intent.putExtra(EXTRA_PAIRING_DEADLINE, pairing.deadlineMs)
                 check(settings.edit()
                     .putString(GRANT, uri.toString())
                     .putLong(DEADLINE, pairing.deadlineMs)
