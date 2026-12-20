@@ -114,7 +114,7 @@ internal fun readVpnPolicySmokeState(context: Context, wanted: Boolean?): VpnPol
             is VpnState.Failed -> "Failed"
         },
         connected = if (VpnProcessMode.current == VpnProcessMode.CORE) {
-            ProfileConnection.companionConnected.value
+            ProfileConnection.companionSessionId.value != null
         } else {
             wanted != null
         },

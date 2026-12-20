@@ -33,15 +33,15 @@ import kotlinx.coroutines.launch
 internal object ProfileConnection {
     @Volatile
     private var session: ProfileSession? = null
-    private val connected = MutableStateFlow(false)
-    /** Primary observes its peer. Companion gets connection status from its live preferences. */
-    val companionConnected: StateFlow<Boolean> = connected.asStateFlow()
+    private val mutableCompanionSessionId = MutableStateFlow<Long?>(null)
+    /** Identifies the live Companion peer in Primary, or null while disconnected. */
+    val companionSessionId: StateFlow<Long?> = mutableCompanionSessionId.asStateFlow()
 
     @Synchronized
     fun install(context: Context, role: RuntimeRole): VpnBackhaul? {
         if (role == RuntimeRole.UNSUPPORTED) return null
         check(session == null)
-        val current = ProfileSession(context.applicationContext, role, connected)
+        val current = ProfileSession(context.applicationContext, role, mutableCompanionSessionId)
         if (!current.validLocalProfile()) return null
         session = current
         current.monitor()
@@ -59,7 +59,7 @@ internal object ProfileConnection {
 private class ProfileSession(
     private val context: Context,
     val role: RuntimeRole,
-    private val companionConnected: MutableStateFlow<Boolean>,
+    private val companionSessionId: MutableStateFlow<Long?>,
 ) : VpnBackhaul {
     private val userManager = context.getSystemService(UserManager::class.java)
     private val access = ProfileStatusAccess(context)
@@ -216,7 +216,7 @@ private class ProfileSession(
             ) return@synchronized false
             previous = primaryPeer
             primaryPeer = peer
-            companionConnected.value = true
+            companionSessionId.value = attempt
             true
         }
         if (!installed) {
@@ -321,7 +321,7 @@ private class ProfileSession(
         synchronized(lock) {
             if (primaryPeer !== peer) return
             primaryPeer = null
-            companionConnected.value = false
+            companionSessionId.value = null
         }
         peer.unlink()
     }

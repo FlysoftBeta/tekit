@@ -80,7 +80,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val vpn = runtime.vpn
     val vpnState by vpn.state.collectAsStateWithLifecycle()
     val kernelReload by vpn.kernelReload.collectAsStateWithLifecycle()
-    val companionConnected by ProfileConnection.companionConnected.collectAsStateWithLifecycle()
+    val companionSessionId by ProfileConnection.companionSessionId.collectAsStateWithLifecycle()
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
@@ -225,7 +225,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
                     kernelReload = kernelReload,
-                    companionConnected = companionConnected,
+                    companionConnected = companionSessionId != null,
                     companionInstalled = snapshot.state.companionInstalled,
                     companionOperation = companionOperation,
                     daemonReady = snapshot.daemonReady,

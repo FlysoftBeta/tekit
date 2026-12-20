@@ -29,27 +29,24 @@ internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
     private val daemonSession: PrimaryDaemonSession,
-    private val companionConnected: StateFlow<Boolean> = ProfileConnection.companionConnected,
+    private val companionSessionId: StateFlow<Long?> = ProfileConnection.companionSessionId,
     private val reportError: (String, Attachment?) -> Unit,
 ) {
     // The record lock covers operation admission and connection observations.
     private var requested = false
-    private var waitForDisconnect = false
+    private var removedCompanionSessionId: Long? = null
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
 
     /** Called after Primary publishes its settled configuration. */
     fun observeConnection() {
         scope.launch {
-            companionConnected.collect {
+            companionSessionId.collect {
                 try {
                     record.withStateLock {
                         // Read the live value under the record lock since a queued emission can be stale.
-                        if (!companionConnected.value) {
-                            waitForDisconnect = false
-                            return@withStateLock
-                        }
-                        if (waitForDisconnect || record.state.companionInstalled) return@withStateLock
+                        val sessionId = companionSessionId.value ?: return@withStateLock
+                        if (sessionId == removedCompanionSessionId || record.state.companionInstalled) return@withStateLock
                         record.persist { it.copy(companionInstalled = true) }
                     }
                 } catch (failure: CancellationException) {
@@ -143,7 +140,7 @@ internal class PrimaryCompanionSetup(
         if (result.failures.isEmpty()) {
             record.withStateLock {
                 // Binder death may arrive after the package manager confirms removal.
-                waitForDisconnect = companionConnected.value
+                removedCompanionSessionId = companionSessionId.value
                 try {
                     record.persist {
                         val modeAfterRemoval = if (it.dockOpenMode == DockOpenMode.HOME) DockOpenMode.OFF else it.dockOpenMode

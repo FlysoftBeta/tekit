@@ -111,36 +111,49 @@ class CompanionOperationTest {
 
     @Test
     fun `confirmed removal preserves Overlay and ignores the pending confirmation of the removed peer`() {
-        val connected = MutableStateFlow(false)
-        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.OVERLAY), connected) { fixture, controller ->
+        val sessionId = MutableStateFlow<Long?>(null)
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.OVERLAY), sessionId) { fixture, controller ->
             controller.observeConnection()
             val daemon = fixture.attachReady(1)
             val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
             daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
-            connected.value = true
+            sessionId.value = 1L
             assertTrue(removal.await().failures.isEmpty())
             yield()
             assertFalse(savedState().companionInstalled)
             assertEquals(DockOpenMode.OVERLAY, savedState().dockOpenMode)
+        }
+    }
 
-            connected.value = false
+    @Test
+    fun `a fast reconnect after confirmed removal reconfirms installation and keeps Home off`() {
+        val sessionId = MutableStateFlow<Long?>(1L)
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME), sessionId) { fixture, controller ->
+            controller.observeConnection()
             yield()
-            connected.value = true
+            val daemon = fixture.attachReady(1)
+            controller.completeRemoval(daemon)
+            assertFalse(savedState().companionInstalled)
+            assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
+
+            sessionId.value = null
+            sessionId.value = 2L
             yield()
             assertTrue(savedState().companionInstalled)
+            assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
         }
     }
 
     @Test
     fun `live Companion confirms installation without changing setup intent and disconnect keeps the record`() {
-        val connected = MutableStateFlow(true)
-        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY), connected) { _, controller ->
+        val sessionId = MutableStateFlow<Long?>(1L)
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY), sessionId) { _, controller ->
             controller.observeConnection()
             yield()
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
 
-            connected.value = false
+            sessionId.value = null
             yield()
             assertTrue(savedState().companionInstalled)
         }
@@ -224,7 +237,7 @@ class CompanionOperationTest {
 
     private fun withController(
         initial: AppState = AppState(),
-        connected: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        sessionId: MutableStateFlow<Long?> = MutableStateFlow(null),
         test: suspend CoroutineScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
     ) = runBlocking {
         withTimeout(5_000) {
@@ -234,7 +247,7 @@ class CompanionOperationTest {
                 val store = AppStateStore(stateFile)
                 store.loadOrSeed(initial)
                 val record = fixture.startRecord(store)
-                val controller = PrimaryCompanionSetup(appScope, record, fixture.session, connected) { message, _ ->
+                val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessionId) { message, _ ->
                     error(message)
                 }
                 fixture.onReady = controller::onDaemonReady
