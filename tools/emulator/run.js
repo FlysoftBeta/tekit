@@ -446,6 +446,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitStatusNotification=passed',
+        'tekitConnectCompanion=passed',
     ]);
 }
 

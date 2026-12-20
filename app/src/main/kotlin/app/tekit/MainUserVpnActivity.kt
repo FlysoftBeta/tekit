@@ -74,7 +74,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                 )
                                 if (session == CrossProfileVpnState.Disconnected) {
                                     SettingsItem(
-                                        title = stringResource(R.string.vpn_pair_action),
+                                        title = stringResource(R.string.connect_companion_action),
                                         summary = stringResource(R.string.vpn_pair_main_instructions),
                                     )
                                 } else if (session == CrossProfileVpnState.Connected &&

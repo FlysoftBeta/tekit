@@ -40,7 +40,9 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
         when (result) {
             StatusGrantAcceptance.Accepted -> {
                 setResult(Activity.RESULT_OK)
-                startActivity(ProfileStatusSharingActivity.intent(this))
+                if (!intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)) {
+                    startActivity(ProfileStatusSharingActivity.intent(this))
+                }
             }
             StatusGrantAcceptance.Failed -> {
                 Toast.makeText(this, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG).show()

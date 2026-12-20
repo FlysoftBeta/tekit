@@ -31,7 +31,7 @@ Primary enables device operations after version checks, policy submission and pe
 
 ### Cross-profile channels
 
-The two app instances communicate directly for VPN forwarding and status sharing. The handoff takes one user action in Primary. Android forwards a separate URI read grant for the requested channel, and Companion validates and accepts the grant on arrival. Both channels verify the same app in the expected Android user and use the work profile pointer to select the source. Each grant can be revoked independently. [VPN channel](../implementation/bridge.md#跨资料-vpn-会话) · [Status sharing](../implementation/bridge.md#profile-status-sharing)
+The two app instances communicate directly for VPN forwarding, connection owner lookup and status sharing. Primary's “连接 Companion” action establishes status sharing first or reuses its existing grant, then connects the VPN session. “开始共享” establishes status sharing on its own. Android forwards a separate URI read grant for each handoff, and Companion validates and accepts it on arrival. Both channels verify the same app in the expected Android user and use the work profile pointer to select the source. Each grant can be revoked independently. [Cross-profile handoff](../implementation/bridge.md#cross-profile-handoff)
 
 ```mermaid
 flowchart LR
@@ -42,8 +42,8 @@ flowchart LR
     Companion["Companion · Activation, forwarding and system entry points"]
     Outputs["Main User settings and system services"]
   end
-  Primary <-->|"VPN channel"| Companion
-  Primary -->|"Shared preferences"| Companion
+  Primary <-->|"VPN session · TUN and owner lookups"| Companion
+  Primary -->|"Status sharing · Saved preferences"| Companion
   Primary ---|"Primary session"| Daemon["Daemon · Fixed profile target"]
   Companion ---|"Companion session"| Daemon
   Daemon -->|"Fixed Main User scope"| Outputs
@@ -65,7 +65,8 @@ flowchart LR
 | Configure and run the Managed Profile VPN | No | Primary owns the switch and core configuration. The core can run independently once the profile is unlocked and its management authority, tekit Always-on VPN, Lockdown and Android VPN permission are in place. |
 | Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion uses local management authority. Forwarding requires Main User's tekit Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
 | Open the local administrator login window | Yes | The VPN must be running. Daemon opens the system login UI. |
-| Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User and verifies device state. Main User owner authority and the VPN channel grant have their own prerequisites. |
+| Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User and verifies device state. |
+| Connect Companion | No | Primary starts the handoffs. Companion must be installed in Main User and pass the management checks for each channel. Android manages each URI read grant. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back device state in Main User. Ongoing policy application follows actual Companion installation state. |
 | Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local management authority and uses its own session to open the fixed Primary Dock. The target checks its own authority. |
 | Update tekit | Yes | Daemon updates the existing installations. If Companion is absent, the update targets Primary alone. |

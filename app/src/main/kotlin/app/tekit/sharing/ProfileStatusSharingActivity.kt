@@ -1,5 +1,6 @@
 package app.tekit.sharing
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import app.tekit.R
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
@@ -43,6 +45,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private val primarySharing by lazy { PrimaryStatusSharing(applicationContext) }
     private val companionSharing by lazy { CompanionStatusSharing(applicationContext) }
     private val primary = currentUserId() != Endpoints.USER_ID
+    private val connectCompanion get() = intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)
     private var refresh: Job? = null
     private var companionReader: CompanionStatusReadSession? = null
     private var expiry: Job? = null
@@ -59,6 +62,11 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         lastRequestCode = savedInstanceState?.getInt(PAIRING_REQUEST_CODE) ?: 0
         pairingReceipt = savedInstanceState?.getString(PAIRING_TOKEN)?.let {
             StatusPairingReceipt(lastRequestCode, it)
+        }
+        if (connectCompanion) {
+            // Restore an outstanding Android request. An interrupted preparation ends the action.
+            if (!primary || (savedInstanceState != null && pairingReceipt == null)) finish()
+            return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
@@ -79,7 +87,11 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     override fun onProductResume() {
         foreground = true
-        startRefresh()
+        if (connectCompanion) {
+            if (pairingPreparation == null && pairingReceipt == null) beginPairing()
+        } else {
+            startRefresh()
+        }
     }
 
     override fun onPause() {
@@ -99,7 +111,18 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         val token = pairingReceipt?.tokenFor(requestCode) ?: return
         pairingReceipt = null
-        finishPairing(token)
+        if (connectCompanion && resultCode == Activity.RESULT_OK && checkManagementAccess()) {
+            pairingPreparation = lifecycleScope.launch {
+                val shared = withContext(NonCancellable + Dispatchers.IO) {
+                    primarySharing.finishAuthorization(token)
+                    primarySharing.view() == PrimarySharingView.Shared
+                }
+                lifecycle.withResumed { finishConnection(shared) }
+            }
+        } else {
+            finishPairing(token)
+            if (connectCompanion) finish()
+        }
     }
 
     override fun onProductAccessLost() {
@@ -224,32 +247,54 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
             var prepared: StatusPairingLaunch? = null
             var launched = false
             try {
-                withContext(Dispatchers.IO) { prepared = primarySharing.prepareAuthorization() }
-                if (!foreground || !checkManagementAccess()) return@launch
+                val alreadyShared = withContext(Dispatchers.IO) {
+                    prepared = primarySharing.prepareAuthorization()
+                    connectCompanion && prepared == null && primarySharing.view() == PrimarySharingView.Shared
+                }
+                if (!foreground) {
+                    if (connectCompanion) finish()
+                    return@launch
+                }
+                if (alreadyShared) {
+                    finishConnection(shared = true)
+                    return@launch
+                }
+                if (!checkManagementAccess()) return@launch
                 val pairing = prepared
                 if (pairing != null) {
                     lastRequestCode = lastRequestCode % 0xffff + 1
                     pairingReceipt = StatusPairingReceipt(lastRequestCode, pairing.token)
                     try {
+                        val authorization = pairing.intent
+                        if (connectCompanion) authorization.putExtra(EXTRA_CONNECT_COMPANION, true)
                         @Suppress("DEPRECATION")
-                        startActivityForResult(pairing.intent, lastRequestCode)
+                        startActivityForResult(authorization, lastRequestCode)
                         launched = true
                     } catch (_: RuntimeException) {
                         pairingReceipt = null
                     }
                 }
                 if (!launched) {
-                    Toast.makeText(this@ProfileStatusSharingActivity, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG)
-                        .show()
+                    if (connectCompanion) finishConnection(shared = false) else showPairingFailure()
                 }
             } finally {
                 if (!launched) prepared?.let { pairing ->
                     withContext(NonCancellable + Dispatchers.IO) { primarySharing.finishAuthorization(pairing.token) }
                 }
                 mutating = false
-                if (foreground) startRefresh()
+                if (foreground && !connectCompanion) startRefresh()
             }
         }
+    }
+
+    private fun finishConnection(shared: Boolean) {
+        if (!checkManagementAccess()) return
+        if (shared) setResult(Activity.RESULT_OK) else showPairingFailure()
+        finish()
+    }
+
+    private fun showPairingFailure() {
+        Toast.makeText(this, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG).show()
     }
 
     private fun finishPairing(token: String) {
@@ -279,5 +324,8 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         private const val DISPLAY_LIFETIME_MS = 2_000L
 
         internal fun intent(context: Context): Intent = Intent(context, ProfileStatusSharingActivity::class.java)
+
+        internal fun connectCompanionIntent(context: Context): Intent =
+            intent(context).putExtra(EXTRA_CONNECT_COMPANION, true)
     }
 }

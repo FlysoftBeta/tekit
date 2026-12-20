@@ -85,9 +85,17 @@ Dock takes ownership of a returned descriptor only for a successful reply from t
 
 日志事务对应持续 logcat、一次 dmesg 和一次 logcat dump。收到有效调用后，`LogStreams` 接管 Daemon 端 sink，复制输出、关闭描述符并等待子进程结束，最后交付一帧。App 在 Binder 调用返回后关闭该 sink 的 App 端副本。
 
+## Cross-profile handoff
+
+Primary's Network action “连接 Companion” begins with [status sharing](#profile-status-sharing). If a status sharing grant is already active, Primary reuses it and proceeds directly to the [VPN handoff](#跨资料-vpn-会话). Otherwise, Primary waits for successful status sharing acceptance before starting the VPN handoff. “开始共享” starts only the status sharing handoff and opens the status sharing page in Companion on success. The combined flow returns to Primary's Network page.
+
+Each handoff uses its channel's own cross-profile Intent filter, receiving Activity and persistable URI read grant. Both receivers require the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. Android handles routing and can show a system chooser. Companion validates and accepts each grant on arrival. The two grants are independently revocable and work without Daemon. VPN startup follows the saved switch and Android's local policy.
+
+[`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) checks the outgoing grant in `:status_sharing`. For a new grant, it matches the Android result to the outstanding request and verifies persisted read access before reporting success. The Network screen then checks Primary's management authority and starts the [VPN handoff](../../app/src/main/kotlin/app/tekit/vpn/CompanionVpnAuthorization.kt) from the main process if the session is disconnected. Canceling the status request ends the action. If only the VPN handoff fails, the status grant stays valid for the next attempt.
+
 ## 跨资料 VPN 会话
 
-The cross-profile bridge has two channels. The VPN channel passes live Binder endpoints for TUN handoff and connection owner lookups. [Status sharing](#profile-status-sharing) gives Companion read-only access to saved preferences. Each channel uses its own URI grant. Both receiving Activities require the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. One action in Primary starts the requested handoff. Companion validates it and accepts it directly. Android handles Intent routing. Neither grant configures Android VPN policy or requires Daemon.
+The VPN channel exchanges live Binder endpoints for TUN handoff and Main User connection owner lookups.
 
 Primary registers a Managed Profile to Main User Intent filter as Profile Owner. The `app.tekit.vpn.AUTHORIZE_COMPANION` Intent carries a persistable read grant for exactly `content://<profileUser>@app.tekit.vpn-session/connect/<profileUser>`. The VPN provider is unexported. Companion checks the incoming grant, persists it and records the source user.
 

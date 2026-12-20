@@ -21,7 +21,7 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
 
 工作资料注册授予该资料的 Profile Owner 权限，可以验收资料内的 Primary。Companion 设置完成后，可以按触发条件验收自动激活。Main User 的启动器和 Assistant 跳转、VPN 管理和转发，需要 tekit 另行取得 Main User 的 Device Owner 或 Profile Owner 权限，且指定管理员组件已激活并可读取本侧 VPN 策略。缺少主侧授权时，对应页面显示只读权限状态。
 
-The cross-profile bridge connects Primary and Companion directly. In Primary, tap “开始共享” on the status sharing page to share saved preferences, or “连接域外 VPN” on the Network page to connect the Main User VPN. Each action starts its own Android URI grant. [Status sharing](docs/implementation/ui.md#profile-status-sharing-ui) · [VPN runtime](docs/implementation/vpn-runtime.md)
+On Primary's Network page, tap “连接 Companion” to share the saved automatic Activation and VPN preferences and connect Main User VPN forwarding and connection owner lookup. The saved VPN switch keeps its current value. For status sharing on its own, tap “开始共享” on Primary's status sharing page. Each channel uses an independently revocable Android URI grant. [Network UI](docs/implementation/ui.md#network-ui) · [Status sharing](docs/implementation/ui.md#profile-status-sharing-ui)
 
 ## 开发验证
 

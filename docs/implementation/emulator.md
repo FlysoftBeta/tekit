@@ -127,7 +127,10 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 The Debug launcher seeds the new profile with automatic activation enabled and VPN disabled. After Primary reports that Settings is ready, the test checks the initial state in Companion. It then starts sharing from Primary and reads the result in Companion.
 
-One tap on “开始共享” must open the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. One tap on “连接域外 VPN” must establish the VPN Binder session with the VPN switch off. Primary must show “已连接” and hide the connection action. Both handoffs complete without a second tap in tekit.
+The test exercises both entry points in Primary.
+
+- **Status sharing**. Tapping “开始共享” opens the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. The VPN channel stays disconnected.
+- **Network**. Tapping “连接 Companion” establishes status sharing and the VPN Binder session in one action. With an existing status grant, the test checks that the URI and persistence time stay unchanged. Primary must show “已连接” and hide the connection action. The VPN switch stays off.
 
 The test takes a read-only Binder from the first query, closes the cursor and observes the exact granted URI. The default scenario uses a Debug request to save automatic Activation as off while Companion is visible. With `--vpn-smoke`, the test turns it off on Primary's status page while Daemon is offline. Both paths require the change notification (`tekitStatusNotification=passed`). The page, original Binder and Provider must report the new value with the same URI, grant flags and persistence time. The VPN channel is disconnected during this check.
 
@@ -148,6 +151,8 @@ Both scenarios open the VPN channel of the cross-profile bridge, check that Comp
 2. After Primary revokes access, Companion shows the setup instructions. Both status URIs must reject queries.
 
 After each revocation, the existing status Binder must throw `SecurityException`. Companion must clear its persisted status grant and hide the preferences. The VPN grant and session must remain valid with the service stopped. Both scenarios require `tekitStatusReader=passed` and `tekitVpnPointer=passed`. The automatic activation check covers only reading and writing the preference.
+
+For a fresh connection, the test releases the VPN grant and checks that both channels are disconnected. It taps “连接 Companion” once and verifies that Primary returns to Network, Companion can read the saved preferences and the VPN session reports the saved off value. Releasing the VPN grant again must preserve the status URI, persistence time and read-only Binder. Both scenarios require `tekitConnectCompanion=passed`.
 
 ## Android 9 双侧 VPN 策略与 TUN 交接
 

@@ -41,7 +41,8 @@ internal fun NetworkScreen(
     kernelReload: KernelReloadState,
     onEnableVpn: () -> Unit,
     onDisableVpn: () -> Unit,
-    onPairVpn: () -> Unit,
+    connectingCompanion: Boolean,
+    onConnectCompanion: () -> Unit,
     onReload: () -> Unit,
     onOpenPanel: () -> Unit,
     onEditConfig: () -> Unit,
@@ -97,10 +98,11 @@ internal fun NetworkScreen(
             ProfileVpnSessionStatus(session)
             if (session == CrossProfileVpnState.Disconnected) {
                 LinkItem(
-                    title = stringResource(R.string.vpn_pair_action),
-                    summary = stringResource(R.string.vpn_pair_summary),
+                    title = stringResource(R.string.connect_companion_action),
+                    summary = stringResource(R.string.connect_companion_summary),
                     icon = TekitIcons.Vpn,
-                    onClick = onPairVpn,
+                    enabled = !connectingCompanion,
+                    onClick = onConnectCompanion,
                 )
             }
         }

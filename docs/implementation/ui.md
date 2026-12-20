@@ -12,7 +12,7 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 | [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
 | [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | Main User launcher entry. Shows local VPN policy, service state, session state and the switch value received from Primary. If the management check fails, it opens the Main User management status page. |
 | [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion's VPN grant receiver. Checks the forwarded Intent and management authority, then accepts the grant and attempts to establish the session. |
-| [`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) | Status sharing page. Primary starts sharing and Companion views saved preferences. Either side can revoke sharing. |
+| [`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) | Status sharing page and status grant handoff for Primary's Network action. Primary starts sharing and Companion views saved preferences. Either side can revoke sharing. |
 | [`ProfileStatusAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) | Companion's status sharing grant receiver. Checks the incoming single-URI read grant and current management authority before accepting it. |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
@@ -61,9 +61,9 @@ The automatic Activation switch, `activation_auto`, displays `snapshot.state.con
 
 ### Status sharing
 
-On Primary's status page, open “向域外共享状态” under “状态共享”. Tap “开始共享” to hand the grant to Android for forwarding to Companion. Companion validates and accepts the forwarded grant when it arrives. Primary shows whether sharing is inactive, pending, active or temporarily unavailable. While a grant is pending, active or temporarily unavailable, Primary offers “撤销状态共享”.
+On Primary's status page, open “向域外共享状态” under “状态共享”. Tap “开始共享” to hand the grant to Android for forwarding to Companion. Companion validates and accepts the forwarded grant when it arrives. Primary shows whether sharing is inactive, pending, active or temporarily unavailable. While a grant is pending, active or temporarily unavailable, Primary offers “撤销状态共享”. Status sharing and the VPN grant can be revoked independently.
 
-After accepting the grant, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation requires the enabled Main User mirror, a fresh authorized read of the saved preference set to on and the other startup conditions. The read uses the existing grant and works with the page closed.
+After accepting a grant started with “开始共享”, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation requires the enabled Main User mirror, a fresh authorized read of the saved preference set to on and the other startup conditions. The read uses the existing grant and works with the page closed.
 
 The status sharing page reads immediately on resume. While visible, Companion reuses the read-only Binder and refreshes on a preference change notification or after one second. The two-second display timeout hides values if a read stalls. Pausing the page, changing the grant or losing management access clears the displayed values and stops the current refresh session. A toast reports grant or revocation failures. [Status sharing channel](bridge.md#profile-status-sharing)
 
@@ -81,11 +81,15 @@ Outside Apps and System Apps require Daemon and share one catalogue read. Primar
 
 The user can fetch a system app list when the session is ready and no row operation or review is active. [AppListReviewDialog](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt) puts blocked packages last and leaves them unchecked. The user can edit the blocklist and apply selected `(package, change)` pairs. A disconnect or session replacement cancels a pending fetch, closes an open review and prompts the user to fetch a new plan. An apply request already sent keeps its own result.
 
+<a id="network-ui"></a>
+
 ### 网络、代理面板与配置
 
 [`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) shows the Managed Profile's Android VPN policy, saved VPN switch and service state. Status, enable, retry and disable are available while Daemon is offline. The disable confirmation requires the ten-second countdown to finish and the boot network probe to report a connection. Each side uses its own management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission.
 
-Primary's Network page shows “连接域外 VPN” only while the cross-profile VPN session is disconnected. Tapping it starts Android's cross-profile handoff. Android may show a chooser. Companion verifies the grant and connects automatically. Both pages show the session state, even when the VPN switch is off. The Main User VPN page shows connection instructions only while disconnected. It offers a startup retry when the session is connected, the switch is on and local policy permits startup. [VPN runtime](vpn-runtime.md)
+Primary's Network page shows “连接 Companion” only while the cross-profile VPN session is disconnected. Its description explains that the action shares the saved automatic Activation and VPN preferences and connects Main User VPN forwarding and connection owner lookup. Grant handoffs start from this action. Tapping it starts the status sharing handoff first or reuses an active grant, then starts the separate VPN handoff. Android may show a chooser. Companion accepts the grants without a second approval in tekit, and the flow returns to Primary's Network page. The saved VPN switch keeps its current value. [Cross-profile handoff](bridge.md#cross-profile-handoff)
+
+Both pages show the VPN session state, including when the switch is off. The Main User VPN page points to “连接 Companion” while disconnected. It offers a startup retry when the session is connected, the switch is on and local policy permits startup. [VPN runtime](vpn-runtime.md)
 
 过滤区提供遥测开关和本地策略页，Core 运行时显示控制器地址与密钥。内核区提供代理面板、mihomo 编辑器、进程查找开关和重载。进程查找变更会保存，运行中会请求重载。重载入口在 `Running` 且未重载时可用。
 

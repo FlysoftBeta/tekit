@@ -311,9 +311,9 @@
     <string name="vpn_policy_inactive">Tekit 始终开启 VPN 已解除</string>
     <string name="vpn_policy_unavailable">当前无法读取 Android VPN 策略</string>
     <string name="vpn_policy_unverified">Android 未确认 VPN 策略变更</string>
-    <string name="vpn_pair_action">连接域外 VPN</string>
-    <string name="vpn_pair_summary">由域内的 Tekit 处理域外 VPN 流量并查询连接所属的应用</string>
-    <string name="vpn_pair_main_instructions">在域内的 Tekit 网络页选择“连接域外 VPN”</string>
+    <string name="connect_companion_action">连接 Companion</string>
+    <string name="connect_companion_summary">向 Companion 共享已保存的自动激活和 VPN 开关偏好，建立跨资料 VPN 连接并查询连接所属的应用</string>
+    <string name="vpn_pair_main_instructions">在域内的 Tekit 网络页选择“连接 Companion”。</string>
     <string name="vpn_pair_status">跨资料连接</string>
     <string name="vpn_pair_disconnected">未连接</string>
     <string name="vpn_pair_connecting">正在连接</string>
@@ -527,7 +527,7 @@
     <string name="status_sharing_saved_explanation">以下是域内已保存的偏好。实际生效状态请查看相应功能。</string>
     <string name="status_sharing_pair_action">开始共享</string>
     <string name="status_sharing_receive">查看域内状态</string>
-    <string name="status_sharing_pair_instructions">在域内的 Tekit 状态共享页选择“开始共享”。</string>
+    <string name="status_sharing_pair_instructions">在域内的 Tekit 状态共享页选择“开始共享”，或在网络页选择“连接 Companion”。</string>
     <string name="status_sharing_unpaired">未共享</string>
     <string name="status_sharing_waiting">正在连接域外</string>
     <string name="status_sharing_shared">已向域外共享</string>

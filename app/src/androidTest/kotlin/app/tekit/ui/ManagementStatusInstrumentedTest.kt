@@ -48,7 +48,7 @@ class ManagementStatusInstrumentedTest {
             R.string.vpn_main_title,
             R.string.vpn_policy_title,
             R.string.vpn_pair_status,
-            R.string.vpn_pair_action,
+            R.string.connect_companion_action,
             R.string.network_vpn_start,
             R.string.status_sharing_receive,
         )

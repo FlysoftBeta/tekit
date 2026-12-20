@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -7,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,14 +52,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ipc.DaemonCommand
 import app.tekit.currentUserId
 import app.tekit.InstallActivity
+import app.tekit.ManagementAuthority
 import app.tekit.primary.apps.InstallPackages
 import app.tekit.OutsideInstallActivity
 import app.tekit.primary.PrimaryRuntime
-import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.R
 import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
+import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.vpn.companionVpnAuthorizationIntent
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
@@ -97,15 +104,33 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
 
     val startVpn = runtime::startVpn
-    val pairVpn: () -> Unit = {
+    var connectingCompanion by rememberSaveable { mutableStateOf(false) }
+    fun showConnectionFailure(failure: RuntimeException) {
+        scope.launch {
+            snackbarHostState.showSnackbar(context.getString(R.string.vpn_pair_failed, failure.describe()))
+        }
+    }
+
+    val companionConnection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        connectingCompanion = false
+        if (result.resultCode != Activity.RESULT_OK ||
+            CrossProfileVpnSession.state.value != CrossProfileVpnState.Disconnected ||
+            !ManagementAuthority(context).primaryAllowed()
+        ) return@rememberLauncherForActivityResult
         try {
-            context.startActivity(ProfileVpnPolicy(context).pairingIntent())
+            context.startActivity(companionVpnAuthorizationIntent(context))
         } catch (failure: RuntimeException) {
-            scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(R.string.vpn_pair_failed, failure.describe()),
-                )
-            }
+            showConnectionFailure(failure)
+        }
+    }
+    val connectCompanion: () -> Unit = connect@{
+        if (connectingCompanion) return@connect
+        connectingCompanion = true
+        try {
+            companionConnection.launch(ProfileStatusSharingActivity.connectCompanionIntent(context))
+        } catch (failure: RuntimeException) {
+            connectingCompanion = false
+            showConnectionFailure(failure)
         }
     }
     // The manual path copies the direct-start command before opening the page; the confirmation is
@@ -228,7 +253,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     kernelReload = kernelReload,
                     onEnableVpn = startVpn,
                     onDisableVpn = ui::disableVpn,
-                    onPairVpn = pairVpn,
+                    connectingCompanion = connectingCompanion,
+                    onConnectCompanion = connectCompanion,
                     onReload = ui::reloadVpn,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },

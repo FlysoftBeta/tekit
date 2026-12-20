@@ -38,9 +38,10 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 
 | Term | Meaning |
 | --- | --- |
-| Cross-profile bridge | Direct same-package communication between Primary and Companion. Each channel starts with its own action in Primary. Android forwards a separate URI read grant, Companion validates and accepts it on arrival, and the channel uses a content provider to establish Binder access. Both channels use the work profile pointer and operate independently of Daemon. Either grant can be revoked independently. |
-| Cross-profile VPN session | The channel started by “连接域外 VPN” in Primary. Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN channel](implementation/bridge.md#跨资料-vpn-会话) |
-| Status sharing (状态共享) | The read-only channel started by “开始共享” in Primary. Companion reads Primary's saved automatic Activation and VPN preferences for display and uses the same grant to check the automatic Activation preference before an automatic attempt. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
+| Cross-profile bridge | Direct same-package communication between Primary and Companion. Android forwards a separately revocable URI read grant for each channel, and Companion validates and accepts it on arrival. Both channels use the work profile pointer and operate independently of Daemon. |
+| Connect Companion (连接 Companion) | The action on Primary's Network page that shares saved preferences and connects the cross-profile VPN session. [Network UI](implementation/ui.md#network-ui) |
+| Cross-profile VPN session | The channel through which Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN channel](implementation/bridge.md#跨资料-vpn-会话) |
+| Status sharing (状态共享) | The read-only channel through which Companion reads Primary's saved automatic Activation and VPN preferences for display and checks the automatic Activation preference before each automatic attempt. Primary starts it through “连接 Companion” or the separate “开始共享” action. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
 
 ## State and operations
 

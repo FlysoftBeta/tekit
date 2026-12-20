@@ -4,6 +4,8 @@ Primary 持有 VPN 开关、配置、规则、重写器和核心。Companion 在
 
 ```mermaid
 flowchart LR
+  connect["Connect Companion in Primary"] --> session
+  connect --> sharing["Share saved automatic Activation and VPN preferences"]
   intent["Primary VPN switch"] --> inner["Managed Profile Always-on VPN and Lockdown"]
   intent --> session["VPN channel of the cross-profile bridge"]
   session --> outer["Main User Always-on VPN and Lockdown"]
@@ -13,11 +15,11 @@ flowchart LR
   core -->|Main User connection owner lookup| forwarder
 ```
 
-> **Intent** Manage VPN for both Android users with one switch, process Companion traffic in the same core and look up each connection's owner in its own user.
+> **Intent** Connect Companion for preference reads and VPN forwarding in one action. Manage both Android users' VPNs with one switch, process their traffic in Primary's core and look up each connection's owner in its own user.
 
 ## 开启与连接
 
-Primary saves the VPN switch. Each side uses its own Android management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission. If Android already uses another Always-on VPN package, that choice takes precedence. The user connects Main User forwarding by tapping “连接域外 VPN” on Primary's Network page. The Managed Profile core can process its own traffic independently.
+Primary saves the VPN switch. Each side uses its own Android management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission. If Android already uses another Always-on VPN package, that choice takes precedence. Tap “连接 Companion” on Primary's Network page to connect Main User forwarding and connection owner lookup and to share the saved automatic Activation and VPN preferences. The saved switch controls VPN startup. The Managed Profile core can process its own traffic independently. [Companion connection](companion.md#connect-companion)
 
 Companion 为 Main User 建立 TUN 并经跨资料会话交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询，缺少有效会话或查询不到时显示未知。
 

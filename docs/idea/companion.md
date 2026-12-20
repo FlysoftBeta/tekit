@@ -22,11 +22,15 @@ flowchart LR
 
 ## 如何完成
 
-During a temporary protection window, Daemon registers tekit in the catalogue, installs it in Main User if needed and applies Primary's policy. Daemon verifies the package, accessibility service, Assistant entry and Activation mirror. Once setup is complete, automatic Activation follows its trigger conditions. Assistant navigation and VPN forwarding also require Main User management authority. Android manages Always-on VPN, Lockdown and VPN permission. The user connects Companion for forwarding from Primary's Network page.
+During a temporary protection window, Daemon registers tekit in the catalogue, installs it in Main User if needed and applies Primary's policy. Daemon verifies the package, accessibility service, Assistant entry and Activation mirror. Once setup is complete, automatic Activation follows its trigger conditions. Assistant navigation and VPN forwarding also require Main User management authority. Android manages Always-on VPN, Lockdown and VPN permission.
 
 临时修改前，Daemon 记录恢复所需的设备值。开启新窗口前必须完成现有操作日志的恢复。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
 
 相关职责见 [首次安装](first-install.md) 与 [架构](../architecture/README.md)。设置完成后的主侧功能见 [Activation](activation.md) 和 [VPN](vpn.md)。
+
+## Connect Companion
+
+On Primary's Network page, tap “连接 Companion” to let Companion read the saved automatic Activation and VPN preferences and establish the session for Main User VPN forwarding and connection owner lookup. The VPN switch keeps its saved value. Access to each channel can be revoked independently. [Network UI](../implementation/ui.md#network-ui)
 
 <a id="查看域内保存的偏好"></a>
 
@@ -34,6 +38,6 @@ During a temporary protection window, Daemon registers tekit in the catalogue, i
 
 > **Intent** Let users check Primary's saved automatic Activation and VPN preferences in Companion, including when Daemon is offline.
 
-The user starts sharing from Primary's status page. Companion reads both preferences directly through the status sharing channel of the cross-profile bridge. Either side can revoke this grant. When the work profile is unavailable, Companion shows that it cannot read the preferences.
+Use “开始共享” on Primary's status sharing page to share preferences and open the read-only view in Companion. “连接 Companion” on Primary's Network page also shares the preferences. Either side can revoke the status sharing grant. When the work profile is unavailable, Companion shows that it cannot read the preferences.
 
 Primary owns both preferences. An automatic Activation attempt requires an enabled Main User mirror and a fresh authorized read of the saved automatic Activation preference set to on. Companion uses the same status sharing grant even when the page is closed. Revoking status sharing blocks automatic attempts. VPN operation depends on Android policy, both VPN services and the separate VPN channel grant. [Status sharing UI](../implementation/ui.md#profile-status-sharing-ui)
