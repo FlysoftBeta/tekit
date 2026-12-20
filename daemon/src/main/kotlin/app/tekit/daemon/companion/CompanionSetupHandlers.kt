@@ -33,21 +33,31 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
-/** The main-user state read back after the post-install ensure pass. */
+/** The identity and APK build reported by a published Companion session. */
+internal data class CompanionSessionIdentity(
+    val packageName: String,
+    val userId: Int,
+    val versionCode: Int,
+    val md5: String,
+)
+
+/** The Main User state read back after the post-install Ensure pass. */
 internal data class PostInstallReadings(
     val installedVersion: Int?,
     val accessibility: Boolean,
     val assistant: String?,
     val autoActivation: String?,
+    val companionSession: CompanionSessionIdentity?,
 )
 
-/** The required installation and device-policy gates that [readings] do not satisfy. */
+/** The required installation, policy and attachment checks that [readings] do not satisfy. */
 internal fun postInstallProblems(
     autoActivation: Boolean,
-    expectedVersion: Int,
+    expectedCompanion: CompanionSessionIdentity,
     readings: PostInstallReadings,
 ): List<String> = buildList {
     val installed = readings.installedVersion
+    val expectedVersion = expectedCompanion.versionCode
     if (installed == null) {
         add("${Endpoints.APP_PACKAGE} is not installed")
     } else if (installed != expectedVersion) {
@@ -69,12 +79,15 @@ internal fun postInstallProblems(
                 "${readings.autoActivation ?: "unset"}, expected $expectedAutoActivation",
         )
     }
+    if (readings.companionSession != expectedCompanion) {
+        add("the expected Main User Companion attachment is unavailable")
+    }
 }
 
 /**
  * Reads [read] back until [problems] is empty or the bounded window of [timeoutMs] elapsed,
- * sleeping [pollMs] between attempts. OEM settings writes can land asynchronously, so a
- * single immediate read can be a false negative; the last problem list is returned either way.
+ * sleeping [pollMs] between attempts. OEM settings writes and session publication can happen
+ * asynchronously. The last problem list is returned when the window ends.
  */
 internal fun awaitPostInstallProblems(
     timeoutMs: Long,
@@ -268,6 +281,12 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                     ErrorCode.UNAVAILABLE,
                     "the Primary policy is not recorded after the post-install ensure",
                 )
+            val expectedCompanion = CompanionSessionIdentity(
+                packageName = Endpoints.APP_PACKAGE,
+                userId = Endpoints.USER_ID,
+                versionCode = primary.versionCode,
+                md5 = primary.md5,
+            )
             val problems = awaitPostInstallProblems(
                 timeoutMs = POST_INSTALL_VERIFY_TIMEOUT_MS,
                 pollMs = POST_INSTALL_VERIFY_POLL_MS,
@@ -276,7 +295,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 problems = {
                     postInstallProblems(
                         policy.autoActivation,
-                        primary.versionCode,
+                        expectedCompanion,
                         it,
                     )
                 },
@@ -355,6 +374,9 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             ),
             assistant = settings.secure(EnsureTargets.ASSISTANT),
             autoActivation = settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY),
+            companionSession = runtime.companionSession?.let {
+                CompanionSessionIdentity(it.packageName, it.userId, it.versionCode, it.md5)
+            },
         )
 
         private fun installedVersion(): Int? = try {

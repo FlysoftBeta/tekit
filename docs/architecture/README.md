@@ -93,7 +93,7 @@ flowchart LR
 | Configure and run the Managed Profile VPN | No | Primary owns the switch and core configuration. The profile must be unlocked and have local management authority, tekit Always-on VPN, Lockdown and Android VPN permission. |
 | Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion uses local management authority. Forwarding requires Main User's tekit Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
 | Open the local administrator login window | Yes | The VPN must be running. Daemon opens the system login UI. |
-| Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User and verifies Device State. |
+| Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
 | Connect Companion | No | Primary starts the handoffs. Companion must be installed in Main User and pass each channel's management checks. Android manages each URI read grant. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
 | Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local authority and uses its own session to open the fixed Primary Dock. The target checks its own authority. |

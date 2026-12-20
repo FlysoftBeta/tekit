@@ -195,7 +195,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 ### Operation ownership
 
 - `update.install` always installs or updates Primary and updates Companion if it is installed when the call begins. The request version must meet or exceed the version at each installed location. Daemon owns package installs, catalogue refresh and the restart from the updated Primary APK. When Companion is present this also includes its own catalogue row. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
-- Daemon owns `companion.setup` from installation through configuration. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
+- Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
 - `dock.open` takes no component parameter and opens `app.tekit/app.tekit.DockActivity` in the Managed Profile. Primary supplies a component to `system.startActivity`, which also targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
 

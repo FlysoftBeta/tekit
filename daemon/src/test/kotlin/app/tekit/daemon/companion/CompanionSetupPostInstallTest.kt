@@ -11,7 +11,7 @@ class CompanionSetupPostInstallTest {
     fun everyRequiredGateSatisfiedLeavesNoProblems() {
         val problems = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete(),
         )
 
@@ -22,12 +22,12 @@ class CompanionSetupPostInstallTest {
     fun theMainCompanionMustBeInstalledAtTheExpectedVersion() {
         val missing = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(installedVersion = null),
         )
         val outdated = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(installedVersion = EXPECTED_VERSION - 1),
         )
 
@@ -45,10 +45,34 @@ class CompanionSetupPostInstallTest {
     }
 
     @Test
+    fun theAttachmentMustMatchTheMainUserCompanionBuild() {
+        val unavailable = listOf(
+            null,
+            EXPECTED_COMPANION.copy(packageName = "com.example.other"),
+            EXPECTED_COMPANION.copy(userId = 10),
+            EXPECTED_COMPANION.copy(versionCode = EXPECTED_VERSION - 1),
+            EXPECTED_COMPANION.copy(md5 = "fedcba9876543210fedcba9876543210"),
+        )
+
+        for (session in unavailable) {
+            val problems = postInstallProblems(
+                autoActivation = true,
+                expectedCompanion = EXPECTED_COMPANION,
+                readings = complete().copy(companionSession = session),
+            )
+            assertEquals(
+                "Companion session $session",
+                listOf(ATTACHMENT_UNAVAILABLE),
+                problems,
+            )
+        }
+    }
+
+    @Test
     fun accessibilityAndAssistantAreAlwaysRequired() {
         val problems = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(
                 accessibility = false,
                 assistant = "com.example.other/.Assistant",
@@ -69,12 +93,12 @@ class CompanionSetupPostInstallTest {
     fun anEnabledPolicyRequiresTheMirrorToBeOne() {
         val satisfied = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "1"),
         )
         val mismatched = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "0"),
         )
 
@@ -89,12 +113,12 @@ class CompanionSetupPostInstallTest {
     fun aDisabledPolicyRequiresTheMirrorToBeZero() {
         val satisfied = postInstallProblems(
             autoActivation = false,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "0"),
         )
         val mismatched = postInstallProblems(
             autoActivation = false,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "1"),
         )
 
@@ -109,12 +133,12 @@ class CompanionSetupPostInstallTest {
     fun aMissingAutoActivationMirrorIsAProblemForEitherPolicy() {
         val forEnabled = postInstallProblems(
             autoActivation = true,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = null),
         )
         val forDisabled = postInstallProblems(
             autoActivation = false,
-            expectedVersion = EXPECTED_VERSION,
+            expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = null),
         )
 
@@ -142,7 +166,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 sequence[reads - 1]
             },
-            problems = { postInstallProblems(true, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -167,7 +191,7 @@ class CompanionSetupPostInstallTest {
             problems = {
                 postInstallProblems(
                     autoActivation = true,
-                    expectedVersion = EXPECTED_VERSION,
+                    expectedCompanion = EXPECTED_COMPANION,
                     readings = it,
                 )
             },
@@ -194,7 +218,7 @@ class CompanionSetupPostInstallTest {
             problems = {
                 postInstallProblems(
                     autoActivation = true,
-                    expectedVersion = EXPECTED_VERSION,
+                    expectedCompanion = EXPECTED_COMPANION,
                     readings = it,
                 )
             },
@@ -222,12 +246,55 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete().copy(assistant = null)
             },
-            problems = { postInstallProblems(true, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
         )
 
         assertEquals(1, problems.size)
         assertTrue(problems.single().startsWith("the main user's assistant is unset"))
         // 600ms / 200ms poll: the first read plus three bounded retries.
+        assertEquals(4, reads)
+        assertEquals(listOf(200L, 200L, 200L), sleeps)
+    }
+
+    @Test
+    fun theReadBackWaitsForTheExpectedCompanionAttachment() {
+        val olderBuild = EXPECTED_COMPANION.copy(versionCode = EXPECTED_VERSION - 1)
+        val sequence = listOf(
+            complete().copy(companionSession = null),
+            complete().copy(companionSession = olderBuild),
+            complete(),
+        ).iterator()
+        val sleeps = mutableListOf<Long>()
+
+        val problems = awaitPostInstallProblems(
+            timeoutMs = 1_000,
+            pollMs = 200,
+            sleep = { sleeps += it },
+            read = sequence::next,
+            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+        )
+
+        assertTrue(problems.isEmpty())
+        assertEquals(listOf(200L, 200L), sleeps)
+    }
+
+    @Test
+    fun theReadBackReportsAnUnavailableCompanionAttachmentWhenTheWindowEnds() {
+        val sleeps = mutableListOf<Long>()
+        var reads = 0
+
+        val problems = awaitPostInstallProblems(
+            timeoutMs = 600,
+            pollMs = 200,
+            sleep = { sleeps += it },
+            read = {
+                reads += 1
+                complete().copy(companionSession = null)
+            },
+            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+        )
+
+        assertEquals(listOf(ATTACHMENT_UNAVAILABLE), problems)
         assertEquals(4, reads)
         assertEquals(listOf(200L, 200L, 200L), sleeps)
     }
@@ -245,7 +312,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete()
             },
-            problems = { postInstallProblems(true, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -258,9 +325,17 @@ class CompanionSetupPostInstallTest {
         accessibility = true,
         assistant = EnsureTargets.ASSISTANT_COMPONENT,
         autoActivation = "1",
+        companionSession = EXPECTED_COMPANION,
     )
 
     private companion object {
         const val EXPECTED_VERSION = 42
+        const val ATTACHMENT_UNAVAILABLE = "the expected Main User Companion attachment is unavailable"
+        val EXPECTED_COMPANION = CompanionSessionIdentity(
+            packageName = Endpoints.APP_PACKAGE,
+            userId = Endpoints.USER_ID,
+            versionCode = EXPECTED_VERSION,
+            md5 = "0123456789abcdef0123456789abcdef",
+        )
     }
 }

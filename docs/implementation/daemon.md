@@ -76,7 +76,15 @@ The snapshot reports whether tekit accessibility is enabled (`accessibility`), t
 
 Setup uses a journal to restore Main User Private DNS and `mdmservice` after temporary changes. When `mdmservice` is present, a recorded UID mismatch or an active Main User Always-on VPN using `mdmservice` blocks the operation with `UNAVAILABLE`. Journal writes and clears have a 2-second readback window. A recovery or clear failure ends the attempt before a new journal can be written.
 
-After installation or registration, Daemon applies the recorded policy and checks package version, accessibility, Assistant, and the automatic Activation mirror. It polls every 200 milliseconds for up to 5 seconds, then verifies the catalogue self row's version and digest. After a setup stage fails, Daemon skips the remaining stages and runs cleanup. Failures are returned as `CompanionSetupFailure(error: RpcError)`. Cleanup restores the resources changed during the attempt, clears the journal after successful restoration, and resumes Ensure if Companion is installed. Completed installs and recorded self rows are retained. An empty failure list confirms installation and configuration. Companion checks Main User management authority separately when accepting a connection. The [c6 service policy](../primitives/12-acl.md) limits Daemon's access to the device policy service.
+After installation or registration, Daemon applies the recorded policy. It polls every 200 milliseconds for up to 5 seconds until all of the following hold in the same readback.
+
+- Android reports the expected package version in Main User.
+- Accessibility, Assistant and the automatic Activation mirror match the recorded policy.
+- The published Companion session belongs to `app.tekit` in Main User and matches Primary's APK version code and digest.
+
+Companion checks Main User management authority when it accepts an attachment. Setup can use an existing matching session. A missing session leaves setup unconfirmed. The [c6 service policy](../primitives/12-acl.md) limits Daemon's access to the device policy service. Installing the APK alone does not grant owner authority.
+
+Daemon then verifies the catalogue self row's version and digest. A failed stage skips the remaining stages and returns a `CompanionSetupFailure(error: RpcError)` for each failure. Cleanup restores the resources changed during the attempt, clears the journal after successful restoration and resumes Ensure if Companion is installed. Completed installs and recorded self rows are retained.
 
 `Settings.Global.tekit_companion_setup_journal` uses the header `tekit.companion.setup.journal/2` and one `key=value` line per field. The fields are `private_dns_mode`, `private_dns_specifier`, and `mdmservice_uid`. Text uses canonical UTF-8 percent encoding, integers use canonical decimal, and `~` represents null. The reader validates the complete format before restoring any state. The version 1 reader uses its VPN snapshot as a restore guard. If an Always-on VPN package was recorded, the current package must match. If lockdown was recorded, the current state must have both an Always-on VPN package and lockdown. Failure of either check leaves the journal in place and returns `UNAVAILABLE`.
 
