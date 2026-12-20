@@ -652,10 +652,34 @@ function requireHostInstallSuccess({ code, stdout }, serial) {
     const profiles = lines.filter((line) => line.startsWith('  managed profile user '));
     const user = profiles.length === 1 && /^  managed profile user ([1-9]\d{0,4})$/.exec(profiles[0]);
     if (!user) throw new Error('Host installer did not report a valid managed profile user');
+    const versions = lines.filter((line) => line.startsWith('  app.tekit '));
+    const version = versions.length === 1 && /^  app\.tekit (\d+\.\d+\.\d+) \(versionCode 110\)$/.exec(versions[0]);
+    if (!version) throw new Error('Host installer did not report the Primary product version and fixed Android code');
     if (!lines.includes('  daemon assistance failed; daemon session status unknown')) {
         throw new Error('Host installer did not report the expected optional Daemon assistance failure');
     }
-    return user[1];
+    return { profileUser: user[1], productVersion: version[1] };
+}
+
+async function installedPrimaryPath(requireAdb, profileUser) {
+    const output = await requireAdb(['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
+    const match = /^package:(\/data\/app\/app\.tekit-[A-Za-z0-9_-]+={0,2}\/base\.apk)$/.exec(output);
+    if (!match) throw new Error(`Expected one installed Primary base APK for work profile user ${profileUser}\n${output}`);
+    return match[1];
+}
+
+async function checkBridgeVersion(requireAdb, { profileUser, productVersion }) {
+    const base = await installedPrimaryPath(requireAdb, profileUser);
+    const output = await requireAdb([
+        'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
+        '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+    ], 30_000);
+    const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
+    const expected = `TEKIT_BRIDGE_VERSION_OK user=${profileUser} productVersion=${productVersion}`;
+    if (markers.length !== 1 || markers[0] !== expected) {
+        throw new Error(`Expected one version-only reply check for the deployed Primary: ${expected}\n${output}`);
+    }
+    console.log(expected);
 }
 
 async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }) {
@@ -738,8 +762,10 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     const statusSharing = Boolean(testApk && !installFixture);
     let profileUser;
     if (hostInstall) {
-        profileUser = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+        const deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+        profileUser = deployment.profileUser;
         if (vpnSmoke) {
+            await checkBridgeVersion(requireAdb, deployment);
             requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']),
                 ['app.tekit.test']);
         }
@@ -836,12 +862,7 @@ async function runPrimaryUpdateSmoke(adb, target, testApk, {
         if (result.code !== 0) throw new Error(`Primary update ${phase} instrumentation exited with ${result.code}`);
         requireInstrumentationReports(result.stdout, `Primary update ${phase}`, [`tekitPrimaryUpdate=${report}`]);
     };
-    const installedBasePath = async () => {
-        const output = await requireAdb(['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
-        const match = /^package:(\/[^\s]+\/base\.apk)$/.exec(output);
-        if (!match) throw new Error(`Expected one installed Primary base APK for work profile user ${profileUser}\n${output}`);
-        return match[1];
-    };
+    const installedBasePath = () => installedPrimaryPath(requireAdb, profileUser);
 
     await instrument('stage', 'staged');
     const beforePath = await installedBasePath();
@@ -995,7 +1016,7 @@ module.exports = {
     pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,
+    requireHostInstallSuccess, checkBridgeVersion, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 };
 

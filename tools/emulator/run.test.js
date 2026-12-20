@@ -10,7 +10,7 @@ const {
     pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, requireDeploymentRejection, requireManagedProfileSuccess,
+    requireHostInstallSuccess, checkBridgeVersion, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 } = require('./run');
 
@@ -295,7 +295,10 @@ test('requires a successful host installer result for the reserved serial with o
     const stdout = ['[installer] done: verified managed Primary deployment', '', deployed,
         '  app.tekit 3.0.0 (versionCode 110)', user, assistance, ''].join('\r\n');
     const verify = (output, code = 0) => requireHostInstallSuccess({ code, stdout: output }, serial);
-    assert.equal(verify(stdout), '10');
+    assert.deepEqual(verify(stdout), { profileUser: '10', productVersion: '3.0.0' });
+    assert.throws(() => verify(stdout.replace('3.0.0', 'tekit')), /product version/);
+    assert.throws(() => verify(stdout.replace('110', '111')), /fixed Android code/);
+    assert.throws(() => verify(stdout + '  app.tekit 3.0.0 (versionCode 110)'), /product version/);
     assert.throws(() => verify(stdout, 1), /Host installer exited with 1/);
     assert.throws(() => verify(stdout.replace(serial, 'emulator-5554')), /verified Primary deployment/);
     assert.throws(() => verify(`${stdout}${deployed}\n`), /verified Primary deployment/);
@@ -305,6 +308,31 @@ test('requires a successful host installer result for the reserved serial with o
     assert.throws(() => verify(`${stdout}${user}\n`), /valid managed profile user/);
     assert.throws(() => verify(stdout.replace(assistance, '')), /optional Daemon assistance failure/);
     assert.throws(() => verify(stdout.replace('assistance failed', 'assistance timed-out')), /optional Daemon assistance failure/);
+});
+
+test('checks the bridge against the installed Primary and requires its exact profile and version', async () => {
+    const profileUser = '10';
+    const productVersion = '3.0.0';
+    const apk = '/data/app/app.tekit-a_b-c==/base.apk';
+    const marker = 'TEKIT_BRIDGE_VERSION_OK user=10 productVersion=3.0.0';
+    const verify = (reply, path = apk) => checkBridgeVersion(async (args) => {
+        if (args[1] === 'pm') {
+            assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
+            return `package:${path}`;
+        }
+        assert.deepEqual(args, [
+            'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${apk}`, '/system/bin/app_process',
+            '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+        ]);
+        return reply;
+    }, { profileUser, productVersion });
+    await verify(`diagnostic\r\r\n${marker}\r\r\n`);
+    for (const reply of ['', marker.replace('10', '11'), marker.replace('3.0.0', '3.0.1'), `${marker}\n${marker}`]) {
+        await assert.rejects(verify(reply), /version-only reply/);
+    }
+    for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
+        await assert.rejects(verify(marker, other), /one installed Primary base APK/);
+    }
 });
 
 test('passes only the selected smoke check to cross-profile instrumentation', () => {
