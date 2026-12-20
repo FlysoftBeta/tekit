@@ -2,6 +2,7 @@ package app.tekit.sharing
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
@@ -182,6 +183,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
 
         val vpnGrant = connectCompanion(profileUser)
+        assertSingleVpnGrantIntent(profileUser)
         assertEquals("Live read while Primary's VPN page is visible",
             SharedPrimaryPreferences(false, false), readSharedPrimaryPreferences(app))
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
@@ -643,6 +645,19 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertTrue(it.isReadPermission)
             assertFalse(it.isWritePermission)
         }
+    }
+
+    private fun assertSingleVpnGrantIntent(profileUser: Int) {
+        val uri = Uri.parse("content://$profileUser@${app.packageName}.vpn-session/connect/$profileUser")
+        val grant = Intent(CrossProfileVpnSession.AUTHORIZATION_ACTION, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        assertEquals(uri, CrossProfileVpnSession.incomingGrant(grant))
+        assertNull(CrossProfileVpnSession.incomingGrant(Intent(grant).apply {
+            clipData = ClipData.newRawUri("", uri)
+        }))
+        assertNull(CrossProfileVpnSession.incomingGrant(Intent(grant).apply {
+            selector = Intent(Intent.ACTION_VIEW)
+        }))
     }
 
     private fun verifyFreshCompanionConnection(profileUser: Int) {

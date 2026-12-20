@@ -6,7 +6,7 @@ Primary owns the product record and the main UX in the selected Managed Profile.
 
 ## Runtime selection and authority
 
-[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) assembles one runtime in the app's main process. It stores the runtime before starting it so that startup callbacks can retrieve it. The runtime supplies the process role. A process without a runtime reports `UNSUPPORTED`. [`RoleResolver`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) checks the Android user and, for Primary, verifies that the current user and Main User both belong to the current profile group.
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) assembles one runtime in the app's main process. It stores the runtime before starting it so that startup callbacks can retrieve it. The runtime supplies the process role. A process without a runtime reports `UNSUPPORTED`. [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) evaluates the local Android user's eligibility at startup and on each access check. The main process also requires its assembled runtime to match the current role.
 
 | Placement | Runtime | Startup |
 | --- | --- | --- |
@@ -22,9 +22,9 @@ A process without VPN assembly uses `DISABLED` mode. [UX entry points](ui.md) ·
 
 The [manifest](../../app/src/main/AndroidManifest.xml) declares `PrimaryAdminReceiver` in `:primary_admin` with the `android.permission.BIND_DEVICE_ADMIN` permission and an [empty Device Admin policy list](../../app/src/main/res/xml/primary_admin.xml). Bootstrap registers tekit as Profile Owner in the Managed Profile. [Deployment grants](bootstrap-helper.md#部署授权)
 
-- **Primary** requires the work profile pointer to match the current user, tekit to be Profile Owner of that Managed Profile, the designated admin to be active and local Always-on VPN policy to be readable. [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt)
-- **Companion startup, launcher, Assistant, VPN and Daemon attachment** require Device Owner or Profile Owner in Main User, the active admin and the same local VPN policy access. Both roles also check that Lockdown is readable on Android 10 and later. An unset VPN policy is valid.
-- **Status sharing** runs its page, authorization activity and Provider in `:status_sharing`. Primary checks the current profile selection, membership in Main User's profile group, Profile Owner authority and an active admin. Companion checks user 0, Device Owner or Profile Owner authority and an active admin. Each side verifies that its local UID belongs only to tekit. Reads use the current selection and an authorized URI. Companion can clean up a stored grant after the selection changes. [Status sharing](bridge.md#profile-status-sharing)
+- **Primary** requires the work profile pointer to select the current Managed Profile in Main User's profile group. tekit must be its Profile Owner, the designated admin must be active and local Always-on VPN policy must be readable.
+- **Companion** requires Device Owner or Profile Owner in Main User, the active admin and the same local VPN policy access. Both roles also check that Lockdown is readable on Android 10 and later. An unset VPN policy is valid.
+- **Status sharing** runs its page, authorization activity and Provider in `:status_sharing`. The process applies the same local authority checks independently of the main process. Each side also verifies that its local UID belongs only to tekit. Reads use the current selection and an authorized URI. Companion can clean up a stored grant after the selection changes. [Status sharing](bridge.md#profile-status-sharing)
 
 Product entry points recheck their local authority while open. The Main User VPN grant receiver checks authority before taking the persistent URI read grant and again before saving the grant record. If acceptance fails, it releases a grant newly acquired by the attempt. [Cross-profile handoff](bridge.md#cross-profile-handoff)
 

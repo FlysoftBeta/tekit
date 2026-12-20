@@ -21,7 +21,8 @@ class ManagementUiAccessTest {
 
     @Test
     fun `Primary entries recheck the configured profile and local management authority`() {
-        for (entry in listOf(ProductUiEntry.LAUNCHER, ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
+        val entries = ProductUiEntry.entries - setOf(ProductUiEntry.COMPANION_VPN, ProductUiEntry.STATUS_SHARING_RECEIVER)
+        for (entry in entries) {
             var managedProfileUser: Int? = 10
             var authorized = true
             fun access() = entry.access(10) {
@@ -43,9 +44,11 @@ class ManagementUiAccessTest {
     fun `Companion entries recheck local management authority`() {
         for (entry in ProductUiEntry.entries - ProductUiEntry.PRIMARY) {
             var authorized = true
-            assertEquals(ManagementUiAccess.ALLOWED, entry.access(0) { authorized })
+            fun access() = entry.access(0) { ManagementAuthority.companionAllowed(0) { authorized } }
+
+            assertEquals(ManagementUiAccess.ALLOWED, access())
             authorized = false
-            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, entry.access(0) { authorized })
+            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, access())
         }
     }
 

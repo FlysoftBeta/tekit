@@ -61,6 +61,31 @@ class CrossProfileVpnSessionTest {
     }
 
     @Test
+    fun eitherSideCanLoseAndRecoverLocalAuthorityWithTheSameGrant() {
+        var primaryAllowed = true
+        var companionAllowed = true
+        fun primaryAuthorized() = vpnSessionAuthorized({ primaryAllowed }) { true }
+        fun companionAuthorized() = vpnSessionAuthorized({ companionAllowed }) { true }
+
+        assertTrue(primaryAuthorized() && companionAuthorized())
+        primaryAllowed = false
+        assertFalse(primaryAuthorized())
+        assertTrue(companionAuthorized())
+        primaryAllowed = true
+        companionAllowed = false
+        assertTrue(primaryAuthorized())
+        assertFalse(companionAuthorized())
+        companionAllowed = true
+        assertTrue(primaryAuthorized() && companionAuthorized())
+    }
+
+    @Test
+    fun authorityFailureAndMissingPeerAccessBothDenySessionAuthorization() {
+        assertFalse(vpnSessionAuthorized({ throw SecurityException("Management authority unavailable") }) { true })
+        assertFalse(vpnSessionAuthorized({ true }) { false })
+    }
+
+    @Test
     fun primaryIntentRoundTripsAcrossTheWireAsThreeDistinctValues() {
         assertEquals(listOf(null, false, true), listOf(null, false, true).map {
             decodeVpnWanted(encodeVpnWanted(it))

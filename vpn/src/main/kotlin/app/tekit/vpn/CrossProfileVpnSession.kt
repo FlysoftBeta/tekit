@@ -1,7 +1,5 @@
 package app.tekit.vpn
 
-import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -64,19 +62,19 @@ object CrossProfileVpnSession {
     /** The current authenticated Primary intent as observed by the Companion. */
     val vpnWanted: StateFlow<Boolean?> = mutableVpnWanted.asStateFlow()
 
-    /** Installs the process mode and the cross-profile channels allowed by the local Android identity. */
+    /** Installs the process mode and a live management authority check for the local role. */
     @Synchronized
     fun install(
         context: Context,
         mode: VpnProcessMode,
         managedProfileUser: () -> Int?,
-        hasForwarderAuthority: () -> Boolean = { false },
+        hasLocalAuthority: () -> Boolean,
     ) {
         require(mode != VpnProcessMode.DISABLED)
         check(installation == null)
 
         val current = VpnProfileSession(
-            context.applicationContext, mutableState, mutableVpnWanted, managedProfileUser, hasForwarderAuthority,
+            context.applicationContext, mutableState, mutableVpnWanted, managedProfileUser, hasLocalAuthority,
         ).takeIf { it.validLocalProfile(mode) }
         installation = Installation(mode, current)
         current?.monitor()
@@ -87,25 +85,11 @@ object CrossProfileVpnSession {
         coreSession?.setVpnWanted(wanted)
     }
 
-    /**
-     * Starts the user-facing grant flow through an Android-managed cross-profile intent filter.
-     * Include DEFAULT and the session URI's content scheme in the allowed filter.
-     */
-    fun authorizationIntent(context: Context, receiverClass: Class<out Activity>): Intent? {
+    /** The session URI that Primary can share while both users are available. */
+    fun authorizationUri(context: Context): Uri? {
         val current = coreSession ?: return null
         if (context.packageName != current.context.packageName || !current.primarySourceAvailable()) return null
-        return runCatching {
-            val receiver = ComponentName(context, receiverClass)
-            // Keep Android's implicit resolution from offering this profile's own receiver.
-            context.packageManager.setComponentEnabledSetting(
-                receiver,
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP,
-            )
-            Intent(AUTHORIZATION_ACTION, current.qualifiedUri(current.userId))
-                .addCategory(Intent.CATEGORY_DEFAULT)
-                .addFlags(READ or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }.getOrNull()
+        return current.qualifiedUri(current.userId)
     }
 
     /** Releases the Companion's persisted grant or revokes the Primary's outgoing grant. */
@@ -114,7 +98,7 @@ object CrossProfileVpnSession {
     }
 
     fun incomingGrant(intent: Intent): Uri? {
-        if (intent.action != AUTHORIZATION_ACTION) return null
+        if (intent.action != AUTHORIZATION_ACTION || intent.clipData != null || intent.selector != null) return null
         return forwarderSession?.incomingGrant(intent.data, intent.flags)
     }
 
@@ -147,7 +131,7 @@ private class VpnProfileSession(
     private val state: MutableStateFlow<CrossProfileVpnState>,
     private val vpnWanted: MutableStateFlow<Boolean?>,
     private val managedProfileUser: () -> Int?,
-    private val hasForwarderAuthority: () -> Boolean,
+    private val hasLocalAuthority: () -> Boolean,
 ) : CompanionTunChannel, CompanionOwnerBridge {
     private val userManager = context.getSystemService(UserManager::class.java)
     private val ownUid = Process.myUid()
@@ -314,7 +298,7 @@ private class VpnProfileSession(
                 } else {
                     val peer = synchronized(lock) { companionPeer }
                     if (peer != null &&
-                        (!peer.fresh(SystemClock.elapsedRealtime()) || !companionSourceAvailable(peer.user))
+                        (!peer.fresh(SystemClock.elapsedRealtime()) || !companionAuthorized(peer.user))
                     ) {
                         dropCompanionPeer(peer)
                     }
@@ -394,25 +378,28 @@ private class VpnProfileSession(
     }
 
     private fun companionAuthorized(peerUser: Int): Boolean = localIdentity {
-        runCatching {
-            if (!companionSourceAvailable(peerUser)) return@runCatching false
+        vpnSessionAuthorized(hasLocalAuthority) {
+            if (!companionSourceAvailable(peerUser)) return@vpnSessionAuthorized false
             val uri = qualifiedUri(peerUser)
             context.checkUriPermission(uri, Process.myPid(), ownUid, READ) == PackageManager.PERMISSION_GRANTED &&
                 context.contentResolver.persistedUriPermissions.any {
                     it.isReadPermission && (it.uri == uri || it.uri == localUri(peerUser))
                 }
-        }.getOrDefault(false)
+        }
     }
 
-    private fun primaryAuthorized(uid: Int, pid: Int): Boolean = localIdentity {
-        runCatching {
-            val uri = localUri(userId)
-            matchesVpnProfilePeer(ownUid, uid, MAIN_USER) && primarySourceAvailable() &&
+    private fun primaryAuthorized(uid: Int, pid: Int): Boolean {
+        if (!matchesVpnProfilePeer(ownUid, uid, MAIN_USER)) return false
+        return localIdentity {
+            vpnSessionAuthorized(hasLocalAuthority) {
+                if (!primarySourceAvailable()) return@vpnSessionAuthorized false
+                val uri = localUri(userId)
                 context.checkUriPermission(uri, pid, uid, READ) == PackageManager.PERMISSION_GRANTED &&
-                context.contentResolver.outgoingPersistedUriPermissions.any {
-                    it.isReadPermission && (it.uri == uri || it.uri == qualifiedUri(userId))
-                }
-        }.getOrDefault(false)
+                    context.contentResolver.outgoingPersistedUriPermissions.any {
+                        it.isReadPermission && (it.uri == uri || it.uri == qualifiedUri(userId))
+                    }
+            }
+        }
     }
 
     fun connect(callerPackage: String?, nonce: String, endpointBinder: IBinder): String? {
@@ -488,7 +475,7 @@ private class VpnProfileSession(
         return answer?.takeIf { currentPrimaryPeer() === peer }
     }
 
-    fun hasBackhaul(): Boolean = hasForwarderAuthority() && availableCompanionPeer() != null
+    fun hasBackhaul(): Boolean = availableCompanionPeer() != null
 
     private fun availableCompanionPeer(): CompanionEndpoint? {
         val active = synchronized(lock) {
@@ -561,9 +548,11 @@ private class VpnProfileSession(
 
     private fun currentPrimaryPeer(): PrimaryPeer? {
         val peer = synchronized(lock) { primaryPeer } ?: return null
-        if (peer.endpoint.asBinder().isBinderAlive && primaryAuthorized(peer.uid, peer.pid)) return peer
-        dropPrimaryPeer(peer)
-        return null
+        if (!peer.endpoint.asBinder().isBinderAlive || !primaryAuthorized(peer.uid, peer.pid)) {
+            dropPrimaryPeer(peer)
+            return null
+        }
+        return synchronized(lock) { peer.takeIf { primaryPeer === it } }
     }
 
     private fun dropPrimaryPeer(peer: PrimaryPeer) = synchronized(lock) {
@@ -740,6 +729,11 @@ internal inline fun matchesVpnSource(
 internal fun matchesVpnProfilePeer(localUid: Int, callerUid: Int, expectedUser: Int): Boolean =
     callerUid >= 0 && localUid >= 0 && localUid / UID_RANGE != expectedUser &&
         callerUid / UID_RANGE == expectedUser && callerUid % UID_RANGE == localUid % UID_RANGE
+
+internal inline fun vpnSessionAuthorized(
+    hasLocalAuthority: () -> Boolean,
+    hasPeerAccess: () -> Boolean,
+): Boolean = runCatching { hasLocalAuthority() && hasPeerAccess() }.getOrDefault(false)
 
 /** Each publication owns one duplicate. Every reader owns its own copy. */
 internal class PublishedTun<T : Closeable> {

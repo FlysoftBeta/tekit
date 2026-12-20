@@ -32,9 +32,8 @@ class TekitApplication : Application() {
 
         updateMainUserVpnEntry()
         val authority = ManagementAuthority(this)
-        val resolvedRole = RoleResolver.resolve(this, authority::primaryAllowed, authority::companionAllowed)
-        val assembled: MainProcessRuntime = when (resolvedRole) {
-            RuntimeRole.PRIMARY -> PrimaryRuntime(this)
+        val assembled: MainProcessRuntime = when (authority.resolveRole()) {
+            RuntimeRole.PRIMARY -> PrimaryRuntime(this, authority)
             RuntimeRole.COMPANION -> CompanionRuntime(this, authority)
             RuntimeRole.UNSUPPORTED -> return
         }

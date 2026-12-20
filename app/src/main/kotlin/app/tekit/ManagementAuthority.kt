@@ -4,39 +4,39 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.Process
+import android.os.UserHandle
+import android.os.UserManager
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
 
 internal class ManagementAuthority(private val context: Context) {
     private val admin = ComponentName(context, PrimaryAdminReceiver::class.java)
 
+    fun resolveRole(): RuntimeRole = RoleResolver.resolve(currentUserId(), ::primaryAllowed, ::companionAllowed)
+
     fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), ::readManagedProfileUser) {
-        verifyPolicyAuthority { manager ->
+        sharesMainUserProfileGroup() && withPolicyManager { manager ->
             hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
         }
     }
 
-    fun companionAllowed(): Boolean = currentUserId() == Endpoints.USER_ID && verifyPolicyAuthority { manager ->
-        hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
-    }
-
-    fun isCurrentProfileSelected(): Boolean = isSelectedProfile(currentUserId(), ::readManagedProfileUser)
-
-    fun primarySharingAllowed(): Boolean = currentUserId() != Endpoints.USER_ID &&
-        verifyPolicyAuthority { manager ->
-            sharesMainUserProfileGroup(context) && hasManagedProfileAuthority(manager)
+    fun companionAllowed(): Boolean = companionAllowed(currentUserId()) {
+        withPolicyManager { manager ->
+            hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
         }
-
-    fun companionSharingAllowed(): Boolean = currentUserId() == Endpoints.USER_ID &&
-        verifyPolicyAuthority(::hasMainUserAuthority)
+    }
 
     private fun readManagedProfileUser(): Int? = ManagedProfilePointer.read(context)
 
-    private inline fun verifyPolicyAuthority(verify: (DevicePolicyManager) -> Boolean): Boolean =
-        verifyManagementAuthority {
-            val manager = checkNotNull(context.getSystemService(DevicePolicyManager::class.java))
-            verify(manager)
-        }
+    private fun sharesMainUserProfileGroup(): Boolean {
+        val profiles = context.getSystemService(UserManager::class.java)?.userProfiles ?: return false
+        val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
+        return Process.myUserHandle() in profiles && mainUser in profiles
+    }
+
+    private inline fun withPolicyManager(verify: (DevicePolicyManager) -> Boolean): Boolean =
+        context.getSystemService(DevicePolicyManager::class.java)?.let(verify) == true
 
     private fun hasManagedProfileAuthority(manager: DevicePolicyManager): Boolean =
         manager.isProfileOwnerApp(context.packageName) &&
@@ -58,10 +58,21 @@ internal class ManagementAuthority(private val context: Context) {
         fun primaryAllowed(
             userId: Int,
             readManagedProfileUser: () -> Int?,
-            hasPolicyAuthority: () -> Boolean,
-        ): Boolean = isSelectedProfile(userId, readManagedProfileUser) && hasPolicyAuthority()
+            hasLocalAuthority: () -> Boolean,
+        ): Boolean = verifyManagementAuthority {
+            userId != Endpoints.USER_ID && readManagedProfileUser() == userId && hasLocalAuthority()
+        }
 
-        fun isSelectedProfile(userId: Int, readManagedProfileUser: () -> Int?): Boolean =
-            userId != Endpoints.USER_ID && readManagedProfileUser() == userId
+        fun companionAllowed(userId: Int, hasLocalAuthority: () -> Boolean): Boolean = verifyManagementAuthority {
+            userId == Endpoints.USER_ID && hasLocalAuthority()
+        }
     }
 }
+
+internal inline fun verifyManagementAuthority(verify: () -> Boolean): Boolean =
+    try {
+        verify()
+    } catch (_: RuntimeException) {
+        // An unavailable Android query cannot grant access.
+        false
+    }

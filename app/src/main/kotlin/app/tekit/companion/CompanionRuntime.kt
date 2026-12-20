@@ -33,7 +33,7 @@ internal class CompanionRuntime(
             application,
             VpnProcessMode.FORWARDER,
             managedProfileUser = { ManagedProfilePointer.read(application) },
-            hasForwarderAuthority = authority::companionAllowed,
+            hasLocalAuthority = authority::companionAllowed,
         )
         CompanionVpnStartup.start(application)
     }

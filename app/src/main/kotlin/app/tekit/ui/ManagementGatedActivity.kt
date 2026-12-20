@@ -100,17 +100,11 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
         val entry = productEntry
-        val userId = currentUserId()
-        val access = entry.access(userId) {
-            when (entry) {
-                ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER ->
-                    if (userId == Endpoints.USER_ID) authority.companionSharingAllowed()
-                    else authority.isCurrentProfileSelected() && authority.primarySharingAllowed()
-                else -> when ((application as TekitApplication).role) {
-                    RuntimeRole.PRIMARY -> authority.primaryAllowed()
-                    RuntimeRole.COMPANION -> authority.companionAllowed()
-                    RuntimeRole.UNSUPPORTED -> false
-                }
+        val access = entry.access(currentUserId()) {
+            val role = authority.resolveRole()
+            role != RuntimeRole.UNSUPPORTED && when (entry) {
+                ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER -> true
+                else -> (application as TekitApplication).role == role
             }
         }
         if (access == ManagementUiAccess.ALLOWED) return true

@@ -52,8 +52,8 @@ permission reads succeed on the same Binder attachment.
 ### Cross-profile channels
 
 **Connect Companion** on Primary's Network page establishes Status sharing or reuses its active
-grant before requesting the VPN handoff. **Start sharing** opens only Status sharing. Android
-forwards a separate URI read grant for each channel. Companion validates the grant on arrival, and
+grant before requesting the VPN handoff. **Start sharing** opens only Status sharing. Primary uses the same Android
+parent-profile forwarder check for both channels. Each has a separate URI read grant. Companion validates the grant on arrival, and
 both channels verify the app and user identities against the work profile pointer. Cancellation of
 Status sharing ends the combined action. If the VPN handoff fails, the Status sharing grant remains
 available for the next attempt. Each grant can be revoked independently.

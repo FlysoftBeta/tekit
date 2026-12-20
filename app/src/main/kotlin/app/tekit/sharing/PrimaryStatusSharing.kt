@@ -1,15 +1,9 @@
 package app.tekit.sharing
 
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.os.PatternMatcher
-import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.primary.prepareCompanionGrantIntent
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
 import app.tekit.state.SharedPrimaryPreferences
@@ -27,7 +21,9 @@ internal class PrimaryStatusSharing(private val context: Context) {
             if (!access.primaryAllowed() || readSharingState() != PrimarySharingView.Inactive) return@synchronized null
             val grant = StatusGrant(access.userId, UUID.randomUUID().toString())
             val uri = access.qualifiedUri(grant)
-            val intent = authorizationIntent(uri) ?: return@synchronized null
+            val intent = prepareCompanionGrantIntent(
+                context, STATUS_AUTHORIZATION_ACTION, uri, PATH_PREFIX, ProfileStatusAuthorizationActivity::class.java,
+            ) ?: return@synchronized null
             if (access.managedProfileUser != access.userId) return@synchronized null
             try {
                 check(settings.edit()
@@ -41,30 +37,6 @@ internal class PrimaryStatusSharing(private val context: Context) {
                 throw failure
             }
         }
-    }
-
-    private fun authorizationIntent(uri: Uri): Intent? {
-        val manager = checkNotNull(context.getSystemService(DevicePolicyManager::class.java))
-        val admin = ComponentName(context, PrimaryAdminReceiver::class.java)
-        val receiver = ComponentName(context, ProfileStatusAuthorizationActivity::class.java)
-        context.packageManager.setComponentEnabledSetting(
-            receiver, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP,
-        )
-        val filter = IntentFilter(STATUS_AUTHORIZATION_ACTION).apply {
-            addCategory(Intent.CATEGORY_DEFAULT)
-            addDataScheme("content")
-            addDataAuthority(access.authority, null)
-            addDataPath(PATH_PREFIX, PatternMatcher.PATTERN_PREFIX)
-        }
-        manager.addCrossProfileIntentFilter(admin, filter, DevicePolicyManager.FLAG_PARENT_CAN_ACCESS_MANAGED)
-        val intent = Intent(STATUS_AUTHORIZATION_ACTION, uri).addCategory(Intent.CATEGORY_DEFAULT).addFlags(STATUS_GRANT_FLAGS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) intent.addFlags(Intent.FLAG_ACTIVITY_REQUIRE_DEFAULT)
-        val forwarder = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            .singleOrNull()?.activityInfo ?: return null
-        if (forwarder.packageName != "android" || forwarder.name != FORWARD_TO_PARENT ||
-            forwarder.applicationInfo.uid % Endpoints.USER_ID_RANGE != Endpoints.SYSTEM_UID
-        ) return null
-        return intent.setComponent(ComponentName("android", forwarder.name))
     }
 
     fun finishAuthorization(token: String) = statusOperation(Unit) {
@@ -140,7 +112,6 @@ internal class PrimaryStatusSharing(private val context: Context) {
     )
 
     private companion object {
-        const val FORWARD_TO_PARENT = "com.android.internal.app.ForwardIntentToParent"
         const val GRANT = "outgoing"
         const val CONFIRMED = "outgoing_confirmed"
         const val DEADLINE = "outgoing_deadline"

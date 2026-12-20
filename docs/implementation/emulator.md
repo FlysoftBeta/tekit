@@ -145,7 +145,7 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
 [Cross-profile instrumentation](../../app/src/androidTest/kotlin/app/tekit/sharing/CrossProfileStatusSharingInstrumentedTest.kt) exercises Primary's two entry points.
 
 - **Status sharing** opens the saved preferences in Companion. The test checks the display, production Provider response, read-only Binder and single persisted read grant while the VPN channel is disconnected.
-- **Connect Companion** opens the VPN session with the saved switch off. Primary must show the connection as established, and an existing status grant must keep its URI and persistence time. From a fresh connection, this action establishes both channels. Releasing the VPN grant preserves status access.
+- **Connect Companion** opens the VPN session with the saved switch off. Primary must show the connection as established, and an existing status grant must keep its URI and persistence time. Companion accepts the single qualified VPN URI and rejects an Intent carrying additional ClipData or a selector. From a fresh connection, this action establishes both channels. Releasing the VPN grant preserves status access.
 
 The default scenario saves automatic Activation as off using the Debug fixture while Companion is visible. The VPN scenario changes it from Primary's status page while Daemon is offline. Both require a notification on the exact granted URI and consistent new values from the visible page, the Provider and the Binder obtained before the update. Companion also reads the values from its main process with the status page in the background. This covers preference access and persistence. Automatic Activation itself requires separate verification.
 

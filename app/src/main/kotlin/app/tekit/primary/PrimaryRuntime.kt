@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import app.tekit.MainProcessRuntime
 import app.tekit.ManagedProfilePointer
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
 import app.tekit.ipc.DaemonCommand
@@ -44,6 +45,7 @@ import kotlinx.coroutines.withContext
  */
 internal class PrimaryRuntime(
     private val application: Application,
+    private val authority: ManagementAuthority,
 ) : MainProcessRuntime {
     override val role: RuntimeRole get() = RuntimeRole.PRIMARY
 
@@ -123,6 +125,7 @@ internal class PrimaryRuntime(
             application,
             VpnProcessMode.CORE,
             managedProfileUser = { ManagedProfilePointer.read(application) },
+            hasLocalAuthority = authority::primaryAllowed,
         )
         record.start { loaded ->
             if (loaded) {
