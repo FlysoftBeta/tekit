@@ -23,13 +23,10 @@ import app.tekit.primary.apps.ProfileInstallUnconfirmedException
 import app.tekit.primary.apps.SplitPlan
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -105,10 +102,6 @@ internal sealed interface InstallUiState {
     data class OutsideInstallPending(override val facts: InstallFacts, val message: String) : InstallUiState
 }
 
-internal class InstallConfirmation(val intent: Intent) {
-    val launched = CompletableDeferred<Unit>()
-}
-
 /** Owns the prepared files, so an Activity recreation neither repeats nor interrupts the work. */
 internal class InstallViewModel(application: Application) : AndroidViewModel(application) {
     private val runtime = (application as TekitApplication).primaryRuntime
@@ -119,8 +112,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
 
     /** The names of the splits to install; a repeated install uses them again. */
     val selected: StateFlow<Set<String>> = mutableSelected.asStateFlow()
-    private val pendingConfirmation = Channel<InstallConfirmation>(Channel.BUFFERED)
-    val confirmations = pendingConfirmation.receiveAsFlow()
+    val confirmation = InstallConfirmation<Intent>()
     private var started = false
     private var outside = false
     private var prepared: PreparedInstall? = null
@@ -178,9 +170,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         runWithPrepared(InstallUiState.Installing(facts)) { files ->
             try {
                 val warning = ProfileApps.install(context, files, splits) { intent ->
-                    val confirmation = InstallConfirmation(intent)
-                    pendingConfirmation.send(confirmation)
-                    confirmation.launched.await()
+                    withContext(Dispatchers.Main.immediate) { confirmation.awaitLaunch(intent) }
                 }
                 InstallUiState.Done(
                     facts = facts,

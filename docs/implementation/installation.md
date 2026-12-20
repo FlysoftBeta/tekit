@@ -35,7 +35,9 @@ On AOSP Android 9, a new ordinary app install requested by tekit as an unaffilia
 | Other Android failure status | Reports a system install failure, including Android's own `STATUS_FAILURE_TIMEOUT`. |
 | Missing or unrecognized status | Reports an unconfirmed outcome. |
 
-Primary waits up to five minutes for each PackageInstaller callback. The first wait starts after submission. If Android requests confirmation, the next wait starts when the installer window launches. A missing callback or an uncertain submission leaves the result unconfirmed. The user can close the window and check My Apps. Primary never resubmits the package automatically.
+On API 29 and later, a device-wide unknown-source restriction takes precedence over the per-profile source setting. Primary reports the device policy even when tekit also lacks source access. [Android user restrictions](../primitives/03-install.md#工作资料的安装策略)
+
+Primary waits up to five minutes for each PackageInstaller callback. The first wait starts after submission. If Android requests confirmation, [`InstallConfirmation`](../../app/src/main/kotlin/app/tekit/ui/InstallConfirmation.kt) holds the request in the ViewModel until a resumed install window claims it. The window rechecks management access and launches Android's prompt once. The next callback wait starts after launch. Window recreation preserves a pending request and leaves an open system prompt alone. A failed launch, missing callback or uncertain submission leaves the result unconfirmed. The user can close the window and check My Apps. Primary never resubmits the package automatically.
 
 The window can include Android's `EXTRA_STATUS_MESSAGE` and offers Retry on install failure. After a success receipt, a failed read, missing package or version mismatch produces an unconfirmed result with Finish as the sole action. Verified success writes any bundled OBBs under `Android/obb/<package>` in the profile's shared storage. An OBB write error adds a warning to the success result. The Open action requires a launcher intent. [Android 9 policy rejection](emulator.md#android-9-域内安装受限) · [Android 9 install confirmation](emulator.md#android-9-域内安装确认)
 

@@ -11,6 +11,8 @@ Android 的公开 `PackageInstaller` 接口为 APK 创建安装会话。调用�
 
 ### 工作资料的安装策略
 
+From API 29, [`DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY`](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) applies the unknown-source restriction across all users and profiles. The per-user restriction and the device-wide restriction have distinct keys.
+
 [`DISALLOW_INSTALL_APPS`](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) 限制用户安装应用。[`DISALLOW_INSTALL_UNKNOWN_SOURCES`](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_UNKNOWN_SOURCES) 限制用户启用未知来源安装。[Android 9 的设备策略服务](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L2158-L2173) 为新工作资料的 Profile Owner 记录后一项默认限制。
 
 [`DevicePolicyManager.getUserRestrictions(admin)`](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#getUserRestrictions(android.content.ComponentName)) 返回该管理员设置的限制。管理员通过 `addUserRestriction(admin, key)` 和 `clearUserRestriction(admin, key)` 管理自己的限制。[用户当前生效的限制](https://developer.android.com/reference/android/os/UserManager#hasUserRestriction(java.lang.String)) 还包括系统和其他管理员设置的限制。[`PackageManager.canRequestPackageInstalls()`](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls()) 表示当前调用包是否获准作为安装来源。

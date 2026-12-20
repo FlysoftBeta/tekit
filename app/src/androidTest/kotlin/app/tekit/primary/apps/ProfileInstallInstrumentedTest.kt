@@ -18,6 +18,9 @@ import android.provider.Settings
 import android.widget.Button
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
@@ -40,6 +43,8 @@ import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
@@ -194,6 +199,7 @@ class ProfileInstallInstrumentedTest {
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("tekitProfileInstall", receipt)
                 if (mode == "confirmed") {
+                    putString("tekitInstallRecreation", "passed")
                     putString("tekitProfileUninstall", "passed")
                 } else {
                     putString("tekitOfflineUi", "passed")
@@ -355,7 +361,7 @@ class ProfileInstallInstrumentedTest {
         installerPackage: String,
     ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val activity = instrumentation.startActivitySync(
+        var activity = instrumentation.startActivitySync(
             Intent(Intent.ACTION_VIEW, fixtureUri, app, InstallActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as InstallActivity
@@ -367,7 +373,7 @@ class ProfileInstallInstrumentedTest {
             instrumentation.runOnMainSync {
                 focused = activity.lifecycle.currentState == Lifecycle.State.RESUMED && activity.hasWindowFocus()
             }
-            assertTrue("The original InstallActivity must be resumed and focused", focused)
+            assertTrue("The current InstallActivity must be resumed and focused", focused)
         }
 
         fun tapAction(id: Int, description: String) {
@@ -388,21 +394,26 @@ class ProfileInstallInstrumentedTest {
                 "Tekit install fixture version",
             )
             tapAction(R.string.install_action_install, "Tekit Install action")
-            tapFixtureInstallerButton(device, installerPackage, "Cancel", "Initial install")
+            val originalCancel = requireFixtureInstallerButton(device, installerPackage, "Cancel", "Initial install")
+            activity = recreateInstallActivity(activity)
+            val cancel = requireFixtureInstallerButton(device, installerPackage, "Cancel", "Install after recreation")
+            assertEquals("The same system confirmation must survive recreation", originalCancel, cancel)
+            cancel.click()
 
             // Tekit can append the system installer's reason on a new line.
             val cancelled = Pattern.quote(app.getString(R.string.install_cancelled))
             requireObject(
                 device,
                 By.pkg(app.packageName).text(Pattern.compile("$cancelled(?:\n.*)?", Pattern.DOTALL)),
-                "Tekit cancelled installation result",
+                "Tekit cancelled installation result after recreation",
             )
+            assertInstallActivityFocused()
             val done = app.getString(R.string.install_done)
             assertFalse("Tekit showed success after cancellation", device.hasObject(By.pkg(app.packageName).text(done)))
             assertFixtureAbsent(app, "installation cancellation")
 
             tapAction(R.string.install_retry, "Tekit Retry action")
-            tapFixtureInstallerButton(device, installerPackage, "Install", "Install retry")
+            requireFixtureInstallerButton(device, installerPackage, "Install", "Install retry").click()
             requireObject(
                 device,
                 By.pkg(app.packageName).text(done),
@@ -415,12 +426,41 @@ class ProfileInstallInstrumentedTest {
         }
     }
 
-    private fun tapFixtureInstallerButton(
+    private fun recreateInstallActivity(original: InstallActivity): InstallActivity {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
+        val taskId = original.taskId
+        val created = CountDownLatch(1)
+        var recreated: InstallActivity? = null
+        val callback = ActivityLifecycleCallback { activity, stage ->
+            if (stage == Stage.CREATED && activity is InstallActivity && activity !== original &&
+                activity.taskId == taskId && original.isDestroyed
+            ) {
+                recreated = activity
+                created.countDown()
+            }
+        }
+        try {
+            instrumentation.runOnMainSync {
+                lifecycle.addLifecycleCallback(callback)
+                original.recreate()
+            }
+            assertTrue(
+                "Android did not recreate InstallActivity while confirmation was open",
+                created.await(8, TimeUnit.SECONDS),
+            )
+            return checkNotNull(recreated)
+        } finally {
+            instrumentation.runOnMainSync { lifecycle.removeLifecycleCallback(callback) }
+        }
+    }
+
+    private fun requireFixtureInstallerButton(
         device: UiDevice,
         installerPackage: String,
         buttonText: String,
         operation: String,
-    ) {
+    ): UiObject2 {
         requireObject(device, By.pkg(installerPackage).text(FIXTURE_LABEL), "$operation fixture label")
         val button = requireObject(
             device,
@@ -429,7 +469,7 @@ class ProfileInstallInstrumentedTest {
             "$operation $buttonText button",
         )
         assertEquals("The system installer must be in the foreground", installerPackage, device.currentPackageName)
-        button.click()
+        return button
     }
 
     private fun installFixtureWithConfirmation(
@@ -446,7 +486,7 @@ class ProfileInstallInstrumentedTest {
                     ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
                         assertFalse("$operation requested confirmation twice", confirmationShown)
                         app.startActivity(systemActivityIntent(app, intent, installerPackage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        tapFixtureInstallerButton(device, installerPackage, "Install", operation)
+                        requireFixtureInstallerButton(device, installerPackage, "Install", operation).click()
                         confirmationShown = true
                     }
                 }

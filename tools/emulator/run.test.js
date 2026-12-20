@@ -697,7 +697,10 @@ test('requires the install result and the corresponding uninstall or offline UI 
         const additional = confirmed ? 'tekitProfileUninstall=passed' : 'tekitOfflineUi=passed';
         assert.throws(() => requireProfileInstallInstrumentationSuccess(installOnly, confirmed), new RegExp(additional));
         let complete = `INSTRUMENTATION_STATUS: ${additional}\r\n${installOnly}`;
-        if (!confirmed) {
+        if (confirmed) {
+            assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, true), /tekitInstallRecreation/);
+            complete = `INSTRUMENTATION_STATUS: tekitInstallRecreation=passed\r\n${complete}`;
+        } else {
             assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, false), /tekitFilesDock/);
             complete = `INSTRUMENTATION_STATUS: tekitFilesDock=passed\r\n${complete}`;
             assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, false), /tekitFloatingDock/);

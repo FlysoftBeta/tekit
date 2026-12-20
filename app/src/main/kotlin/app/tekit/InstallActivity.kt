@@ -1,6 +1,5 @@
 package app.tekit
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -32,20 +31,13 @@ open class InstallActivity : ManagementGatedActivity() {
         model.prepare(uri, outside)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                model.confirmations.collect { confirmation ->
-                    if (!checkManagementAccess()) {
-                        confirmation.launched.completeExceptionally(
-                            SecurityException(getString(R.string.management_reinstall_primary)),
-                        )
-                        return@collect
-                    }
-                    try {
-                        startActivity(confirmation.intent)
-                        confirmation.launched.complete(Unit)
-                    } catch (failure: ActivityNotFoundException) {
-                        confirmation.launched.completeExceptionally(failure)
-                    } catch (failure: SecurityException) {
-                        confirmation.launched.completeExceptionally(failure)
+                model.confirmation.pending.collect { request ->
+                    if (request == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@collect
+                    model.confirmation.launch(request) { prompt ->
+                        if (!checkManagementAccess()) {
+                            throw SecurityException(getString(R.string.management_reinstall_primary))
+                        }
+                        startActivity(prompt)
                     }
                 }
             }

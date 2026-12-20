@@ -147,6 +147,26 @@ class AppDomainsTest {
     }
 
     @Test
+    fun deviceWideInstallRestrictionIsNotARequestToRepeatBootstrap() {
+        val global = UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
+        assertEquals(
+            R.string.install_source_restricted_globally,
+            profileInstallSourceFailure({ it == global }, { error("source access cannot override policy") }, sdk = 29),
+        )
+        assertEquals(
+            R.string.install_source_missing,
+            profileInstallSourceFailure(
+                hasRestriction = { key ->
+                    check(key != global)
+                    false
+                },
+                canRequest = { false },
+                sdk = 28,
+            ),
+        )
+    }
+
+    @Test
     fun aFreshCatalogueObservationControlsRegistration() {
         val row = row("example")
         val absent = MdmApps(listOf(MdmApp(row))).observeOutsideInstall("example")

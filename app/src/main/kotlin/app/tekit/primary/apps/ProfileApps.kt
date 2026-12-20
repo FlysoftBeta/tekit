@@ -124,7 +124,11 @@ internal object ProfileApps {
             if (!commitAttempted) throw failure
             throw ProfileInstallUnconfirmedException(failure)
         } finally {
-            runCatching { installer.abandonSession(id) }
+            try {
+                installer.abandonSession(id)
+            } catch (_: RuntimeException) {
+                // Android may already have closed the session after a terminal result.
+            }
         }
         prepared.base.confirmProfileInstall {
             val installed = packageManager.getPackageInfo(prepared.base.packageName, 0)
@@ -175,8 +179,11 @@ internal fun LocalApk.confirmProfileInstall(readInstalled: () -> Pair<String?, L
 internal fun profileInstallSourceFailure(
     hasRestriction: (String) -> Boolean,
     canRequest: () -> Boolean,
+    sdk: Int = Build.VERSION.SDK_INT,
 ): Int? = when {
     hasRestriction(UserManager.DISALLOW_INSTALL_APPS) -> R.string.install_apps_restricted
+    sdk >= Build.VERSION_CODES.Q && hasRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) ->
+        R.string.install_source_restricted_globally
     hasRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) -> R.string.install_source_restricted
     !canRequest() -> R.string.install_source_missing
     else -> null

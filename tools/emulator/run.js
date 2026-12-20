@@ -589,7 +589,7 @@ async function prepareProfileSystemInstaller(requireAdb, profileUser, { systemIn
 
 function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
     requireInstrumentationReports(output, 'Profile install', confirmedInstall
-        ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed']
+        ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed', 'tekitInstallRecreation=passed']
         : ['tekitProfileInstall=blockedByPolicy', 'tekitOfflineUi=passed', 'tekitFilesDock=passed',
             'tekitFloatingDock=passed']);
 }
