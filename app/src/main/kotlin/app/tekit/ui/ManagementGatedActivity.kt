@@ -5,22 +5,34 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.ManagementStatusActivity
 import app.tekit.TekitApplication
+import app.tekit.currentUserId
+import app.tekit.protocol.Endpoints
 
 /** Applies the same management check before opening or returning to a product window. */
 abstract class ManagementGatedActivity : ComponentActivity() {
     internal open val productEntry: ProductUiEntry get() = ProductUiEntry.PRIMARY
     private val authority by lazy { ManagementAuthority(this) }
     private var observingOwner = false
+    private var observingPointer = false
     private val ownerChanged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             checkManagementAccess()
+        }
+    }
+    private val pointerChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (observingPointer) checkManagementAccess()
         }
     }
 
@@ -31,7 +43,7 @@ abstract class ManagementGatedActivity : ComponentActivity() {
 
     final override fun onStart() {
         super.onStart()
-        if (!checkManagementAccess()) return
+        if (isFinishing) return
         ContextCompat.registerReceiver(
             this,
             ownerChanged,
@@ -41,6 +53,12 @@ abstract class ManagementGatedActivity : ComponentActivity() {
             ContextCompat.RECEIVER_EXPORTED,
         )
         observingOwner = true
+        if (currentUserId() != Endpoints.USER_ID) {
+            contentResolver.registerContentObserver(ManagedProfilePointer.uri, false, pointerChanged)
+            observingPointer = true
+        }
+        // Recheck after registration to cover changes while the activity was stopped.
+        checkManagementAccess()
     }
 
     final override fun onResume() {
@@ -50,6 +68,10 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     }
 
     final override fun onStop() {
+        if (observingPointer) {
+            contentResolver.unregisterContentObserver(pointerChanged)
+            observingPointer = false
+        }
         if (observingOwner) {
             unregisterReceiver(ownerChanged)
             observingOwner = false
@@ -77,11 +99,17 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
         val entry = productEntry
-        val access = if (entry.checksSharingAuthority) {
-            entry.sharingAccess(authority.sharingRole(), authority::mainUserSharingAllowed)
-        } else {
-            val app = application as TekitApplication
-            entry.access(app.role, authority::primaryAllowed, authority::mainUserVpnAllowed)
+        val access = when (entry) {
+            ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER -> entry.access(
+                authority.sharingRole(),
+                authority::isCurrentProfileSelected,
+                authority::mainUserSharingAllowed,
+            )
+            else -> entry.access(
+                (application as TekitApplication).role,
+                authority::primaryAllowed,
+                authority::mainUserVpnAllowed,
+            )
         }
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)

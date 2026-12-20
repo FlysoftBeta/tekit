@@ -39,7 +39,8 @@ class ManagementUiAccessTest {
     }
 
     @Test
-    fun `Primary sharing uses one fresh work profile authority check per entry check`() {
+    fun `Primary sharing rechecks selection and work profile authority`() {
+        var managedProfileUser: Int? = 10
         var authorized = true
         var ownerQueries = 0
         fun access(entry: ProductUiEntry): ManagementUiAccess {
@@ -47,16 +48,25 @@ class ManagementUiAccessTest {
                 ownerQueries++
                 authorized
             }
-            return entry.sharingAccess(sharingRole, ::unexpectedQuery)
+            return entry.access(
+                sharingRole,
+                primaryAllowed = { ManagementAuthority.isSelectedProfile(10) { managedProfileUser } },
+                mainUserAllowed = ::unexpectedQuery,
+            )
         }
 
         assertEquals(ManagementUiAccess.ALLOWED, access(ProductUiEntry.STATUS_SHARING))
         assertEquals(1, ownerQueries)
         assertEquals(ManagementUiAccess.CLOSE, access(ProductUiEntry.STATUS_SHARING_RECEIVER))
         assertEquals(2, ownerQueries)
+        managedProfileUser = 11
+        assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access(ProductUiEntry.STATUS_SHARING))
+        managedProfileUser = null
+        assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access(ProductUiEntry.STATUS_SHARING))
+        managedProfileUser = 10
         authorized = false
         assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access(ProductUiEntry.STATUS_SHARING))
-        assertEquals(3, ownerQueries)
+        assertEquals(5, ownerQueries)
     }
 
     @Test
@@ -87,8 +97,8 @@ class ManagementUiAccessTest {
     fun `Companion sharing checks Main User management authority`() {
         val sharingRole = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
         for (entry in listOf(ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER)) {
-            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, entry.sharingAccess(sharingRole) { false })
-            assertEquals(ManagementUiAccess.ALLOWED, entry.sharingAccess(sharingRole) { true })
+            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, entry.access(sharingRole, ::unexpectedQuery) { false })
+            assertEquals(ManagementUiAccess.ALLOWED, entry.access(sharingRole, ::unexpectedQuery) { true })
         }
     }
 

@@ -16,8 +16,6 @@ internal enum class ProductUiEntry {
     STATUS_SHARING,
     STATUS_SHARING_RECEIVER;
 
-    val checksSharingAuthority: Boolean get() = this == STATUS_SHARING || this == STATUS_SHARING_RECEIVER
-
     fun access(
         role: RuntimeRole,
         primaryAllowed: () -> Boolean,
@@ -35,8 +33,4 @@ internal enum class ProductUiEntry {
         }
         RuntimeRole.UNSUPPORTED -> ManagementUiAccess.REINSTALL_PRIMARY
     }
-
-    /** A Primary sharing role includes the current work profile management check. */
-    fun sharingAccess(sharingRole: RuntimeRole, mainUserAllowed: () -> Boolean): ManagementUiAccess =
-        access(sharingRole, primaryAllowed = { true }, mainUserAllowed = mainUserAllowed)
 }

@@ -225,6 +225,10 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun openPrimaryStatusSharing(profileUser: Int) {
         launchPrimarySettings(profileUser)
+        openStatusSharingFromPrimarySettings()
+    }
+
+    private fun openStatusSharingFromPrimarySettings() {
         click(R.string.tab_maintenance)
         findText(R.string.maintenance_diagnostics)
         clickPageLink(R.string.status_title)
@@ -363,23 +367,22 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertRetainedStatusSharing(profileUser, permission, uri, reader)
 
-        // Companion stays in the foreground for its recovery check. Primary gets a separate pointer change.
         launchPrimarySettings(profileUser)
         assertPrimarySettingsVisible()
         val primaryPid = primaryProcessId(profileUser)
         withTemporaryProfilePointer(missingProfile) {
+            assertPrimaryReinstallStatus()
+            assertEquals("The open Settings screen must check access in its existing process",
+                primaryPid, primaryProcessId(profileUser))
+            assertStatusReaderDenied(reader)
+            assertStatusReadDenied(uri)
+            assertStatusReadGrantUnchanged(profileUser, permission)
+
+            assertTrue(device.pressBack())
+            assertTrue("The active Settings denial must be dismissed before launching a new Settings screen",
+                device.wait(Until.gone(exactText(R.string.management_reinstall_title)), UI_TIMEOUT_MS) == true)
             launchPrimarySettings(profileUser)
-            findText(R.string.status_title)
-            findText(R.string.management_reinstall_title)
-            findText(R.string.management_reinstall_primary)
-            val productControls = listOf(
-                R.string.tab_overview, R.string.tab_apps, R.string.tab_network,
-                R.string.tab_device, R.string.tab_maintenance, R.string.activation_title,
-                R.string.status_sharing_outgoing,
-            )
-            for (label in productControls) {
-                assertFalse("Read-only Primary status exposed ${app.getString(label)}", device.hasObject(exactText(label)))
-            }
+            assertPrimaryReinstallStatus()
             assertEquals("The Primary must check access in its existing process", primaryPid, primaryProcessId(profileUser))
         }
 
@@ -387,6 +390,36 @@ class CrossProfileStatusSharingInstrumentedTest {
         launchPrimarySettings(profileUser)
         assertPrimarySettingsVisible()
         assertRetainedStatusSharing(profileUser, permission, uri, reader)
+
+        openStatusSharingFromPrimarySettings()
+        findText(R.string.status_sharing_shared)
+        findText(R.string.status_sharing_revoke)
+        withTemporaryProfilePointer(missingProfile) {
+            assertPrimaryReinstallStatus()
+            assertStatusReaderDenied(reader)
+            assertStatusReadDenied(uri)
+            assertStatusReadGrantUnchanged(profileUser, permission)
+        }
+
+        assertEquals(profileUser, ManagedProfilePointer.read(app))
+        openPrimaryStatusSharing(profileUser)
+        findText(R.string.status_sharing_shared)
+        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+    }
+
+    private fun assertPrimaryReinstallStatus() {
+        findText(R.string.status_title)
+        findText(R.string.management_reinstall_title)
+        findText(R.string.management_reinstall_primary)
+        val productControls = listOf(
+            R.string.tab_overview, R.string.tab_apps, R.string.tab_network,
+            R.string.tab_device, R.string.tab_maintenance, R.string.activation_title,
+            R.string.status_sharing_outgoing, R.string.status_sharing_shared,
+            R.string.status_sharing_pair_action, R.string.status_sharing_revoke,
+        )
+        for (label in productControls) {
+            assertFalse("Read-only Primary status exposed ${app.getString(label)}", device.hasObject(exactText(label)))
+        }
     }
 
     private fun assertPrimarySettingsVisible() {

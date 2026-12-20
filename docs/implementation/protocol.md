@@ -85,8 +85,8 @@
 | 读取位置 | 缺失或格式无效时的行为 |
 | --- | --- |
 | [Bootstrap](bootstrap-helper.md#资料指针) | 缺失时创建资料。已写入但格式无效时停止部署。 |
-| [Primary 主进程](app.md#进程与角色) | [ManagedProfilePointer](../../app/src/main/kotlin/app/tekit/ManagedProfilePointer.kt) 返回空值。启动时无法装配 Primary，受限入口显示重装指引，Bootstrap 无法取得就绪回执。 |
-| [Status sharing](bridge.md#profile-status-sharing) and Companion | Shared preferences are unavailable. Either side can revoke the existing grant. Companion has no activation target. |
+| [Primary application](app.md#进程与角色) | [ManagedProfilePointer](../../app/src/main/kotlin/app/tekit/ManagedProfilePointer.kt) returns null. Startup cannot assemble Primary or acknowledge Bootstrap. An open Primary window shows the reinstall page when the pointer becomes unavailable or selects another user. |
+| [Status sharing](bridge.md#profile-status-sharing) and Companion | Shared preferences are unavailable. Companion can revoke the existing grant and has no activation target. |
 | [VPN channel](bridge.md#跨资料-vpn-会话) | The live session ends. Companion treats `vpnWanted` as unknown and retains the persisted grant. |
 | [资料删除](removal.md) | 格式无效时拒绝删除。缺失时只允许确认资料已经不存在。 |
 

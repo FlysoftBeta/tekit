@@ -17,7 +17,9 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) checks the entry point and local management authority at creation, start and resume, on a new Intent or window focus, and on owner-change broadcasts. Primary settings, install and Dock check the work profile pointer and profile management authority. Companion's Assistant entry, Main User VPN page and VPN grant receiver use the Main User management check. The Primary Dock opened by the Assistant path rechecks management authority in the target profile. On a management check failure, the activity closes and opens the [read-only management status page](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt) for that user. Grant receivers cancel in-flight acceptance when access is lost. [Management requirements](app.md#管理组件声明)
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) checks local management authority at creation, start and resume, on a new Intent or window focus, and on owner-change broadcasts. While a Primary window is visible, it also observes [the work profile pointer](protocol.md#工作资料指针). If the pointer stops selecting the current user, Settings, install, Dock and status sharing hide their controls, close and open the [read-only reinstall page](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt). The check also runs just after observer registration to cover changes during startup.
+
+Companion checks its own management authority for the Assistant entry, Main User VPN, status sharing and grant receivers. The Primary Dock opened by the Assistant path checks authority in the target profile. Grant receivers cancel in-flight acceptance when access is lost. If only the selected source changes, Companion hides the saved preferences and keeps the revocation action available. [Management requirements](app.md#管理组件声明)
 
 ### Dock 与安装窗口
 

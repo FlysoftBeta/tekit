@@ -98,7 +98,7 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 
 ## 跨资料状态共享
 
-两端使用 Bootstrap 写入的[工作资料指针](protocol.md#工作资料指针)选择共享来源。Primary 仅能为指针指定的本资料发起授权并提供数据。Companion 仅接受和读取来自该资料的授权。指针无法读取、格式错误或指向其他资料时，已授权的页面隐藏偏好，两侧均可撤销原授权。指针恢复后，仍有效的只读授权可继续使用。
+Both sides use the [work profile pointer](protocol.md#工作资料指针) saved by Bootstrap. Primary can share and serve preferences only for the selected profile. Companion accepts and reads a grant only from that profile. If the pointer is unreadable, malformed or selects another profile, the Primary page closes and Companion hides the preferences. Companion can revoke the grant while the source is unavailable. Restoring the pointer lets both sides reuse an existing valid grant.
 
 Primary sends `app.tekit.status.AUTHORIZE_COMPANION` through the Android parent-profile forwarder. It requires exactly one system forwarder and includes a persistable read grant for `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>`. Companion checks the calling component, source profile, local role, grant flags and URI before persisting the grant and querying Primary.
 

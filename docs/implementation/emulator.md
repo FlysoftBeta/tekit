@@ -120,7 +120,9 @@ The default scenario checks two cases of temporary unavailability before opening
 - 工作资料停止时，Companion 前台页面隐藏两项偏好，原 Binder 调用抛出 `RemoteException`。资料重新启动并解锁后，页面自动显示保存值，测试通过原 URI 取得新的只读 Binder。
 - 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询和已取得的 Binder 调用，Companion 隐藏两项偏好并保留撤销入口。恢复指针后，同一 Binder 可读取保存值。
 
-每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。用例还在已运行的 Primary 中检查指针错配时的设置入口。界面只能显示工作资料重装指引，恢复指针后可重新打开设置。运行器要求 `tekitProfileAvailabilitySmoke=passed`、`tekitPrimaryPointer=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
+After each recovery, the test checks the Provider response and the URI and persistence time of the original read grant. It changes the pointer while Primary Settings is already open, then repeats with the status sharing page visible. Both windows must yield to the read-only reinstall page without another launch. The test also opens Settings during the mismatch and verifies that the same Primary process rejects access. Restoring the pointer allows both pages to open and the original Binder to read again.
+
+The default scenario requires `tekitProfileAvailabilitySmoke=passed`, `tekitPrimaryPointer=passed` and a successful instrumentation result. The `--vpn-smoke` scenario keeps the work profile running while checking both VPN services.
 
 Both scenarios open the VPN channel of the cross-profile bridge, check that Companion receives `vpnWanted=false` over Binder and verify that the service is stopped. In the default scenario, changing the profile pointer to an unused user ID must disconnect the channel and set the switch to unknown. Restoring the pointer must reconnect with the saved off value. Both scenarios also test revocation of the separate status grant.
 

@@ -1,8 +1,13 @@
 package app.tekit.primary
 
-import android.content.Context
+import android.app.Application
 import android.util.Log
+import app.tekit.MainProcessRuntime
+import app.tekit.ManagedProfilePointer
+import app.tekit.RuntimeRole
+import app.tekit.dock.DockController
 import app.tekit.ipc.DaemonClient
+import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.logs.LogDocument
 import app.tekit.logs.LogFilter
@@ -39,9 +44,11 @@ import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
+import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import java.io.File
@@ -59,11 +66,13 @@ import kotlinx.coroutines.withContext
 /**
  * Assembles Primary services and publishes product state with daemon readiness.
  */
-class ProductRuntime internal constructor(
-    store: AppStateStore,
-    private val appContext: Context,
-    logBufferFile: File,
-) {
+internal class ProductRuntime(
+    private val application: Application,
+) : MainProcessRuntime {
+    override val role: RuntimeRole get() = RuntimeRole.PRIMARY
+
+    private val appContext = application.createDeviceProtectedStorageContext()
+
     data class Snapshot(
         val state: AppState,
         val daemonGeneration: Long?,
@@ -108,7 +117,7 @@ class ProductRuntime internal constructor(
     val snapshot: Snapshot get() = snapshotFlow.value
 
     private val record = PrimaryState(
-        store = store,
+        store = AppStateStore(File(appContext.filesDir, AppStateStore.FILE_NAME)),
         scope = scope,
         readPublished = { snapshot.state },
         publish = ::publishState,
@@ -126,7 +135,12 @@ class ProductRuntime internal constructor(
         updateDisplay = { update -> persistState { state -> state.copy(display = update(state.display)) } },
     )
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
-    private val logCapture = PrimaryLogs(appContext, logBufferFile, scope, daemonSession) { state }
+    private val logCapture = PrimaryLogs(
+        appContext,
+        File(DaemonCommand.LOG_BUFFER_PATH),
+        scope,
+        daemonSession,
+    ) { state }
     private val appList = PrimaryAppList(record, ::readyDaemonClient) { message, error ->
         publish { it.copy(lastAppListMessage = message, lastError = error) }
     }
@@ -166,8 +180,14 @@ class ProductRuntime internal constructor(
     val vpnState: StateFlow<VpnState> get() = VpnController.state
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
 
-    /** Loads the initial snapshot and starts the Primary's background observations. */
-    fun start() {
+    /** Starts the Primary's product record, VPN and Dock. */
+    override fun start() {
+        StaleCaches.start(application, appContext)
+        CrossProfileVpnSession.install(
+            application,
+            VpnProcessMode.CORE,
+            managedProfileUser = { ManagedProfilePointer.read(application) },
+        )
         record.start { loaded ->
             if (loaded) {
                 vpn.observeStops()
@@ -177,6 +197,8 @@ class ProductRuntime internal constructor(
             daemonSession.start()
             logCapture.start()
         }
+        PrimaryVpnStartup.start(application, this)
+        DockController.start(application, this)
     }
 
     /** Loads the record and processes the optional installer appConfig before displaying settings. */

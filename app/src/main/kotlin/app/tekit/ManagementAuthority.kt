@@ -10,7 +10,7 @@ import app.tekit.protocol.Endpoints
 internal class ManagementAuthority(private val context: Context) {
     private val admin = ComponentName(context, PrimaryAdminReceiver::class.java)
 
-    fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), { ManagedProfilePointer.read(context) }) {
+    fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), ::readManagedProfileUser) {
         verifyPolicyAuthority { manager ->
             hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
         }
@@ -22,9 +22,13 @@ internal class ManagementAuthority(private val context: Context) {
 
     fun mainUserSharingAllowed(): Boolean = verifyPolicyAuthority(::hasMainUserAuthority)
 
+    fun isCurrentProfileSelected(): Boolean = isSelectedProfile(currentUserId(), ::readManagedProfileUser)
+
     fun sharingRole(): RuntimeRole = RoleResolver.resolve(context) {
         verifyPolicyAuthority(::hasManagedProfileAuthority)
     }
+
+    private fun readManagedProfileUser(): Int? = ManagedProfilePointer.read(context)
 
     private inline fun verifyPolicyAuthority(verify: (DevicePolicyManager) -> Boolean): Boolean =
         verifyManagementAuthority {
@@ -53,7 +57,9 @@ internal class ManagementAuthority(private val context: Context) {
             userId: Int,
             readManagedProfileUser: () -> Int?,
             hasPolicyAuthority: () -> Boolean,
-        ): Boolean = userId != Endpoints.USER_ID &&
-            readManagedProfileUser() == userId && hasPolicyAuthority()
+        ): Boolean = isSelectedProfile(userId, readManagedProfileUser) && hasPolicyAuthority()
+
+        fun isSelectedProfile(userId: Int, readManagedProfileUser: () -> Int?): Boolean =
+            userId != Endpoints.USER_ID && readManagedProfileUser() == userId
     }
 }

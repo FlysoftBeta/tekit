@@ -4,7 +4,9 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 
 ## 进程与角色
 
-[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 仅在进程名等于 `packageName` 时装配 App 运行时。[`RoleResolver`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) 根据当前 Android 用户解析角色。用户 0 直接进入 Companion。非零用户须与[工作资料指针](protocol.md#工作资料指针)匹配，公开资料列表须同时包含当前用户和用户 0，并通过工作资料管理检查，才能进入 Primary。
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) assembles one runtime in the app's main process. [`RoleResolver`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) selects Companion for Android user 0. Primary requires a match with the [work profile pointer](protocol.md#工作资料指针), membership of both the current user and user 0 in the profile group, and work profile management authority.
+
+The application stores the selected runtime before starting it, so callbacks can retrieve it during startup. The runtime supplies the process role. With no runtime, the application reports `UNSUPPORTED`. The status sharing process checks the calling context and management authority independently.
 
 | 落点与管理检查 | 角色 | 进程装配 |
 | --- | --- | --- |
@@ -12,7 +14,7 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 | Main User | Companion (`COMPANION`) | `CompanionRuntime` 和自动激活。主用户管理检查通过时装配跨资料 VPN 会话、`FORWARDER` 模式及 `CompanionVpnStartup` |
 | 非 Main User 且指针、资料归属或管理检查失败 | `UNSUPPORTED` | VPN 为 `DISABLED`，启动器提供只读重装状态页 |
 
-角色在进程启动时确定，在下一次进程启动时重新解析。Primary 使用 device-protected Context 清理缓存、加载产品记录并恢复自更新，在解锁后初始化日志。[`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) 使用 `DaemonRegistry` 和 `DaemonClient` 请求打开固定目标的 Primary Dock。[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) 提供 Daemon Binder 的附着入口。Primary 会话与 Companion 的自动激活各自观察 Binder 接入。
+[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) starts Primary's cache cleanup, VPN session, product record and Dock. It uses device-protected storage and starts log capture after unlock. [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) starts the activation controller and sets up VPN forwarding when local authority is available. It uses `DaemonRegistry` and `DaemonClient` to request the fixed Primary Dock. [`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts the Daemon Binder connection.
 
 Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit/primary/apps)、[MDM 目录与网络](../../app/src/main/kotlin/app/tekit/primary/mdm)和[自更新](../../app/src/main/kotlin/app/tekit/primary/update)。Companion 持有[自动激活](../../app/src/main/kotlin/app/tekit/companion/activation)。两侧使用 [IPC 客户端](../../app/src/main/kotlin/app/tekit/ipc)和[本地 VPN 策略](../../app/src/main/kotlin/app/tekit/vpn)。
 
@@ -22,7 +24,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 
 [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) 的 `primaryAllowed` 核对工作资料指针和当前用户，并要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态且可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料 VPN 授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
 
-The status sharing page, status grant receiver and Provider run in `:status_sharing`. This process returns at the main-process check in `TekitApplication.onCreate`. The sharing entry points and read path check the current role and management authority. The work profile entry resolves the role using current profile membership and management authority on every access check. Primary requires a Managed Profile belonging to Main User, Profile Owner authority and the active tekit admin component. Companion requires Device Owner or Profile Owner authority and the active admin component in user 0. The status sharing data path also checks that the local UID belongs only to tekit. [Status sharing authorization](bridge.md#profile-status-sharing)
+The status sharing page, receiver and Provider run in `:status_sharing`. Primary's page requires the selected work profile, current membership of Main User's profile group, Profile Owner authority and an active tekit admin. Companion requires Device Owner or Profile Owner authority and an active admin in user 0. Status sharing checks that the local UID belongs only to tekit and that the source matches the selected profile before exchanging preferences. Grant cleanup can run even when the pointer changes. [Status sharing](bridge.md#profile-status-sharing)
 
 ## 产品运行时与业务操作
 
