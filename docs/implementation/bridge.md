@@ -20,7 +20,7 @@ Daemon opens the App's `BRIDGE_AUTHORITY` with `IActivityManager.getContentProvi
 | `versionCode`, `versionName` | App's fixed Android package version metadata |
 | `signature`, `md5`, `size` | Certificate MD5, installed APK MD5 and APK size in bytes |
 
-The Provider caches the APK digest by path and size in its process. Daemon checks `productVersion` against its own compiled product version and validates the Android `versionCode` before reading the rest of the reply. It checks that `appUid` is nonnegative, `userId` matches the expected user and the running and installed APK paths agree. A malformed or mismatched reply fails with `PROTOCOL` and the connection loop retries. The loop publishes only a validated session.
+The Provider caches the APK digest by path and size in its process. Daemon checks `productVersion` and the fixed Android `versionCode` first. The reply must identify `app.tekit` with Android version name `tekit`. The reported `userId` and the user portion of `appUid` must both match the requested Android user, and the app ID must be in Android's regular application range. Daemon checks these fields and the running and installed APK paths before converting service Binders. A malformed or mismatched reply fails with `PROTOCOL` and the connection loop retries. The loop publishes only a validated session.
 
 During instance handoff, `AppBridge.announce` offers the Binder to Primary before Daemon acquires the instance lock. It retries at 200 ms intervals within a 30-second window and returns `ANSWERED`, `PERSISTENT` or `NO_ANSWER`. If Primary is still running a replaced APK, the announcement can end a nonpersistent process once and retry. Daemon handles persistent process recovery after taking the lock. [Daemon instance handoff](daemon.md)
 

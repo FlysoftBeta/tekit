@@ -32,9 +32,8 @@ import kotlinx.coroutines.isActive
  * then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
  * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
- * in [providerUserId]; a reply whose userId differs from [expectedUserId], or one without the user
- * key, is rejected. The primary bridge expects the daemon target and the companion bridge expects
- * the main user.
+ * in [providerUserId]. The reply must identify the App in [expectedUserId]. Primary's bridge
+ * expects the configured Managed Profile and Companion's bridge expects Main User.
  */
 internal class AppBridge(
     private val providers: ProviderClient,
@@ -209,14 +208,15 @@ internal class AppBridge(
             replyProductVersion = reply.getString(Endpoints.BRIDGE_REPLY_PRODUCT_VERSION),
             replyVersionCode = optionalInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
         )
-        val appUid = requiredInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
-        if (appUid < 0) {
-            throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
-        }
         val userId = bridgeSessionUserId(
             optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
             expectedUserId,
         )
+        val appUid = optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
+            ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no appUid")
+        val packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE)
+        val versionName = requiredString(reply, Endpoints.BRIDGE_REPLY_VERSION_NAME)
+        requireBridgeSessionIdentity(appUid, userId, packageName, versionName)
         val sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR)
         val processSourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR)
         if (appProcessAnswer(processSourceDir, sourceDir) == AppProcessAnswer.REPLACED) {
@@ -252,10 +252,10 @@ internal class AppBridge(
         AppSession(
             appUid = appUid,
             userId = userId,
-            packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
+            packageName = packageName,
             sourceDir = sourceDir,
             versionCode = versionCode,
-            versionName = requiredString(reply, Endpoints.BRIDGE_REPLY_VERSION_NAME),
+            versionName = versionName,
             signature = requiredString(reply, Endpoints.BRIDGE_REPLY_SIGNATURE),
             md5 = requiredString(reply, Endpoints.BRIDGE_REPLY_MD5),
             size = requiredLong(reply, Endpoints.BRIDGE_REPLY_SIZE),
@@ -279,16 +279,9 @@ internal class AppBridge(
             "the App bridge reply has no $key",
         )
 
-    /** `null` when the key is absent. */
+    /** Reads an identity field with a sentinel outside the valid range of each field. */
     private fun optionalInt(reply: Bundle, key: String): Int? =
-        if (reply.containsKey(key)) reply.getInt(key) else null
-
-    private fun requiredInt(reply: Bundle, key: String): Int =
-        if (reply.containsKey(key)) {
-            reply.getInt(key)
-        } else {
-            throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no $key")
-        }
+        reply.getInt(key, Int.MIN_VALUE).takeUnless { it == Int.MIN_VALUE }
 
     private fun requiredLong(reply: Bundle, key: String): Long =
         if (reply.containsKey(key)) {
@@ -369,6 +362,36 @@ internal fun bridgeSessionUserId(replyUserId: Int?, expectedUserId: Int): Int {
         )
     }
     return expectedUserId
+}
+
+/** Checks the package, Android version name and application UID for the validated user. */
+internal fun requireBridgeSessionIdentity(
+    appUid: Int,
+    userId: Int,
+    packageName: String,
+    versionName: String,
+) {
+    val appId = appUid % Endpoints.USER_ID_RANGE
+    if (appId !in Process.FIRST_APPLICATION_UID..Process.LAST_APPLICATION_UID ||
+        appUid / Endpoints.USER_ID_RANGE != userId
+    ) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App bridge reply has invalid appUid $appUid for user $userId",
+        )
+    }
+    if (packageName != Endpoints.APP_PACKAGE) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App bridge reply has packageName $packageName, expected ${Endpoints.APP_PACKAGE}",
+        )
+    }
+    if (versionName != DaemonVersion.name) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App versionName $versionName does not match ${DaemonVersion.name}",
+        )
+    }
 }
 
 /** Checks the App's product version and Android package code before accepting session data. */

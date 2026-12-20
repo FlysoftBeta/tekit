@@ -1,5 +1,6 @@
 package app.tekit.daemon
 
+import android.os.Process
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -27,6 +28,49 @@ class AppBridgeReplyTest {
     }
 
     @Test
+    fun `a regular application UID is accepted in either expected user`() {
+        validateIdentity()
+        validateIdentity(
+            appUid = 10 * Endpoints.USER_ID_RANGE + Process.LAST_APPLICATION_UID,
+            userId = 10,
+        )
+    }
+
+    @Test
+    fun `an application UID from another user is rejected`() {
+        val managedAppUid = 10 * Endpoints.USER_ID_RANGE + Process.FIRST_APPLICATION_UID
+        assertProtocol { validateIdentity(appUid = managedAppUid) }
+        assertProtocol { validateIdentity(userId = 10) }
+    }
+
+    @Test
+    fun `UIDs outside the regular application ID range are rejected`() {
+        val invalidAppIds = listOf(
+            0,
+            Endpoints.SYSTEM_UID,
+            Endpoints.SHELL_UID,
+            Process.FIRST_APPLICATION_UID - 1,
+            Process.LAST_APPLICATION_UID + 1,
+        )
+        for (appId in invalidAppIds) {
+            assertProtocol { validateIdentity(appUid = appId) }
+            val managedUid = 10 * Endpoints.USER_ID_RANGE + appId
+            assertProtocol { validateIdentity(appUid = managedUid, userId = 10) }
+        }
+        assertProtocol { validateIdentity(appUid = -1) }
+        assertProtocol { validateIdentity(appUid = Int.MIN_VALUE) }
+        assertProtocol {
+            validateIdentity(appUid = Int.MAX_VALUE, userId = Int.MAX_VALUE / Endpoints.USER_ID_RANGE)
+        }
+    }
+
+    @Test
+    fun `the reply requires the exact package and Android version name`() {
+        assertProtocol { validateIdentity(packageName = "${Endpoints.APP_PACKAGE}.other") }
+        assertProtocol { validateIdentity(versionName = "${DaemonVersion.name} ") }
+    }
+
+    @Test
     fun `a reply from the same build is accepted`() {
         val code = DaemonVersion.code
         assertEquals(code, bridgeSessionVersionCode(DaemonVersion.productVersion, code))
@@ -51,7 +95,14 @@ class AppBridgeReplyTest {
         assertProtocol { bridgeSessionVersionCode(productVersion, DaemonVersion.code + 1) }
     }
 
-    private fun assertProtocol(block: () -> Int) {
+    private fun validateIdentity(
+        appUid: Int = Process.FIRST_APPLICATION_UID,
+        userId: Int = Endpoints.USER_ID,
+        packageName: String = Endpoints.APP_PACKAGE,
+        versionName: String = DaemonVersion.name,
+    ) = requireBridgeSessionIdentity(appUid, userId, packageName, versionName)
+
+    private fun assertProtocol(block: () -> Unit) {
         try {
             block()
         } catch (failure: RpcException) {
