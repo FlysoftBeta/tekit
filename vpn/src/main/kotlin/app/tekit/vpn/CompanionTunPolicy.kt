@@ -51,7 +51,7 @@ internal fun companionTunAction(
 }
 
 /** A forwarder offers its TUN while the core has time to confirm the current lease. */
-internal class ForwarderAttachmentWindow(startedAt: Long, private val timeoutMs: Long) {
+class ForwarderAttachmentWindow(startedAt: Long, private val timeoutMs: Long = 10_000L) {
     private var lastAttachedAt = startedAt
 
     fun expired(now: Long, attached: Boolean): Boolean {

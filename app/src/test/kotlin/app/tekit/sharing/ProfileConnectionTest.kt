@@ -161,6 +161,61 @@ class ProfileConnectionTest {
         published.withdraw()?.close()
     }
 
+    @Test
+    fun acknowledgmentRenewsThePublicationDeadlineAndTimeoutDelaysItsEndpoint() {
+        val lease = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
+        val descriptor = Descriptor()
+        assertTrue(lease.offer("session/tun", CORE_READY, 0L) { descriptor }.accepted)
+        val lookup = checkNotNull(lease.publication?.ownerLookup())
+
+        assertTrue(lease.offer("session/tun", "session/tun", 10_000L) { error("Duplicate offer") }.accepted)
+        assertTrue(lease.offer("session/tun", CORE_READY, 19_999L) { error("Duplicate offer") }.accepted)
+        val expired = lease.offer("session/tun", CORE_READY, 20_000L) { error("Expired offer") }
+        assertFalse(expired.accepted)
+        assertNull(lease.publication)
+        assertNull(lease.withdraw("session/tun"))
+        assertFalse(lease.canOffer(34_999L))
+        assertTrue(lease.canOffer(35_000L))
+
+        val replacement = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
+        val replacementDescriptor = Descriptor()
+        assertTrue(replacement.canOffer(20_000L))
+        assertTrue(replacement.offer("replacement/tun", CORE_READY, 20_000L) { replacementDescriptor }.accepted)
+        checkNotNull(expired.withdrawn).close()
+        assertEquals(1, descriptor.closes)
+        assertEquals(1, lookup.closes)
+        assertEquals(0, replacementDescriptor.closes)
+        assertTrue(replacement.offer("replacement/tun", CORE_READY, 29_999L) { error("Duplicate offer") }.accepted)
+        val replacementExpired = replacement.offer("replacement/tun", CORE_READY, 30_000L) { error("Expired offer") }
+        assertFalse(replacementExpired.accepted)
+        checkNotNull(replacementExpired.withdrawn).close()
+    }
+
+    @Test
+    fun newTokenGetsItsOwnDeadlineAndOldTokenCannotWithdrawIt() {
+        val lease = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
+        val first = Descriptor()
+        val second = Descriptor()
+        assertTrue(lease.offer("first", CORE_READY, 0L) { first }.accepted)
+
+        val replaced = lease.offer("second", CORE_READY, 10_000L) { second }
+        assertTrue(replaced.accepted)
+        checkNotNull(replaced.withdrawn).close()
+        assertEquals(1, first.closes)
+        assertNull(lease.withdraw("first"))
+        assertTrue(lease.offer("second", CORE_READY, 19_999L) { error("Duplicate offer") }.accepted)
+        assertEquals(0, second.closes)
+        checkNotNull(lease.withdraw("second")).close()
+        assertEquals(1, second.closes)
+        assertNull(lease.publication)
+    }
+
+    private fun <T : Closeable, L : Any> PublishedTun<T, L>.publish(token: String, duplicate: () -> T): Closeable? {
+        val result = offer(token, CORE_READY, 0L, duplicate)
+        assertTrue(result.accepted)
+        return result.withdrawn
+    }
+
     private class Descriptor : Closeable {
         var closes = 0
         override fun close() {

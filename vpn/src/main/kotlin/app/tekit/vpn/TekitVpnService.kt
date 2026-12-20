@@ -9,7 +9,6 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import app.tekit.mihomo.CoreOverrides
@@ -216,7 +215,7 @@ class TekitVpnService : VpnService() {
         forwarderTun = tun
         forwarderToken = token
         VpnController.running(VpnState.Running(FORWARDER_CONTROLLER, "", 0))
-        startForwarderOfferLoop(backhaul, tun)
+        startForwarderOfferLoop(backhaul, tun, token)
     }
 
     /** Ends a forwarder start that has no Companion backhaul. */
@@ -385,30 +384,26 @@ class TekitVpnService : VpnService() {
     }
 
     /**
-     * Offers the forwarder TUN with [forwarderToken] at a fixed interval after each success, so a
-     * reconnected backhaul receives the descriptor and its token again. A failed offer backs off
-     * while the backhaul is available. Losing the backhaul stops the service and withdraws the TUN.
+     * Offers the forwarder TUN with [token] at a fixed interval after each success, so a reconnected
+     * backhaul receives the descriptor and its token again. A failed offer backs off while the
+     * backhaul is available. Losing the backhaul or timing out stops the service and releases the TUN.
      */
-    private fun startForwarderOfferLoop(backhaul: ForwarderBackhaul, tun: ParcelFileDescriptor) {
-        val token = forwarderToken ?: return
+    private fun startForwarderOfferLoop(backhaul: ForwarderBackhaul, tun: ParcelFileDescriptor, token: String) {
         offerJob?.cancel()
         offerJob = scope.launch(Dispatchers.IO) {
             var backoff = OFFER_INTERVAL_MS
-            val attachment = ForwarderAttachmentWindow(SystemClock.elapsedRealtime(), FORWARDER_ATTACH_TIMEOUT_MS)
             while (isActive) {
                 if (!backhaul.isReady()) {
                     Log.i(TAG, "stopping the forwarder without Companion backhaul")
                     stopSelf()
                     return@launch
                 }
-                if (attachment.expired(SystemClock.elapsedRealtime(), backhaul.forwarderAttached())) {
-                    Log.w(TAG, "The Managed core did not attach the Main User TUN")
-                    backhaul.forwarderAttachFailed()
-                    stopSelf()
-                    return@launch
-                }
                 try {
-                    backhaul.offer(tun, token)
+                    if (!backhaul.offer(tun, token)) {
+                        Log.w(TAG, "The Managed core did not attach the Main User TUN")
+                        stopSelf()
+                        return@launch
+                    }
                     backoff = OFFER_INTERVAL_MS
                     delay(minOf(OFFER_INTERVAL_MS, FORWARDER_ATTACH_POLL_MS))
                 } catch (error: CancellationException) {
@@ -559,6 +554,7 @@ class TekitVpnService : VpnService() {
         offerJob = null
         val tun = forwarderTun
         forwarderTun = null
+        val token = forwarderToken
         forwarderToken = null
         var cancelled: CancellationException? = null
         try {
@@ -569,9 +565,9 @@ class TekitVpnService : VpnService() {
                     cancelled = error
                 }
             }
-            if (tun != null) {
+            if (token != null) {
                 try {
-                    backhaul.withdraw()
+                    backhaul.withdraw(token)
                 } catch (error: CancellationException) {
                     cancelled = error
                 } catch (error: Exception) {
@@ -633,7 +629,6 @@ class TekitVpnService : VpnService() {
         const val FORWARDER_CONTROLLER = "forwarder"
         const val OFFER_INTERVAL_MS = 5_000L
         const val FORWARDER_ATTACH_POLL_MS = 2_000L
-        const val FORWARDER_ATTACH_TIMEOUT_MS = 10_000L
         const val COMPANION_POLL_MS = 2_000L
         const val COMPANION_READ_TIMEOUT_MS = 2_000L
         const val MAX_BACKOFF_MS = 60_000L

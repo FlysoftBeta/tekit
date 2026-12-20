@@ -50,8 +50,7 @@ class VpnProcessModeTest {
     private object UnusedForwarderBackhaul : ForwarderBackhaul {
         override fun isReady(): Boolean = error("Unexpected readiness check")
         override fun forwarderAttached(): Boolean = error("Unexpected attachment check")
-        override fun forwarderAttachFailed() = error("Unexpected attachment failure")
-        override suspend fun offer(tun: ParcelFileDescriptor, token: String) = error("Unexpected offer")
-        override suspend fun withdraw() = error("Unexpected withdrawal")
+        override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean = error("Unexpected offer")
+        override suspend fun withdraw(token: String) = error("Unexpected withdrawal")
     }
 }

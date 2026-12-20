@@ -67,7 +67,9 @@ Primary samples the Companion channel every two seconds while Core runs. If the 
 | `Offered(token)` | Same | Close the duplicate descriptor. |
 | `Offered(token)` | Different | Replace the Companion inbound. |
 
-For attach, replace and removal, the service reapplies the running profile with the target `forwardTunFd` and keeps the Primary TUN and other overrides. The native listeners own their descriptors after acquisition. Kotlin calls `detachFd()` before passing a descriptor to native code and closes it if the call fails before reaching native start. Native start closes new descriptors that it receives and leaves unused. Primary publishes the mounted token after native startup succeeds. If a token goes unacknowledged for 10 seconds, Companion withdraws its lease, stops the service and sets a 15-second attachment retry deadline. Failure to apply a Companion inbound triggers Core cleanup.
+For attach, replace and removal, the service reapplies the running profile with the target `forwardTunFd` and keeps the Primary TUN and other overrides. The native listeners own their descriptors after acquisition. Kotlin calls `detachFd()` before passing a descriptor to native code and closes it if the call fails before reaching native start. Native start closes new descriptors that it receives and leaves unused. Primary publishes the mounted token after native startup succeeds. Failure to apply a Companion inbound triggers Core cleanup.
+
+Each Main User TUN publication has a ten-second window for Primary to acknowledge its token. Companion checks the acknowledgment on each offer. A matching acknowledgment renews the window. On expiry the endpoint withdraws that publication, waits 15 seconds before accepting another offer and tells the service to stop. A replacement connection starts with its own window and no retry delay. During shutdown the service withdraws only the TUN with its original UUID.
 
 <a id="策略连接归属与重载"></a>
 

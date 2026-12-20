@@ -19,18 +19,19 @@ interface CoreBackhaul : CompanionOwnerBridge {
 
 /** The App's backhaul for the forwarder VPN service in Main User. */
 interface ForwarderBackhaul {
-    /** Publishes a separately owned duplicate tagged with [token]. The caller retains [tun]. */
-    suspend fun offer(tun: ParcelFileDescriptor, token: String)
+    /**
+     * Publishes a separately owned duplicate tagged with [token] or checks the existing publication.
+     * The caller retains [tun]. Returns false when the publication times out waiting for Primary
+     * to mount it. Backhaul unavailability and publication failures throw.
+     */
+    suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean
 
-    /** Releases the publication. */
-    suspend fun withdraw()
+    /** Releases a publication with the matching service token. */
+    suspend fun withdraw(token: String)
 
     /** Whether the forwarder has a backhaul ready to take its TUN. */
     fun isReady(): Boolean
 
     /** Whether the core mounted the forwarder's current TUN. */
     fun forwarderAttached(): Boolean
-
-    /** Handles expiry of the forwarder's attachment deadline. */
-    fun forwarderAttachFailed()
 }

@@ -699,7 +699,7 @@ class PrimaryPreferenceSyncTest {
             private set
 
         fun publish(descriptor: SimulatedResource): SimulatedResource {
-            lease.publish("offer") { descriptor }
+            assertTrue(lease.offer("offer", CORE_READY, 0L) { descriptor }.accepted)
             return checkNotNull(lease.publication?.ownerLookup())
         }
 
@@ -715,11 +715,10 @@ class PrimaryPreferenceSyncTest {
         }
 
         override val callback: ICompanionEndpoint get() = error("Unexpected reverse Binder access")
-        override suspend fun offer(tun: ParcelFileDescriptor, token: String): Unit = error("Unexpected TUN offer")
-        override suspend fun withdraw(): Unit = error("Unexpected TUN withdrawal")
+        override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean = error("Unexpected TUN offer")
+        override suspend fun withdraw(token: String): Unit = error("Unexpected TUN withdrawal")
         override fun isReady(): Boolean = error("Unexpected backhaul readiness check")
         override fun forwarderAttached(): Boolean = error("Unexpected attachment check")
-        override fun forwarderAttachFailed(): Unit = error("Unexpected attachment failure")
     }
 
     private class SimulatedResource : Closeable {

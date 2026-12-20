@@ -82,7 +82,7 @@ class CompanionTunPolicyTest {
 
     @Test
     fun forwarderHasABoundedWindowToReceiveAnAttachment() {
-        val window = ForwarderAttachmentWindow(startedAt = 1_000, timeoutMs = 10_000)
+        val window = ForwarderAttachmentWindow(startedAt = 1_000)
         assertFalse(window.expired(now = 10_999, attached = false))
         assertTrue(window.expired(now = 11_000, attached = false))
     }

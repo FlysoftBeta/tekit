@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.vpn.ConnectionOwners
+import app.tekit.vpn.ForwarderAttachmentWindow
 import app.tekit.vpn.ForwarderBackhaul
 import java.io.Closeable
 import java.net.InetAddress
@@ -24,8 +25,6 @@ internal class CompanionProfileConnection(
     private val sharing: CompanionStatusSharing,
 ) : ForwarderBackhaul {
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // All accesses occur while operating on the selected connection.
-    private var backhaulRetry: BackhaulRetry? = null
 
     fun monitor() {
         worker.launch {
@@ -59,22 +58,18 @@ internal class CompanionProfileConnection(
         if (remote.hasOpenGrant()) remote.acceptSync(reply)
     }
 
-    override suspend fun offer(tun: ParcelFileDescriptor, token: String) {
+    override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean {
         val peer = checkNotNull(activePeer()) { "Companion VPN session is disconnected" }
-        peer.offer(tun, token)
+        return peer.offer(tun, token)
     }
 
-    override suspend fun withdraw() {
-        sharing.currentConnection()?.endpoint?.withdraw()
+    override suspend fun withdraw(token: String) {
+        sharing.currentConnection()?.endpoint?.withdraw(token)
     }
 
     override fun isReady(): Boolean = activePeer()?.isReady() == true
 
     override fun forwarderAttached(): Boolean = activePeer()?.forwarderAttached() == true
-
-    override fun forwarderAttachFailed() {
-        sharing.currentConnection()?.endpoint?.forwarderAttachFailed()
-    }
 
     private fun activePeer(): PrimaryPreferenceSync.Endpoint? =
         sharing.currentConnection()?.takeIf { it.hasOpenGrant() }?.endpoint
@@ -108,35 +103,26 @@ internal class CompanionProfileConnection(
 
         override fun isReady(): Boolean = withBackhaul { true } == true
 
-        private fun <T> withBackhaul(use: () -> T): T? = remote.withVpnIntent(true) { now ->
-            val retrying = backhaulRetry?.let {
-                it.grantToken == remote.grant.token && now < it.deadline
-            } == true
-            if (remoteCoreTun != CORE_STOPPED && !retrying) use() else null
+        private fun <T> withBackhaul(use: (Long) -> T): T? = remote.withVpnIntent(true) { now ->
+            if (remoteCoreTun != CORE_STOPPED && lease.canOffer(now)) use(now) else null
         }
 
-        override suspend fun offer(tun: ParcelFileDescriptor, token: String) {
-            var previous: Closeable? = null
-            val offered = withBackhaul {
-                previous = lease.publish("${remote.nonce}/$token") { ParcelFileDescriptor.dup(tun.fileDescriptor) }
-                true
+        override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean {
+            val offered = withBackhaul { now ->
+                lease.offer("${remote.nonce}/$token", remoteCoreTun, now) {
+                    ParcelFileDescriptor.dup(tun.fileDescriptor)
+                }
             }
-            check(offered == true) { "Companion VPN backhaul is unavailable" }
-            previous?.close()
+            checkNotNull(offered) { "Companion VPN backhaul is unavailable" }
+            offered.withdrawn?.close()
+            return offered.accepted
         }
 
-        override suspend fun withdraw() {
-            remote.withOpen { lease.withdraw() }?.close()
+        override suspend fun withdraw(token: String) {
+            remote.withOpen { lease.withdraw("${remote.nonce}/$token") }?.close()
         }
 
         override fun forwarderAttached(): Boolean = withBackhaul { lease.token == remoteCoreTun } == true
-
-        override fun forwarderAttachFailed() {
-            remote.withOpen { now ->
-                backhaulRetry = BackhaulRetry(remote.grant.token, now + FORWARDER_RETRY_MS)
-                lease.withdraw()
-            }?.close()
-        }
 
         /** Updates the endpoint while applying a reply to the selected connection. */
         override fun applyCoreTun(reply: PrimarySyncReply): Closeable? {
@@ -180,8 +166,6 @@ internal class CompanionProfileConnection(
         private fun authorizedCaller(): Boolean =
             matchesStatusPeer(access.uid, Binder.getCallingUid(), remote.grant.userId) && remote.hasOpenGrant()
     }
-
-    private data class BackhaulRetry(val grantToken: String, val deadline: Long)
 }
 
 /** Detaching a publication transfers cleanup to the caller. Guard selection and copying at the call site. */
@@ -190,14 +174,20 @@ internal class PublishedTun<T : Closeable, L : Any>(
     private val closeOwnerLookup: (L) -> Unit,
 ) {
     data class Offer<T>(val descriptor: T, val token: String)
+    data class OfferResult(val accepted: Boolean, val withdrawn: Closeable?)
 
     class Publication<T : Closeable, L : Any>(
         val offer: Offer<T>,
+        startedAt: Long,
         openOwnerLookup: () -> L,
         private val closeOwnerLookup: (L) -> Unit,
     ) : Closeable {
+        private val attachment = ForwarderAttachmentWindow(startedAt)
         private var closed = false
         private val lookup = lazy(LazyThreadSafetyMode.NONE, openOwnerLookup)
+
+        fun attachmentExpired(now: Long, mountedToken: String): Boolean =
+            attachment.expired(now, attached = mountedToken == offer.token)
 
         fun ownerLookup(): L? = synchronized(this) { if (closed) null else lookup.value }
 
@@ -215,15 +205,25 @@ internal class PublishedTun<T : Closeable, L : Any>(
     var publication: Publication<T, L>? = null
         private set
     val token get() = publication?.offer?.token
+    private var retryAfter = 0L
 
-    fun publish(token: String, duplicate: () -> T): Publication<T, L>? {
-        if (this.token == token) return null
-        val next = Publication(Offer(duplicate(), token), openOwnerLookup, closeOwnerLookup)
-        return publication.also { publication = next }
+    fun canOffer(now: Long): Boolean = now >= retryAfter
+
+    fun offer(token: String, mountedToken: String, now: Long, duplicate: () -> T): OfferResult {
+        val current = publication
+        if (current != null && current.offer.token == token) {
+            if (!current.attachmentExpired(now, mountedToken)) return OfferResult(true, null)
+            retryAfter = now + FORWARDER_RETRY_MS
+            return OfferResult(false, withdraw())
+        }
+        publication = Publication(Offer(duplicate(), token), now, openOwnerLookup, closeOwnerLookup)
+        return OfferResult(true, current)
     }
 
     fun copy(duplicate: (T) -> T): Offer<T>? =
         publication?.offer?.let { Offer(duplicate(it.descriptor), it.token) }
+
+    fun withdraw(token: String): Publication<T, L>? = if (this.token == token) withdraw() else null
 
     fun withdraw(): Publication<T, L>? = publication.also { publication = null }
 }
