@@ -272,7 +272,7 @@ test('requires VPN profile checks and the status reader in both cross-profile sc
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
 });
 
-test('requires the selected install report and a passing test', () => {
+test('requires the install result and the corresponding uninstall or offline UI checks', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     for (const [confirmed, result, otherResult] of [
         [false, 'blockedByPolicy', 'confirmedByUser'],
@@ -285,13 +285,10 @@ test('requires the selected install report and a passing test', () => {
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${otherReport}\r\n${ordinaryOutput}`, confirmed),
             new RegExp(expected));
         const installOnly = `${report}\r\r\n${ordinaryOutput}`;
-        if (confirmed) {
-            assert.throws(() => requireProfileInstallInstrumentationSuccess(installOnly, true), /tekitProfileUninstall=passed/);
-            assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(
-                `INSTRUMENTATION_STATUS: tekitProfileUninstall=passed\r\n${installOnly}`, true));
-        } else {
-            assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(installOnly, false));
-        }
+        const additional = confirmed ? 'tekitProfileUninstall=passed' : 'tekitOfflineUi=passed';
+        assert.throws(() => requireProfileInstallInstrumentationSuccess(installOnly, confirmed), new RegExp(additional));
+        assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(
+            `INSTRUMENTATION_STATUS: ${additional}\r\n${installOnly}`, confirmed));
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);
     }
 });

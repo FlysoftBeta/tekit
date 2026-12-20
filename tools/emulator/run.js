@@ -461,7 +461,7 @@ function profileInstallInstrumentationArguments(profileUser, confirmedInstall) {
 function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
     requireInstrumentationReports(output, 'Profile install', confirmedInstall
         ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed']
-        : ['tekitProfileInstall=blockedByPolicy']);
+        : ['tekitProfileInstall=blockedByPolicy', 'tekitOfflineUi=passed']);
 }
 
 function requireNoMainUserTestPackages(output) {
@@ -600,7 +600,7 @@ async function run(options, controller) {
             await runManagedProfileSmoke(adb, target, testApk, { ...options, installFixture, confirmedInstall });
             let checks = '';
             if (confirmedInstall) checks = ' and install confirmation';
-            else if (installFixture) checks = ' and install policy rejection';
+            else if (installFixture) checks = ', install policy rejection and offline Apps and Dock';
             else if (options.vpnSmoke) checks = ', status sharing and VPN';
             else if (testApk) checks = ' and status sharing';
             else if (options.lockedPreflight) checks = ' and locked deployment rejection';

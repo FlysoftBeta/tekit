@@ -85,7 +85,9 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 运行器将样本推送到模拟器的临时目录，在新建的工作资料内运行[安装用例](../../app/src/androidTest/kotlin/app/tekit/primary/apps/ProfileInstallInstrumentedTest.kt)。用例先读回 Primary 保存的自动激活偏好，确认初装写入的关闭值在重装后得到保留。用例要求 Primary 是未关联的 Profile Owner，Daemon 未连接，资料有 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 限制，且 tekit 缺少安装来源授权。
 
-Primary 通过 `InstallPackages.prepare` 和 `ProfileApps.install` 提交安装请求。用例要求返回安装来源受限错误、未调用确认回调，且 `PackageManager` 与域内应用列表均查不到样本。运行器检查 `tekitProfileInstall=blockedByPolicy`、instrumentation 成功结果和 Main User 中 tekit 与样本均未安装。
+Primary submits the sample through `InstallPackages.prepare` and `ProfileApps.install`. The test requires an install-source restriction error, no confirmation callback and no sample in the Managed Profile's package service or My Apps list. The host checks `tekitProfileInstall=blockedByPolicy`, instrumentation success and the absence of both tekit and the sample from Main User.
+
+The same offline session checks all three Apps tabs and the local Dock. My Apps must offer package selection and an uninstall action for the installed test package. Outside Apps and System Apps must show the Daemon notice and disable their respective actions. Dock must report that recent tasks are unavailable and let the user open the local app grid. The runner requires `tekitOfflineUi=passed`.
 
 <a id="android-9-域内安装确认"></a>
 

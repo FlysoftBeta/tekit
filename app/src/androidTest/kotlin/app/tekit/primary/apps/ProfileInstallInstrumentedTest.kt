@@ -23,6 +23,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import app.tekit.DockActivity
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
@@ -158,10 +159,16 @@ class ProfileInstallInstrumentedTest {
                 prepared.close()
             }
 
+            if (mode == "true") assertOfflineUi(app, UiDevice.getInstance(instrumentation))
+
             assertFalse("The profile install smoke finished with a Daemon connection", DaemonRegistry.isConnected())
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("tekitProfileInstall", receipt)
-                if (mode == "confirmed") putString("tekitProfileUninstall", "passed")
+                if (mode == "confirmed") {
+                    putString("tekitProfileUninstall", "passed")
+                } else {
+                    putString("tekitOfflineUi", "passed")
+                }
             })
         } finally {
             apk.delete()
@@ -189,6 +196,71 @@ class ProfileInstallInstrumentedTest {
             "ProfileApps listed the fixture after its install was blocked",
             ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
         )
+    }
+
+    private fun assertOfflineUi(app: TekitApplication, device: UiDevice) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        fun label(id: Int): BySelector = By.pkg(app.packageName).text(app.getString(id))
+        fun shown(id: Int): UiObject2 = requireObject(device, label(id), app.getString(id))
+        fun checkAction(id: Int, enabled: Boolean) {
+            // Compose can expose the text and the tappable control as separate nodes.
+            val nodes = generateSequence(shown(id)) { it.parent }.take(6).toList()
+            val control = nodes.firstOrNull { it.isClickable || it.className == Button::class.java.name }
+            val description = nodes.joinToString(" / ") {
+                "${it.className} clickable=${it.isClickable} enabled=${it.isEnabled}"
+            }
+            assertEquals("${app.getString(id)} ($description)", enabled, control?.isEnabled)
+        }
+
+        val settings = instrumentation.startActivitySync(
+            Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as SettingsActivity
+        try {
+            shown(R.string.tab_apps).click()
+            shown(R.string.apps_tab_mine).click()
+            shown(R.string.apps_inside_title)
+            checkAction(R.string.action_install_package, enabled = true)
+            val testApp = instrumentation.context.applicationInfo
+            val uninstall = app.getString(
+                R.string.apps_inside_uninstall_action,
+                app.packageManager.getApplicationLabel(testApp),
+                testApp.packageName,
+            )
+            requireObject(
+                device,
+                By.pkg(app.packageName).desc(uninstall).clickable(true).enabled(true),
+                "in-profile uninstall control for ${testApp.packageName}",
+            )
+            assertFalse("My Apps showed the Daemon notice", device.hasObject(label(R.string.daemon_notice)))
+
+            shown(R.string.apps_tab_outside).click()
+            shown(R.string.daemon_notice)
+            shown(R.string.apps_outside_empty)
+            checkAction(R.string.apps_outside_choose_package, enabled = false)
+
+            shown(R.string.apps_tab_system).click()
+            checkAction(R.string.apps_update_list_action, enabled = false)
+            shown(R.string.daemon_notice)
+            assertFalse("System Apps reported an empty catalogue offline", device.hasObject(label(R.string.apps_system_empty)))
+
+            shown(R.string.apps_tab_mine).click()
+            shown(R.string.apps_inside_title)
+
+            val dock = instrumentation.startActivitySync(
+                Intent(app, DockActivity::class.java)
+                    .setAction(Intent.ACTION_ASSIST)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as DockActivity
+            try {
+                shown(R.string.dock_unavailable)
+                shown(R.string.dock_all_apps).click()
+                checkAction(R.string.dock_console, enabled = true)
+            } finally {
+                instrumentation.runOnMainSync { dock.finish() }
+            }
+        } finally {
+            instrumentation.runOnMainSync { settings.finish() }
+        }
     }
 
     private fun assertConfirmedInstall(
