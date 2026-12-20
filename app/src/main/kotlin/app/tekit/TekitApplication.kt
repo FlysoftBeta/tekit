@@ -13,10 +13,7 @@ import app.tekit.primary.ProductRuntime
 import app.tekit.primary.StaleCaches
 import app.tekit.state.AppStateStore
 import app.tekit.ui.ManagementUiAuthority
-import app.tekit.vpn.CrossProfileVpnRole
 import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.ForwarderBackhaul
-import app.tekit.vpn.ForwarderBackhaulRegistry
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
 
@@ -43,8 +40,7 @@ class TekitApplication : Application() {
             RuntimeRole.PRIMARY -> {
                 val deviceProtected = createDeviceProtectedStorageContext()
                 StaleCaches.start(this, deviceProtected)
-                VpnProcessMode.current = VpnProcessMode.CORE
-                CrossProfileVpnSession.install(this, CrossProfileVpnRole.PRIMARY)
+                CrossProfileVpnSession.install(this, VpnProcessMode.CORE)
                 val runtime = ProductRuntime(
                     store = AppStateStore(File(deviceProtected.filesDir, AppStateStore.FILE_NAME)),
                     appContext = deviceProtected,
@@ -59,12 +55,11 @@ class TekitApplication : Application() {
                 companionRuntime = CompanionRuntime()
                 ActivationController.start(this)
                 if (authority.mainUserVpnAllowed()) {
-                    CrossProfileVpnSession.install(this, CrossProfileVpnRole.COMPANION)
-                    val sessionBackhaul = ForwarderBackhaulRegistry.backhaul
-                    ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul {
-                        authority.mainUserVpnAllowed() && sessionBackhaul.isAvailable()
-                    }
-                    VpnProcessMode.current = VpnProcessMode.FORWARDER
+                    CrossProfileVpnSession.install(
+                        this,
+                        VpnProcessMode.FORWARDER,
+                        hasForwarderAuthority = authority::mainUserVpnAllowed,
+                    )
                     CompanionVpnStartup.start(this)
                 }
             }

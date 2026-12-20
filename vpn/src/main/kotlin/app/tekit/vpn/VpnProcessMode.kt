@@ -7,8 +7,7 @@ enum class VpnProcessMode {
     FORWARDER;
 
     companion object {
-        @Volatile
-        var current: VpnProcessMode = DISABLED
+        val current: VpnProcessMode get() = CrossProfileVpnSession.processMode
 
         internal val forwarder: Boolean get() = current == FORWARDER
     }

@@ -99,14 +99,6 @@ class CompanionTunPolicyTest {
     fun vpnDefaultsToDisabledUntilTheProcessChoosesItsMode() {
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
         assertFalse(VpnProcessMode.forwarder)
-        try {
-            VpnProcessMode.current = VpnProcessMode.CORE
-            assertFalse(VpnProcessMode.forwarder)
-            VpnProcessMode.current = VpnProcessMode.FORWARDER
-            assertTrue(VpnProcessMode.forwarder)
-        } finally {
-            VpnProcessMode.current = VpnProcessMode.DISABLED
-        }
     }
 
     @Test

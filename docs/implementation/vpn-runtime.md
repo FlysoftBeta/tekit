@@ -4,7 +4,7 @@ Primary (Managed Profile) 的 VPN 服务运行 mihomo 和 [Rewriter](rewriter-ru
 
 ## 服务入口和状态
 
-`TekitApplication` 在装配运行时为 Primary 选择 `VpnProcessMode.CORE`。Companion 通过主用户管理检查时装配跨资料 VPN 会话和 `FORWARDER` 模式。默认模式 `DISABLED` 对应未装配 VPN 的进程。Android 启动处于 `DISABLED` 的服务时，`TekitVpnService` 结束本次启动。角色条件见 [App 实现](app.md#进程与角色)。
+`TekitApplication` 在装配运行时为 Primary 选择 `VpnProcessMode.CORE`，为通过主用户管理检查的 Companion 选择 `FORWARDER`。服务与跨资料 VPN 会话读取同一个进程模式。会话安装检查本机 Android 用户和应用身份，Core 可在会话缺失时独立运行。默认模式 `DISABLED` 对应未装配 VPN 的进程，`TekitVpnService` 在该模式下结束本次启动。角色条件见 [App 实现](app.md#进程与角色)。
 
 `VpnController` 通过 `VpnService.prepare(context)` 获取授权 Intent，向服务发送 `ACTION_START`、`ACTION_STOP` 和 `ACTION_RELOAD`，并发布 `VpnState`。
 

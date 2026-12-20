@@ -38,8 +38,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class CrossProfileVpnRole { PRIMARY, COMPANION }
-
 enum class CrossProfileVpnState { Disconnected, Connecting, Connected }
 
 /** Process-local entry points for the Primary core and the Main User VPN. */
@@ -47,31 +45,45 @@ object CrossProfileVpnSession {
     const val AUTHORIZATION_ACTION = "app.tekit.vpn.AUTHORIZE_COMPANION"
 
     @Volatile
+    internal var processMode = VpnProcessMode.DISABLED
+        private set
+
+    @Volatile
     private var session: VpnProfileSession? = null
+    private val coreSession: VpnProfileSession?
+        get() = session?.takeIf { processMode == VpnProcessMode.CORE }
     private val mutableState = MutableStateFlow(CrossProfileVpnState.Disconnected)
     val state = mutableState.asStateFlow()
     private val mutableVpnWanted = MutableStateFlow<Boolean?>(null)
     /** The current authenticated Primary intent as observed by the Companion. */
     val vpnWanted: StateFlow<Boolean?> = mutableVpnWanted.asStateFlow()
 
+    /** Installs the process mode and the cross-profile channels allowed by the local Android identity. */
     @Synchronized
-    fun install(context: Context, role: CrossProfileVpnRole) {
-        if (session != null) return
-        val current = VpnProfileSession(context.applicationContext, role, mutableState, mutableVpnWanted)
-        if (!current.validRole()) return
-        session = current
-        CompanionTunChannelRegistry.channel = current
-        if (role == CrossProfileVpnRole.PRIMARY) {
-            CompanionOwnerBridgeRegistry.bridge = current
-        } else {
-            ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul { current.isAvailable() }
+    fun install(context: Context, mode: VpnProcessMode, hasForwarderAuthority: () -> Boolean = { false }) {
+        require(mode != VpnProcessMode.DISABLED)
+        check(processMode == VpnProcessMode.DISABLED)
+
+        val current = VpnProfileSession(context.applicationContext, mutableState, mutableVpnWanted)
+            .takeIf { it.validLocalProfile(mode) }
+        if (current != null) {
+            CompanionTunChannelRegistry.channel = current
+            if (mode == VpnProcessMode.CORE) {
+                CompanionOwnerBridgeRegistry.bridge = current
+            } else {
+                ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul {
+                    hasForwarderAuthority() && current.isAvailable()
+                }
+            }
         }
-        current.monitor()
+        processMode = mode
+        session = current
+        current?.monitor()
     }
 
     /** Publishes the Primary's VPN intent independently of whether its core is running. */
     fun setVpnWanted(wanted: Boolean) {
-        session?.takeIf { it.role == CrossProfileVpnRole.PRIMARY }?.setVpnWanted(wanted)
+        coreSession?.setVpnWanted(wanted)
     }
 
     /**
@@ -79,8 +91,8 @@ object CrossProfileVpnSession {
      * Include DEFAULT and the session URI's content scheme in the allowed filter.
      */
     fun authorizationIntent(context: Context, receiverClass: Class<out Activity>): Intent? {
-        val current = session?.takeIf { it.role == CrossProfileVpnRole.PRIMARY } ?: return null
-        if (context.packageName != current.context.packageName || !current.validRole()) return null
+        val current = coreSession ?: return null
+        if (context.packageName != current.context.packageName || !current.validLocalProfile()) return null
         return runCatching {
             val receiver = ComponentName(context, receiverClass)
             // Keep Android's implicit resolution from offering this profile's own receiver.
@@ -102,7 +114,7 @@ object CrossProfileVpnSession {
 
     fun incomingGrant(intent: Intent): Uri? {
         if (intent.action != AUTHORIZATION_ACTION) return null
-        return session?.takeIf { it.role == CrossProfileVpnRole.COMPANION }
+        return session?.takeIf { processMode == VpnProcessMode.FORWARDER }
             ?.incomingGrant(intent.data, intent.flags)
     }
 
@@ -111,10 +123,11 @@ object CrossProfileVpnSession {
         session?.acceptGrant(uri, canPersist) == true
 
     internal fun reportCoreTun(ready: Boolean, token: String? = null) {
-        session?.takeIf { it.role == CrossProfileVpnRole.PRIMARY }?.reportCoreTun(ready, token)
+        coreSession?.reportCoreTun(ready, token)
     }
 
-    internal fun handlesForwarderAcknowledgment(): Boolean = session?.role == CrossProfileVpnRole.COMPANION
+    internal fun handlesForwarderAcknowledgment(): Boolean =
+        session != null && processMode == VpnProcessMode.FORWARDER
 
     internal fun forwarderAttached(): Boolean = session?.forwarderAttached() == true
 
@@ -123,13 +136,11 @@ object CrossProfileVpnSession {
     }
 
     internal fun connect(callerPackage: String?, nonce: String, endpoint: IBinder): String? =
-        session?.takeIf { it.role == CrossProfileVpnRole.PRIMARY }
-            ?.connect(callerPackage, nonce, endpoint)
+        coreSession?.connect(callerPackage, nonce, endpoint)
 }
 
 private class VpnProfileSession(
     val context: Context,
-    val role: CrossProfileVpnRole,
     private val state: MutableStateFlow<CrossProfileVpnState>,
     private val vpnWanted: MutableStateFlow<Boolean?>,
 ) : CompanionTunChannel, CompanionOwnerBridge {
@@ -163,15 +174,16 @@ private class VpnProfileSession(
         coreTunStatus = if (ready) token ?: CORE_READY else CORE_STOPPED
     }
 
-    fun validRole(): Boolean = runCatching {
+    fun validLocalProfile(mode: VpnProcessMode = VpnProcessMode.current): Boolean = runCatching {
         val manager = userManager ?: return false
         val ownPackage = context.packageManager.getPackagesForUid(ownUid)?.singleOrNull()
         if (ownPackage != context.packageName) return false
-        when (role) {
-            CrossProfileVpnRole.PRIMARY -> userId != MAIN_USER && hasProfile(MAIN_USER) &&
+        when (mode) {
+            VpnProcessMode.CORE -> userId != MAIN_USER && hasProfile(MAIN_USER) &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || manager.isManagedProfile)
-            CrossProfileVpnRole.COMPANION ->
+            VpnProcessMode.FORWARDER ->
                 userId == MAIN_USER && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !manager.isManagedProfile)
+            VpnProcessMode.DISABLED -> false
         }
     }.getOrDefault(false)
 
@@ -234,7 +246,7 @@ private class VpnProfileSession(
     private suspend fun persistGrant(uri: Uri, canPersist: () -> Boolean): Long? {
         try {
             val peerUser = uri.userInfo?.toIntOrNull() ?: return null
-            if (role != CrossProfileVpnRole.COMPANION || !validRole() || !hasProfile(peerUser) ||
+            if (VpnProcessMode.current != VpnProcessMode.FORWARDER || !validLocalProfile() || !hasProfile(peerUser) ||
                 uri != qualifiedUri(peerUser)
             ) return null
             val previousUser = store.getInt(PEER_USER, -1)
@@ -274,7 +286,7 @@ private class VpnProfileSession(
         worker.launch {
             var refresh: Job? = null
             while (true) {
-                if (role == CrossProfileVpnRole.PRIMARY) {
+                if (VpnProcessMode.current == VpnProcessMode.CORE) {
                     val peer = synchronized(lock) { primaryPeer }
                     if (peer != null && (!primaryAuthorized(peer.uid, peer.pid) || !peer.companionIsActive())) {
                         dropPrimaryPeer(peer)
@@ -375,7 +387,7 @@ private class VpnProfileSession(
     private fun primaryAuthorized(uid: Int, pid: Int): Boolean = localIdentity {
         runCatching {
             val uri = localUri(userId)
-            matchesVpnProfilePeer(ownUid, uid, MAIN_USER) && validRole() &&
+            matchesVpnProfilePeer(ownUid, uid, MAIN_USER) && validLocalProfile() &&
                 context.checkUriPermission(uri, pid, uid, READ) == PackageManager.PERMISSION_GRANTED &&
                 context.contentResolver.outgoingPersistedUriPermissions.any {
                     it.isReadPermission && (it.uri == uri || it.uri == qualifiedUri(userId))
@@ -482,7 +494,7 @@ private class VpnProfileSession(
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
-        if (role == CrossProfileVpnRole.PRIMARY) {
+        if (VpnProcessMode.current == VpnProcessMode.CORE) {
             synchronized(lock) {
                 primaryAttempt++
                 primaryPeer?.let(::dropPrimaryPeer)

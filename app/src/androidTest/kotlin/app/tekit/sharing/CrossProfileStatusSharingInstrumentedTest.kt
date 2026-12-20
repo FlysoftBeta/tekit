@@ -19,6 +19,7 @@ import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -66,6 +67,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
         assertEquals(Endpoints.USER_ID, currentUserId())
+        assertEquals(VpnProcessMode.FORWARDER, VpnProcessMode.current)
         assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
