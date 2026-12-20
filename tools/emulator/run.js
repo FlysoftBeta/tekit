@@ -671,17 +671,19 @@ async function installedPrimaryPath(requireAdb, profileUser) {
     return match[1];
 }
 
-async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }) {
+async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }, { bothUsers = false } = {}) {
     const base = await installedPrimaryPath(requireAdb, profileUser);
     const output = await requireAdb([
         'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
         '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+        ...(bothUsers ? ['--both-users'] : []),
     ], 45_000);
     const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
     const identity = `user=${profileUser} productVersion=${productVersion}`;
     const expected = ['TARGET', 'VERSION', 'HANDSHAKE'].map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
+    if (bothUsers) expected.push(`TEKIT_BRIDGE_USERS_OK ${identity}`);
     if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
-        throw new Error(`Expected target validation, version rejection and Primary handshake for ${identity}\n${output}`);
+        throw new Error(`Expected ordered bridge results:\n${expected.join('\n')}\nReceived:\n${output}`);
     }
     console.log(markers.join('\n'));
 }
@@ -813,8 +815,9 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
     const statusSharing = Boolean(testApk && !installFixture);
     let profileUser;
+    let deployment;
     if (hostInstall) {
-        const deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+        deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext);
         profileUser = deployment.profileUser;
         if (vpnSmoke) {
             await checkPrimaryHandshake(requireAdb, deployment);
@@ -882,6 +885,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     }
 
     await runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout });
+    if (deployment && vpnSmoke) await checkPrimaryHandshake(requireAdb, deployment, { bothUsers: true });
 }
 
 async function runPrimaryUpdateSmoke(adb, target, testApk, {

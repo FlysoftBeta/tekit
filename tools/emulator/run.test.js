@@ -319,7 +319,7 @@ test('requires target validation, version rejection and a handshake with the dep
     const handshake = 'TEKIT_BRIDGE_HANDSHAKE_OK user=10 productVersion=3.0.0';
     const steps = [target, rejection, handshake];
     const complete = steps.join('\r\r\n');
-    const verify = (reply, path = apk) => checkPrimaryHandshake(async (args) => {
+    const verify = (reply, { path = apk, bothUsers = false } = {}) => checkPrimaryHandshake(async (args) => {
         if (args[1] === 'pm') {
             assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
             return `package:${path}`;
@@ -327,11 +327,12 @@ test('requires target validation, version rejection and a handshake with the dep
         assert.deepEqual(args, [
             'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${apk}`, '/system/bin/app_process',
             '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+            ...(bothUsers ? ['--both-users'] : []),
         ]);
         return reply;
-    }, { profileUser, productVersion });
+    }, { profileUser, productVersion }, { bothUsers });
     await verify(`diagnostic\r\r\n${complete}\r\r\n`);
-    const invalid = /target validation, version rejection and Primary handshake/;
+    const invalid = /Expected ordered bridge results/;
     for (const step of steps) {
         for (const replacement of ['', step.replace('10', '11'), step.replace('3.0.0', '3.0.1'), `${step}\n${step}`]) {
             await assert.rejects(verify(complete.replace(step, replacement)), invalid);
@@ -341,7 +342,17 @@ test('requires target validation, version rejection and a handshake with the dep
         await assert.rejects(verify(order.join('\n')), invalid);
     }
     for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
-        await assert.rejects(verify(complete, other), /one installed Primary base APK/);
+        await assert.rejects(verify(complete, { path: other }), /one installed Primary base APK/);
+    }
+    const users = 'TEKIT_BRIDGE_USERS_OK user=10 productVersion=3.0.0';
+    const afterRestart = `${complete}\n${users}`;
+    await verify(afterRestart, { bothUsers: true });
+    await assert.rejects(verify(afterRestart), invalid);
+    for (const reply of [
+        complete, `${users}\n${complete}`, `${afterRestart}\n${users}`,
+        `${complete}\n${users.replace('10', '0')}`, `${complete}\n${users.replace('3.0.0', '3.0.1')}`,
+    ]) {
+        await assert.rejects(verify(reply, { bothUsers: true }), invalid);
     }
 });
 

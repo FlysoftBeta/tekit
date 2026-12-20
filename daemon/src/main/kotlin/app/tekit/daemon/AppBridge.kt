@@ -31,16 +31,15 @@ import kotlinx.coroutines.isActive
  * arrives it retries every [RETRY_MS]. Once attached it waits for the provider binder to die and
  * then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
- * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
- * in [providerUserId]. The reply must identify the App in [expectedUserId]. Primary's bridge
- * expects the configured Managed Profile and Companion's bridge expects Main User.
+ * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The bridge opens the
+ * provider in [appUserId] and verifies the reply identifies the App in that same user. Primary
+ * uses the configured Managed Profile and Companion uses Main User.
  */
 internal class AppBridge(
     private val providers: ProviderClient,
     private val daemon: IBinder,
     scope: CoroutineScope,
-    private val providerUserId: Int,
-    private val expectedUserId: Int,
+    private val appUserId: Int,
     private val onAttached: (AppSession) -> Unit,
     private val onDetached: () -> Unit,
 ) {
@@ -171,7 +170,7 @@ internal class AppBridge(
     private fun attach(): Attachment {
         var linked: Attachment? = null
         return try {
-            providers.open(Endpoints.BRIDGE_AUTHORITY, providerUserId).use { handle ->
+            providers.open(Endpoints.BRIDGE_AUTHORITY, appUserId).use { handle ->
                 val provider = handle.provider
                 val extras = Bundle().apply {
                     putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
@@ -210,7 +209,7 @@ internal class AppBridge(
         )
         val userId = bridgeSessionUserId(
             optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
-            expectedUserId,
+            appUserId,
         )
         val appUid = optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
             ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no appUid")

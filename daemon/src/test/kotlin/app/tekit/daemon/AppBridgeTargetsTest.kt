@@ -14,15 +14,12 @@ class AppBridgeTargetsTest {
     }
 
     @Test
-    fun managedTargetHasTheMainUserCompanionBridge() {
+    fun bridgesUseTheManagedTargetAndMainUser() {
         for (targetUserId in listOf(1, 10, 11, Endpoints.MAX_USER_ID)) {
             val targets = daemonBridgeTargets(targetUserId)
 
-            assertEquals(BridgeTarget(targetUserId, targetUserId), targets.primary)
-            assertEquals(
-                BridgeTarget(Endpoints.USER_ID, Endpoints.USER_ID),
-                targets.companion,
-            )
+            assertEquals(targetUserId, targets.primaryUserId)
+            assertEquals(Endpoints.USER_ID, targets.companionUserId)
         }
     }
 }

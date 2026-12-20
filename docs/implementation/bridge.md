@@ -4,7 +4,14 @@ Daemon attaches separately to Primary and Companion to serve App RPC. Companion 
 
 ## App–Daemon attachment
 
-Daemon opens the App's `BRIDGE_AUTHORITY` with `IActivityManager.getContentProviderExternal` in the target Managed Profile for Primary and in Main User (user 0) for Companion. It publishes the resulting `AppSession` as `session` or `companionSession`, respectively. The first valid Primary session establishes package, installer and Ensure resources, completes `firstSession` and starts the Companion loop. Each loop retries unsuccessful attaches every second and reconnects when its Provider Binder dies. [AppBridge](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt) · [AppBridgeTargets](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt) · [DaemonRuntime](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)
+Each `AppBridge` has one Android user ID. Daemon uses it to open `BRIDGE_AUTHORITY` through `IActivityManager.getContentProviderExternal` and to check both the reply's user ID and the user portion of its App UID. [AppBridge](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt) · [AppBridgeTargets](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)
+
+| App | Android user | Published session |
+| --- | --- | --- |
+| Primary | Selected Managed Profile | `primaryBinding.session`, exposed as `session` |
+| Companion | Main User (user 0) | `companionSession` |
+
+The first valid Primary session establishes package, installer and Ensure resources, completes `firstSession` and starts the Companion loop. Each loop retries unsuccessful attaches every second and reconnects when its Provider Binder dies. Withdrawing Companion's session leaves Primary's binding in place. [DaemonRuntime](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)
 
 ### Attach request and reply
 

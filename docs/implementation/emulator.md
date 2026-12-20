@@ -249,9 +249,15 @@ The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed`, `t
 
 ### Companion process restart
 
-Both VPN scenarios finish with a second instrumentation run in Main User. The first run connects Companion, starts both VPNs and records the process IDs, session nonce and persisted URI details in private test storage. After `tekitCompanionRestartPrepared=passed`, the runner stops the Main User app and checks that Primary has lost its Companion session while its own VPN stays up. The runner turns off the saved switch through Primary's Debug receiver and waits for the local VPN and policy to stop with Companion disconnected.
+Both VPN scenarios include a second instrumentation run in Main User. The first run connects Companion, starts both VPNs and records the process IDs, session nonce and persisted URI details in private test storage. After `tekitCompanionRestartPrepared=passed`, the runner stops the Main User app and checks that Primary has lost its Companion session while its own VPN stays up. The runner turns off the saved switch through Primary's Debug receiver and waits for the local VPN and policy to stop with Companion disconnected.
 
 The second run requires a new Companion PID and the original Primary PID. Companion must sync the off value before the test opens any UI or queries the Provider. The persisted URI and its timestamp must match the checkpoint. Primary must reject the previous nonce. The test starts and stops both VPNs over the recovered connection, disconnects Companion and clears the checkpoint before reporting `tekitCompanionRestart=passed`.
+
+### Daemon sessions with both users installed
+
+After the direct connection closes, the host installer scenario runs the Debug bridge check with `--both-users`. Primary must complete the handshake through the permission read. The fixture accepts a subsequent simulated setup request if Primary has one pending. It opens the Main User bridge and verifies that both Providers report the same APK and app ID with distinct Android user IDs and UIDs.
+
+[SessionAccess](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) must map those UIDs to their respective attachments. The fixture checks that Companion can query the lifecycle and that policy, permissions and setup are restricted to Primary. Stopping Companion's bridge must leave the original Primary binding available. After withdrawing both sessions the process reports `TEKIT_BRIDGE_USERS_OK` following the three Primary markers. The runner checks the deployed profile ID and product version on every marker.
 
 <a id="单用户管理权限启动回执与-uri-授权"></a>
 

@@ -141,7 +141,8 @@ internal class DaemonRuntime {
 
     /** Verifies the target, claims the instance and starts serving. */
     fun start(targetUserId: Int) {
-        this.targetUserId = DaemonTarget.requireValid(targetUserId)
+        val bridgeTargets = daemonBridgeTargets(targetUserId)
+        this.targetUserId = bridgeTargets.primaryUserId
         cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
         if (!cgroupDetached) {
             Log.w(TAG, "the process did not leave its launcher cgroup")
@@ -198,27 +199,22 @@ internal class DaemonRuntime {
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
-        val bridgeTargets = daemonBridgeTargets(targetUserId)
         bridge = AppBridge(
             providers = providers,
             daemon = server.asBinder(),
             scope = scope,
-            providerUserId = bridgeTargets.primary.providerUserId,
-            expectedUserId = bridgeTargets.primary.expectedUserId,
+            appUserId = bridgeTargets.primaryUserId,
             onAttached = ::onAppAttached,
             onDetached = ::onAppDetached,
         )
-        companionBridge = bridgeTargets.companion.let { target ->
-            AppBridge(
-                providers = providers,
-                daemon = server.asBinder(),
-                scope = scope,
-                providerUserId = target.providerUserId,
-                expectedUserId = target.expectedUserId,
-                onAttached = ::onCompanionAttached,
-                onDetached = ::onCompanionDetached,
-            )
-        }
+        companionBridge = AppBridge(
+            providers = providers,
+            daemon = server.asBinder(),
+            scope = scope,
+            appUserId = bridgeTargets.companionUserId,
+            onAttached = ::onCompanionAttached,
+            onDetached = ::onCompanionDetached,
+        )
         handlers.registerDaemonQueries(
             state = { lifecycle.state },
             session = { session },

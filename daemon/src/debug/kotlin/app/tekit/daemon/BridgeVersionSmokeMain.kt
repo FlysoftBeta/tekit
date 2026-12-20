@@ -26,7 +26,9 @@ object BridgeVersionSmokeMain {
                     Build.HARDWARE == "ranchu" && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64",
             ) { "The bridge version smoke requires an Android 9 x86_64 emulator" }
             check(Process.myUid() == Endpoints.SYSTEM_UID) { "The bridge version smoke requires the system UID" }
-            val userId = checkNotNull(DaemonMain.parseTargetUserId(arrayOf("boot", *args))) {
+            val bothUsers = args.size == 2 && args[1] == "--both-users"
+            val bootArgs = if (bothUsers) arrayOf("boot", args[0]) else arrayOf("boot", *args)
+            val userId = checkNotNull(DaemonMain.parseTargetUserId(bootArgs)) {
                 "Expected one managed profile user ID"
             }
             if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
@@ -39,8 +41,11 @@ object BridgeVersionSmokeMain {
             verifyRejectedVersions(client, userId)
             println("TEKIT_BRIDGE_VERSION_OK user=$userId productVersion=${DaemonVersion.productVersion}")
             DaemonTarget.requireSelected(userId, system, mainSettings)
-            PrimaryHandshakeSmoke.verify(client, userId)
+            PrimaryHandshakeSmoke.verify(client, userId, bothUsers)
             println("TEKIT_BRIDGE_HANDSHAKE_OK user=$userId productVersion=${DaemonVersion.productVersion}")
+            if (bothUsers) {
+                println("TEKIT_BRIDGE_USERS_OK user=$userId productVersion=${DaemonVersion.productVersion}")
+            }
         } catch (failure: Throwable) {
             failure.printStackTrace(System.err)
             exitProcess(1)
