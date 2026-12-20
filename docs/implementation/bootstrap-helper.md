@@ -6,7 +6,7 @@ Bootstrap deploys Primary into the Managed Profile selected by the work profile 
 
 Bootstrap runs with the authorized ADB shell identity. It checks that Main User is in the foreground, running, and unlocked with the keyguard dismissed. It checks these conditions again before opening Primary.
 
-The [device entry point](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) accepts one base APK for `app.tekit` and an optional `--app-config` path. Bootstrap requires a single APK on `CLASSPATH`. An explicit APK argument must resolve to the same canonical path. Extra APK arguments, unknown options, and repeated or blank configuration paths fail input validation.
+The [device entry point](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) uses the single `app.tekit` base APK on `CLASSPATH`. An optional APK argument must be nonblank and resolve to that same canonical path. Bootstrap also accepts one optional `--app-config` path. Extra APK arguments, unknown options, and repeated or blank configuration paths fail input validation.
 
 [APK validation](../../bootstrap/src/main/kotlin/app/tekit/adb/ApkMetadata.kt) requires the full Android `longVersionCode` to equal `110` and `versionName` to equal `tekit`. Bootstrap checks this identity before changing the profile and again on the installed package. The [deployment receipt](protocol.md#bootstrap-回执) reports the product version and APK digest separately.
 

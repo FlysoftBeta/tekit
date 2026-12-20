@@ -65,8 +65,7 @@ object BootstrapMain {
     private data class BootstrapOptions(val apkPath: String, val appConfigPath: String?)
 
     /**
-     * `BootstrapMain <apk> [--app-config <path>]`. The APK falls back to the `CLASSPATH` entry;
-     * an unknown option or a second APK argument is a clear failure.
+     * `BootstrapMain [<apk>] [--app-config <path>]`. Omitting the APK selects the `CLASSPATH` entry.
      */
     private fun parseOptions(args: Array<String>): BootstrapOptions {
         var apkArgument: String? = null
@@ -110,7 +109,7 @@ object BootstrapMain {
         if (!apk.isFile) {
             throw BootstrapFailure("the bootstrap APK does not exist: ${apk.absolutePath}")
         }
-        if (!configured.isNullOrBlank() && File(configured).canonicalFile != apk.canonicalFile) {
+        if (configured != null && (configured.isBlank() || File(configured).canonicalFile != apk.canonicalFile)) {
             throw BootstrapFailure("the APK argument must select the tekit APK on CLASSPATH")
         }
         return apk.absolutePath

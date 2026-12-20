@@ -21,7 +21,9 @@ class PrimaryDeploymentReceiptTest {
         assertEquals(base.absolutePath, BootstrapMain.resolveApkPath(alias.path, base.path))
 
         val other = files.newFile("other.apk")
-        assertThrows(BootstrapFailure::class.java) { BootstrapMain.resolveApkPath(other.path, base.path) }
+        for (argument in listOf("", "   ", other.path)) {
+            assertThrows(BootstrapFailure::class.java) { BootstrapMain.resolveApkPath(argument, base.path) }
+        }
         for (path in listOf(null, "", base.path + File.pathSeparator + other.path)) {
             assertThrows(BootstrapFailure::class.java) { BootstrapMain.resolveApkPath(base.path, path) }
         }
