@@ -2,6 +2,8 @@ package app.tekit.sharing
 
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -87,6 +89,58 @@ class CompanionStatusReadSessionTest {
         assertEquals(ready(true, false), session.poll("first") {
             PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) { longArrayOf(1, 0) }
         })
+    }
+
+    @Test
+    fun `observation follows the authenticated URI and closes when the read session ends`() {
+        val session = CompanionStatusReadSession()
+        val registered = mutableListOf<String>()
+        val unregistered = mutableListOf<String>()
+        val snapshot = PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) { longArrayOf(1, 0) }
+        val register: (String, () -> Unit) -> AutoCloseable = { uri, _ ->
+            registered += uri
+            AutoCloseable { unregistered += uri }
+        }
+
+        session.updateObservation(register)
+        assertEquals(emptyList<String>(), registered)
+
+        session.poll("first") { snapshot }
+        session.updateObservation(register)
+        session.updateObservation(register)
+        assertEquals(listOf("first"), registered)
+
+        session.poll("replacement") { snapshot }
+        session.updateObservation(register)
+        assertEquals(listOf("first", "replacement"), registered)
+        assertEquals(listOf("first"), unregistered)
+
+        session.refresh { CompanionStatusView.Unavailable }
+        session.updateObservation(register)
+        assertEquals(registered, unregistered)
+
+        session.poll("replacement") { snapshot }
+        session.updateObservation(register)
+        session.close()
+        session.close()
+        assertEquals(listOf("first", "replacement", "replacement"), registered)
+        assertEquals(registered, unregistered)
+    }
+
+    @Test
+    fun `a change received between reads wakes the same authenticated session before the fallback`() = runBlocking {
+        CompanionStatusReadSession().use { session ->
+            val snapshot = PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) { longArrayOf(0, 0) }
+            assertEquals(ready(true, false), session.poll("first") { snapshot })
+            lateinit var notifyChange: () -> Unit
+            session.updateObservation { _, invalidate ->
+                notifyChange = invalidate
+                AutoCloseable {}
+            }
+            notifyChange()
+            withTimeout(5_000) { session.awaitRefresh(60_000) }
+            assertEquals(ready(false, false), session.poll("first") { error("Expected the existing Binder") })
+        }
     }
 
     private fun CompanionStatusReadSession.poll(uri: String, query: () -> PrimaryStatusSnapshot?) = refresh {

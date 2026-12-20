@@ -3,6 +3,7 @@ package app.tekit.sharing
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
 import android.os.Process
@@ -103,6 +104,14 @@ internal class CompanionStatusSharing(private val context: Context) {
                 } else CompanionStatusView.Unavailable
             }
         }
+    }
+
+    fun observe(uri: String, invalidated: () -> Unit): AutoCloseable? = companionStatusOperation(null) {
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) = invalidated()
+        }
+        resolver.registerContentObserver(Uri.parse(uri), false, observer)
+        AutoCloseable { companionStatusOperation(Unit) { resolver.unregisterContentObserver(observer) } }
     }
 
     private fun queryReader(uri: Uri): PrimaryStatusSnapshot? =

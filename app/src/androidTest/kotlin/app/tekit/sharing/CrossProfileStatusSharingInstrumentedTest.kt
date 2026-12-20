@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +35,7 @@ import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -124,7 +126,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertReaderPreferences(firstReader, SharedPrimaryPreferences(true, false))
         assertVpnUnpairedAndOff(profileUser)
 
-        saveAutoActivationOff(profileUser)
+        saveAutoActivationOffAndAwaitNotification(profileUser, firstUri)
         assertTrue("Companion did not refresh the visible preferences", device.wait(
             Until.gone(exactText(R.string.status_sharing_preference_on)),
             UI_TIMEOUT_MS,
@@ -135,6 +137,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertReaderPreferences(firstReader, SharedPrimaryPreferences(false, false))
         assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusNotification", "passed") })
 
         val activeReader = if (profileAvailabilitySmokeEnabled) {
             val restartedReader = verifyStatusSharingAcrossProfileRestart(
@@ -527,11 +530,29 @@ class CrossProfileStatusSharingInstrumentedTest {
         throw AssertionError("Tekit did not show ${app.getString(value)} for ${app.getString(label)}")
     }
 
-    private fun saveAutoActivationOff(profileUser: Int) {
-        val component = ComponentName(app, StatusSharingPreferenceReceiver::class.java).flattenToShortString()
-        val action = StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF
-        val output = shell("am broadcast --user $profileUser -a $action -n $component")
-        assertTrue(output, output.lineSequence().any { it.trim() == "Broadcast completed: result=${Activity.RESULT_OK}" })
+    private fun saveAutoActivationOffAndAwaitNotification(profileUser: Int, grantUri: Uri) {
+        val notification = CompletableDeferred<Uri?>()
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                notification.complete(uri)
+            }
+        }
+        val parent = Uri.parse("content://${app.packageName}.status-sharing$PATH_PREFIX$profileUser")
+        resolver.registerContentObserver(grantUri, false, observer)
+        try {
+            val component = ComponentName(app, StatusSharingPreferenceReceiver::class.java).flattenToShortString()
+            val action = StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF
+            val output = shell("am broadcast --user $profileUser -a $action -n $component")
+            assertTrue(output, output.lineSequence().any { it.trim() == "Broadcast completed: result=${Activity.RESULT_OK}" })
+
+            val changedUri = checkNotNull(runBlocking { withTimeoutOrNull(UI_TIMEOUT_MS) { notification.await() } }) {
+                "Companion did not receive a URI notification for Primary's saved preference change"
+            }
+            assertTrue("Expected the token-free Primary preferences URI in the notification",
+                changedUri == parent || changedUri == qualifiedStatusUri(parent, profileUser))
+        } finally {
+            resolver.unregisterContentObserver(observer)
+        }
     }
 
     private fun pairVpn(profileUser: Int) {

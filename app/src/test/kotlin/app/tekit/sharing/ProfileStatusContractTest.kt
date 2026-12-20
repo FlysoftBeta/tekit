@@ -113,6 +113,7 @@ class ProfileStatusContractTest {
     fun `preferences path identifies exactly one managed user and grant`() {
         val token = "c9c4806a-0cea-4070-b79f-e7beced9d577"
         assertEquals(StatusGrant(10, token), parseStatusGrantPath("/preferences/10/$token"))
+        assertNull(parseStatusGrantPath("/preferences/10"))
         assertNull(parseStatusGrantPath("/preferences/0/$token"))
         assertNull(parseStatusGrantPath("/preferences/010/$token"))
         assertNull(parseStatusGrantPath("/preferences/99999/$token"))

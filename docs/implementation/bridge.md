@@ -104,13 +104,15 @@ Primary sends `app.tekit.status.AUTHORIZE_COMPANION` through the Android parent-
 
 The first authorized query completes the handoff even if Primary returns an empty cursor. An outstanding request expires after two minutes. When the Activity result arrives, Primary clears any pending request for that attempt. Companion retains the in-flight operation in a ViewModel across rotation and cancels it if management access is lost.
 
-### 取得只读 Binder
+### Read-only Binder
 
-Companion 用 `ContentResolver.query` 查询 Primary 的 `ProfileStatusProvider`。Provider 未导出，要求资料解锁，URI 读授权限定在对应路径。游标提供初始偏好，`Cursor.extras` 的 `app.tekit.status.reader` 键携带 [`IPrimaryStatusReader`](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl)。Companion 取得引用后关闭游标，在本次前台刷新期间通过 `readPreferences()` 读取最新保存值。状态共享独立于 Daemon 和跨资料 VPN 会话。
+Companion queries Primary's unexported `ProfileStatusProvider` through the exact URI grant. The cursor contains the first saved values. Its extras carry [`IPrimaryStatusReader`](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl) under `app.tekit.status.reader`. Companion closes the cursor and uses `readPreferences()` while the page is in the foreground. Daemon and the VPN session can both be offline.
 
 The endpoint binds the first query's URI and caller UID. Each Binder call checks the actual caller. Before and after reading the preferences, Primary verifies the Main User package and app ID, profile selection, management authority, unlock state, URI and Android read grant. Companion checks the grant and profile before displaying the values. Revocation also invalidates existing Binder references.
 
-首次查询使用空 projection 与查询条件。游标列和 Binder 返回的 `long[]` 使用相同的字段顺序。
+Primary signals changes to either saved preference with `ContentResolver.notifyChange` on `content://app.tekit.status-sharing/preferences/<profileUser>`. The notification contains neither the UUID nor any preference value. Companion observes only the full URI it received from Android. A notification requests a fresh authorized read. The next periodic check also covers lost notifications and revocation.
+
+The initial query uses a null projection and no selection. The cursor columns and Binder `long[]` use the same field order.
 
 | 列 | 值 | 来源 |
 | --- | --- | --- |

@@ -57,7 +57,7 @@ On Primary's status page, open “向域外共享状态” under “状态共享
 
 After accepting the grant, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation follows the Main User mirror and its startup conditions.
 
-The status sharing page reads immediately on resume and waits one second after each read before refreshing. Companion reuses the read-only Binder while the page is in the foreground. A successful read keeps the preferences visible for up to two seconds, and each successful refresh extends that time. The page clears displayed values and stops refreshing when it leaves the foreground, starts or revokes sharing, or loses management access. A Toast reports grant or revocation failures. [Status sharing channel](bridge.md#profile-status-sharing)
+The status sharing page reads immediately on resume. While visible, Companion reuses the read-only Binder and refreshes on a preference change notification or after one second. The two-second display timeout hides values if a read stalls. Pausing the page, changing the grant or losing management access clears the displayed values and stops the current refresh session. A toast reports grant or revocation failures. [Status sharing channel](bridge.md#profile-status-sharing)
 
 <a id="应用页"></a>
 

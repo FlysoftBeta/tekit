@@ -40,6 +40,7 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
+import app.tekit.sharing.ProfileStatusAccess
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
@@ -133,6 +134,7 @@ internal class ProductRuntime(
         updateDisplay = { update -> persistState { state -> state.copy(display = update(state.display)) } },
     )
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
+    private val statusAccess = ProfileStatusAccess(appContext)
     private val logCapture = PrimaryLogs(
         appContext,
         File(DaemonCommand.LOG_BUFFER_PATH),
@@ -551,11 +553,15 @@ internal class ProductRuntime(
     }
 
     private fun publishState(state: AppState, initial: Boolean) {
-        synchronized(publishLock) {
+        val sharedPreferencesChanged = synchronized(publishLock) {
             val previous = snapshot.state
             mutableSnapshot.value = snapshot.copy(state = state)
             vpn.onStatePublished(previous, state, initial)
+            !initial && (
+                previous.config.autoActivation != state.config.autoActivation || previous.vpnWanted != state.vpnWanted
+            )
         }
+        if (sharedPreferencesChanged) scope.launch { statusAccess.notifyPreferencesChanged() }
     }
 
     private fun publish(transform: (Snapshot) -> Snapshot) {

@@ -47,6 +47,12 @@ internal class ProfileStatusAccess(private val context: Context) {
     fun qualifiedUri(grant: StatusGrant): Uri = Uri.Builder().scheme("content")
         .encodedAuthority("${grant.userId}@$authority").path("$PATH_PREFIX${grant.userId}/${grant.token}").build()
 
+    @Suppress("DEPRECATION")
+    fun notifyPreferencesChanged() = statusOperation(Unit) {
+        val uri = Uri.Builder().scheme("content").authority(authority).path("$PATH_PREFIX$userId").build()
+        context.contentResolver.notifyChange(uri, null, false)
+    }
+
     fun parseQualifiedUri(uri: Uri): StatusGrant? = parseStatusGrantPath(uri.encodedPath.orEmpty())
         ?.takeIf { uri == qualifiedUri(it) }
 
