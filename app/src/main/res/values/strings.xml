@@ -318,7 +318,6 @@
     <string name="vpn_pair_disconnected">未连接</string>
     <string name="vpn_pair_connecting">正在连接</string>
     <string name="vpn_pair_connected">已连接</string>
-    <string name="vpn_pair_needs_owner">Tekit 需要域内的 Profile Owner 权限才能连接域外 VPN</string>
     <string name="vpn_pair_unavailable">跨资料连接入口不可用</string>
     <string name="vpn_pair_failed">无法连接域外 VPN：%1$s</string>
     <string name="vpn_intent_title">域内的 VPN 设置</string>
@@ -539,6 +538,7 @@
     <string name="status_sharing_preference_off">设为关闭</string>
     <string name="status_sharing_revoke">撤销状态共享</string>
     <string name="status_sharing_pair_failed">无法建立状态共享</string>
+    <string name="status_sharing_launch_failed">无法打开状态共享：%1$s</string>
     <string name="status_sharing_revoke_failed">无法撤销状态共享</string>
     <string name="status_summary">Daemon、激活、VPN 与无障碍</string>
     <string name="status_ok">正常</string>
