@@ -120,19 +120,19 @@ internal class PrimaryStatusSharing(private val context: Context) {
         return preferences
     }
 
-    private fun requireAuthorization(uri: Uri, callerPackage: String?, uid: Int, pid: Int): OutgoingStatusGrant {
-        if (callerPackage != context.packageName || !matchesStatusPeer(access.uid, uid, Endpoints.USER_ID) ||
-            !access.primaryAllowed() || !access.users.isUserUnlocked || access.managedProfileUser != access.userId
-        ) throw SecurityException("Status sharing grant required")
-        val recorded = access.recordedUri(GRANT) ?: throw SecurityException("Status sharing grant required")
-        val grant = access.parseQualifiedUri(recorded)?.takeIf { it.userId == access.userId }
-            ?: throw SecurityException("Status sharing grant required")
-        val outgoing = outgoingGrant(grant)
-        if (!outgoing.acceptsQuery(System.currentTimeMillis()) || uri != access.localUri(recorded) ||
-            !access.hasReadGrant(uri, pid, uid) || !access.isPersisted(recorded, resolver.outgoingPersistedUriPermissions)
-        ) throw SecurityException("Status sharing grant required")
-        return outgoing
-    }
+    private fun requireAuthorization(uri: Uri, callerPackage: String?, uid: Int, pid: Int): OutgoingStatusGrant =
+        statusOperation(null) {
+            if (callerPackage != context.packageName || !matchesStatusPeer(access.uid, uid, Endpoints.USER_ID) ||
+                !access.primaryAllowed() || !access.users.isUserUnlocked || access.managedProfileUser != access.userId
+            ) return@statusOperation null
+            val recorded = access.recordedUri(GRANT) ?: return@statusOperation null
+            val grant = access.parseQualifiedUri(recorded)?.takeIf { it.userId == access.userId }
+                ?: return@statusOperation null
+            outgoingGrant(grant).takeIf {
+                it.acceptsQuery(System.currentTimeMillis()) && uri == access.localUri(recorded) &&
+                    access.hasReadGrant(uri, pid, uid) && access.isPersisted(recorded, resolver.outgoingPersistedUriPermissions)
+            }
+        } ?: throw SecurityException("Status sharing grant required")
 
     private fun outgoingGrant(grant: StatusGrant): OutgoingStatusGrant = OutgoingStatusGrant(
         grant.token, settings.getLong(DEADLINE, Long.MIN_VALUE), settings.getBoolean(CONFIRMED, false),

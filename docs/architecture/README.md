@@ -28,7 +28,7 @@ flowchart LR
     Outputs["Main User 设置与系统服务"]
   end
   Primary <-->|"用户授权的 VPN 会话"| Companion
-  Companion -->|"用户授权的只读偏好查询"| Primary
+  Companion -->|"单条 URI 读授权与只读 Binder"| Primary
   Primary ---|"Primary 会话"| Daemon["Daemon｜固定资料目标"]
   Companion ---|"Companion 会话"| Daemon
   Daemon -->|"固定 Main User 作用域"| Outputs
@@ -89,7 +89,7 @@ flowchart LR
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
 | 资料与跨用户会话 | Bootstrap 请求 Android 创建资料并保存用户 ID，或使用指针指定的资料。Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
-| 状态共享 | Android 转交单条 URI 的读授权，Companion 直接查询 Primary 的只读 Provider | [跨资料 Intent 与 URI 读授权](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
+| 状态共享 | Android 转交单条 URI 的读授权。Primary 的 Provider 提供初始偏好和只读 Binder，Companion 在共享页前台通过 Binder 刷新 | [跨资料 Intent 与 URI 读授权](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>

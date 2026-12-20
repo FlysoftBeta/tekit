@@ -9,6 +9,8 @@
 -keep class app.tekit.protocol.** { *; }
 -keep class app.tekit.activation.** { *; }
 -keep class app.tekit.bridge.** { *; }
+-keep interface app.tekit.sharing.IPrimaryStatusReader { *; }
+-keep class app.tekit.sharing.IPrimaryStatusReader$* { *; }
 
 # Every tekit class and member keeps its name, so crash traces show the source names. Shrinking
 # and optimization still run; the rules above keep the cross-process entrypoints whole. The source

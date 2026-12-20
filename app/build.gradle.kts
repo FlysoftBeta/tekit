@@ -66,6 +66,7 @@ android {
         "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
 
     buildFeatures {
+        aidl = true
         compose = true
         buildConfig = true
     }

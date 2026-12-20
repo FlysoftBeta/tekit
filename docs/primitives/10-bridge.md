@@ -92,6 +92,7 @@ fun attach(authority: String, userId: Int, service: IBinder): Attachment {
 ## 10.4 跨用户与 fd 生命周期约束
 
 - 同步的 provider open/call 可用于交付 Binder 端点。后续调用直接通过已取得的 Binder 接口进行，端点可以监视对端进程死亡。
+- 查询返回的游标可通过 [`setExtras(Bundle)`](https://developer.android.com/reference/android/database/AbstractCursor#setExtras(android.os.Bundle)) 附带元数据。[Android 9 的跨进程游标](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/database/CursorToBulkCursorAdaptor.java#L245-L253) 转发 `getExtras()`。提供方可用 [`Bundle.putBinder`](https://developer.android.com/reference/android/os/Bundle#putBinder(java.lang.String,android.os.IBinder)) 传入端点，接收方在关闭游标前用 `getBinder` 取得引用。端点每次处理请求时都能通过 `Binder.getCallingUid()` 和 `Binder.getCallingPid()` 获取本次调用者身份。
 - 连接 owner 的查询由拥有 VPN 的进程在其 UID 下执行。见 [连接归属](11-rewriter.md)。
 - 跨用户的 TUN fd 副本指向同一个 TUN 设备。VPN 网络与 TUN 设备由创建它们的 `VpnService` 及其用户
   管理。服务停止、系统撤销 VPN 或切换用户后，副本能否继续读写取决于设备和系统行为，需在目标设备验证。

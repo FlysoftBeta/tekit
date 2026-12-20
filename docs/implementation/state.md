@@ -42,7 +42,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 ## 已共享偏好的读取
 
-Primary 的状态共享 Provider 通过 `AppStateStore.readSharedPreferences()` 读取 `app-state.json`，提取 `config.autoActivation` 和 `vpnWanted`。每次从同一个已持久化记录解码两项。`AppStateCodec.decodeSharedPreferences()` 要求当前 schema、可成功解码的产品记录和两项显式的 JSON 布尔值。
+Primary 的状态共享 Provider 和只读 Binder 都通过 `AppStateStore.readSharedPreferences()` 读取 `app-state.json`，提取 `config.autoActivation` 和 `vpnWanted`。每次从同一个已持久化记录解码两项。`AppStateCodec.decodeSharedPreferences()` 要求当前 schema、可成功解码的产品记录和两项显式的 JSON 布尔值。
 
 文件缺失、读取失败、格式或版本不符、任一偏好缺失或类型无效时，已授权查询返回空结果。读取路径只打开产品记录的正式文件，初始化、迁移与写入归 Primary 主进程的产品运行时。Companion 持久化授权 URI，页面使用前台刷新得到的值。自动激活使用 Main User 镜像，VPN 转发使用跨资料 VPN 会话接收的意图。
 

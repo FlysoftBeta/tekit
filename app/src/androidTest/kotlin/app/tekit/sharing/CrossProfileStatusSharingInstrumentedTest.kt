@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
@@ -121,7 +122,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         val firstPermission = singleStatusReadGrant(profileUser)
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
-        assertProviderPreferences(firstUri, SharedPrimaryPreferences(true, false))
+        val firstReader = assertProviderPreferences(firstUri, SharedPrimaryPreferences(true, false))
+        assertReaderPreferences(firstReader, SharedPrimaryPreferences(true, false))
         assertVpnUnpairedAndOff(profileUser)
 
         saveAutoActivationOff(profileUser)
@@ -132,13 +134,19 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
+        assertReaderPreferences(firstReader, SharedPrimaryPreferences(false, false))
         assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
 
-        if (profileAvailabilitySmokeEnabled) {
-            verifyStatusSharingAcrossProfileRestart(profileUser, profile, firstPermission, firstUri)
-            verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri)
+        val activeReader = if (profileAvailabilitySmokeEnabled) {
+            val restartedReader = verifyStatusSharingAcrossProfileRestart(
+                profileUser, profile, firstPermission, firstUri, firstReader,
+            )
+            verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri, restartedReader)
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitProfileAvailabilitySmoke", "passed") })
+            restartedReader
+        } else {
+            firstReader
         }
 
         pairVpn(profileUser)
@@ -152,11 +160,14 @@ class CrossProfileStatusSharingInstrumentedTest {
             val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
             assertShownPreference(R.string.status_sharing_vpn_switch, value)
             assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-            assertProviderPreferences(firstUri, SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted))
+            val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
+            assertReaderPreferences(activeReader, expected)
+            assertProviderPreferences(firstUri, expected)
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
         }
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
+        assertStatusReaderDenied(activeReader)
         assertTrue(hasVpnGrant(profileUser))
         assertVpnPairedAndOff()
 
@@ -166,8 +177,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         val secondUri = qualifiedStatusUri(singleStatusReadGrant(profileUser).uri, profileUser)
         assertNotEquals(firstUri, secondUri)
-        assertProviderPreferences(secondUri, SharedPrimaryPreferences(false, false))
+        val secondReader = assertProviderPreferences(secondUri, SharedPrimaryPreferences(false, false))
+        assertReaderPreferences(secondReader, SharedPrimaryPreferences(false, false))
         assertStatusReadDenied(firstUri)
+        assertStatusReaderDenied(activeReader)
 
         openPrimaryStatusSharing(profileUser)
         findText(R.string.status_sharing_shared)
@@ -175,6 +188,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.status_sharing_unpaired)
         openCompanionStatusSharing()
         assertStatusSharingCleared(profileUser, firstUri, secondUri)
+        assertStatusReaderDenied(secondReader)
         assertTrue(hasVpnGrant(profileUser))
         assertVpnPairedAndOff()
 
@@ -184,6 +198,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertTrue(statusGrants(profileUser).isEmpty())
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
         }
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusReader", "passed") })
     }
 
     private fun openPrimaryStatusSharing(profileUser: Int) {
@@ -249,7 +264,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         profile: UserHandle,
         permission: UriPermission,
         uri: Uri,
-    ) {
+        reader: IPrimaryStatusReader,
+    ): IPrimaryStatusReader {
         val users = checkNotNull(app.getSystemService(UserManager::class.java))
         val mainUser = UserHandle.getUserHandleForUid(0)
         assertTrue("Profile restart requires an Android 9 x86_64 emulator", Build.VERSION.SDK_INT == 28 &&
@@ -277,6 +293,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             findText(R.string.status_sharing_unavailable)
             assertPreferencesHidden()
             assertStatusReadGrantUnchanged(profileUser, permission)
+            assertThrows(RemoteException::class.java) { reader.readPreferences() }
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -298,11 +315,19 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertStatusReadGrantUnchanged(profileUser, permission)
-        assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
+        val restoredReader = assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
+        assertNotEquals(reader.asBinder(), restoredReader.asBinder())
+        assertReaderPreferences(restoredReader, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
+        return restoredReader
     }
 
-    private fun verifyStatusSharingAcrossProfilePointerChange(profileUser: Int, permission: UriPermission, uri: Uri) {
+    private fun verifyStatusSharingAcrossProfilePointerChange(
+        profileUser: Int,
+        permission: UriPermission,
+        uri: Uri,
+        reader: IPrimaryStatusReader,
+    ) {
         assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
             PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
         val original = checkNotNull(Settings.Global.getString(resolver, Endpoints.MANAGED_PROFILE_USER_KEY))
@@ -311,6 +336,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         try {
             writeProfilePointer(missingProfile.toString())
             assertEquals(missingProfile, ManagedProfilePointer.read(app))
+            assertStatusReaderDenied(reader)
             assertStatusReadDenied(uri)
             findText(R.string.status_sharing_unavailable)
             assertPreferencesHidden()
@@ -334,6 +360,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertStatusReadGrantUnchanged(profileUser, permission)
+        assertReaderPreferences(reader, SharedPrimaryPreferences(false, false))
         assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
     }
@@ -353,14 +380,26 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
     }
 
-    private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences) {
+    private fun assertStatusReaderDenied(reader: IPrimaryStatusReader) {
+        assertThrows(SecurityException::class.java) { reader.readPreferences() }
+    }
+
+    private fun assertReaderPreferences(reader: IPrimaryStatusReader, expected: SharedPrimaryPreferences) {
+        assertArrayEquals(
+            longArrayOf(if (expected.autoActivation) 1L else 0L, if (expected.vpnWanted) 1L else 0L),
+            reader.readPreferences(),
+        )
+    }
+
+    private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences): IPrimaryStatusReader =
         checkNotNull(resolver.query(uri, null, null, null, null)).use { cursor ->
             assertArrayEquals(STATUS_COLUMNS, cursor.columnNames)
             assertEquals(1, cursor.count)
             assertTrue(cursor.moveToFirst())
             assertEquals(expected, decodeStatusValues(cursor.getLong(0), cursor.getLong(1)))
+            val binder = checkNotNull(cursor.extras.getBinder(STATUS_READER)) { "Provider did not return a status reader" }
+            checkNotNull(IPrimaryStatusReader.Stub.asInterface(binder))
         }
-    }
 
     private fun assertShownPreference(label: Int, value: Int) {
         val labelSelector = exactText(label)

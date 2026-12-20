@@ -197,14 +197,19 @@ function status(code, name = 'executes') {
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
 
-test('requires the selected smoke completion report in addition to a passing test', () => {
+test('requires the status reader and the selected scenario in addition to a passing test', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
-    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${profileReport}\r\r\n${ordinaryOutput}`, false));
-    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, true));
+    const reader = 'INSTRUMENTATION_STATUS: tekitStatusReader=passed';
+    for (const [vpn, scenario] of [[false, profileReport], [true, vpnReport]]) {
+        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${ordinaryOutput}`, vpn),
+            /tekitStatusReader=passed/);
+        assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(
+            `${scenario}\r\r\n${reader}\r\n${ordinaryOutput}`, vpn));
+    }
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
         /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);

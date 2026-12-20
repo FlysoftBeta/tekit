@@ -406,9 +406,12 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
 
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     instrumentationCount(output);
-    const report = vpnSmoke ? 'tekitVpnSmoke=passed' : 'tekitProfileAvailabilitySmoke=passed';
-    if (!adbLines(output).includes(`INSTRUMENTATION_STATUS: ${report}`)) {
-        throw new Error(`Cross-profile smoke instrumentation did not report ${report}`);
+    const lines = adbLines(output);
+    const scenario = vpnSmoke ? 'tekitVpnSmoke=passed' : 'tekitProfileAvailabilitySmoke=passed';
+    for (const report of [scenario, 'tekitStatusReader=passed']) {
+        if (!lines.includes(`INSTRUMENTATION_STATUS: ${report}`)) {
+            throw new Error(`Cross-profile smoke instrumentation did not report ${report}`);
+        }
     }
 }
 

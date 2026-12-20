@@ -100,16 +100,22 @@ Primary 通过 Android 的 Managed Profile 到父用户 Intent 转发发起 `app
 
 用户选择「允许查看」后，Companion 在确认窗口的 `ViewModel` 中保留本次操作。屏幕旋转时，新窗口接收同一次操作的结果。失去管理权限或关闭确认窗口会取消进行中的操作。进程重建后，尚未完成的确认需要用户重新批准。
 
-Companion 用 `ContentResolver.query` 直接读取 Primary 的 `ProfileStatusProvider`。Provider 为未导出、非 Direct Boot aware，URI 读授权限定在对应路径。每次查询读取产品记录前后，Primary 核对 Main User 中同包同 app ID 的调用方、当前资料归属及管理权限、解锁状态、匹配的配对 URI 和 Android 读授权。Companion 在返回值发布前复查授权与资料可用性。状态共享独立于 Daemon 接入和跨资料 VPN 会话。
+### 取得只读 Binder
 
-调用使用空 projection 与查询条件，响应为固定列顺序的游标。
+Companion 用 `ContentResolver.query` 查询 Primary 的 `ProfileStatusProvider`。Provider 未导出，要求资料解锁，URI 读授权限定在对应路径。游标提供初始偏好，`Cursor.extras` 的 `app.tekit.status.reader` 键携带 [`IPrimaryStatusReader`](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl)。Companion 取得引用后关闭游标，在本次前台刷新期间通过 `readPreferences()` 读取最新保存值。状态共享独立于 Daemon 和跨资料 VPN 会话。
+
+端点绑定首次查询的 URI 和调用 UID。每次 Binder 调用都核对实际调用者。读取产品记录前后，Primary 核对 Main User 中同包同 app ID 的调用方、当前资料归属及管理权限、解锁状态、匹配的配对 URI 和 Android 读授权。Companion 在显示结果前复查授权与资料可用性。原授权失效后，旧端点拒绝读取。
+
+首次查询使用空 projection 与查询条件。游标列和 Binder 返回的 `long[]` 使用相同的字段顺序。
 
 | 列 | 值 | 来源 |
 | --- | --- | --- |
 | `auto_activation_preference` | 整数 `0` 或 `1` | `config.autoActivation` |
 | `vpn_switch_preference` | 整数 `0` 或 `1` | `vpnWanted` |
 
-有效响应包含一行，两列分别用 `0` 表示偏好设为关闭、`1` 表示设为开启。已授权但产品记录不可用时返回空游标。授权校验失败会拒绝查询。来源资料暂停、锁定或不可访问、查询出错或响应格式不符时，Companion 显示暂时无法读取偏好。缺少记录的授权 URI 或持久化授权已经消失时，Companion 显示配对指引。保存值的读取和校验见[已共享偏好的读取](state.md#shared-preference-record)。
+有效响应为一行两列或两个数组元素。产品记录暂不可用时，首次查询返回带端点的空游标，Binder 读取返回空数组。资料暂停、锁定、连接中断、缺少端点或响应格式不符时，Companion 显示暂时无法读取偏好。授权有效且资料恢复可用后，页面可通过原 URI 重新取得端点。缺少授权 URI 或持久化授权已经消失时，Companion 显示配对指引。保存值的读取和校验见[已共享偏好的读取](state.md#shared-preference-record)。
+
+### 撤销
 
 两侧各自在设备保护存储的 `status-sharing` SharedPreferences 中保存授权记录。撤销时先禁止本侧使用授权，再释放 Android 权限。Primary 清除确认标志和申请期限，使 Provider 拒绝该 URI 的查询，随后调用 `revokeUriPermission`。Companion 把 URI 移入待释放记录，停止显示偏好，再释放持久读授权。未完成的接收申请也按此顺序清理。
 

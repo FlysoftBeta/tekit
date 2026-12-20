@@ -105,12 +105,12 @@ Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为�
 
 用例第一次在 Companion 取消确认，检查 Primary 显示未共享、Companion 显示配对指引、持久读授权为空且 VPN 未配对。再次发起并在双方确认后，用例核对 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
 
-Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
+Companion 保持共享页在前台。测试从首次查询的游标中取得只读 Binder，关闭游标，向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好、同一 Binder 的读数和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
 
 默认用例在 VPN 配对前检查两种暂时不可用的情况。
 
-- 测试工作资料停止时，Companion 前台页面隐藏两项偏好。资料重新启动并解锁后，页面自动显示保存值。
-- 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询、Companion 隐藏两项偏好并保留撤销入口。测试在退出该场景时恢复原始指针。
+- 工作资料停止时，Companion 前台页面隐藏两项偏好，原 Binder 调用抛出 `RemoteException`。资料重新启动并解锁后，页面自动显示保存值，测试通过原 URI 取得新的只读 Binder。
+- 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询和已取得的 Binder 调用，Companion 隐藏两项偏好并保留撤销入口。恢复指针后，同一 Binder 可读取保存值。
 
 每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。运行器要求 `tekitProfileAvailabilitySmoke=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
 
@@ -119,7 +119,7 @@ Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收
 1. Companion 撤销后，双方再次在界面确认。新授权只允许读取新的状态 URI，首次授权的 URI 应拒绝查询。
 2. Primary 撤销后，Companion 回到配对指引，两次授权的 URI 均应拒绝查询。
 
-每次撤销后，测试检查 Companion 的持久状态授权和偏好显示已清空，VPN 的读授权和 Binder 会话继续有效，VPN 服务保持停止。默认用例到此结束。自动激活只验证偏好读写。
+每次撤销后，测试检查已取得的状态 Binder 抛出 `SecurityException`，Companion 的持久状态授权和偏好显示已清空，VPN 的读授权和 Binder 会话继续有效，VPN 服务保持停止。两种模式都要求收到 `tekitStatusReader=passed`。自动激活只验证偏好读写。
 
 ## Android 9 双侧 VPN 策略与 TUN 交接
 

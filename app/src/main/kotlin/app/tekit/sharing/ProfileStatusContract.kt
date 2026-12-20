@@ -4,6 +4,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 
 internal const val PATH_PREFIX = "/preferences/"
+internal const val STATUS_READER = "app.tekit.status.reader"
 internal val STATUS_COLUMNS = arrayOf("auto_activation_preference", "vpn_switch_preference")
 
 internal data class StatusGrant(val userId: Int, val token: String)

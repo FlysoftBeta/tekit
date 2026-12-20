@@ -126,14 +126,15 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         stopRefresh()
         if (!foreground || mutating || !checkManagementAccess()) return
         refresh = lifecycleScope.launch {
+            val companionReader = if (primary) null else CompanionStatusReadSession()
             while (foreground && checkManagementAccess()) {
-                if (primary) {
+                if (companionReader == null) {
                     val next = withContext(Dispatchers.IO) { primarySharing.view() }
                     if (!checkManagementAccess()) break
                     primaryStatus = next
                     if (next == PrimarySharingView.Inactive) pairingReceipt = null
                 } else {
-                    val next = withContext(Dispatchers.IO) { companionSharing.view() }
+                    val next = withContext(Dispatchers.IO) { companionSharing.view(companionReader) }
                     if (!checkManagementAccess()) break
                     companionStatus = next
                     expiry?.cancel()
