@@ -27,4 +27,12 @@ class PrimaryStartupReceiptTest {
         assertFalse(PrimaryStartupReceipt.matches("$request:extra", 10, 110))
         assertFalse(PrimaryStartupReceipt.matches(request.replace(":10:", ":010:"), 10, 110))
     }
+
+    @Test
+    fun repeatedPublicationKeepsTheOriginalExpiry() {
+        PrimaryStartupReceipt.publish(otherRequest, 100)
+        PrimaryStartupReceipt.publish(otherRequest, 200)
+        assertEquals(otherRequest, PrimaryStartupReceipt.read(otherRequest, 10, 110, 201))
+        assertNull(PrimaryStartupReceipt.read(otherRequest, 10, 110, 100 + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS))
+    }
 }

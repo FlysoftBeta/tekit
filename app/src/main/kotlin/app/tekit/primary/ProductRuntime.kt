@@ -172,29 +172,34 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /** Processes the optional installer appConfig. Returns false if an applicable config cannot be saved. */
-    internal fun applyInstallerConfig(encoded: String?): Boolean {
-        if (encoded.isNullOrEmpty()) return true
-        val applied = try {
-            record.saveInstallerConfigIfEligible {
-                try {
-                    InstallerAppConfig.decode(encoded)
-                } catch (_: IllegalArgumentException) {
-                    Log.e(TAG, "invalid installer appConfig")
-                    null
+    /** Loads the record and processes the optional installer appConfig before displaying settings. */
+    internal suspend fun prepareSettings(encoded: String?): String? =
+        withContext(Dispatchers.IO) {
+            val applied = try {
+                record.saveInstallerConfigIfEligible {
+                    if (encoded.isNullOrEmpty()) return@saveInstallerConfigIfEligible null
+                    try {
+                        InstallerAppConfig.decode(encoded)
+                    } catch (_: IllegalArgumentException) {
+                        Log.e(TAG, "invalid installer appConfig")
+                        null
+                    }
                 }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RuntimeException) {
+                val message = "保存安装配置失败：${failure.describe()}"
+                reportError(message)
+                return@withContext message
             }
-        } catch (failure: RuntimeException) {
-            reportError("保存安装配置失败：${failure.describe()}")
-            return false
+            if (!record.loaded) return@withContext snapshot.lastError ?: "产品记录未就绪"
+            if (applied) {
+                Log.i(TAG, "applied the installer appConfig")
+                scope.launch { pushCurrentPolicy() }
+                scope.launch { logCapture.applyConfig() }
+            }
+            null
         }
-        if (applied) {
-            Log.i(TAG, "applied the installer appConfig")
-            scope.launch { pushCurrentPolicy() }
-            scope.launch { logCapture.applyConfig() }
-        }
-        return true
-    }
 
     /**
      * Persists a state change, publishes it and pushes the derived policy to a live daemon.
@@ -220,7 +225,7 @@ class ProductRuntime internal constructor(
     /** Persists the config and reconciles device policy when the Primary session is ready. */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
         val next = try {
-            persistState { state -> state.copy(config = block(state.config)) }
+            record.persistConfig(block)
         } catch (failure: RuntimeException) {
             val message = "保存配置失败：${failure.describe()}"
             reportError(message)

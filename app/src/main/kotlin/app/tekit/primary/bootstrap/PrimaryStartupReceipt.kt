@@ -10,7 +10,9 @@ internal object PrimaryStartupReceipt {
     private var ready: Receipt? = null
 
     fun publish(request: String, now: Long) {
-        ready = Receipt(request, now + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS)
+        if (ready?.request != request) {
+            ready = Receipt(request, now + Endpoints.PRIMARY_STARTUP_TIMEOUT_MS)
+        }
     }
 
     fun read(request: String?, userId: Int, versionCode: Int, now: Long): String? {

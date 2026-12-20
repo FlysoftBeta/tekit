@@ -84,7 +84,8 @@ object ManagedProfileSmokeMain {
             }
             requireWakeLock()
             applyPrimaryPermissions(shell, packages, created)
-            awaitPrimaryStartup(created.userId, versionCode, statusSharing)
+            val initialConfig = if (statusSharing) null else """{"autoActivation":false}"""
+            awaitPrimaryStartup(created.userId, versionCode, statusSharing, initialConfig)
 
             val reused = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
                 check(!freshProfile) { "The deployment pointer did not select the existing profile" }
@@ -99,7 +100,8 @@ object ManagedProfileSmokeMain {
             if (!statusSharing) {
                 requireWakeLock()
                 applyPrimaryPermissions(shell, packages, reused)
-                awaitPrimaryStartup(reused.userId, versionCode, statusSharing)
+                // The default config would turn autoActivation back on if applied on reinstall.
+                awaitPrimaryStartup(reused.userId, versionCode, statusSharing = false, appConfig = "{}")
             }
             checkInstalledSystemPackages(packages, reused.userId, retained, expected)
             check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
@@ -113,7 +115,7 @@ object ManagedProfileSmokeMain {
         )
     }
 
-    private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean) {
+    private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean, appConfig: String?) {
         val startup = PrimaryStartup(userId, versionCode)
         val activity = if (statusSharing) ".sharing.testfixture.StatusSharingPrimaryLauncherActivity" else ".SettingsActivity"
         val component = "${Endpoints.APP_PACKAGE}/$activity"
@@ -121,9 +123,8 @@ object ManagedProfileSmokeMain {
             component,
             extras = buildList {
                 add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request)
-                if (!statusSharing) {
-                    val config = """{"autoActivation":false}""".toByteArray()
-                    add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to Base64.getEncoder().encodeToString(config))
+                if (appConfig != null) {
+                    add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to Base64.getEncoder().encodeToString(appConfig.toByteArray()))
                 }
             },
             userId = userId,

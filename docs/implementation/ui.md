@@ -7,7 +7,7 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 | 组件 | 入口与角色行为 |
 | --- | --- |
 | [`MainActivity`](../../app/src/main/kotlin/app/tekit/MainActivity.kt) | 无窗口的启动器入口。Primary 打开 `SettingsActivity`。Companion 请求自动激活，再用 `ACTION_ASSIST` 和 `FLAG_ACTIVITY_NEW_TASK` 打开本侧的 `DockActivity`，由该入口检查主侧管理权限。`UNSUPPORTED` 打开工作资料重装状态页。 |
-| [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | Primary 设置入口。外部调用需要 `android.permission.DUMP`，应用内可直接打开。启用 edge-to-edge，读取 `app.tekit.installer.APP_CONFIG` 后调用 `applyInstallerConfig`，再组合 `TekitTheme { TekitApp(runtime) }`。 |
+| [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | Primary 设置入口。外部调用需要 `android.permission.DUMP`，应用内可直接打开。首次进入时显示加载进度，`prepareSettings` 等待产品记录并处理 `app.tekit.installer.APP_CONFIG`。成功后显示设置，失败时显示错误。 |
 | [`InstallActivity` 和 `OutsideInstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | Primary 的安装入口。前者可从外部打开 APK、APKS、APKM、XAPK 并进行域内安装，后者由应用页进入，办理域外目录登记和安装。 |
 | [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
 | [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧权限状态页。 |

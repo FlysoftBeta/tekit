@@ -3,10 +3,11 @@ package app.tekit.primary
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -61,8 +62,59 @@ class PrimaryStateTest {
         record.awaitLoad()
 
         assertFalse(record.loaded)
+        assertFalse(record.saveInstallerConfigIfEligible { error("unreadable state accepts no installer config") })
         assertTrue(errors.single().contains("app-state.json"))
         assertEquals(original, file.readText())
+    }
+
+    @Test(timeout = 5_000)
+    fun installerConfigSuspendsWhileLoadingAndACancelledRequestCannotSave() = runBlocking {
+        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
+        var published = AppState()
+        val record = PrimaryState(
+            store = store,
+            scope = this,
+            readPublished = { published },
+            publish = { next, _ -> published = next },
+            reportError = { error(it) },
+        )
+        record.start { assertTrue(it) }
+        val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+            record.saveInstallerConfigIfEligible { error("cancelled request reached config decoding") }
+        }
+
+        assertFalse(cancelled.isCompleted)
+        assertFalse(record.loaded)
+        cancelled.cancel()
+        val config = AppConfig(usbDebugging = true)
+        val current = async(start = CoroutineStart.UNDISPATCHED) {
+            record.saveInstallerConfigIfEligible { config }
+        }
+
+        assertTrue(current.await())
+        assertTrue(cancelled.isCancelled)
+        assertEquals(config, record.state.config)
+        assertEquals(config, store.loadOrSeed(AppState()).config)
+    }
+
+    @Test
+    fun installerConfigPreservesAnExplicitConfigSavedAfterFreshLoad() = runBlocking {
+        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
+        var published = AppState()
+        val record = PrimaryState(
+            store = store,
+            scope = this,
+            readPublished = { published },
+            publish = { next, _ -> published = next },
+            reportError = { error(it) },
+        )
+        record.start { assertTrue(it) }
+        record.awaitLoad()
+        val edited = record.persistConfig { it.copy(allowBluetooth = true) }
+
+        assertFalse(record.saveInstallerConfigIfEligible { error("user config accepts no installer config") })
+        assertEquals(edited, record.state)
+        assertEquals(edited, store.loadOrSeed(AppState()))
     }
 
     @Test
@@ -86,10 +138,10 @@ class PrimaryStateTest {
         // A directory at the sibling temp-file path prevents the actual store write.
         val blockedWrite = temp.newFolder("${file.name}.tmp")
         val blocker = blockedWrite.resolve("blocker").apply { writeText("occupied") }
-        val failure = assertThrows(IllegalStateException::class.java) {
+        val failure = runCatching {
             record.saveInstallerConfigIfEligible { config }
-        }
-        assertTrue(failure.message.orEmpty().contains("cannot write app state"))
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("cannot write app state"))
         assertEquals(original, file.readText())
         assertEquals(listOf(initial), published)
 

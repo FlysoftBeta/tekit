@@ -13,6 +13,7 @@ import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
+import app.tekit.state.AppStateStore
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -53,6 +54,10 @@ class ProfileInstallInstrumentedTest {
         assertFalse("The test requires an unaffiliated Profile Owner", policy.isAffiliatedUser)
         assertEquals("Tekit must run as Primary", RuntimeRole.PRIMARY, app.role)
         assertFalse("The profile install smoke requires no Daemon connection", DaemonRegistry.isConnected())
+
+        val storage = app.createDeviceProtectedStorageContext()
+        val saved = AppStateStore(File(storage.filesDir, AppStateStore.FILE_NAME)).readSharedPreferences()
+        assertEquals("The original Bootstrap preference must survive reinstall", false, saved?.autoActivation)
 
         val packages = app.packageManager
         val users = checkNotNull(app.getSystemService(UserManager::class.java))
