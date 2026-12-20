@@ -18,6 +18,7 @@ import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.ProfileVpnReadiness
+import app.tekit.vpn.TekitVpnService
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
@@ -37,6 +38,9 @@ internal class VpnPolicySmoke(
     private val shell: (String) -> String,
 ) {
     private val component = ComponentName(app, VpnPolicySmokeReceiver::class.java).flattenToShortString()
+    private val vpnServiceComponent = ComponentName(app, TekitVpnService::class.java).flattenToShortString()
+    private val primaryVpnServiceRecord =
+        Regex("""\* ServiceRecord\{\S+ u$profileUser ${Regex.escape(vpnServiceComponent)}\}""")
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
 
@@ -119,6 +123,32 @@ internal class VpnPolicySmoke(
             connected = false,
         )
         awaitState(phase, expected, expectedAttached = false)
+    }
+
+    fun assertPrimaryCoreRunning(phase: String) {
+        assertTrue("$primarySide expected its VPN service to be active $phase", hasPrimaryVpnService())
+    }
+
+    fun awaitPrimaryCoreStoppedWithPolicy() {
+        val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
+        while (hasPrimaryVpnService()) {
+            assertTrue("$primarySide VPN service stayed active without the profile pointer",
+                SystemClock.elapsedRealtime() < deadline)
+            Thread.sleep(POLL_INTERVAL_MS)
+        }
+        assertEquals("$primarySide retained Always-on VPN selection", app.packageName,
+            shell("settings --user $profileUser get secure always_on_vpn_app").trim())
+        assertEquals("$primarySide retained VPN Lockdown", "1",
+            shell("settings --user $profileUser get secure always_on_vpn_lockdown").trim())
+    }
+
+    private fun hasPrimaryVpnService(): Boolean {
+        // The debug READ action requires Primary authority. Activity Manager can observe the service during pointer loss.
+        val dump = shell("dumpsys -t 2 activity services $vpnServiceComponent").trim()
+        val lines = dump.lineSequence().map(String::trim)
+        check(lines.firstOrNull() == "ACTIVITY MANAGER SERVICES (dumpsys activity services)" &&
+            !dump.contains("DUMP TIMEOUT")) { "$primarySide did not return a complete VPN service dump" }
+        return lines.any(primaryVpnServiceRecord::matches)
     }
 
     fun awaitProfilePointerRecovery() = awaitBoth(wanted = true, phase = "after restoring the profile pointer")

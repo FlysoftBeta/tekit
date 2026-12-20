@@ -3,6 +3,7 @@ package app.tekit.primary
 import android.app.Application
 import android.util.Log
 import app.tekit.MainProcessRuntime
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
 import app.tekit.dock.FloatingDock
@@ -128,7 +129,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
 
     /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */
     override fun start() {
-        VpnProcessMode.installCore(profileConnection)
+        VpnProcessMode.installCore(profileConnection, ManagementAuthority(application)::primaryAllowed)
         profileConnection.monitor()
         record.startWhenConfigured(snapshotFlow.map { it.state }) {
             companionSetup.observeConnection()

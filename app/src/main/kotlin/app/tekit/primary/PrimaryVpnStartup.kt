@@ -13,6 +13,7 @@ import app.tekit.mihomo.MihomoCore
 import app.tekit.protocol.describe
 import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,8 +63,13 @@ internal object PrimaryVpnStartup {
 
     private fun reconcileCore(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
         val live = VpnStartupPolicy.isLive(VpnController.state.value)
+        if (!VpnProcessMode.coreAllowed()) {
+            backoff.reset()
+            if (live) VpnController.stop(context)
+            return
+        }
         if (!wanted) {
-            applyDisabledVpnPolicy(context, policy, live)
+            applyDisabledVpnPolicy(context, policy, live) { VpnProcessMode.coreAllowed() }
             backoff.reset()
             return
         }
@@ -73,7 +79,9 @@ internal object PrimaryVpnStartup {
             backoff.reset()
             return
         }
-        if (readiness != ProfileVpnReadiness.READY && policy.enable() != ProfileVpnReadiness.READY) {
+        if (readiness != ProfileVpnReadiness.READY &&
+            policy.enable { VpnProcessMode.coreAllowed() } != ProfileVpnReadiness.READY
+        ) {
             skip("Android VPN policy or authorization is not ready")
             return
         }
@@ -97,6 +105,7 @@ internal object PrimaryVpnStartup {
             skip("the mihomo profile is invalid")
             return
         }
+        if (!VpnProcessMode.coreAllowed()) return
         lastSkipReason = null
         backoff.arm()
         Log.i(TAG, "starting the VPN")

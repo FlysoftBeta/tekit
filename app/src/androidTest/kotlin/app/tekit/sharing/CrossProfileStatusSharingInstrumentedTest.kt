@@ -220,12 +220,17 @@ class CrossProfileStatusSharingInstrumentedTest {
         val vpnSmoke = profileSmoke.takeIf { vpnSmokeEnabled }
         vpnSmoke?.verify(whileRunning = {
             val nonceBeforePointerClear = checkNotNull(companion.liveConnection()).nonce
+            val primaryPid = primaryProcessId(profileUser)
+            assertPrimaryCoreRunning("before clearing the profile pointer")
             withTemporaryProfilePointer(null) {
                 assertBridgeDenied(activeBridge, nonceBeforePointerClear)
                 awaitProfileUnavailable("without a profile pointer")
+                awaitPrimaryCoreStoppedWithPolicy()
+                assertEquals("Primary must stop Core in its existing process", primaryPid, primaryProcessId(profileUser))
                 assertStatusReadGrantUnchanged(profileUser, firstPermission)
             }
             awaitProfilePointerRecovery()
+            assertPrimaryCoreRunning("after restoring the profile pointer")
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
             verifyOwners("before stopping the profile")
             verifyTraffic("before stopping the profile")

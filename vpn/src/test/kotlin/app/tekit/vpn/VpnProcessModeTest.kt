@@ -1,17 +1,21 @@
 package app.tekit.vpn
 
 import android.os.ParcelFileDescriptor
+import java.io.IOException
 import java.net.InetSocketAddress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpnProcessModeTest {
     @Test
     fun vpnDefaultsToDisabledWithoutABackhaul() {
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+        assertFalse(VpnProcessMode.coreAllowed())
         assertNull(VpnProcessMode.core)
         assertNull(VpnProcessMode.forwarder)
     }
@@ -19,13 +23,46 @@ class VpnProcessModeTest {
     @Test
     fun coreInstallationKeepsItsBackhaulForTheLifetimeOfTheProcess() {
         val installation = VpnProcessMode.Installation()
-        installation.installCore(UnusedCoreBackhaul)
+        installation.installCore(UnusedCoreBackhaul) { false }
 
-        assertThrows(IllegalStateException::class.java) { installation.installCore(UnusedCoreBackhaul) }
+        assertThrows(IllegalStateException::class.java) {
+            installation.installCore(UnusedCoreBackhaul) { true }
+        }
         assertThrows(IllegalStateException::class.java) { installation.installForwarder(UnusedForwarderBackhaul) }
         assertEquals(VpnProcessMode.CORE, installation.mode)
         assertSame(UnusedCoreBackhaul, installation.core)
         assertNull(installation.forwarder)
+    }
+
+    @Test
+    fun coreAuthorityFollowsCurrentGrantAndRevocation() {
+        val installation = VpnProcessMode.Installation()
+        var allowed = false
+        installation.installCore(UnusedCoreBackhaul) { allowed }
+
+        assertFalse(installation.coreAllowed())
+        allowed = true
+        assertTrue(installation.coreAllowed())
+        allowed = false
+        assertFalse(installation.coreAllowed())
+        assertEquals(VpnProcessMode.CORE, installation.mode)
+        assertSame(UnusedCoreBackhaul, installation.core)
+    }
+
+    @Test
+    fun failedAuthorityReadDeniesCoreUntilTheReadRecovers() {
+        val installation = VpnProcessMode.Installation()
+        var failRead = false
+        installation.installCore(UnusedCoreBackhaul) {
+            if (failRead) throw IOException("authority unavailable")
+            true
+        }
+
+        assertTrue(installation.coreAllowed())
+        failRead = true
+        assertFalse(installation.coreAllowed())
+        failRead = false
+        assertTrue(installation.coreAllowed())
     }
 
     @Test
@@ -34,8 +71,11 @@ class VpnProcessModeTest {
         installation.installForwarder(UnusedForwarderBackhaul)
 
         assertThrows(IllegalStateException::class.java) { installation.installForwarder(UnusedForwarderBackhaul) }
-        assertThrows(IllegalStateException::class.java) { installation.installCore(UnusedCoreBackhaul) }
+        assertThrows(IllegalStateException::class.java) {
+            installation.installCore(UnusedCoreBackhaul) { true }
+        }
         assertEquals(VpnProcessMode.FORWARDER, installation.mode)
+        assertFalse(installation.coreAllowed())
         assertSame(UnusedForwarderBackhaul, installation.forwarder)
         assertNull(installation.core)
     }

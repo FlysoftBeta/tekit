@@ -83,7 +83,7 @@ class TekitVpnService : VpnService() {
                 START_NOT_STICKY
             }
             action == VpnController.ACTION_RELOAD -> {
-                scope.launch { reloadKernel() }
+                scope.launch { reloadKernel(startId) }
                 START_NOT_STICKY
             }
             intent == null || action == VpnController.ACTION_START || action == SERVICE_INTERFACE -> {
@@ -120,6 +120,7 @@ class TekitVpnService : VpnService() {
 
     private suspend fun bringUp(foregroundError: Exception?) {
         try {
+            if (VpnProcessMode.current == VpnProcessMode.CORE && stopCoreWithoutAuthority()) return
             if (foregroundError != null) throw foregroundError
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
@@ -169,7 +170,9 @@ class TekitVpnService : VpnService() {
             val secret = randomSecret()
             val rewriterRules = MihomoRules.render(rules.hostPatterns)
             applyFindProcess(config.findProcess)
+            if (stopCoreWithoutAuthority()) return
             establishTun().use { tun ->
+                if (stopCoreWithoutAuthority()) return
                 val overrides = CoreOverrides(
                     tunFd = tun.detachFd(),
                     rewriterPort = rewriterPort,
@@ -183,6 +186,7 @@ class TekitVpnService : VpnService() {
                 coreProfile = profile
             }
 
+            if (stopCoreWithoutAuthority()) return
             VpnController.running(VpnState.Running(CONTROLLER, secret, rewriterPort))
             backhaul.reportCoreTun(ready = true, token = null)
             startCompanionTunWatcher(backhaul)
@@ -191,6 +195,14 @@ class TekitVpnService : VpnService() {
         } catch (error: LinkageError) {
             fail("Could not load VPN kernel", error)
         }
+    }
+
+    private suspend fun stopCoreWithoutAuthority(): Boolean {
+        if (VpnProcessMode.coreAllowed()) return false
+        Log.i(TAG, "Stopping Core VPN without Primary management authority")
+        tearDown()
+        stopSelf(latestStartId)
+        return true
     }
 
     /**
@@ -230,11 +242,13 @@ class TekitVpnService : VpnService() {
      * descriptor, controller, secret and rewriter port stay unchanged, so the VPN interface never
      * goes down and the controller endpoint survives a reload.
      */
-    private suspend fun reloadKernel() {
+    private suspend fun reloadKernel(startId: Int) {
         if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
             VpnController.dismissKernelReload()
             return
         }
+        latestStartId = startId
+        if (stopCoreWithoutAuthority()) return
         val running = coreOverrides
         if (running == null) {
             VpnController.reloadFailed("VPN is not running")
@@ -250,11 +264,13 @@ class TekitVpnService : VpnService() {
             val overrides = running.copy(findProcess = config.findProcess)
             val profile = store.read()
             MihomoCore.validate(store.homeDir.absolutePath, profile)?.let { throw MihomoException(it) }
+            if (stopCoreWithoutAuthority()) return
             applyFindProcess(config.findProcess)
             applying = true
             MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
             coreOverrides = overrides
             coreProfile = profile
+            if (stopCoreWithoutAuthority()) return
             VpnController.reloadSucceeded()
             Log.i(TAG, "mihomo profile reloaded")
         } catch (error: MihomoException) {
