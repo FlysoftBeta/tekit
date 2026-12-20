@@ -1,84 +1,100 @@
-# tekit 架构
+# tekit architecture
 
-本页按业务维度说明角色、状态所有者、跨用户边界和失败后的状态。功能的在线依赖见[是否依赖 Daemon](#daemon-dependencies)。产品意图见[构想](../idea/first-install.md)，平台能力见 [Primitive](../primitives/README.md)，接口和代码路径见[实现](../implementation/README.md)。术语见[术语表](../glossary.md)。
+tekit runs the same `app.tekit` APK in two Android users. Primary owns the product record and works in the selected Managed Profile. Companion handles Main User entry points, automatic activation and VPN forwarding. Daemon performs device operations in fixed user scopes. [Product intent](../idea/first-install.md) · [Platform primitives](../primitives/README.md) · [Implementation](../implementation/README.md) · [Glossary](../glossary.md)
 
 <a id="installation-and-roles"></a>
 
-## 安装身份与运行角色
+## Installation and runtime roles
 
-`app.tekit` 以同一包名和签名标识整套安装。Android 分别记录 Main User 与 Managed Profile 的安装状态，应用代码和构建版本由设备共享。进程启动时按 Android 用户识别 Main User，在其他用户核验资料归属和工作资料管理权限。
+Android tracks installation separately for the Main User and the Managed Profile. The two installations share the package name, signing identity, APK code and build version. The UX calls these scopes “域外” (Main User) and “域内” (Managed Profile).
 
-| Android 落点与管理条件 | tekit 角色 | 职责 |
+| Entry point | Location | Responsibility |
 | --- | --- | --- |
-| Main User 下由 tekit 指针指定的 Managed Profile，管理检查通过 | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
-| Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
-| 非 Main User 且资料指针不匹配、归属未知或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
+| Host installer | Node.js in `boot/` | Starts device-side Bootstrap over an authorized ADB connection, verifies deployment and reports Daemon assistance separately. [Host installer](../../boot/README.md) |
+| `BootstrapMain` | `:bootstrap`, Android ADB shell | Deploys Primary into the Managed Profile selected by the work profile pointer. If the pointer is missing, it asks Android to create a profile and records its ID. A matching Primary page receipt confirms readiness. [Bootstrap implementation](../implementation/bootstrap-helper.md) |
+| `DaemonMain` | `:daemon`, Android system UID 1000 | Serves one fixed Managed Profile target and manages device outputs and package operations in the fixed Main User scope. It establishes a separate session for each app instance. [Daemon implementation](../implementation/daemon.md) |
+| `ProductRuntime` | `app.tekit.primary` in `:app`, selected Managed Profile | Starts Primary's product services, VPN core and Dock. Primary owns Product State, manages apps in its profile, submits device policy and requests device operations through its Daemon session. |
+| `CompanionRuntime` | `app.tekit.companion` in `:app`, Main User | Assembles Companion with automatic activation and Daemon observation. With Main User management authority it provides system entry points and runs the VPN forwarder. |
+| UX | Activities and the `app.tekit.ui` and `app.tekit.dock` packages in `:app` | Primary provides settings, status, app management and Dock. Companion provides Main User navigation, its VPN page and a read-only view of shared Primary preferences. [UX implementation](../implementation/ui.md) |
 
-The Primary main process checks the current user against the work profile pointer. It requires tekit to be Profile Owner, the designated admin component to be active and local VPN policy to be readable. The Main User VPN check accepts Device Owner or Profile Owner and requires the same admin component and policy access. If the Main User check fails, Companion's restricted entry points show the read-only management status page. Role selection and VPN setup run at process startup. Product entry points check current authority. [App implementation](../implementation/app.md#进程与角色)
+The `:app` APK packages `:bootstrap` and `:daemon` for their device-side entry points. The shared Gradle modules `:protocol` and `:bridge` define the Daemon messages and Binder interfaces. `:activation` supplies activation automation used by Bootstrap and the App. `:hidden-api` supplies compile-time Android framework stubs for Bootstrap and Daemon. `:vpn` supplies the VPN service and TUN session code used by the App, with `:mihomo` for the native core and `:rewriter` for network rewriting through the `:okhttp` fork. [Build module dependencies](../implementation/build.md)
 
-Daemon runs as UID 1000 with one Managed Profile target and a fixed Main User scope. It establishes a role-scoped session with each app process. Primary enables device operations after version checks, policy submission and permission reads succeed on the same Binder attachment. Companion uses its session for Dock navigation and Daemon activation observation. The UI uses “域内” for the Managed Profile and “域外” for Main User.
+### Runtime assembly and access
 
-The cross-profile bridge connects the same tekit package in the two users independently of Daemon. Primary starts each channel from its own action. Android forwards a separate URI read grant for each channel, and Companion accepts it on arrival after checking its local management authority. Both channels verify that the peer is the same app in the expected user and use the work profile pointer to select the source. Revoking one grant leaves the other channel available. [Bridge implementation](../implementation/bridge.md#跨资料-vpn-会话)
+`TekitApplication` assembles the runtime in the app's main process. The assembled runtime supplies its role. Android user 0 gets Companion (`COMPANION`). Primary (`PRIMARY`) requires the current user to match the work profile pointer and share Main User's profile group, and tekit to be Profile Owner of that Managed Profile with its designated admin component active and local VPN policy readable. With no assembled runtime the app reports `UNSUPPORTED`. An unsupported installation in another user opens the read-only work profile reinstall page from the launcher. [App implementation](../implementation/app.md#进程与角色)
+
+Companion starts its activation controller in Main User. It sets up VPN forwarding only when local management checks pass. Main User VPN and Dock navigation require tekit to be Device Owner or Profile Owner, with its designated admin component active and local VPN policy readable. The status sharing process checks local owner authority and the active admin component independently. On Primary it also checks the profile group and work profile pointer.
+
+Product windows recheck access on entry, when returning to the foreground, when receiving a new request, on window focus and when Android reports an owner change. A visible Primary window also observes the work profile pointer. A pointer mismatch or loss of authority closes that window and opens the read-only work profile status page. A failed Main User authority check sends the affected entry to the read-only Main User management status page.
+
+Primary enables device operations after version checks, policy submission and permission reads succeed on the same Binder attachment. Companion uses its own session to request the fixed Primary Dock and observes Daemon presence for activation.
+
+### Cross-profile channels
+
+The two app instances communicate directly for VPN forwarding and status sharing. The handoff takes one user action in Primary. Android forwards a separate URI read grant for the requested channel, and Companion validates and accepts the grant on arrival. Both channels verify the same app in the expected Android user and use the work profile pointer to select the source. Each grant can be revoked independently. [VPN channel](../implementation/bridge.md#跨资料-vpn-会话) · [Status sharing](../implementation/bridge.md#profile-status-sharing)
 
 ```mermaid
 flowchart LR
   subgraph Managed["Managed Profile"]
-    Primary["Primary · Product UI, state and VPN core"]
+    Primary["Primary · Product UX, state and VPN core"]
   end
   subgraph Main["Main User"]
     Companion["Companion · Activation, forwarding and system entry points"]
     Outputs["Main User settings and system services"]
   end
   Primary <-->|"VPN channel"| Companion
-  Companion -->|"Status sharing channel"| Primary
+  Primary -->|"Shared preferences"| Companion
   Primary ---|"Primary session"| Daemon["Daemon · Fixed profile target"]
   Companion ---|"Companion session"| Daemon
   Daemon -->|"Fixed Main User scope"| Outputs
 ```
 
-> The two app instances use Daemon for device operations and a direct bridge for VPN forwarding and preference reads.
+> The two app instances use Daemon for device operations and the cross-profile bridge for VPN forwarding and saved preference reads.
 
 <a id="daemon-dependencies"></a>
 
-## 是否依赖 Daemon
+## Daemon dependencies
 
-| 功能 | 是否依赖 Daemon 在线 | 执行者与前提 |
+| Capability | Requires a ready Daemon connection | Owner and prerequisites |
 | --- | --- | --- |
-| Primary 设置、状态和资料内 dock 入口 | 否 | Primary 通过 Android 管理权限检查。权限缺失时只显示重装指引。 |
-| 域内包列表、启动和卸载 | 否 | Primary 使用当前资料的包服务和卸载界面，卸载后核对该包是否已从资料内移除。 |
-| 域内安装 | 否 | Primary 向当前资料的 `PackageInstaller` 提交请求。Android 决定是否需要用户确认。Primary 收到成功回执后核对资料内的包名和版本。 |
-| 域外包状态、安装和卸载 | 是 | Daemon 使用 Main User 的包服务。域外安装要求 OEM 目录有匹配的包名和版本。 |
-| OEM MDM 数据库读取、登记、删除、审核应用和刷新 | 是 | Daemon 在 Main User 调用 OEM Provider 及目录刷新接口。 |
-| 域内 VPN 配置、启停和核心运行 | 否 | Primary 保存开启意图和核心配置，管理本用户 VPN。运行需要已解锁的资料、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。核心可单独运行。 |
-| Main User VPN configuration, service, forwarding and connection owner lookups | No | Companion uses local management authority to configure its VPN. Forwarding requires tekit's Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
-| 打开本地管理员登录窗口 | 是 | 需要 VPN 已运行，打开系统登录界面由 Daemon 执行。 |
-| Companion installation and setup, Main User device policy and display trials | Yes | Primary submits the intent. Daemon applies and reads back Main User device state. Main User management authority and the VPN channel grant have separate prerequisites from Companion setup. |
-| Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过主侧管理检查后，经自己的 Daemon 会话发起固定目标跳转。 |
-| tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
-| 首次部署与手动或自动激活 | 无需已在线 | Bootstrap 在指针指定的资料中部署 Primary，以页面回执确认就绪并单独报告 Daemon 辅助启动。激活负责启动 Daemon，用回连确认结果。 |
-| 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
-| 判断是否启用自动激活 | 否 | Companion 读取上次成功写入的 Main User 镜像。缺失或无效时禁止自动尝试。 |
-| View Primary's saved automatic Activation and VPN preferences in Companion | No | Companion reads through the status sharing channel using its own URI grant. The source must match the work profile pointer and be available and unlocked. |
+| Primary settings, status and local Dock | No | Primary checks Android management authority. A failed check opens the read-only reinstall page. |
+| List, launch and uninstall apps in the Managed Profile | No | Primary uses the profile's package service and Android's uninstall UI. It checks that the requested package is absent after Android reports success. |
+| Install an app in the Managed Profile | No | Primary submits a local `PackageInstaller` session. Android decides whether user confirmation is required. After a successful receipt, Primary verifies the installed package name and version in the profile. |
+| Read installed package status, install or uninstall an app in Main User | Yes | Daemon uses Main User package services. Installation requires an OEM catalogue row matching the package name and version. The installed version comes from package service readback. |
+| Read, register or delete OEM MDM catalogue rows, apply reviewed changes and refresh the catalogue | Yes | Daemon uses the Main User OEM Provider and refresh interface. Registration writes catalogue metadata. Primary owns the scope and approves changes. |
+| Configure and run the Managed Profile VPN | No | Primary owns the switch and core configuration. The core can run independently once the profile is unlocked and its management authority, tekit Always-on VPN, Lockdown and Android VPN permission are in place. |
+| Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion uses local management authority. Forwarding requires Main User's tekit Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
+| Open the local administrator login window | Yes | The VPN must be running. Daemon opens the system login UI. |
+| Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User and verifies device state. Main User owner authority and the VPN channel grant have their own prerequisites. |
+| Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back device state in Main User. Ongoing policy application follows actual Companion installation state. |
+| Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local management authority and uses its own session to open the fixed Primary Dock. The target checks its own authority. |
+| Update tekit | Yes | Daemon updates the existing installations. If Companion is absent, the update targets Primary alone. |
+| Remove Companion | Yes | Daemon handles cleanup and verifies Companion's absence in Main User. The requesting UI receives the removal result directly. |
+| Delete the Managed Profile | Yes | Daemon asks Android to delete its fixed profile target and verifies absence. The requesting UI receives the deletion result if Primary survives long enough to receive it. |
+| Deploy Primary and activate Daemon manually or automatically | No | Bootstrap verifies deployment through the Primary page receipt and reports Daemon assistance separately. Activation starts Daemon and uses its connection back to the App to confirm success. |
+| Change the automatic activation setting | Yes | Primary's status page displays the saved preference and enables edits when Daemon is ready. Primary saves the preference and Daemon applies the Main User mirror separately. |
+| Determine whether automatic activation is enabled | No | Companion reads the last successfully written Main User mirror. Only an explicit enabled value permits automatic activation. |
+| View Primary's saved automatic activation and VPN preferences from Companion | No | Companion reads through the Status sharing grant. The source must match the work profile pointer and be available and unlocked. |
 
 <a id="ownership"></a>
 
-### 状态所有者
+### State ownership
 
-| 状态 | 权威来源与写入边界 |
+| State | Authority and write boundary |
 | --- | --- |
-| Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
-| Status sharing | Primary records the outgoing grant and serves the saved preferences. Companion records the granted URI and displays results in the foreground. Android manages URI access, and either side can revoke sharing. |
-| Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
-| Android 用户与安装状态 | Android 用户、设备策略和包服务管理资料、Profile Owner 与安装状态。Bootstrap 读写 tekit 工作资料指针，Daemon 执行资料删除并清理匹配的指针。 |
-| MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
-| 显示 | Daemon 拥有 Main User 的密度基线、运行中的试调计时和回退。Primary 保存试调记录。 |
-| VPN | Primary 拥有开启意图、核心和规则配置，Android 管理各用户的 VPN 策略与授权。Companion 创建 Main User TUN，跨资料会话管理租约和描述符交付。 |
-| 激活辅助状态 | Companion 在设备保护存储中记录本次开机与当前安装周期的自动尝试。Daemon 显式停止时写入开机抑制，Companion 读取。 |
-| 设置恢复日志 | Daemon 写入 Main User 系统设置，在后续设置请求中恢复设备值。 |
-| Primary 的 Daemon 就绪状态 | App 的 Binder 注册表管理代次与死亡，Primary 会话管理同次接入的握手与可用性。 |
-| Daemon 运行时 | 目标、会话、已接收的设备策略、策略收敛循环和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
+| Product State | Primary is the only writer. It saves configuration, Companion setup and VPN intent, managed apps and outstanding install claims, catalogue scope, app-list exclusions, display trials, update records and log filters. |
+| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records its authorized URI and displays results in the foreground. Android controls URI access and either side can revoke sharing. |
+| Main User device policy outputs | Primary supplies policy from its saved intent. Daemon writes outputs in the fixed Main User scope. Companion reads the automatic activation mirror and follows Android's VPN selection in its own user. |
+| Android users, owner authority and package installation | Android's user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon carries out profile deletion and clears the matching pointer. |
+| MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary decides the scope and approves changes. Daemon performs reads and writes. |
+| Display | Daemon owns the Main User density baseline, trial timer and rollback. Primary saves the product's trial record. |
+| VPN | Primary owns the switch, core and rule configuration. Android owns VPN policy and permission in each user. Companion creates the Main User TUN, and the cross-profile VPN session manages leases and file descriptor delivery. |
+| Activation bookkeeping | Companion records automatic attempts in device-protected storage for the current boot and app installation period. When explicitly stopped, Daemon attempts to write suppression for the current boot. Companion reads that marker. |
+| Companion setup recovery journal | Daemon owns the journal in Main User system settings and uses it to recover interrupted setup writes on the next setup request. |
+| Primary's Daemon readiness | The app's Binder registry tracks attachments and deaths. Primary's session owns handshake progress and readiness for the current attachment. |
+| Daemon runtime state | Daemon owns its fixed target, role sessions, received policy, policy reconciliation loop and log streams. A new process establishes its own sessions and receives policy again. |
 
-固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一写入方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)
+The fixed Main User scope includes system settings, package and installer services, display, policy reconciliation, the OEM catalogue, the installation allowlist and helper policy rows. [State implementation](../implementation/state.md) · [Daemon implementation](../implementation/daemon.md) · [Bridge implementation](../implementation/bridge.md)
 
 <a id="primitive-composition"></a>
 

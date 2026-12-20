@@ -1,33 +1,60 @@
-# tekit 术语表
+# tekit glossary
 
-| 术语 | 含义 |
+## App and entry points
+
+| Term | Meaning |
 | --- | --- |
-| App | `app.tekit` 应用本身。两个 Android 用户的安装落点共享包身份和代码。App 进程启动时识别 Android 用户，并在非 Main User 核验工作资料与本侧管理权限。 |
-| Main User（主用户） | tekit 的 Main User 作用域对应 Android 用户 0。Companion 安装在该用户下，主侧设备策略、OEM 应用目录和域外包操作以该用户为作用域。 |
-| Managed Profile（工作资料） | Android 的工作资料。Primary 安装于其中，tekit 通过资料指针定位该用户。 |
-| 域内 / 域外 | 产品界面中的操作范围。域内对应 Primary 所在的 Managed Profile，域外对应 Main User。两个范围各自拥有 Android 包安装状态和 VPN 配置。 |
-| Primary | 位于 tekit 资料指针指定的 Managed Profile 且通过管理检查的 `PRIMARY` 运行角色，负责产品 UX、Product State 和 VPN 核心。 |
-| Companion | Main User 的 `COMPANION` 运行角色，接入 Daemon 并负责自动激活。产品入口和 VPN 转发需要主侧管理权限。 |
-| Unsupported | 非 Main User 主进程无法确认资料指针、工作资料归属或本侧管理权限时的 `UNSUPPORTED` 运行角色。启动器显示工作资料的只读重装状态。 |
-| UX（用户体验） | Primary provides settings, app management, Dock and status pages. Companion provides the Main User VPN page and a read-only view of shared preferences. |
-| Bootstrap（首次安装引导） | 由主机发起的 tekit 工作资料建置入口。按资料指针部署 Primary，指针缺失时请求 Android 创建并记录资料。单独报告 Daemon 辅助启动结果。 |
-| Activation（激活） | 启动面向指定 Managed Profile 的 Daemon，并用 Daemon 回连确认可用的过程。 |
-| Daemon | `tekit-daemon`，负责固定资料目标的会话和系统操作，并在固定 Main User 作用域维护设备输出。 |
-| AppSession | Daemon 已连接的一个 App 进程的会话记录，包含 UID、用户、已安装构建信息和系统服务连接。Primary 与 Companion 分别建立会话，Daemon 按会话识别和授权调用方。 |
-| Daemon 实例交接 | 新 Daemon 向持有实例锁的 Daemon 请求让渡。持有者自行退出，新实例取得锁后开始服务。App 会话另行核对 `versionCode`。 |
-| Profile Owner（资料所有者） | Android 在指定用户范围内授予管理应用的身份。Bootstrap 将 tekit 登记为新建工作资料的 Profile Owner。Main User 的管理身份需单独取得。 |
-| Device Owner（设备所有者） | Android 赋予设备管理应用的系统身份。主侧产品入口和 VPN 转发要求本包在 Main User 拥有 Device Owner 或 Profile Owner 身份、已激活指定管理员组件并能读取本侧 VPN 策略。 |
-| VPN 进程模式 | `VpnProcessMode` 标识本进程的 VPN 职责。Primary 使用 `CORE`，具有管理权限的 Companion 使用 `FORWARDER`，未装配 VPN 的进程使用 `DISABLED`。实际连接与运行状态见 [VPN 运行时](implementation/vpn-runtime.md)。 |
-| Cross-profile bridge | Direct communication between Primary and Companion. Each channel uses a cross-profile Intent to deliver a separate URI grant and a ContentProvider to establish Binder access. Both channels use the same [work profile pointer](implementation/protocol.md#工作资料指针) and operate independently of Daemon. |
-| Cross-profile VPN session | The [VPN channel](implementation/bridge.md#跨资料-vpn-会话) of the bridge. Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves connection owners. |
-| Status sharing | The [read-only channel](implementation/bridge.md#profile-status-sharing) of the bridge. Companion reads the automatic activation and VPN preferences saved by Primary. Either side can revoke this grant independently of the VPN session. |
-| Product State（产品状态） | 由 Primary 持久化的配置、意图与业务记录，例如 Companion 设置意图、VPN 开关和安装认领。 |
-| Device State（设备状态） | 由 Android 系统服务、系统设置及 OEM Provider 提供的设备事实，例如资料是否存在、包是否已安装、VPN 如何配置和目录行是否存在。 |
-| Runtime State（运行时状态） | 进程内的当前状态，例如 Daemon 会话、收到的策略、密度试调计时器和 TUN 租约。由各进程持有，随进程退出结束。 |
-| 工作资料系统包保留清单 | Bootstrap 创建资料时保留的系统包名集合。初始排除列表由设备实际系统包减去保留清单得到。 |
-| 安装白名单 | OEM 的设备级设置 `Settings.Global.install_whitelist`，以包名记录安装放行项。 |
-| 目录登记 | 向 Main User 的 OEM MDM 数据库写入包名、版本等元数据。登记结果描述目录行，安装结果由包服务和目标用户的安装状态确认。 |
-| 应用列表变更排除项 | Primary 保存的 `appListBlocklist`。对应包的目录变更在审核时默认不选中，用户可以显式选中。 |
-| 目录同步保留集合 | Primary 从托管应用、MDM 范围和未结算安装认领计算的集合。Daemon 生成目录同步计划时保留这些包的目录行。 |
+| App | The `app.tekit` application. The Managed Profile and Main User share the package identity and code, and Android tracks installation state per user. |
+| UX | Primary provides settings, app management, Dock and status pages. Companion provides the Assistant entry point, the Main User VPN page and a read-only view of shared preferences. |
+| Bootstrap (首次安装引导) | The host-initiated deployment entry point. It installs Primary in the selected work profile. If the pointer is absent, Bootstrap asks Android to create a profile and saves its ID before installing Primary. Bootstrap reports the Daemon startup attempt separately. |
+| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path reads the Main User mirror of the “自动激活” preference. |
 
-角色和状态所有者见[架构](architecture/README.md)。产品记录格式和运行时状态见[状态实现](implementation/state.md)。
+## Android users and management identities
+
+| Term | Meaning |
+| --- | --- |
+| Main User (主用户) | Android user 0. It hosts Companion, Main User policy outputs, the OEM app catalogue and outside app installations. |
+| Managed Profile (工作资料) | The Android work profile that hosts Primary. |
+| Work profile pointer (工作资料指针) | The Android user ID saved by Bootstrap to identify the tekit Managed Profile. Role and bridge checks use this selection. [Work profile pointer](implementation/protocol.md#工作资料指针) |
+| 域内 / 域外 | UI labels for operations in the selected Managed Profile and Main User, respectively. Android keeps package installation state and VPN configuration separately for each user. |
+| Profile Owner (资料所有者) | An Android management identity scoped to a user or profile. Bootstrap registers tekit as Profile Owner of the Managed Profile. Main User management authority is granted separately. |
+| Device Owner (设备所有者) | Android's device management identity. Companion's restricted entry points require Device Owner or Profile Owner in Main User and an active tekit admin component. The Assistant and VPN entry points also require local VPN policy access. |
+
+## App roles, VPN modes and Daemon
+
+At startup, the app's main process assembles the runtime for Primary or Companion when the role checks pass. The status sharing process checks the current profile and management authority independently. If the pointer changes away from the current profile, open Primary product windows close and show the read-only reinstall page. [Architecture](architecture/README.md)
+
+| Term | Meaning |
+| --- | --- |
+| Primary | The `PRIMARY` runtime role in the Managed Profile selected by the pointer. It requires Profile Owner, the active tekit admin component and local VPN policy access. Primary owns product state and runs the VPN core. |
+| Companion | The `COMPANION` runtime role in Main User. It connects to Daemon and handles automatic Activation. Local management authority gates its restricted entry points and VPN forwarding. |
+| Unsupported | The `UNSUPPORTED` value reported by an app process without a runtime. In a non-Main User process that fails the work profile or authority checks at startup, the launcher shows the read-only reinstall page. |
+| VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion with Main User VPN authority uses `FORWARDER`. A process without VPN setup uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
+| Daemon | The `tekit-daemon` process serves one Managed Profile and performs system operations in its fixed Main User scope. |
+| AppSession | Daemon's record of a connected app process, including its UID, user, installed build and system service connections. Daemon identifies and authorizes Primary and Companion through their respective sessions. |
+| Daemon instance handoff | The incoming Daemon asks the current instance to release the instance lock. The current instance exits and the incoming one starts serving after it takes the lock. App attachment checks the build version separately. |
+
+## Cross-profile bridge
+
+| Term | Meaning |
+| --- | --- |
+| Cross-profile bridge | Direct same-package communication between Primary and Companion. Each channel starts with its own action in Primary. Android forwards a separate URI read grant, Companion validates and accepts it on arrival, and the channel uses a content provider to establish Binder access. Both channels use the work profile pointer and operate independently of Daemon. Either grant can be revoked independently. |
+| Cross-profile VPN session | The channel started by “连接域外 VPN” in Primary. Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN channel](implementation/bridge.md#跨资料-vpn-会话) |
+| Status sharing (状态共享) | The read-only channel started by “开始共享” in Primary. Companion reads the saved automatic Activation and VPN preferences. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
+
+## State and operations
+
+| Term | Meaning |
+| --- | --- |
+| Product State (产品状态) | Primary's persistent configuration, intents and records, including the Companion setup intent, VPN switch and install claims. |
+| Device State (设备状态) | Values observed through Android system services, settings and OEM providers, including profile existence, package installation, VPN settings and catalogue rows. |
+| Runtime State (运行时状态) | State owned by a running process, such as a Daemon session, received policy, a display trial timer or a TUN lease. |
+| Work profile system package keep list | System packages Bootstrap retains when creating the work profile. The initial exclusion list contains the device's system packages outside this list. |
+| Install allowlist | The OEM device-wide setting `Settings.Global.install_whitelist`, which allows installation by package name. |
+| Catalogue registration | Writing package metadata to the Main User OEM MDM catalogue. The registration result describes the catalogue row. Android package readback reports installation in the target user. |
+| App list blocklist | Primary's saved `appListBlocklist`. Review leaves catalogue changes for these packages unchecked by default. The user can still select them. |
+| Catalogue sync keep set | Package names Primary derives from managed apps, MDM scope and unresolved install claims. Daemon preserves their catalogue rows when planning a sync. |
+| Companion removal (移除域外 Companion) | Clears Companion's Main User settings and registration and uninstalls it. Success requires cleanup and confirmation that the package is absent. Primary and the work profile remain. |
+| Managed Profile deletion (删除工作资料) | Removes the selected work profile, including Primary and its data. After confirming absence, Daemon clears the matching pointer and automatic Activation mirror. An installed Companion remains in Main User. |
+
+[State implementation](implementation/state.md) · [Companion removal and Managed Profile deletion](implementation/removal.md)
