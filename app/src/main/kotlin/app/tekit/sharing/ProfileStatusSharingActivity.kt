@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -22,6 +24,7 @@ import androidx.lifecycle.withResumed
 import app.tekit.R
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
+import app.tekit.ui.AccessibilityHealth
 import app.tekit.ui.DetailRow
 import app.tekit.ui.Hint
 import app.tekit.ui.LinkItem
@@ -33,6 +36,7 @@ import app.tekit.ui.SectionRow
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitTheme
 import app.tekit.ui.connectionStatusLabel
+import app.tekit.ui.readAccessibilityHealth
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +55,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private var refresh: Job? = null
     private var revocation: Job? = null
     private var companionStatus by mutableStateOf<CompanionStatusView>(CompanionStatusView.Unavailable)
+    private var accessibilityHealth by mutableStateOf(AccessibilityHealth.UNAVAILABLE)
     private var primaryStatus by mutableStateOf(PrimarySharingView.Unavailable)
     private var mutating by mutableStateOf(false)
     private var foreground = false
@@ -138,6 +143,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         refresh?.cancel()
         refresh = null
         companionStatus = CompanionStatusView.Unavailable
+        accessibilityHealth = AccessibilityHealth.UNAVAILABLE
         primaryStatus = PrimarySharingView.Unavailable
     }
 
@@ -159,8 +165,17 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                         companionStatus = CompanionStatusView.Unavailable
                     }
                     while (foreground) {
-                        val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
+                        val (next, health) = withContext(Dispatchers.IO) {
+                            val status = companionSharing.liveView(preferences)
+                            val health = if (status is CompanionStatusView.Ready) {
+                                readAccessibilityHealth(applicationContext)
+                            } else {
+                                AccessibilityHealth.UNAVAILABLE
+                            }
+                            status to health
+                        }
                         if (!checkManagementAccess()) break
+                        accessibilityHealth = health
                         companionStatus = next
                         // Revoking the grant can leave the live preferences at null without a new emission.
                         if (preferences != null || next != CompanionStatusView.Unavailable) break
@@ -191,8 +206,8 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     @Composable
     private fun SharedPreferencesView() {
+        val status = companionStatus
         SettingsSection(stringResource(R.string.status_sharing_incoming)) {
-            val status = companionStatus
             when (status) {
                 CompanionStatusView.Unpaired -> SectionRow {
                     Hint(stringResource(R.string.status_sharing_pair_instructions))
@@ -207,6 +222,30 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                 }
             }
             if (status != CompanionStatusView.Unpaired) DisconnectAction { disconnect(companionSharing::revoke) }
+        }
+        if (status is CompanionStatusView.Ready) {
+            val health = accessibilityHealth
+            SettingsSection(stringResource(R.string.accessibility_health_section)) {
+                DetailRow(stringResource(R.string.accessibility_health_service), stringResource(health.label))
+                if (health != AccessibilityHealth.CONNECTED) {
+                    LinkItem(
+                        title = stringResource(R.string.accessibility_health_open_settings),
+                        onClick = ::openAccessibilitySettings,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        if (!foreground || companionStatus !is CompanionStatusView.Ready ||
+            primaryPreferenceSync.liveConnection() == null || !checkManagementAccess()
+        ) return
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (failure: RuntimeException) {
+            Log.w("ProfileStatusSharing", "Could not open Android Accessibility settings", failure)
+            Toast.makeText(this, R.string.accessibility_health_open_failed, Toast.LENGTH_LONG).show()
         }
     }
 

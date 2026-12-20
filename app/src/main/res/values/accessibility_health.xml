@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_health_section">域外无障碍</string>
+    <string name="accessibility_health_service">Tekit 无障碍服务</string>
+    <string name="accessibility_health_disabled">未启用</string>
+    <string name="accessibility_health_configured_unbound">已配置，服务未连接</string>
+    <string name="accessibility_health_connected">已连接</string>
+    <string name="accessibility_health_unavailable">暂时无法读取状态</string>
+    <string name="accessibility_health_open_settings">打开 Android 无障碍设置</string>
+    <string name="accessibility_health_open_failed">无法打开 Android 无障碍设置</string>
+</resources>
