@@ -133,7 +133,7 @@ The test then removes the fixture from My Apps and verifies that the package is 
 
 ## Android 9 cross-profile bridge
 
-Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. Primary creates its product record with the fresh-install defaults. The runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. After verifying the isolated profile, the test turns off the VPN through Primary's switch and checks that it has stopped before sharing preferences. Automatic Activation keeps its default on value.
+Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. Primary creates its product record with the fresh-install defaults. The runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. The test requires an active `COMPANION` runtime in `FORWARDER` mode. After verifying the isolated profile, it turns off the VPN through Primary's switch and checks that it has stopped before sharing preferences. Automatic Activation keeps its default on value.
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
@@ -187,7 +187,7 @@ node tools/emulator/run.js --avd tekit28_aosp `
   --runner app.tekit.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-The management tests check that companion VPN and status sharing pages show missing-authority and reinstall guidance, with the process VPN mode set to `DISABLED`. The startup receipt tests check shell access, denial to ordinary callers and absence of a receipt for a different user. The receipt is kept in memory for the matching user. A [separate Provider test](../../app/src/androidTest/kotlin/app/tekit/ipc/BridgeProviderInstrumentedTest.kt) verifies that an ordinary app UID cannot register a Daemon Binder by claiming system identity in the request.
+The management tests verify that Main User reports `UNSUPPORTED`, has no Companion runtime and keeps VPN mode `DISABLED`. The launcher, Assistant, VPN and status sharing entries must each show read-only Companion reinstall guidance. The startup receipt tests check shell access, denial to ordinary callers and absence of a receipt for a different user. The receipt is kept in memory for the matching user. A [separate Provider test](../../app/src/androidTest/kotlin/app/tekit/ipc/BridgeProviderInstrumentedTest.kt) verifies that an ordinary app UID cannot register a Daemon Binder by claiming system identity in the request.
 
 A separate test Activity runs under a different UID in the same Android user. The production status Provider denies that caller even with an Android URI read grant. The Debug Provider uses fixed preferences to check grant scope, persistence, cursor data and revocation. The [snapshot tests](../../app/src/androidTest/kotlin/app/tekit/sharing/StatusSnapshotTest.kt) exercise Companion’s production cursor decoder with missing or malformed rows, incorrect Binder types and valid preferences, including both switches off.
 

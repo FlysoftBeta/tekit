@@ -7,30 +7,48 @@ import org.junit.Test
 
 class RoleResolverTest {
     @Test
-    fun `Main User is Companion without a profile or owner query`() {
-        val role = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
+    fun `Main User with local management authority is Companion without a profile query`() {
+        val role = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery) { true }
 
         assertEquals(RuntimeRole.COMPANION, role)
     }
 
     @Test
-    fun `the configured work profile in the main group with local management authority is Primary`() {
-        val role = RoleResolver.resolve(10, { true }) {
-            ManagementAuthority.primaryAllowed(10, { 10 }, { true })
+    fun `denied or unavailable Main User management authority cannot start Companion`() {
+        val checks = listOf<() -> Boolean>(
+            { false },
+            { throw SecurityException("owner query denied") },
+            { throw IllegalStateException("policy service unavailable") },
+        )
+        for (companionAllowed in checks) {
+            val role = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery, companionAllowed)
+            assertEquals(RuntimeRole.UNSUPPORTED, role)
         }
+    }
+
+    @Test
+    fun `the configured work profile in the main group with local management authority is Primary`() {
+        val role = RoleResolver.resolve(
+            10, { true }, { ManagementAuthority.primaryAllowed(10, { 10 }, { true }) }, ::unexpectedQuery,
+        )
         assertEquals(RuntimeRole.PRIMARY, role)
     }
 
     @Test
     fun `an unavailable invalid or different profile pointer cannot grant Primary`() {
         for (pointer in listOf(null, "010", "11")) {
-            val role = RoleResolver.resolve(10, { true }) {
-                ManagementAuthority.primaryAllowed(
-                    10,
-                    { Endpoints.parseManagedProfileUserId(pointer) },
-                    ::unexpectedQuery,
-                )
-            }
+            val role = RoleResolver.resolve(
+                10,
+                sharesMainUserProfileGroup = { true },
+                primaryAllowed = {
+                    ManagementAuthority.primaryAllowed(
+                        10,
+                        { Endpoints.parseManagedProfileUserId(pointer) },
+                        ::unexpectedQuery,
+                    )
+                },
+                companionAllowed = ::unexpectedQuery,
+            )
             assertEquals("pointer = $pointer", RuntimeRole.UNSUPPORTED, role)
         }
     }
@@ -53,20 +71,21 @@ class RoleResolverTest {
             { throw IllegalStateException("user service unavailable") },
         )
         for (profileCheck in profileChecks) {
-            val role = RoleResolver.resolve(10, profileCheck, ::unexpectedQuery)
+            val role = RoleResolver.resolve(10, profileCheck, ::unexpectedQuery, ::unexpectedQuery)
             assertEquals(RuntimeRole.UNSUPPORTED, role)
         }
     }
 
     @Test
     fun `denied or unavailable work profile authority cannot be Primary`() {
-        val noAuthority = RoleResolver.resolve(10, { true }) {
-            ManagementAuthority.primaryAllowed(10, { 10 }, { false })
+        val checks = listOf<() -> Boolean>(
+            { ManagementAuthority.primaryAllowed(10, { 10 }, { false }) },
+            { throw SecurityException("profile owner denied") },
+        )
+        for (primaryAllowed in checks) {
+            val role = RoleResolver.resolve(10, { true }, primaryAllowed, ::unexpectedQuery)
+            assertEquals(RuntimeRole.UNSUPPORTED, role)
         }
-        assertEquals(RuntimeRole.UNSUPPORTED, noAuthority)
-        assertEquals(RuntimeRole.UNSUPPORTED, RoleResolver.resolve(10, { true }) {
-            throw SecurityException("profile owner denied")
-        })
     }
 
     private fun unexpectedQuery(): Boolean = throw AssertionError("must not check an unrelated authority")

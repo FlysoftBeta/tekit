@@ -16,17 +16,19 @@ internal class ManagementAuthority(private val context: Context) {
         }
     }
 
-    fun companionAllowed(): Boolean = verifyPolicyAuthority { manager ->
+    fun companionAllowed(): Boolean = currentUserId() == Endpoints.USER_ID && verifyPolicyAuthority { manager ->
         hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
     }
 
-    fun mainUserSharingAllowed(): Boolean = verifyPolicyAuthority(::hasMainUserAuthority)
-
     fun isCurrentProfileSelected(): Boolean = isSelectedProfile(currentUserId(), ::readManagedProfileUser)
 
-    fun sharingRole(): RuntimeRole = RoleResolver.resolve(context) {
-        verifyPolicyAuthority(::hasManagedProfileAuthority)
-    }
+    fun primarySharingAllowed(): Boolean = currentUserId() != Endpoints.USER_ID &&
+        verifyPolicyAuthority { manager ->
+            sharesMainUserProfileGroup(context) && hasManagedProfileAuthority(manager)
+        }
+
+    fun companionSharingAllowed(): Boolean = currentUserId() == Endpoints.USER_ID &&
+        verifyPolicyAuthority(::hasMainUserAuthority)
 
     private fun readManagedProfileUser(): Int? = ManagedProfilePointer.read(context)
 

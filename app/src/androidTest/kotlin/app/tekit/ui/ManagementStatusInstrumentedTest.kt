@@ -7,8 +7,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import app.tekit.DockActivity
+import app.tekit.MainActivity
 import app.tekit.MainUserVpnActivity
 import app.tekit.R
+import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
@@ -16,6 +20,7 @@ import app.tekit.sharing.ProfileStatusSharingActivity
 import app.tekit.vpn.VpnProcessMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -39,6 +44,34 @@ class ManagementStatusInstrumentedTest {
         assertFalse(manager.isDeviceOwnerApp(app.packageName))
         assertFalse(manager.isProfileOwnerApp(app.packageName))
         assertFalse(manager.isAdminActive(ComponentName(app, PrimaryAdminReceiver::class.java)))
+    }
+
+    @Test
+    fun unmanagedMainUserDoesNotStartCompanionRuntime() {
+        val application = app.applicationContext as TekitApplication
+        assertEquals(RuntimeRole.UNSUPPORTED, application.role)
+        assertNull(application.companionRuntime)
+        assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+    }
+
+    @Test
+    fun launcherShowsOnlyReinstallStatus() {
+        assertReinstallStatus(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClass(app, MainActivity::class.java),
+            R.string.tab_maintenance,
+            R.string.activation_title,
+            R.string.dock_all_apps,
+        )
+    }
+
+    @Test
+    fun assistantShowsOnlyReinstallStatus() {
+        assertReinstallStatus(
+            Intent(app, DockActivity::class.java).setAction(Intent.ACTION_ASSIST),
+            R.string.dock_all_apps,
+            R.string.dock_console,
+        )
     }
 
     @Test
@@ -75,6 +108,10 @@ class ManagementStatusInstrumentedTest {
                 val text = app.getString(label)
                 assertFalse("Tekit showed $text", device.hasObject(By.pkg(app.packageName).text(text)))
             }
+            assertFalse(
+                "Reinstall guidance exposed a clickable control",
+                device.hasObject(By.pkg(app.packageName).clickable(true)),
+            )
             assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
         } finally {
             if (device.currentPackageName == app.packageName) device.pressBack()

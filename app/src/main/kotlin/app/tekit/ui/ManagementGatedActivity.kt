@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.ManagementStatusActivity
+import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
@@ -99,17 +100,18 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
         val entry = productEntry
-        val access = when (entry) {
-            ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER -> entry.access(
-                authority.sharingRole(),
-                authority::isCurrentProfileSelected,
-                authority::mainUserSharingAllowed,
-            )
-            else -> entry.access(
-                (application as TekitApplication).role,
-                authority::primaryAllowed,
-                authority::companionAllowed,
-            )
+        val userId = currentUserId()
+        val access = entry.access(userId) {
+            when (entry) {
+                ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER ->
+                    if (userId == Endpoints.USER_ID) authority.companionSharingAllowed()
+                    else authority.isCurrentProfileSelected() && authority.primarySharingAllowed()
+                else -> when ((application as TekitApplication).role) {
+                    RuntimeRole.PRIMARY -> authority.primaryAllowed()
+                    RuntimeRole.COMPANION -> authority.companionAllowed()
+                    RuntimeRole.UNSUPPORTED -> false
+                }
+            }
         }
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)

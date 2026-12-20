@@ -30,17 +30,17 @@ the App. `:hidden-api` supplies compile-time Android framework stubs for Bootstr
 
 ### Runtime assembly and access
 
-`TekitApplication` assembles the runtime in the app's main process. Main User (Android user 0)
-gets Companion (`COMPANION`). Primary (`PRIMARY`) requires the current user to match the work
-profile pointer and belong to Main User's profile group. tekit must also be Profile Owner of that
-Managed Profile, have its designated admin component active and be able to read local VPN policy.
-An app process without a runtime reports `UNSUPPORTED`. In an unsupported non-Main User
-installation, the launcher opens the read-only work profile reinstall page.
+`TekitApplication` checks management authority before assembling a runtime in the app's main
+process. Both roles require the designated admin to be active and local VPN policy to be readable.
 
-Companion starts its Activation controller in Main User. Its Daemon attachment, launcher, Assistant and VPN entry
-points require tekit to be Device Owner or Profile Owner there, with its designated admin active
-and local VPN policy readable. The status sharing process checks owner authority and the active
-admin independently. In Primary it also checks the profile group and pointer.
+- **Primary** requires the Managed Profile selected by the work profile pointer, membership in
+  Main User's profile group and tekit as Profile Owner.
+- **Companion** requires Main User (Android user 0) and tekit as Device Owner or Profile Owner
+  there. Only an authorized Companion starts its Activation controller and VPN forwarder.
+
+A main process that fails these checks has no runtime and reports `UNSUPPORTED`. The launcher
+shows read-only reinstall guidance for that Android user. The status sharing process checks
+management authority independently and verifies the source profile for preference reads.
 
 Product windows recheck authority on entry, foreground return, new requests, window focus and
 Android owner changes. Visible Primary windows also observe the work profile pointer. A pointer

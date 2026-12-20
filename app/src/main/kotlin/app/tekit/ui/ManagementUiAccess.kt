@@ -1,6 +1,7 @@
 package app.tekit.ui
 
-import app.tekit.RuntimeRole
+import app.tekit.protocol.Endpoints
+import app.tekit.verifyManagementAuthority
 
 internal enum class ManagementUiAccess {
     ALLOWED,
@@ -17,21 +18,12 @@ internal enum class ProductUiEntry {
     STATUS_SHARING,
     STATUS_SHARING_RECEIVER;
 
-    fun access(
-        role: RuntimeRole,
-        primaryAllowed: () -> Boolean,
-        mainUserAllowed: () -> Boolean,
-    ): ManagementUiAccess = when (role) {
-        RuntimeRole.PRIMARY -> when {
-            !primaryAllowed() -> ManagementUiAccess.REINSTALL_PRIMARY
-            this == COMPANION_VPN || this == STATUS_SHARING_RECEIVER -> ManagementUiAccess.CLOSE
-            else -> ManagementUiAccess.ALLOWED
+    fun access(userId: Int, allowed: () -> Boolean): ManagementUiAccess {
+        val mainUser = userId == Endpoints.USER_ID
+        if (!verifyManagementAuthority(allowed)) {
+            return if (mainUser) ManagementUiAccess.REINSTALL_COMPANION else ManagementUiAccess.REINSTALL_PRIMARY
         }
-        RuntimeRole.COMPANION -> when {
-            !mainUserAllowed() -> ManagementUiAccess.REINSTALL_COMPANION
-            this == PRIMARY -> ManagementUiAccess.CLOSE
-            else -> ManagementUiAccess.ALLOWED
-        }
-        RuntimeRole.UNSUPPORTED -> ManagementUiAccess.REINSTALL_PRIMARY
+        val wrongUser = if (mainUser) this == PRIMARY else this == COMPANION_VPN || this == STATUS_SHARING_RECEIVER
+        return if (wrongUser) ManagementUiAccess.CLOSE else ManagementUiAccess.ALLOWED
     }
 }

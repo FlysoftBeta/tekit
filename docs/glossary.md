@@ -27,8 +27,8 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | Term | Meaning |
 | --- | --- |
 | Primary | The `PRIMARY` runtime role in the Managed Profile selected by the pointer. It requires Profile Owner, the active tekit admin component and local VPN policy access. Primary owns product state and runs the VPN core. |
-| Companion | The `COMPANION` runtime role in Main User. It connects to Daemon and handles automatic Activation. Local management authority gates its restricted entry points and VPN forwarding. |
-| Unsupported | The `UNSUPPORTED` value reported by an app process without a runtime. In a non-Main User process that fails the work profile or authority checks at startup, the launcher shows the read-only reinstall page. |
+| Companion | The `COMPANION` runtime role in Main User. It requires Device Owner or Profile Owner in that user, the active tekit admin component and local VPN policy access. It handles automatic Activation and VPN forwarding. |
+| Unsupported | The `UNSUPPORTED` value reported by an app process without a runtime. If the main process fails its startup checks, the launcher shows the read-only reinstall page for that user. |
 | VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion with Main User VPN authority uses `FORWARDER`. A process without VPN setup uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
 | Daemon | The `tekit-daemon` process serves one Managed Profile and performs system operations in its fixed Main User scope. |
 | AppSession | Daemon's record of a connected app process, including its UID, user, installed build and system service connections. Daemon identifies and authorizes Primary and Companion through their respective sessions. |

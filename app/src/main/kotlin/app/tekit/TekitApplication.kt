@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.pm.PackageManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.primary.PrimaryRuntime
+import app.tekit.protocol.Endpoints
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
@@ -29,9 +30,9 @@ class TekitApplication : Application() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
 
+        updateMainUserVpnEntry()
         val authority = ManagementAuthority(this)
-        val resolvedRole = RoleResolver.resolve(this, authority::primaryAllowed)
-        updateMainUserVpnEntry(resolvedRole)
+        val resolvedRole = RoleResolver.resolve(this, authority::primaryAllowed, authority::companionAllowed)
         val assembled: MainProcessRuntime = when (resolvedRole) {
             RuntimeRole.PRIMARY -> PrimaryRuntime(this)
             RuntimeRole.COMPANION -> CompanionRuntime(this, authority)
@@ -41,9 +42,9 @@ class TekitApplication : Application() {
         assembled.start()
     }
 
-    private fun updateMainUserVpnEntry(role: RuntimeRole) {
+    private fun updateMainUserVpnEntry() {
         val mainUserVpn = ComponentName(this, MainUserVpnActivity::class.java)
-        val entryState = if (role == RuntimeRole.COMPANION) {
+        val entryState = if (currentUserId() == Endpoints.USER_ID) {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         } else {
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED

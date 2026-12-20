@@ -13,24 +13,35 @@ enum class RuntimeRole {
 }
 
 internal object RoleResolver {
-    fun resolve(context: Context, primaryAllowed: () -> Boolean): RuntimeRole =
-        resolve(currentUserId(), { sharesMainUserProfileGroup(context) }, primaryAllowed)
+    fun resolve(
+        context: Context,
+        primaryAllowed: () -> Boolean,
+        companionAllowed: () -> Boolean,
+    ): RuntimeRole = resolve(
+        currentUserId(),
+        { sharesMainUserProfileGroup(context) },
+        primaryAllowed,
+        companionAllowed,
+    )
 
     fun resolve(
         currentUserId: Int,
         sharesMainUserProfileGroup: () -> Boolean,
         primaryAllowed: () -> Boolean,
-    ): RuntimeRole = when {
-        currentUserId == Endpoints.USER_ID -> RuntimeRole.COMPANION
-        verifyManagementAuthority { sharesMainUserProfileGroup() && primaryAllowed() } -> RuntimeRole.PRIMARY
-        else -> RuntimeRole.UNSUPPORTED
+        companionAllowed: () -> Boolean,
+    ): RuntimeRole {
+        if (currentUserId == Endpoints.USER_ID) {
+            return if (verifyManagementAuthority(companionAllowed)) RuntimeRole.COMPANION else RuntimeRole.UNSUPPORTED
+        }
+        val allowed = verifyManagementAuthority { sharesMainUserProfileGroup() && primaryAllowed() }
+        return if (allowed) RuntimeRole.PRIMARY else RuntimeRole.UNSUPPORTED
     }
+}
 
-    private fun sharesMainUserProfileGroup(context: Context): Boolean {
-        val profiles = context.getSystemService(UserManager::class.java)?.userProfiles ?: return false
-        val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
-        return Process.myUserHandle() in profiles && mainUser in profiles
-    }
+internal fun sharesMainUserProfileGroup(context: Context): Boolean {
+    val profiles = context.getSystemService(UserManager::class.java)?.userProfiles ?: return false
+    val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
+    return Process.myUserHandle() in profiles && mainUser in profiles
 }
 
 internal inline fun verifyManagementAuthority(verify: () -> Boolean): Boolean =

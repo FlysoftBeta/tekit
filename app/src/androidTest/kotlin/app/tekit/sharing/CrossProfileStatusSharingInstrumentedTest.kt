@@ -25,7 +25,9 @@ import androidx.test.uiautomator.Until
 import app.tekit.MainUserVpnActivity
 import app.tekit.ManagedProfilePointer
 import app.tekit.R
+import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
+import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
@@ -43,6 +45,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -104,6 +107,9 @@ class CrossProfileStatusSharingInstrumentedTest {
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
         assertEquals(Endpoints.USER_ID, currentUserId())
+        val application = app.applicationContext as TekitApplication
+        assertEquals(RuntimeRole.COMPANION, application.role)
+        assertNotNull(application.companionRuntime)
         assertEquals(VpnProcessMode.FORWARDER, VpnProcessMode.current)
         assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)

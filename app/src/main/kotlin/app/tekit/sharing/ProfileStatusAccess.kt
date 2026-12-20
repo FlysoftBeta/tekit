@@ -9,7 +9,6 @@ import android.os.Process
 import android.os.UserManager
 import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
-import app.tekit.RuntimeRole
 import app.tekit.protocol.Endpoints
 
 internal const val STATUS_AUTHORIZATION_ACTION = "app.tekit.status.AUTHORIZE_COMPANION"
@@ -28,10 +27,9 @@ internal class ProfileStatusAccess(private val context: Context) {
     val settings by lazy { storage.getSharedPreferences("status-sharing", Context.MODE_PRIVATE) }
     private val management = ManagementAuthority(context)
 
-    fun primaryAllowed(): Boolean = management.sharingRole() == RuntimeRole.PRIMARY && ownsAppUid()
+    fun primaryAllowed(): Boolean = management.primarySharingAllowed() && ownsAppUid()
 
-    fun companionAllowed(): Boolean = userId == Endpoints.USER_ID &&
-        management.mainUserSharingAllowed() && ownsAppUid()
+    fun companionAllowed(): Boolean = management.companionSharingAllowed() && ownsAppUid()
 
     private fun ownsAppUid(): Boolean = context.packageManager.getPackagesForUid(uid)
         ?.singleOrNull() == context.packageName

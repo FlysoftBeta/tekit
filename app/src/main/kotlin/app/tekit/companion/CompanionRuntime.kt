@@ -29,8 +29,6 @@ internal class CompanionRuntime(
 
     override fun start() {
         ActivationController.start(application)
-        if (!authority.companionAllowed()) return
-
         CrossProfileVpnSession.install(
             application,
             VpnProcessMode.FORWARDER,
