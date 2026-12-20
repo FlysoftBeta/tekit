@@ -394,6 +394,8 @@
     <string name="apps_inside_load_failed">读取域内应用失败：%1$s</string>
     <string name="apps_inside_open_failed">无法打开域内应用</string>
     <string name="apps_inside_uninstall_done">已从域内卸载</string>
+    <string name="apps_inside_uninstall_present">域内仍装有该应用</string>
+    <string name="apps_inside_uninstall_unknown">无法确认域内卸载结果</string>
     <string name="apps_inside_uninstall_cancelled">域内卸载已取消或被系统拒绝</string>
     <string name="apps_inside_uninstall_failed">域内卸载失败，或系统策略禁止卸载</string>
     <string name="apps_outside_choose_package">选择安装包</string>

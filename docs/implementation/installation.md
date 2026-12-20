@@ -12,7 +12,7 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 
 ## 域内安装与卸载
 
-`ProfileApps.install` 在当前 Managed Profile 使用 `PackageInstaller.MODE_FULL_INSTALL` 会话。写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 `InstallStatusReceiver` 分发给对应会话。系统要求用户确认时，安装 Activity 在恢复到前台后打开回执中的确认界面。安装以系统的终态回执结算。
+`ProfileApps.install` 在当前 Managed Profile 使用 `PackageInstaller.SessionParams.MODE_FULL_INSTALL` 会话。写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。系统要求用户确认时，安装 Activity 在恢复到前台后打开回执中的确认界面。安装以系统的终态回执结算。
 
 | 系统回执 | 安装页结果 |
 | --- | --- |
@@ -22,7 +22,9 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 | `STATUS_FAILURE_BLOCKED` | 安装被系统阻止。应用缺少安装来源权限时提供系统设置入口 |
 | 其他状态 | 系统安装失败 |
 
-系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。我的应用通过系统卸载界面提出请求，按 Activity 回执显示完成、取消或失败并重新查询列表。域内的包操作使用当前资料的 Android 权限和包状态。
+系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。
+
+“我的应用”通过系统卸载界面提出请求，在回到前台后通过当前资料的 `PackageManager` 查询应用列表。收到 `RESULT_OK` 时按本次请求的包名判断，列表中缺少该包才显示已卸载，列表中仍有该包则显示应用仍在域内。目标包名缺失或查询失败时显示结果无法确认，查询失败时提供重试。系统取消、拒绝和其他失败按回执提示。
 
 ## 域外文件登记与安装
 

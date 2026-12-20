@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -142,38 +143,42 @@ private fun AppsTabRow(tab: AppsTab, onSelect: (AppsTab) -> Unit) {
 private fun ProfileAppsScreen() {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var apps by remember { mutableStateOf<List<ProfileApp>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var uninstallMessage by remember { mutableStateOf<Int?>(null) }
+    var readback by remember { mutableStateOf<Result<List<ProfileApp>>?>(null) }
+    var actionError by remember { mutableStateOf<Int?>(null) }
+    var uninstallPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var uninstallResult by rememberSaveable { mutableStateOf<Int?>(null) }
     var refresh by remember { mutableStateOf(0) }
     val uninstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        uninstallMessage = when (result.resultCode) {
-            Activity.RESULT_OK -> R.string.apps_inside_uninstall_done
-            Activity.RESULT_CANCELED -> R.string.apps_inside_uninstall_cancelled
-            else -> R.string.apps_inside_uninstall_failed
-        }
+        uninstallResult = result.resultCode
+        readback = null
         refresh++
     }
-    LaunchedEffect(lifecycle, refresh) {
+    val request = refresh
+    LaunchedEffect(lifecycle, request) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            try {
-                apps = withContext(Dispatchers.IO) { ProfileApps.list(context) }
-                error = null
+            readback = null
+            val result: Result<List<ProfileApp>> = try {
+                Result.success(withContext(Dispatchers.IO) { ProfileApps.list(context) })
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                error = failure.localizedMessage ?: failure.javaClass.simpleName
+                Result.failure(failure)
             }
+            if (refresh == request) readback = result
         }
     }
+    val observedApps = readback
+    val message = actionError ?: profileUninstallMessage(uninstallResult, uninstallPackage, observedApps)
     PageContent {
         Hint(stringResource(R.string.apps_inside_title))
-        uninstallMessage?.let { Hint(stringResource(it)) }
-        error?.let {
-            Hint(stringResource(R.string.apps_inside_load_failed, it))
+        message?.let { Hint(stringResource(it)) }
+        val error = observedApps?.exceptionOrNull()
+        error?.let { failure ->
+            val detail = failure.localizedMessage ?: failure.javaClass.simpleName
+            Hint(stringResource(R.string.apps_inside_load_failed, detail))
             TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.apps_system_retry)) }
         }
-        val current = apps
+        val current = observedApps?.getOrNull()
         when {
             current == null && error == null -> Hint(stringResource(R.string.apps_reading))
             current?.isEmpty() == true -> Hint(stringResource(R.string.apps_inside_empty))
@@ -186,25 +191,35 @@ private fun ProfileAppsScreen() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 app.launch?.let { launch ->
                                     TextButton(onClick = {
+                                        actionError = null
                                         try {
                                             context.startActivity(launch)
                                         } catch (_: ActivityNotFoundException) {
-                                            uninstallMessage = R.string.apps_inside_open_failed
+                                            actionError = R.string.apps_inside_open_failed
                                             refresh++
                                         } catch (_: SecurityException) {
-                                            uninstallMessage = R.string.apps_inside_open_failed
+                                            actionError = R.string.apps_inside_open_failed
                                         }
                                     }) { Text(stringResource(R.string.install_open_app)) }
                                 }
-                                IconButton(onClick = {
-                                    try {
-                                        uninstall.launch(ProfileApps.uninstallIntent(app.packageName))
-                                    } catch (_: ActivityNotFoundException) {
-                                        uninstallMessage = R.string.apps_inside_uninstall_failed
-                                    } catch (_: SecurityException) {
-                                        uninstallMessage = R.string.apps_inside_uninstall_failed
-                                    }
-                                }) {
+                                IconButton(
+                                    enabled = uninstallPackage == null || uninstallResult != null,
+                                    onClick = {
+                                        if (uninstallPackage != null && uninstallResult == null) return@IconButton
+                                        uninstallPackage = app.packageName
+                                        uninstallResult = null
+                                        actionError = null
+                                        try {
+                                            uninstall.launch(ProfileApps.uninstallIntent(app.packageName))
+                                        } catch (_: ActivityNotFoundException) {
+                                            uninstallPackage = null
+                                            actionError = R.string.apps_inside_uninstall_failed
+                                        } catch (_: SecurityException) {
+                                            uninstallPackage = null
+                                            actionError = R.string.apps_inside_uninstall_failed
+                                        }
+                                    },
+                                ) {
                                     Icon(TekitIcons.Delete, stringResource(R.string.apps_uninstall))
                                 }
                             }
@@ -214,6 +229,22 @@ private fun ProfileAppsScreen() {
             }
         }
     }
+}
+
+internal fun profileUninstallMessage(
+    resultCode: Int?,
+    packageName: String?,
+    readback: Result<List<ProfileApp>>?,
+): Int? = when (resultCode) {
+    null -> null
+    Activity.RESULT_CANCELED -> R.string.apps_inside_uninstall_cancelled
+    Activity.RESULT_OK -> when {
+        packageName == null || readback?.isFailure == true -> R.string.apps_inside_uninstall_unknown
+        readback == null -> null
+        readback.getOrThrow().any { it.packageName == packageName } -> R.string.apps_inside_uninstall_present
+        else -> R.string.apps_inside_uninstall_done
+    }
+    else -> R.string.apps_inside_uninstall_failed
 }
 
 @Composable
