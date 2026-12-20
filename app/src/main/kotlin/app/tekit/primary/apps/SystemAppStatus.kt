@@ -25,12 +25,13 @@ enum class SystemAppStatus {
          * Classifies [row] against [installedVersionCode]; null means PackageManager has no such
          * package.
          */
-        fun classify(row: MdmRow, installedVersionCode: Int? = null): SystemAppStatus {
+        fun classify(row: MdmRow, installedVersionCode: Long? = null): SystemAppStatus {
             if (!row.isUsable()) return INVALID
             if (installedVersionCode == null) return NOT_INSTALLED
+            val catalogueVersionCode = row.versionCode.toLong()
             return when {
-                installedVersionCode < row.versionCode -> UPDATE_AVAILABLE
-                installedVersionCode == row.versionCode -> INSTALLED
+                installedVersionCode < catalogueVersionCode -> UPDATE_AVAILABLE
+                installedVersionCode == catalogueVersionCode -> INSTALLED
                 else -> VERSION_AHEAD
             }
         }

@@ -4,6 +4,8 @@ The OEM `mdmservice` Provider owns the catalogue in Main User (Android user 0). 
 
 ## Catalogue readback and app lists
 
+Android reports the installed version as a 64-bit `longVersionCode`. The OEM catalogue uses a 32-bit target version. Primary widens the target before comparing versions for display, registration or claim settlement. For example, installed version `4294967410` is ahead of catalogue version `114` and leaves a claim for `114` pending.
+
 `mdm.apps` returns one entry per catalogue package, retaining the row with the highest `versionCode`. It skips blank package names and `app.tekit`, preserves the Provider's package order, and sets `truncated` when more than 1,024 packages qualify. Each `MdmApp` pairs the catalogue metadata in `row` with the observed `installedVersionCode` and `installedVersionName` from Main User. Both installed fields are null when Android reports that package absent. A blank installed version name falls back to the installed version code as text. [MdmAppHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmAppHandlers.kt)
 
 | List | Scope and source |

@@ -19,7 +19,7 @@ import java.io.OutputStream
 data class SystemApp(
     val row: MdmRow,
     val status: SystemAppStatus,
-    val installedVersionCode: Int? = null,
+    val installedVersionCode: Long? = null,
     val installedVersionName: String? = null,
 )
 

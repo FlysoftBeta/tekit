@@ -154,7 +154,7 @@ internal object DaemonSetupSmoke {
 
         override fun applyPostInstallEnsure() {
             val readings = PostInstallReadings(
-                installedVersion = EXPECTED_COMPANION.versionCode,
+                installedVersion = EXPECTED_COMPANION.versionCode.toLong(),
                 accessibility = true,
                 assistant = null,
                 autoActivation = "0",

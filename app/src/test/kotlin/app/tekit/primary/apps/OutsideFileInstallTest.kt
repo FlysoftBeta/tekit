@@ -36,6 +36,7 @@ class OutsideFileInstallTest {
             MdmInstalled(claim.packageName, 1, "1"),
             MdmInstalled(claim.packageName, 0, "0"),
             MdmInstalled(claim.packageName, -1, "-1"),
+            MdmInstalled(claim.packageName, 0x1_0000_0002L, "higher"),
         )
         val original = stateFile.readText()
 
@@ -58,7 +59,7 @@ class OutsideFileInstallTest {
         val record = startRecord()
 
         val result = installOutsideFile(claim.packageName, null, { emptyList() }) {
-            record.settleOutsideInstall(claim, MdmInstalled(claim.packageName, claim.versionCode, "release"))
+            record.settleOutsideInstall(claim, MdmInstalled(claim.packageName, claim.versionCode.toLong(), "release"))
         }
 
         val settled = saved.copy(managedApps = listOf(claim.packageName), installClaims = emptyList())

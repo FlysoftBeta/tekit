@@ -205,12 +205,12 @@ internal class Installer(
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
         while (true) {
             val installed = try {
-                packages.getPackageInfo(packageName).longVersionCode.toInt()
+                packages.versionCode(packageName)
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND && failure.code != ErrorCode.UNAVAILABLE) {
                     throw failure
                 }
-                -1
+                -1L
             }
             if (installed >= targetVersion) {
                 return

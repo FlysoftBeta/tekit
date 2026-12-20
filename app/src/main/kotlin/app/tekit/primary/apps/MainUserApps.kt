@@ -244,7 +244,7 @@ private const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
 
 /** A successful RPC settles the claim only when its installed facts match the requested package and version. */
 internal fun PrimaryState.settleOutsideInstall(claim: InstallClaim, installed: MdmInstalled) {
-    if (installed.packageName != claim.packageName || installed.versionCode != claim.versionCode) {
+    if (installed.packageName != claim.packageName || installed.versionCode != claim.versionCode.toLong()) {
         throw RpcException(
             ErrorCode.INTERNAL,
             "无法确认域外安装结果：请求 ${claim.packageName} (${claim.versionCode})，" +
@@ -265,7 +265,7 @@ internal fun PrimaryState.settleOutsideInstall(claim: InstallClaim, installed: M
 
 internal fun MdmApps.confirmedClaims(claims: List<InstallClaim>): Set<InstallClaim> {
     val installed = apps.associate { it.row.packageName to it.installedVersionCode }
-    return claims.filterTo(mutableSetOf()) { installed[it.packageName] == it.versionCode }
+    return claims.filterTo(mutableSetOf()) { installed[it.packageName] == it.versionCode.toLong() }
 }
 
 /**

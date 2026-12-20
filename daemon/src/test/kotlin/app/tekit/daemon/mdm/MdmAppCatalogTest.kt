@@ -64,11 +64,12 @@ class MdmAppCatalogTest {
 
     @Test
     fun pairsTheInstalledVersion() {
-        val installed = InstalledVersion(versionCode = 7, versionName = "7.0")
+        val installed = InstalledVersion(versionCode = 4_294_967_410L, versionName = "7.0")
 
-        val app = MdmAppCatalog.apps(listOf(row("com.example.one"))) { installed }.apps.single()
+        val app = MdmAppCatalog.apps(listOf(row("com.example.one", 114))) { installed }.apps.single()
 
-        assertEquals(7, app.installedVersionCode)
+        assertEquals(114, app.row.versionCode)
+        assertEquals(4_294_967_410L, app.installedVersionCode)
         assertEquals("7.0", app.installedVersionName)
     }
 

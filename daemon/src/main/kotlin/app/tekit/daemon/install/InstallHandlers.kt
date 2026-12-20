@@ -52,7 +52,7 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         val installed = binding.mainPackages.getPackageInfo(request.packageName, 0)
         return MdmInstalled(
             packageName = request.packageName,
-            versionCode = installed.longVersionCode.toInt(),
+            versionCode = installed.longVersionCode,
             versionName = installed.installedVersionName(),
         )
     }

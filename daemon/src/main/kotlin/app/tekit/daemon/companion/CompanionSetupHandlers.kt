@@ -45,7 +45,7 @@ internal data class CompanionSessionIdentity(
 
 /** The Main User state read back after the post-install Ensure pass. */
 internal data class PostInstallReadings(
-    val installedVersion: Int?,
+    val installedVersion: Long?,
     val accessibility: Boolean,
     val assistant: String?,
     val autoActivation: String?,
@@ -59,7 +59,7 @@ internal fun postInstallProblems(
     readings: PostInstallReadings,
 ): List<String> = buildList {
     val installed = readings.installedVersion
-    val expectedVersion = expectedCompanion.versionCode
+    val expectedVersion = expectedCompanion.versionCode.toLong()
     if (installed == null) {
         add("${Endpoints.APP_PACKAGE} is not installed")
     } else if (installed != expectedVersion) {
@@ -359,7 +359,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             },
         )
 
-        private fun installedVersion(): Int? = try {
+        private fun installedVersion(): Long? = try {
             packages.versionCode(Endpoints.APP_PACKAGE)
         } catch (failure: RpcException) {
             if (failure.code == ErrorCode.NOT_FOUND) null else throw failure

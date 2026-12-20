@@ -182,7 +182,7 @@ private fun SystemAppRow(
                     Text(
                         text = stringResource(
                             R.string.apps_system_catalog_version,
-                            versionValue(row.versionName, row.versionCode),
+                            versionValue(row.versionName, row.versionCode.toLong()),
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
@@ -380,7 +380,7 @@ private fun statusColor(status: SystemAppStatus): Color = when (status) {
 
 /** "name (code)", or just the code when the catalogue row has no version name. */
 @Composable
-private fun versionValue(name: String, code: Int): String =
+private fun versionValue(name: String, code: Long): String =
     if (name.isBlank()) {
         code.toString()
     } else {

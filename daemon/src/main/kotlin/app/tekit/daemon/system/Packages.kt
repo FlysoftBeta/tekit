@@ -58,7 +58,7 @@ internal class Packages(
         return info
     }
 
-    fun versionCode(packageName: String): Int = getPackageInfo(packageName).longVersionCode.toInt()
+    fun versionCode(packageName: String): Long = getPackageInfo(packageName).longVersionCode
 
     /**
      * The packages the supplied package service knows for this wrapper's user. The App supplies

@@ -29,7 +29,12 @@ class CompanionSetupPostInstallTest {
         val outdated = postInstallProblems(
             policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(installedVersion = EXPECTED_VERSION - 1),
+            readings = complete().copy(installedVersion = EXPECTED_VERSION - 1L),
+        )
+        val differentMajor = (1L shl 32) + EXPECTED_VERSION
+        assertEquals(
+            listOf("${Endpoints.APP_PACKAGE} is version $differentMajor, expected $EXPECTED_VERSION"),
+            postInstallProblems(POLICY, EXPECTED_COMPANION, complete().copy(installedVersion = differentMajor)),
         )
 
         assertEquals(
@@ -349,7 +354,7 @@ class CompanionSetupPostInstallTest {
     }
 
     private fun complete(): PostInstallReadings = PostInstallReadings(
-        installedVersion = EXPECTED_VERSION,
+        installedVersion = EXPECTED_VERSION.toLong(),
         accessibility = true,
         assistant = null,
         autoActivation = "1",

@@ -12,7 +12,7 @@ class MdmAppsTest {
     fun catalogueRoundTripsWithInstalledFacts() {
         val value = MdmApps(
             apps = listOf(
-                MdmApp(row = row("com.example.one"), installedVersionCode = 3, installedVersionName = "1.3"),
+                MdmApp(row = row("com.example.one"), installedVersionCode = 4_294_967_410L, installedVersionName = "1.3"),
                 MdmApp(row = row("com.example.two")),
             ),
         )
@@ -21,7 +21,7 @@ class MdmAppsTest {
         val decoded = WireJson.json.decodeFromString(MdmApps.serializer(), text)
 
         assertEquals(value, decoded)
-        assertEquals(3, decoded.apps[0].installedVersionCode)
+        assertEquals(4_294_967_410L, decoded.apps[0].installedVersionCode)
         assertNull(decoded.apps[1].installedVersionCode)
         assertTrue("the catalogue list is truncated", !decoded.truncated)
     }
@@ -51,12 +51,12 @@ class MdmAppsTest {
     fun installResultReportsTheInstalledVersion() {
         val encoded = encodeJson(
             Methods.MdmInstall.result,
-            MdmInstalled(packageName = "com.example.one", versionCode = 13, versionName = "1.13"),
+            MdmInstalled(packageName = "com.example.one", versionCode = 4_294_967_410L, versionName = "1.13"),
         )
 
         val decoded = Methods.MdmInstall.decodeResult(encoded)
 
-        assertEquals(13, decoded.versionCode)
+        assertEquals(4_294_967_410L, decoded.versionCode)
         assertEquals("1.13", decoded.versionName)
     }
 

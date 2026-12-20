@@ -38,7 +38,7 @@ class SystemAppsTest {
                 app("com.example.missing"),
                 app("com.example.same", installedVersionCode = 7, installedVersionName = "1.7"),
                 app("com.example.old", installedVersionCode = 6),
-                app("com.example.ahead", installedVersionCode = 8),
+                app("com.example.ahead", installedVersionCode = 0x1_0000_0007L),
                 app("com.example.invalid", versionCode = 0),
             ),
         )
@@ -50,8 +50,9 @@ class SystemAppsTest {
         assertEquals(SystemAppStatus.UPDATE_AVAILABLE, byPackage.getValue("com.example.old").status)
         assertEquals(SystemAppStatus.VERSION_AHEAD, byPackage.getValue("com.example.ahead").status)
         assertEquals(SystemAppStatus.INVALID, byPackage.getValue("com.example.invalid").status)
-        assertEquals(7, byPackage.getValue("com.example.same").installedVersionCode)
+        assertEquals(7L, byPackage.getValue("com.example.same").installedVersionCode)
         assertEquals("1.7", byPackage.getValue("com.example.same").installedVersionName)
+        assertEquals(0x1_0000_0007L, byPackage.getValue("com.example.ahead").installedVersionCode)
     }
 
     @Test
@@ -66,7 +67,7 @@ class SystemAppsTest {
     private fun app(
         packageName: String,
         versionCode: Int = 7,
-        installedVersionCode: Int? = null,
+        installedVersionCode: Long? = null,
         installedVersionName: String? = null,
     ): MdmApp =
         MdmApp(

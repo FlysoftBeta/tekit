@@ -46,7 +46,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
             throw failure
         }
         return InstalledVersion(
-            versionCode = info.longVersionCode.toInt(),
+            versionCode = info.longVersionCode,
             versionName = info.versionName?.takeIf { it.isNotBlank() }
                 ?: info.longVersionCode.toString(),
         )
@@ -120,7 +120,7 @@ internal class MdmRowOperations(
 }
 
 /** One installed package version as `mdm.apps` reports it. */
-internal data class InstalledVersion(val versionCode: Int, val versionName: String)
+internal data class InstalledVersion(val versionCode: Long, val versionName: String)
 
 /**
  * The pure `mdm.apps` view: catalogue rows folded to one per package and paired with the installed

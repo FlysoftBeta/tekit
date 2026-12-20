@@ -52,7 +52,7 @@ internal fun outsideAppsOf(catalogue: MdmApps?, state: AppState): List<OutsideAp
 internal fun MdmApps?.observeOutsideInstall(packageName: String): OutsideInstallObservation {
     val entry = this?.apps?.firstOrNull { it.row.packageName == packageName }
         ?: return OutsideInstallObservation.Unknown
-    val code = entry.installedVersionCode?.toLong() ?: return OutsideInstallObservation.Absent
+    val code = entry.installedVersionCode ?: return OutsideInstallObservation.Absent
     return OutsideInstallObservation.Installed(PackageVersion(entry.installedVersionName ?: code.toString(), code))
 }
 

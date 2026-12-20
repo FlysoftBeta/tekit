@@ -117,8 +117,8 @@ data class MdmRow(
 @Serializable
 data class MdmApp(
     val row: MdmRow,
-    /** null means the catalogue has the row but the package is not installed. */
-    val installedVersionCode: Int? = null,
+    /** Android longVersionCode, or null when the package is absent. */
+    val installedVersionCode: Long? = null,
     val installedVersionName: String? = null,
 )
 
@@ -153,11 +153,11 @@ data class MdmInstallParams(
     val timeoutMs: Long,
 )
 
-/** The version PackageManager reports after an install; the App may rewrite the row to match. */
+/** The full Android version PackageManager reports after an install. */
 @Serializable
 data class MdmInstalled(
     val packageName: String,
-    val versionCode: Int,
+    val versionCode: Long,
     val versionName: String,
 )
 

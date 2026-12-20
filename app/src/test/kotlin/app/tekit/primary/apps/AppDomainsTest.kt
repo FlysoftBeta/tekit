@@ -26,12 +26,17 @@ import org.junit.Test
 class AppDomainsTest {
     @Test
     fun outsideInstallationUsesTheObservedVersion() {
-        val observed = MdmApp(row("example"), installedVersionCode = 13, installedVersionName = "1.3")
+        val fullVersion = 0x1_0000_000DL
+        val observed = MdmApp(row("example"), installedVersionCode = fullVersion, installedVersionName = "1.3")
         val catalogue = MdmApps(listOf(observed), truncated = false)
         val state = AppState(mdmScope = listOf("example"))
 
         val app = outsideAppsOf(catalogue, state).single()
-        assertEquals(13, app.catalogue?.installedVersionCode)
+        assertEquals(fullVersion, app.catalogue?.installedVersionCode)
+        assertEquals(
+            OutsideInstallObservation.Installed(PackageVersion("1.3", fullVersion)),
+            catalogue.observeOutsideInstall("example"),
+        )
         assertEquals(true, app.hasRegistration)
         assertEquals(false, app.trackedInstall)
         assertEquals(emptyList<SystemApp>(), systemAppsOf(catalogue, state))
@@ -172,12 +177,16 @@ class AppDomainsTest {
         val absent = MdmApps(listOf(MdmApp(row))).observeOutsideInstall("example")
         val matching = MdmApps(listOf(MdmApp(row, 7))).observeOutsideInstall("example")
         val conflicting = MdmApps(listOf(MdmApp(row, 6))).observeOutsideInstall("example")
+        val higher = MdmApps(listOf(MdmApp(row, 0x1_0000_0007L))).observeOutsideInstall("example")
         val unknown = MdmApps(emptyList()).observeOutsideInstall("example")
 
         requireOutsideRegistrationVersion(absent, 7, acceptUnknownVersion = false)
         requireOutsideRegistrationVersion(matching, 7, acceptUnknownVersion = false)
         assertThrows(InstallPackageException::class.java) {
             requireOutsideRegistrationVersion(conflicting, 7, acceptUnknownVersion = true)
+        }
+        assertThrows(InstallPackageException::class.java) {
+            requireOutsideRegistrationVersion(higher, 7, acceptUnknownVersion = false)
         }
         assertThrows(ConfirmUnknownOutsideVersion::class.java) {
             requireOutsideRegistrationVersion(unknown, 7, acceptUnknownVersion = false)
@@ -230,14 +239,19 @@ class AppDomainsTest {
         val catalogueVersion = InstallClaim("example", 7, 2)
         val uninstalled = InstallClaim("absent", 7, 1)
         val unlisted = InstallClaim("unlisted", 6, 1)
+        val higher = InstallClaim("higher", 7, 1)
         val catalogue = MdmApps(
-            apps = listOf(MdmApp(row("example"), installedVersionCode = 6), MdmApp(row("absent"))),
+            apps = listOf(
+                MdmApp(row("example"), installedVersionCode = 6L),
+                MdmApp(row("absent")),
+                MdmApp(row("higher"), installedVersionCode = 0x1_0000_0007L),
+            ),
             truncated = true,
         )
 
         assertEquals(
             setOf(observed),
-            catalogue.confirmedClaims(listOf(observed, catalogueVersion, uninstalled, unlisted)),
+            catalogue.confirmedClaims(listOf(observed, catalogueVersion, uninstalled, unlisted, higher)),
         )
     }
 
