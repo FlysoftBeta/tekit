@@ -146,7 +146,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertPreferencesHidden()
             clickPageLink(R.string.activation_auto)
         } else {
-            saveAutoActivationOff(profileUser)
+            assertSaveDuringSync(firstBridge, profileUser)
         }
         val savedPreferences = SharedPrimaryPreferences(false, false)
         awaitStoppedWithPreferences(savedPreferences)
@@ -669,8 +669,28 @@ class CrossProfileStatusSharingInstrumentedTest {
         throw AssertionError("Tekit did not show ${app.getString(value)} for ${app.getString(label)}")
     }
 
-    private fun saveAutoActivationOff(profileUser: Int) =
-        saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF)
+    private fun assertSaveDuringSync(bridge: IPrimaryBridge, profileUser: Int) {
+        val nonce = UUID.randomUUID().toString()
+        val endpoint = object : ICompanionEndpoint.Stub() {
+            override fun isActive(challenge: String): Boolean {
+                if (challenge != nonce || !matchesStatusPeer(android.os.Process.myUid(), Binder.getCallingUid(), profileUser)) {
+                    return false
+                }
+                // Complete a real Primary save while the original sync is waiting for this reply.
+                return runCatching {
+                    withLocalStatusIdentity {
+                        saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF)
+                    }
+                }.isSuccess
+            }
+
+            override fun take(token: Array<String?>): ParcelFileDescriptor? = null
+            override fun resolve(protocol: Int, source: ByteArray, sourcePort: Int, target: ByteArray, targetPort: Int): String? = null
+        }
+        val reply = checkNotNull(bridge.sync(nonce, endpoint)) { "Sync failed during the Primary save" }
+        assertArrayEquals(longArrayOf(0, 0), reply.getLongArray(SYNC_PREFERENCES))
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitSaveDuringSync", "passed") })
+    }
 
     private fun saveTestPreference(profileUser: Int, action: String) {
         val component = ComponentName(app, StatusSharingPreferenceReceiver::class.java).flattenToShortString()

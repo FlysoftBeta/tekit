@@ -88,16 +88,26 @@ internal class PrimaryStatusSharing(private val context: Context) {
         result: (SharedPrimaryPreferences?, String) -> T,
     ): T = synchronized(grantLock) {
         val outgoing = requireAuthorization(uri, callerPackage, uid, pid, allowPending)
-        val primary = (context.applicationContext as? TekitApplication)
-            ?.takeIf { it.role == RuntimeRole.PRIMARY }
-            ?.primaryRuntime
-        val preferences = primary?.sharedPrimaryPreferences
+        val preferences = publishedPreferences()
         if (preferences != null && !outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
             revokeRecordedGrant(uri)
             throw IllegalStateException("Cannot confirm status sharing")
         }
         result(preferences, outgoing.token)
     }
+
+    /** Samples preferences after sync has verified the peer and its Android grant. */
+    fun readSyncPreferences(uri: Uri): SharedPrimaryPreferences? = synchronized(grantLock) {
+        if (!settings.getBoolean(CONFIRMED, false) || access.recordedUri(GRANT)?.let(access::localUri) != uri) {
+            return@synchronized null
+        }
+        publishedPreferences()
+    }
+
+    private fun publishedPreferences(): SharedPrimaryPreferences? = (context.applicationContext as? TekitApplication)
+        ?.takeIf { it.role == RuntimeRole.PRIMARY }
+        ?.primaryRuntime
+        ?.sharedPrimaryPreferences
 
     /** Reads the local grant state without contacting Companion. */
     fun connectionId(): String? = statusOperation(null) {

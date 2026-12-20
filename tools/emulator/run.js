@@ -558,7 +558,7 @@ function standaloneInstrumentationCount(output, runner) {
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     const required = vpnSmoke
         ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed']
-        : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
+        : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
         'tekitConnectCompanion=passed', 'tekitDockForwarding=passed',

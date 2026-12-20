@@ -57,16 +57,21 @@ class ProfileStatusProvider : ContentProvider() {
             }
         }
 
-        override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? {
+        private fun authorizedConnectionId(): String? {
             val uid = requireCaller()
             val pid = Binder.getCallingPid()
-            val (preferences, connectionId) = withLocalStatusIdentity {
+            return withLocalStatusIdentity {
                 sharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, token ->
-                    preferences to token
+                    token.takeIf { preferences != null }
                 }
             }
-            if (preferences == null || nonce == null || companion == null) return null
+        }
+
+        override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? {
+            val connectionId = authorizedConnectionId() ?: return null
+            if (nonce == null || companion == null) return null
             val coreTun = ProfileConnection.syncCompanion(connectionId, nonce, companion) ?: return null
+            val preferences = withLocalStatusIdentity { sharing.readSyncPreferences(uri) } ?: return null
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())
                 putString(SYNC_CORE_TUN, coreTun)
@@ -74,14 +79,8 @@ class ProfileStatusProvider : ContentProvider() {
         }
 
         override fun openDock(nonce: String?): Boolean {
-            val uid = requireCaller()
-            val pid = Binder.getCallingPid()
+            val connectionId = authorizedConnectionId() ?: return false
             if (nonce == null) return false
-            val connectionId = withLocalStatusIdentity {
-                sharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, token ->
-                    token.takeIf { preferences != null }
-                }
-            } ?: return false
             if (!ProfileConnection.hasActiveCompanion(connectionId, nonce)) return false
             return withLocalStatusIdentity {
                 statusOperation(false) {
