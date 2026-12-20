@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
+import app.tekit.dock.canDrawDockOverlay
 import app.tekit.logs.LogContentProvider
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
@@ -205,7 +206,7 @@ internal class TekitUiState(
         scope.launch {
             try {
                 runtime.setDockOpenMode(mode)
-                if (mode == DockOpenMode.OVERLAY && !Settings.canDrawOverlays(context)) {
+                if (mode == DockOpenMode.OVERLAY && !canDrawDockOverlay(context)) {
                     openDockOverlaySettings()
                 }
             } catch (failure: CancellationException) {

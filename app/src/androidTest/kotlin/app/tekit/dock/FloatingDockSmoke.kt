@@ -91,6 +91,17 @@ internal fun assertFloatingDock(app: TekitApplication, device: UiDevice, assertD
             "The floating button must return after leaving Dock",
             device.wait(Until.hasObject(floatingButton), UI_TIMEOUT_MS) == true,
         )
+        setOverlayAppOp("ignore")
+        assertTrue(
+            "Losing overlay access must hide the existing shortcut",
+            device.wait(Until.gone(floatingButton), UI_TIMEOUT_MS) == true,
+        )
+        assertEquals(DockOpenMode.OVERLAY, runtime.state.dockOpenMode)
+        setOverlayAppOp("allow")
+        assertTrue(
+            "Restoring overlay access must bring back the shortcut without reselecting Overlay",
+            device.wait(Until.hasObject(floatingButton), UI_TIMEOUT_MS) == true,
+        )
         setDockMode(DockOpenMode.OFF)
         assertTrue(
             "Selecting Off must remove the floating Dock button",

@@ -1,6 +1,5 @@
 package app.tekit.ui
 
-import android.provider.Settings
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.selection.selectable
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.tekit.R
+import app.tekit.dock.canDrawDockOverlay
 import app.tekit.state.DockOpenMode
 
 @Composable
@@ -35,9 +35,11 @@ internal fun DockOpenSettings(
     onOpenOverlaySettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    var overlayAllowed by remember(context) { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var overlayAllowed by remember(context, mode) {
+        mutableStateOf(mode == DockOpenMode.OVERLAY && canDrawDockOverlay(context))
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        overlayAllowed = Settings.canDrawOverlays(context)
+        overlayAllowed = mode == DockOpenMode.OVERLAY && canDrawDockOverlay(context)
     }
     val title = stringResource(R.string.dock_open_title)
     var choosing by rememberSaveable { mutableStateOf(false) }

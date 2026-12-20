@@ -40,10 +40,14 @@ import app.tekit.R
 import app.tekit.UnlockState
 import app.tekit.state.AppState
 import app.tekit.state.DockOpenMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -68,6 +72,32 @@ private const val TAG = "FloatingDock"
 private const val WINDOW_TYPE = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 private const val BUTTON_SIZE_DP = 48
 private const val EDGE_MARGIN_DP = 8
+private const val OBSERVER_RETRY_MS = 5_000L
+
+internal fun canDrawDockOverlay(context: Context): Boolean = try {
+    Settings.canDrawOverlays(context)
+} catch (failure: RuntimeException) {
+    Log.w(TAG, "Could not read floating Dock overlay permission", failure)
+    false
+}
+
+internal suspend fun registerFloatingDockObserver(
+    register: () -> Unit,
+    onFailure: (RuntimeException) -> Unit,
+) {
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        try {
+            register()
+            return
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RuntimeException) {
+            onFailure(failure)
+        }
+        delay(OBSERVER_RETRY_MS)
+    }
+}
 
 /** All callbacks that change the window run on the main thread. */
 private class FloatingDockWindow(private val application: Application) {
@@ -109,12 +139,13 @@ private class FloatingDockWindow(private val application: Application) {
     }
 
     suspend fun watch() {
-        val appOps = application.getSystemService(AppOpsManager::class.java) ?: return
-        var registeredEvents = false
-        var registeredPointer = false
-        var registeredAppOp = false
+        var attemptedEvents = false
+        var attemptedPointer = false
+        var appOps: AppOpsManager? = null
         try {
-            try {
+            registerObserver("activity lifecycle") { application.registerActivityLifecycleCallbacks(activities) }
+            attemptedEvents = true
+            registerObserver("profile and screen broadcasts") {
                 ContextCompat.registerReceiver(
                     application,
                     events,
@@ -128,27 +159,43 @@ private class FloatingDockWindow(private val application: Application) {
                     },
                     ContextCompat.RECEIVER_EXPORTED,
                 )
-                registeredEvents = true
+            }
+            attemptedPointer = true
+            registerObserver("managed profile selection") {
                 application.contentResolver.registerContentObserver(ManagedProfilePointer.uri, false, pointer)
-                registeredPointer = true
-                appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, application.packageName, appOp)
-                registeredAppOp = true
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "Could not observe floating Dock access", failure)
-                return
+            }
+            registerObserver("overlay permission") {
+                val manager = checkNotNull(application.getSystemService(AppOpsManager::class.java)) {
+                    "AppOpsManager is unavailable"
+                }
+                appOps = manager
+                manager.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, application.packageName, appOp)
             }
             watching = true
-            application.registerActivityLifecycleCallbacks(activities)
             refresh()
             awaitCancellation()
         } finally {
             watching = false
             detach()
-            application.unregisterActivityLifecycleCallbacks(activities)
-            if (registeredAppOp) appOps.stopWatchingMode(appOp)
-            if (registeredPointer) application.contentResolver.unregisterContentObserver(pointer)
-            if (registeredEvents) application.unregisterReceiver(events)
+            appOps?.let { manager ->
+                release("stop watching floating Dock overlay permission") { manager.stopWatchingMode(appOp) }
+            }
+            if (attemptedPointer) {
+                release("unregister the floating Dock profile observer") {
+                    application.contentResolver.unregisterContentObserver(pointer)
+                }
+            }
+            if (attemptedEvents) {
+                release("unregister the floating Dock receiver") { application.unregisterReceiver(events) }
+            }
+            release("unregister the floating Dock lifecycle callbacks") {
+                application.unregisterActivityLifecycleCallbacks(activities)
+            }
         }
+    }
+
+    private suspend fun registerObserver(source: String, register: () -> Unit) {
+        registerFloatingDockObserver(register) { Log.w(TAG, "Could not observe $source for floating Dock", it) }
     }
 
     private fun canShow(): Boolean = try {
@@ -156,7 +203,7 @@ private class FloatingDockWindow(private val application: Application) {
             application.getSystemService(PowerManager::class.java)?.isInteractive == true &&
             UnlockState.isScreenUnlocked(application) &&
             authority.primaryAllowed() &&
-            Settings.canDrawOverlays(application)
+            canDrawDockOverlay(application)
     } catch (failure: RuntimeException) {
         Log.w(TAG, "Could not check floating Dock access", failure)
         false
@@ -245,11 +292,15 @@ private class FloatingDockWindow(private val application: Application) {
     private fun detach() {
         val button = attached ?: return
         attached = null
-        button.view.visibility = View.INVISIBLE
+        release("hide the floating Dock button") { button.view.visibility = View.INVISIBLE }
+        release("remove the floating Dock window") { button.windows.removeViewImmediate(button.view) }
+    }
+
+    private inline fun release(operation: String, action: () -> Unit) {
         try {
-            button.windows.removeViewImmediate(button.view)
+            action()
         } catch (failure: RuntimeException) {
-            Log.w(TAG, "Could not remove the floating Dock window", failure)
+            Log.w(TAG, "Could not $operation", failure)
         }
     }
 
