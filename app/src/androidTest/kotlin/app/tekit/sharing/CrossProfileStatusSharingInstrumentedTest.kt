@@ -64,6 +64,8 @@ import org.junit.runner.Description
 
 class CrossProfileStatusSharingInstrumentedTest {
     private val vpnSmokeEnabled = InstrumentationRegistry.getArguments().getString("vpnSmoke") == "true"
+    private val hostVpnSmokeEnabled = vpnSmokeEnabled &&
+        InstrumentationRegistry.getArguments().getString("hostInstall") == "true"
     private val profileAvailabilitySmokeEnabled =
         InstrumentationRegistry.getArguments().getString("profileAvailabilitySmoke") == "true"
 
@@ -134,41 +136,42 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnDisconnected()
         profileSmoke?.disableBeforeConnecting()
 
-        val initialPreferences = SharedPrimaryPreferences(true, false)
+        val savedPreferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        val initialPreferences = savedPreferences.copy(autoActivation = !hostVpnSmokeEnabled)
         val firstPermission = connectCompanion(profileUser, initialPreferences)
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
         val firstBridge = assertProviderBridge(firstUri)
         val firstConnection = checkNotNull(companion.liveConnection())
+        assertEquals(initialPreferences, companion.livePrimaryPreferences.value)
         assertBridgePreferences(firstBridge, initialPreferences)
         openCompanionStatusSharing(connected = true)
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
-        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+        assertShownPreferences(initialPreferences)
 
-        if (vpnSmokeEnabled) {
-            launchPrimarySettings(profileUser)
-            openStatusFromPrimarySettings()
-            findText(R.string.activation_auto_offline)
-            assertPreferencesHidden()
-            clickPageLink(R.string.activation_auto)
-        } else {
-            assertSaveDuringSync(firstBridge, profileUser)
+        if (!hostVpnSmokeEnabled) {
+            if (vpnSmokeEnabled) {
+                launchPrimarySettings(profileUser)
+                openStatusFromPrimarySettings()
+                findText(R.string.activation_auto_offline)
+                assertPreferencesHidden()
+                clickPageLink(R.string.activation_auto)
+            } else {
+                assertSaveDuringSync(firstBridge, profileUser)
+            }
+            awaitStoppedWithPreferences(savedPreferences)
+            assertSame(firstConnection, companion.liveConnection())
+            assertStatusReadGrantUnchanged(profileUser, firstPermission)
+            assertBridgePreferences(firstBridge, savedPreferences)
+            if (vpnSmokeEnabled) {
+                assertPreferencesHidden()
+                openCompanionStatusSharing(connected = true)
+            }
+            assertTrue("Companion did not refresh the visible preferences", device.wait(
+                Until.gone(exactText(R.string.status_sharing_preference_on)),
+                UI_TIMEOUT_MS,
+            ) == true)
+            assertShownPreferences(savedPreferences)
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitLivePreferenceSync", "passed") })
         }
-        val savedPreferences = SharedPrimaryPreferences(false, false)
-        awaitStoppedWithPreferences(savedPreferences)
-        assertSame(firstConnection, companion.liveConnection())
-        assertStatusReadGrantUnchanged(profileUser, firstPermission)
-        assertBridgePreferences(firstBridge, savedPreferences)
-        if (vpnSmokeEnabled) {
-            assertPreferencesHidden()
-            openCompanionStatusSharing(connected = true)
-        }
-        assertTrue("Companion did not refresh the visible preferences", device.wait(
-            Until.gone(exactText(R.string.status_sharing_preference_on)),
-            UI_TIMEOUT_MS,
-        ) == true)
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitLivePreferenceSync", "passed") })
 
         var activeBridge = if (profileAvailabilitySmokeEnabled) {
             val restartedBridge = verifyStatusSharingAcrossProfileRestart(
@@ -210,14 +213,16 @@ class CrossProfileStatusSharingInstrumentedTest {
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnTraffic", "passed") })
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveProfileRestart", "passed") })
         }) { wanted ->
-            val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
-            assertShownPreference(R.string.status_sharing_vpn_switch, value)
-            assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-            val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
+            val expected = savedPreferences.copy(vpnWanted = wanted)
+            assertShownPreferences(expected)
             assertBridgePreferences(activeBridge, expected)
             assertProviderBridge(firstUri)
             assertEquals(expected, companion.livePrimaryPreferences.value)
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
+            if (hostVpnSmokeEnabled && wanted) {
+                assertSame(firstConnection, companion.liveConnection())
+                instrumentation.sendStatus(2, Bundle().apply { putString("tekitLivePreferenceSync", "passed") })
+            }
         }
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
@@ -239,6 +244,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgePreferences(secondBridge, savedPreferences)
         assertStatusReadDenied(firstUri)
         assertBridgeDenied(activeBridge)
+        if (hostVpnSmokeEnabled) {
+            openCompanionStatusSharing(connected = true)
+            assertShownPreferences(savedPreferences)
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitHostPreferences", "passed") })
+        }
 
         if (vpnSmoke != null) {
             assertStatusReadGrantUnchanged(profileUser, secondPermission)
@@ -537,14 +547,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         whileStopped: () -> Unit = {},
         afterUnlock: () -> Unit = {},
     ): IPrimaryBridge {
-        val vpnPreference = if (vpnWanted) {
-            R.string.status_sharing_preference_on
-        } else {
-            R.string.status_sharing_preference_off
-        }
         val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = vpnWanted)
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-        assertShownPreference(R.string.status_sharing_vpn_switch, vpnPreference)
+        assertShownPreferences(expected)
 
         withStoppedProfile(profileUser, profile) {
             findText(R.string.status_sharing_unavailable)
@@ -555,8 +559,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
 
         afterUnlock()
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-        assertShownPreference(R.string.status_sharing_vpn_switch, vpnPreference)
+        assertShownPreferences(expected)
         assertShownPreference(R.string.accessibility_health_service, R.string.accessibility_health_disabled)
         assertStatusReadGrantUnchanged(profileUser, permission)
         val restoredBridge = assertProviderBridge(uri)
@@ -767,6 +770,14 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertEquals(uri.toString(), connection?.uri)
             bridge
         }
+
+    private fun assertShownPreferences(expected: SharedPrimaryPreferences) {
+        fun value(enabled: Boolean) =
+            if (enabled) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
+
+        assertShownPreference(R.string.status_sharing_auto_activation, value(expected.autoActivation))
+        assertShownPreference(R.string.status_sharing_vpn_switch, value(expected.vpnWanted))
+    }
 
     private fun assertShownPreference(label: Int, value: Int) {
         val labelSelector = exactText(label)

@@ -38,7 +38,7 @@ const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_aosp|tekit28_test> --daemon-lock-smoke --test-apk <daemon-debug-androidTest.apk>
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> [--host-install] | --confirmed-install-apk <file>]]
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke [--host-install] | --blocked-install-apk <file> [--host-install] | --confirmed-install-apk <file>]]
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <baseline app-debug.apk> --test-apk <app-debug-androidTest.apk> --update-apk <candidate app-debug.apk> --daemon-test-apk <daemon-debug-androidTest.apk> --update-product-version <version>
 
 Options:
@@ -48,7 +48,7 @@ Options:
   --locked-preflight       Check deployment rejection on the lock screen before normal deployment
   --vpn-smoke              Enable VPN checks in the managed profile test with both APKs
   --blocked-install-apk    Stage an app.tekit.fixture APK to test work profile install policy rejection
-  --host-install           Deploy through the host installer for the blocked-install smoke
+  --host-install           Deploy through the host installer for the VPN or blocked-install smoke
   --confirmed-install-apk  Stage an app.tekit.fixture APK to test work profile install confirmation`;
 
 function seconds(value, option) {
@@ -120,8 +120,10 @@ function parseOptions(args) {
                 primaryUpdateBaseline.productVersion);
         }
     }
-    if (hostInstall && (!managedProfileSmoke || !blockedInstallApk || !values['target-apk'] || !values['test-apk'])) {
-        throw new Error('--host-install requires --managed-profile-smoke with --blocked-install-apk, --target-apk and --test-apk');
+    if (hostInstall && (!managedProfileSmoke || !values['target-apk'] || !values['test-apk'] ||
+            (!vpnSmoke && !blockedInstallApk))) {
+        throw new Error('--host-install requires --managed-profile-smoke with --target-apk, --test-apk and ' +
+            'either --vpn-smoke or --blocked-install-apk');
     }
     const [check, conflictingCheck] = ['locked-preflight', 'confirmed-install-apk', 'blocked-install-apk', 'vpn-smoke']
         .filter((option) => values[option]);
@@ -529,10 +531,11 @@ function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = fal
     return user;
 }
 
-function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
+function crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall) {
     return [
         'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
         ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
+        ...(hostInstall ? ['-e', 'hostInstall', 'true'] : []),
         '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
         appInstrumentationRunner,
     ];
@@ -555,7 +558,7 @@ function standaloneInstrumentationCount(output, runner) {
         : instrumentationCount(output);
 }
 
-function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
+function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall) {
     const required = vpnSmoke
         ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed',
@@ -563,6 +566,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
         'tekitConnectCompanion=passed', 'tekitDockForwarding=passed',
+        ...(hostInstall ? ['tekitHostPreferences=passed'] : []),
     ]);
 }
 
@@ -732,6 +736,10 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     let profileUser;
     if (hostInstall) {
         profileUser = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+        if (vpnSmoke) {
+            requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']),
+                ['app.tekit.test']);
+        }
     } else {
         const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
         profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing, expectedVersion);
@@ -792,11 +800,11 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
     }
 
-    const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke), testTimeout);
+    const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke, hostInstall), testTimeout);
     process.stdout.write(test.stdout);
     process.stderr.write(test.stderr);
     if (test.code !== 0) throw new Error(`Status sharing instrumentation exited with ${test.code}`);
-    requireCrossProfileInstrumentationSuccess(test.stdout, vpnSmoke);
+    requireCrossProfileInstrumentationSuccess(test.stdout, vpnSmoke, hostInstall);
 }
 
 async function runPrimaryUpdateSmoke(adb, target, testApk, {

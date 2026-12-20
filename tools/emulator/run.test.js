@@ -208,25 +208,34 @@ test('rejects combining the blocked and confirmed install checks', () => {
     ]), /--confirmed-install-apk cannot be combined with --blocked-install-apk/);
 });
 
-test('opts into host installation only for the blocked-install smoke with both app APKs', () => {
+test('opts into host installation only for the blocked-install or VPN smoke with both app APKs', () => {
     const flag = '--host-install';
     const fixture = ['--blocked-install-apk', 'fixture.apk'];
-    for (const avd of [aosp28, api28]) {
-        const blocked = [...avd, ...managed, ...appTestApk, ...fixture];
-        assert.equal(parseOptions(blocked).hostInstall, false);
-        assert.equal(parseOptions([...blocked, flag]).hostInstall, true);
-        assert.throws(() => parseOptions([...blocked, flag, '--vpn-smoke']), /cannot be combined/);
+    const vpn = ['--vpn-smoke'];
+    for (const variant of [fixture, vpn]) {
+        for (const avd of [aosp28, api28]) {
+            const smoke = [...avd, ...managed, ...appTestApk, ...variant];
+            assert.equal(parseOptions(smoke).hostInstall, false);
+            assert.equal(parseOptions([...smoke, flag]).hostInstall, true);
+        }
+        for (const args of [
+            [...aosp28, ...instrumentation, ...variant],
+            [...aosp28, '--managed-profile-smoke', ...appTestApk, ...variant],
+            [...aosp28, ...managed, ...variant],
+        ]) {
+            assert.throws(() => parseOptions([...args, flag]), /--host-install requires/);
+        }
+        assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed, ...appTestApk, ...variant, flag]),
+            /requires tekit28_test or tekit28_aosp/);
+        assert.throws(() => parseOptions([...aosp28, ...managed, ...appTestApk, ...variant, flag, '--locked-preflight']),
+            /--locked-preflight cannot be combined/);
     }
-    for (const args of [
-        [...aosp28, ...instrumentation, ...fixture],
-        [...aosp28, '--managed-profile-smoke', ...appTestApk, ...fixture],
-        [...aosp28, ...managed, ...fixture],
-        [...aosp28, ...managed, ...appTestApk, '--confirmed-install-apk', 'fixture.apk'],
-    ]) {
-        assert.throws(() => parseOptions([...args, flag]), /--host-install requires/);
-    }
-    assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed, ...appTestApk, ...fixture, flag]),
-        /requires tekit28_test or tekit28_aosp/);
+    const host = [...aosp28, ...managed, ...appTestApk, flag];
+    const confirmed = ['--confirmed-install-apk', 'fixture.apk'];
+    assert.throws(() => parseOptions(host), /--host-install requires/);
+    assert.throws(() => parseOptions([...host, ...confirmed]), /--host-install requires/);
+    assert.throws(() => parseOptions([...host, ...fixture, ...vpn]), /--blocked-install-apk cannot be combined with --vpn-smoke/);
+    assert.throws(() => parseOptions([...host, ...confirmed, ...vpn]), /--confirmed-install-apk cannot be combined with --vpn-smoke/);
 });
 
 test('checks shell identity and the stock emulator package inventory for host installation', async () => {
@@ -305,11 +314,18 @@ test('passes only the selected smoke check to cross-profile instrumentation', ()
         '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
         'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
     ];
-    assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions(sharingArgs).vpnSmoke), [
+    const instrument = (...args) => {
+        const { vpnSmoke, hostInstall } = parseOptions([...sharingArgs, ...args]);
+        return crossProfileInstrumentationArguments('10', vpnSmoke, hostInstall);
+    };
+    assert.deepEqual(instrument(), [
         ...start, '-e', 'profileAvailabilitySmoke', 'true', ...target,
     ]);
-    assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions([...sharingArgs, '--vpn-smoke']).vpnSmoke), [
+    assert.deepEqual(instrument('--vpn-smoke'), [
         ...start, '-e', 'vpnSmoke', 'true', ...target,
+    ]);
+    assert.deepEqual(instrument('--vpn-smoke', '--host-install'), [
+        ...start, '-e', 'vpnSmoke', 'true', '-e', 'hostInstall', 'true', ...target,
     ]);
 });
 
@@ -395,6 +411,8 @@ test('checks the Main User inventory for exact Primary and fixture package names
         /app\.tekit is installed for Main User/);
     assert.throws(() => requireNoMainUserTestPackages(`${systemPackages}package:app.tekit.fixture`),
         /app\.tekit\.fixture is installed for Main User/);
+    assert.throws(() => requireNoMainUserTestPackages(`${systemPackages}package:app.tekit.test`, ['app.tekit.test']),
+        /app\.tekit\.test is installed for Main User/);
     assert.throws(() => requireNoMainUserTestPackages('Error: unable to list packages'), /Could not read/);
 });
 
@@ -684,6 +702,12 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(
             `${scenario}\r\n${commonReports}\r\n${ordinaryOutput}`, vpn));
     }
+    const vpnOutput = `${vpnSession}\r\n${vpnTraffic}\r\n${commonReports}\r\n${ordinaryOutput}`;
+    const hostPreferences = 'INSTRUMENTATION_STATUS: tekitHostPreferences=passed';
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(vpnOutput, true, true), /tekitHostPreferences=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(`${hostPreferences} extra\r\n${vpnOutput}`, true, true),
+        /tekitHostPreferences=passed/);
+    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${hostPreferences}\r\n${vpnOutput}`, true, true));
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
         /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);

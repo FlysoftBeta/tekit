@@ -169,7 +169,7 @@ The [instance lock test](../../tools/emulator/daemon-lock.js) loads Daemon code 
 
 ## Android 9 cross-profile bridge
 
-Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. Primary creates its product record with the fresh-install defaults. The runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. The test requires an active `COMPANION` runtime in `FORWARDER` mode. After verifying the isolated profile, it uses the Debug fixture to turn off the VPN and checks that it has stopped before connecting Companion. Automatic Activation keeps its default on value.
+Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. The runner checks that Main User has no tekit installation, makes the same Debug APK available there, registers its test Profile Owner and runs the cross-profile instrumentation. The test requires an active `COMPANION` runtime in `FORWARDER` mode. After verifying the isolated profile, it uses the Debug fixture to turn off the VPN and checks that it has stopped before connecting Companion. Automatic Activation starts on with the default deployment and off with the [host installer](#host-installer-and-bootstrap).
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
@@ -182,7 +182,7 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
 
 Before connecting, Companion's VPN page must show that the switch value is unknown and hide the policy and service rows. Once connected with the switch off, the page must show both rows and a stopped service. Both states keep VPN start and recovery controls hidden.
 
-The default scenario saves automatic Activation as off through the Debug fixture during the reverse Binder callback. It checks that the pending sync reply includes the saved change and reports `tekitSaveDuringSync=passed`. The VPN scenario changes it from Primary's status page while Daemon is offline. Both require Companion to observe the saved change on the original Binder and URI. The VPN scenario checks the live snapshot before reopening Companion's preference page. Automatic Activation itself requires separate verification.
+The default scenario saves automatic Activation as off through the Debug fixture during the reverse Binder callback. It checks that the pending sync reply includes the saved change and reports `tekitSaveDuringSync=passed`. The VPN scenario with default deployment changes it from Primary's status page while Daemon is offline. Both require Companion to observe the saved change on the original Binder and URI. The host installer scenario checks the saved off value throughout the VPN test. These checks cover preference synchronization. Automatic Activation itself requires separate verification.
 
 In the default scenario, stopping the Managed Profile makes its preferences unavailable and the old Binder dies. After unlock, the visible page recovers and the original URI provides a fresh Binder. Pointing tekit at another user ID hides the preferences, blocks Provider and Binder reads and sends open Primary windows to the read-only reinstall page. The test also checks a launch during the mismatch and verifies that restoring the pointer makes Primary and the same Binder usable again. With the connection established and the service off, a pointer mismatch disconnects Companion and clears its live snapshot until the pointer recovers.
 
@@ -205,6 +205,16 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke --vpn-smok
   --target-apk app/build/outputs/apk/debug/app-debug.apk `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
+
+To check the installer preference through the same connection, run the command with `--host-install` as well.
+
+```powershell
+node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke --host-install --vpn-smoke `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk `
+  --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+The Node installer supplies `{"autoActivation":false}` to Bootstrap. The test leaves this preference untouched. Companion must read the saved value on its first connection, after the Managed Profile restarts and when a fresh grant connects the two users. The runner requires `tekitHostPreferences=passed` along with the VPN results. The runner sets up Companion separately, so this scenario covers Primary deployment and the direct bridge. It does not exercise Companion installation by Daemon.
 
 The first cycle turns the VPN on and off while Companion is connected. It checks that the live snapshot, preference page, Provider and bridge Binder reflect the saved VPN switch while automatic Activation is off and the grant stays unchanged. In the second cycle, the test enables the VPN from Network → Advanced in Primary while disconnected. It checks that Primary starts its core while Companion has an unknown VPN intent, a stopped service and no attached Main User TUN. With a fresh grant, Companion must observe the current on value and receive acknowledgment from Primary for its TUN. Each connected cycle checks Always-on VPN, Lockdown, Android VPN authorization and both services. Switching the VPN off must stop both services and withdraw their policies.
 
