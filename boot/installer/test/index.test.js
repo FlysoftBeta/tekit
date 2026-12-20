@@ -1,9 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
-const { printFailure, printSuccess } = require('../index');
+const { main, printFailure, printSuccess } = require('../index');
 
 function capture(stream, callback) {
     const chunks = [];
@@ -95,4 +98,21 @@ test('prints the deployed product version and daemon assistance failure', () => 
     assert.match(text, /installer: Primary deployed on SER1/);
     assert.match(text, /^  app\.tekit 3\.1\.4 \(versionCode 110\)$/m);
     assert.match(text, /daemon assistance failed; daemon session status unknown/);
+});
+
+test('main reports an interrupted run without adding a process signal listener', async (t) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-cli-test-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const config = path.join(directory, 'installer.json');
+    fs.writeFileSync(config, JSON.stringify({ apk: path.join(directory, 'unused.apk') }));
+    const controller = new AbortController();
+    controller.abort();
+    const signals = process.listenerCount('SIGINT');
+    const errors = [];
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'error', (line) => errors.push(line));
+
+    assert.equal(await main(['--config', config], controller.signal), 130);
+    assert.match(errors.join('\n'), /installer: interrupted at device/);
+    assert.equal(process.listenerCount('SIGINT'), signals);
 });

@@ -3,12 +3,13 @@
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
 // Primary in a new or verified tekit work profile. The installer checks the receipt's APK digest
-// against the local APK and reports the optional daemon process observation.
+// against the host's staged copy and reports the optional daemon process observation.
 
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setImmediate: yieldToEventLoop, setTimeout: delay } = require('node:timers/promises');
 
 const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = require('./adb');
 const { DEFAULT_TIMEOUTS } = require('./config');
@@ -20,6 +21,7 @@ const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
 const DAEMON_NAME = 'tekit-daemon';
+const STAGED_APK_NAME = 'tekit.apk';
 const PHASE_NAMES = Object.freeze([
     'device',
     'unlock',
@@ -131,7 +133,7 @@ function createRun(options) {
         remoteApk: `${remotePrefix}.apk`,
         remoteAppConfig: hasAppConfig(options.config) ? `${remotePrefix}-app-config.json` : null,
         attemptedPushes: [],
-        appConfigTempDir: null,
+        hostStagingDir: null,
     };
 }
 
@@ -236,6 +238,11 @@ function selectRequestedDevice(devices, requested) {
     return match;
 }
 
+async function checkInterruption(signal) {
+    // SIGINT handlers run once control returns from a synchronous ADB call to the event loop.
+    if (signal !== undefined) await yieldToEventLoop(undefined, { signal });
+}
+
 /** Waits until exactly one online device (or the requested serial) is visible. */
 async function waitForDevice(run, options) {
     const timeoutSec = timeoutOf(run.config, 'deviceSec');
@@ -243,6 +250,7 @@ async function waitForDevice(run, options) {
     let devices = [];
     for (;;) {
         const listed = run.adb.devices(QUICK_TIMEOUT_MS);
+        await checkInterruption(options.signal);
         if (!listed.ok) {
             throw new InstallerFailure(`adb devices -l failed:\n${describeResult(listed)}`);
         }
@@ -304,6 +312,7 @@ function readDeviceInfo(run) {
 
 async function devicePhase(run, options) {
     startPhase(run, 'device', options.log);
+    await checkInterruption(options.signal);
     const stat = statFile(run.apk);
     if (stat === null || !stat.isFile()) {
         throw new InstallerFailure(
@@ -312,8 +321,15 @@ async function devicePhase(run, options) {
             'package, or set "apk" in the installer config',
         );
     }
-    run.apkSize = stat.size;
-    run.apkSha256 = await apkSha256(run.apk);
+    try {
+        run.hostStagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
+        const snapshot = path.join(run.hostStagingDir, STAGED_APK_NAME);
+        await fs.promises.copyFile(run.apk, snapshot);
+        run.apkSize = (await fs.promises.stat(snapshot)).size;
+        run.apkSha256 = await apkSha256(snapshot);
+    } catch (error) {
+        throw new InstallerFailure(`cannot stage APK ${run.apk}: ${error.message}`);
+    }
     if (options.adb !== undefined && options.adb !== null) {
         run.rootAdb = options.adb;
     } else {
@@ -329,10 +345,12 @@ async function devicePhase(run, options) {
         });
     }
     run.adb = run.rootAdb;
+    await checkInterruption(options.signal);
     const selected = await waitForDevice(run, options);
     run.serial = selected.serial;
     run.adb = run.rootAdb.withSerial(selected.serial);
     run.device = readDeviceInfo(run);
+    await checkInterruption(options.signal);
     endPhase(
         run,
         'passed',
@@ -372,6 +390,7 @@ async function waitForUnlock(run, options) {
     const deadline = options.now() + timeoutSec * 1000;
     for (let asked = false; ; asked = true) {
         const state = readUnlockState(run);
+        await checkInterruption(options.signal);
         if (state.reason === null) {
             return state;
         }
@@ -400,14 +419,7 @@ function writeAppConfigFile(run) {
     if (typeof text !== 'string') {
         throw new InstallerFailure('config.appConfig cannot be serialized as JSON');
     }
-    try {
-        run.appConfigTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
-    } catch (error) {
-        throw new InstallerFailure(
-            `cannot create a temporary directory for appConfig: ${error.message}`,
-        );
-    }
-    const file = path.join(run.appConfigTempDir, 'app-config.json');
+    const file = path.join(run.hostStagingDir, 'app-config.json');
     try {
         fs.writeFileSync(file, text, 'utf8');
     } catch (error) {
@@ -416,10 +428,12 @@ function writeAppConfigFile(run) {
     return file;
 }
 
-function pushFile(run, local, remote, timeoutMs) {
+async function pushFile(run, local, remote, timeoutMs, signal) {
+    await checkInterruption(signal);
     // A failed push can leave a partial file on the device.
     run.attemptedPushes.push(remote);
     const result = run.adb.push(local, remote, timeoutMs);
+    await checkInterruption(signal);
     if (!result.ok) {
         throw new InstallerFailure(`adb push to ${remote} failed:\n${describeResult(result)}`);
     }
@@ -429,12 +443,13 @@ async function pushPhase(run, options) {
     startPhase(run, 'push', options.log);
     const pushTimeoutMs = timeoutOf(run.config, 'pushSec') * 1000;
     options.log(`[installer] pushing ${run.apk} (${run.apkSize} bytes) to ${run.remoteApk}`);
-    pushFile(run, run.apk, run.remoteApk, pushTimeoutMs);
+    const snapshot = path.join(run.hostStagingDir, STAGED_APK_NAME);
+    await pushFile(run, snapshot, run.remoteApk, pushTimeoutMs, options.signal);
     let detail = `pushed ${run.apkSize} bytes to ${run.remoteApk}`;
     if (run.remoteAppConfig !== null) {
         const file = writeAppConfigFile(run);
         options.log(`[installer] pushing appConfig to ${run.remoteAppConfig}`);
-        pushFile(run, file, run.remoteAppConfig, pushTimeoutMs);
+        await pushFile(run, file, run.remoteAppConfig, pushTimeoutMs, options.signal);
         detail += `; appConfig -> ${run.remoteAppConfig}`;
     }
     endPhase(run, 'passed', detail, options.log);
@@ -474,6 +489,7 @@ async function bootstrapPhase(run, options) {
     const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
     run.bootstrapLog = bootstrapLogText(run, args, result);
+    await checkInterruption(options.signal);
     const lines = result.stdout.split(/\r*\n/);
     const receipts = lines.filter(isPrimaryReceiptLine);
     const receipt = receipts.length === 1 ? parsePrimaryReceipt(receipts[0]) : null;
@@ -561,6 +577,7 @@ function findDaemonPid(run) {
 
 async function daemonPhase(run, options) {
     startPhase(run, 'daemon', options.log);
+    await checkInterruption(options.signal);
     if (run.daemonAssist !== 'process-observed') {
         endPhase(run, 'warning', `daemon assistance ${run.daemonAssist}; session unverified`, options.log);
         return;
@@ -576,6 +593,7 @@ async function daemonPhase(run, options) {
             endPhase(run, 'warning', `daemon process check failed: ${error.message}`, options.log);
             return;
         }
+        await checkInterruption(options.signal);
         if (pid !== null) {
             run.daemonPid = pid;
             endPhase(run, 'passed', `${DAEMON_NAME} pid ${pid} observed by name; session unverified`, options.log);
@@ -600,20 +618,12 @@ function donePhase(run, options) {
     endPhase(run, 'passed', 'verified managed Primary deployment', options.log);
 }
 
-function cleanupStaging(run, options) {
+function cleanupDeviceStaging(run, options) {
     for (const remote of run.attemptedPushes) {
         const result = run.adb.shell(['rm', '-f', remote], QUICK_TIMEOUT_MS);
         if (!result.ok) {
             options.log(`[installer] warning: could not remove ${remote}`);
         }
-    }
-    if (run.appConfigTempDir !== null) {
-        try {
-            fs.rmSync(run.appConfigTempDir, { recursive: true, force: true });
-        } catch (error) {
-            options.log(`[installer] warning: cannot remove ${run.appConfigTempDir}`);
-        }
-        run.appConfigTempDir = null;
     }
 }
 
@@ -625,7 +635,7 @@ async function execute(run, options) {
         await pushPhase(run, options);
         receipt = await bootstrapPhase(run, options);
     } finally {
-        cleanupStaging(run, options);
+        cleanupDeviceStaging(run, options);
     }
     installPhase(run, options, receipt);
     await daemonPhase(run, options);
@@ -668,8 +678,9 @@ function collectLogcat(run) {
 
 /** The text printed on failure: phase, primary error, helper output and the logcat tail. */
 function formatFailureReport(run) {
-    const lines = [`installer: failed at ${run.failedPhase ?? 'setup'}`];
-    lines.push(String(run.error ?? '').trim());
+    const outcome = run.interrupted ? 'interrupted' : 'failed';
+    const lines = [`installer: ${outcome} at ${run.failedPhase ?? 'setup'}`];
+    if (!run.interrupted) lines.push(String(run.error ?? '').trim());
     if (typeof run.errorStack === 'string') {
         lines.push(clip(run.errorStack).trimEnd());
     }
@@ -677,6 +688,7 @@ function formatFailureReport(run) {
         lines.push('installer: helper output:');
         lines.push(clip(run.bootstrapLog).trimEnd());
     }
+    if (run.interrupted) return lines.join('\n');
     const logcat = run.logcat ?? { ok: false, lines: [], total: 0, note: 'not collected' };
     if (logcat.ok) {
         lines.push(
@@ -696,7 +708,8 @@ function formatFailureReport(run) {
 
 /**
  * Runs the installer. Returns the finished run on success; throws [InstallerError] with the
- * partial run on failure. `options.adb` injects a fake for tests.
+ * partial run on failure. `options.signal` stops between synchronous ADB calls.
+ * `options.adb` injects a fake for tests.
  */
 async function runInstaller(options) {
     if (options === null || typeof options !== 'object' ||
@@ -705,8 +718,7 @@ async function runInstaller(options) {
     }
     const log = options.log ?? ((line) => console.log(line));
     const now = options.now ?? Date.now;
-    const sleep = options.sleep ??
-        ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+    const sleep = options.sleep ?? ((milliseconds) => delay(milliseconds, undefined, { signal: options.signal }));
     const context = {
         ...options,
         log,
@@ -720,15 +732,26 @@ async function runInstaller(options) {
         await execute(run, context);
         return run;
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (!(error instanceof InstallerFailure) && error instanceof Error && error.stack) {
+        run.interrupted = options.signal?.aborted === true && error?.code === 'ABORT_ERR';
+        const detail = error instanceof Error ? error.message : String(error);
+        const message = run.interrupted ? 'installation interrupted' : detail;
+        if (!run.interrupted && !(error instanceof InstallerFailure) && error instanceof Error && error.stack) {
             run.errorStack = error.stack;
         }
         run.error = message;
         markFailure(run, message);
         skipUnfinished(run);
-        run.logcat = collectLogcat(run);
+        if (!run.interrupted) run.logcat = collectLogcat(run);
         throw new InstallerError(message, run);
+    } finally {
+        if (run.hostStagingDir !== null) {
+            try {
+                fs.rmSync(run.hostStagingDir, { recursive: true, force: true });
+            } catch (error) {
+                log(`[installer] warning: cannot remove ${run.hostStagingDir}`);
+            }
+            run.hostStagingDir = null;
+        }
     }
 }
 

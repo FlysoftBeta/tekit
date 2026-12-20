@@ -90,7 +90,7 @@ directory, and the first existing file wins.
 
 | Phase | What it does | Pass condition |
 | --- | --- | --- |
-| `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
+| `device` | Copies the selected APK to a temporary directory for this run and reads the copy's size and SHA-256. Resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for the selected device and reads its model, build, SDK and ABI. | The APK copy is readable and exactly one device matches the selection. |
 | `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-installer-<token>.apk`. With `appConfig`, pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-<token>-app-config.json`. Each invocation generates its own token. | Every requested push exits 0 |
 | `bootstrap` | Runs the pushed APK's `BootstrapMain` through `app_process` as UID 2000. Sets `CLASSPATH` and the APK argument to the staged APK path and supplies `--app-config <path>` when configured. | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
@@ -98,9 +98,16 @@ directory, and the first existing file wins.
 | `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
-On failure the remaining phases are marked `skipped`. The host attempts to remove each remote path
-it pushed to, including when a push fails partway through. A caller running Bootstrap directly owns
-its input files. Use the helper output and filtered logcat for diagnosis.
+The host pushes the same copy it hashed, even if a build replaces the configured APK while the
+installer waits for the device to unlock. Allow room for one APK in the host temporary directory.
+On failure the remaining phases are marked `skipped`. The host cleans up its temporary directory
+and attempts to remove each remote path it pushed to, including partially transferred files.
+A caller running Bootstrap directly owns its input files. Use the helper output and filtered logcat
+for diagnosis.
+
+Ctrl+C requests cancellation. The CLI checks for it between operations, so a synchronous ADB
+call may need to finish first. On cancellation it preserves any Bootstrap output, attempts staging
+cleanup and exits with status 130. Changes already applied on the device stay in place.
 
 ### Bootstrap sequence
 

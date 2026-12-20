@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Host-side entry point of the boot installer. All work happens in pipeline.js; this file only
-// parses --config and prints the result.
+// Host-side entry point of the boot installer. Parses --config, handles SIGINT and prints the result.
 
 const { DEFAULT_CONFIG_PATH, ConfigError, loadConfig } = require('./config');
 const {
@@ -34,8 +33,9 @@ Config fields:
   "timeouts"        Optional { deviceSec, unlockSec, pushSec, bootstrapSec, daemonSec }.
 
 Exit status 0 indicates verified Primary deployment. Required phase failures return 1 with the
-failed phase, error, helper output and a filtered logcat tail. Daemon assistance has its own
-result and process observation supplies no session receipt.`;
+failed phase, error, helper output and a filtered logcat tail. Ctrl+C stops the run when the host
+can resume from any current ADB call, then attempts staging cleanup and exits 130. Daemon assistance
+has its own result and process observation supplies no session receipt.`;
 
 class UsageError extends Error {}
 
@@ -92,7 +92,7 @@ function printFailure(error) {
     console.error(formatFailureReport(error.run));
 }
 
-async function main(argv) {
+async function main(argv, signal) {
     let options;
     try {
         options = parseArgs(argv);
@@ -117,13 +117,13 @@ async function main(argv) {
         throw error;
     }
     try {
-        const run = await runInstaller({ config });
+        const run = await runInstaller({ config, signal });
         printSuccess(run);
         return 0;
     } catch (error) {
         if (error instanceof InstallerError) {
             printFailure(error);
-            return 1;
+            return error.run.interrupted ? 130 : 1;
         }
         console.error(error instanceof Error ? error.stack ?? error.message : String(error));
         return 1;
@@ -131,9 +131,12 @@ async function main(argv) {
 }
 
 if (require.main === module) {
-    main(process.argv.slice(2)).then((code) => {
+    const controller = new AbortController();
+    const interrupt = () => controller.abort();
+    process.on('SIGINT', interrupt);
+    main(process.argv.slice(2), controller.signal).then((code) => {
         process.exitCode = code;
-    });
+    }).finally(() => process.removeListener('SIGINT', interrupt));
 }
 
 module.exports = {

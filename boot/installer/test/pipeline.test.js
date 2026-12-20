@@ -246,10 +246,12 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     const [remoteApk, remoteAppConfig] = adb.calls.push.map((call) => call.dst);
     assert.match(remoteApk, /^\/data\/local\/tmp\/tekit-installer-[a-f0-9]{32}\.apk$/);
     assert.equal(remoteAppConfig, `${remoteApk.slice(0, -4)}-app-config.json`);
-    assert.ok(logs.some((line) => line.includes(`to ${remoteApk}`)));
+    assert.ok(logs.some((line) => line.includes(`pushing ${apk} (${run.apkSize} bytes) to ${remoteApk}`)));
     assert.ok(logs.some((line) => line.includes(`appConfig to ${remoteAppConfig}`)));
     assert.equal(adb.calls.push[1].content, JSON.stringify(config.appConfig));
-    assert.equal(fs.existsSync(adb.calls.push[1].src), false, 'the host temp file is removed');
+    const [apkSnapshot, appConfigFile] = adb.calls.push.map((call) => call.src);
+    assert.notEqual(apkSnapshot, apk);
+    assert.equal(path.dirname(apkSnapshot), path.dirname(appConfigFile));
 
     const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
     assert.deepEqual(bootstrap.args, [
@@ -259,7 +261,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.ok(run.bootstrapLog.startsWith(`$ adb -s SER1 shell ${bootstrap.args.join(' ')}\n`));
 
     assert.deepEqual(removalCommands(adb), [['rm', '-f', remoteApk], ['rm', '-f', remoteAppConfig]]);
-    assert.equal(fs.existsSync(path.dirname(adb.calls.push[1].src)), false);
+    assert.equal(fs.existsSync(path.dirname(apkSnapshot)), false);
 
     assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
         'a successful run reads no logcat');
@@ -546,6 +548,26 @@ test('cleans up a partial local config and only the staged APK when writing fail
     assert.equal(adb.calls.shell.some(call => call.args.includes(BOOTSTRAP_CLASS)), false);
 });
 
+test('cleans up a partial APK snapshot before checking the device', async (t) => {
+    const { directory, apk } = fixture(t);
+    const adb = createFakeAdb();
+    t.mock.method(os, 'tmpdir', () => directory);
+    t.mock.method(fs.promises, 'copyFile', async (source, destination) => {
+        assert.equal(source, apk);
+        await fs.promises.writeFile(destination, APK_BYTES.slice(0, 1));
+        throw new Error('disk full');
+    });
+
+    const error = await failWith({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+
+    assert.equal(error.run.failedPhase, 'device');
+    assert.match(error.message, /cannot stage APK.*disk full/);
+    assert.ok(error.message.includes(apk));
+    assert.equal(adb.calls.devices.length, 0);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
+    assert.equal(fs.readFileSync(apk, 'utf8'), APK_BYTES);
+});
+
 test('fails at bootstrap, prints helper stdout/stderr and still cleans up', async (t) => {
     const { apk, directory } = fixture(t);
     const adb = createFakeAdb({ bootstrap: 'fail' });
@@ -631,6 +653,39 @@ test('waits until the lock screen of an unlocked user is dismissed', async (t) =
     assert.equal(lines.filter((line) => line.includes('dismiss the lock screen')).length, 1);
 });
 
+test('pushes and verifies the original APK bytes when the source changes during unlock', async (t) => {
+    const original = Buffer.from([0x50, 0x4b, 0x00, 0xff]);
+    const replacement = Buffer.from('replacement APK');
+    const { apk } = fixture(t, original);
+    const adb = createFakeAdb({ keyguard: [true, false] });
+    const push = adb.push;
+    adb.push = (src, dst, timeoutMs) => {
+        const bytes = fs.readFileSync(src);
+        assert.deepEqual(bytes, original);
+        const pushedSha256 = createHash('sha256').update(bytes).digest('hex');
+        adb.state.receipt = READY_LINE.replace(APK_SHA256, pushedSha256);
+        return push(src, dst, timeoutMs);
+    };
+
+    const run = await runInstaller({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        sleep: async () => fs.writeFileSync(apk, replacement),
+        log: () => {},
+    });
+
+    const expectedSha256 = createHash('sha256').update(original).digest('hex');
+    assert.equal(run.apk, apk);
+    assert.equal(run.apkSha256, expectedSha256);
+    assert.equal(run.apkSize, original.length);
+    assert.equal(run.profileUserId, 10);
+    assert.deepEqual(fs.readFileSync(apk), replacement);
+    assert.equal(adb.calls.push.length, 1);
+    const snapshot = adb.calls.push[0].src;
+    assert.notEqual(snapshot, apk);
+    assert.equal(fs.existsSync(path.dirname(snapshot)), false);
+});
+
 test('a running unlocked work profile cannot satisfy the main user preflight', async (t) => {
     const { apk } = fixture(t);
     const adb = createFakeAdb({
@@ -662,8 +717,9 @@ test('resumes when Main User unlocks while the work profile is already unlocked'
 });
 
 test('a lock screen that stays fails the unlock phase before anything is pushed', async (t) => {
-    const { apk } = fixture(t);
+    const { directory, apk } = fixture(t);
     const adb = createFakeAdb({ keyguard: [true] });
+    t.mock.method(os, 'tmpdir', () => directory);
     const error = await failWith({
         config: { apk, timeouts: TIMEOUTS },
         adb,
@@ -673,6 +729,7 @@ test('a lock screen that stays fails the unlock phase before anything is pushed'
 
     assert.match(error.message, /the lock screen is showing/);
     assert.equal(adb.calls.push.length, 0);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
 });
 
 test('a device that locks again during the push is not driven', async (t) => {
@@ -687,4 +744,84 @@ test('a device that locks again during the push is not driven', async (t) => {
 
     assert.match(error.message, /the lock screen is showing/);
     assert.equal(adb.calls.shell.some((call) => call.args.includes(BOOTSTRAP_CLASS)), false);
+});
+
+test('interrupts an unlock wait and removes the host APK snapshot', async (t) => {
+    const { directory, apk } = fixture(t);
+    const adb = createFakeAdb({ keyguard: [true] });
+    const controller = new AbortController();
+    t.mock.method(os, 'tmpdir', () => directory);
+
+    const error = await failWith({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        signal: controller.signal,
+        log: (line) => {
+            if (line.startsWith('waiting up to')) setImmediate(() => controller.abort());
+        },
+    });
+
+    assert.equal(error.run.interrupted, true);
+    assert.equal(error.run.failedPhase, 'unlock');
+    assert.match(formatFailureReport(error.run), /^installer: interrupted at unlock$/);
+    assert.equal(adb.calls.shell.filter((call) => call.args.join(' ') === 'dumpsys user').length, 1);
+    assert.equal(adb.calls.push.length, 0);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
+});
+
+test('interrupts after an attempted APK push and removes the partial staging files', async (t) => {
+    const { directory, apk } = fixture(t);
+    const stagedFiles = new Map();
+    const adb = createFakeAdb({ stagedFiles, failedPush: 1 });
+    const controller = new AbortController();
+    const push = adb.push;
+    t.mock.method(os, 'tmpdir', () => directory);
+    adb.push = (src, dst, timeoutMs) => {
+        const result = push(src, dst, timeoutMs);
+        assert.equal(stagedFiles.get(dst), APK_BYTES.slice(0, 1));
+        setImmediate(() => controller.abort());
+        return result;
+    };
+
+    const error = await failWith({
+        config: { apk, appConfig: {}, timeouts: TIMEOUTS },
+        adb,
+        signal: controller.signal,
+        log: () => {},
+    });
+
+    assert.equal(error.run.interrupted, true);
+    assert.equal(error.run.failedPhase, 'push');
+    assert.equal(adb.calls.push.length, 1);
+    assert.deepEqual(removalCommands(adb), [['rm', '-f', adb.calls.push[0].dst]]);
+    assert.equal(stagedFiles.size, 0);
+    assert.equal(adb.calls.shell.some((call) => call.args.includes(BOOTSTRAP_CLASS)), false);
+    assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
+});
+
+test('keeps the Bootstrap output when interrupted before receipt verification', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb();
+    const controller = new AbortController();
+    const shell = adb.shell;
+    adb.shell = (args, timeoutMs) => {
+        const result = shell(args, timeoutMs);
+        if (args.includes(BOOTSTRAP_CLASS)) setImmediate(() => controller.abort());
+        return result;
+    };
+
+    const error = await failWith({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        signal: controller.signal,
+        log: () => {},
+    });
+
+    assert.equal(error.run.interrupted, true);
+    assert.equal(error.run.failedPhase, 'bootstrap');
+    assert.equal(error.run.profileUserId, null);
+    assert.ok(formatFailureReport(error.run).includes(READY_LINE));
+    assert.deepEqual(removalCommands(adb), [['rm', '-f', adb.calls.push[0].dst]]);
+    assert.equal(fs.existsSync(adb.calls.push[0].src), false);
 });
