@@ -84,23 +84,36 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     override fun onServiceConnected() {
         super.onServiceConnected()
         if ((application as TekitApplication).companionRuntime == null) return
-        if (!userPresentRegistered) {
-            // SystemUI sends this protected broadcast.
-            ContextCompat.registerReceiver(
-                this,
-                userPresent,
-                IntentFilter(Intent.ACTION_USER_PRESENT),
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-            userPresentRegistered = true
+        val initialized = initializeConnection {
+            if (!userPresentRegistered) {
+                // SystemUI sends this protected broadcast.
+                ContextCompat.registerReceiver(
+                    this,
+                    userPresent,
+                    IntentFilter(Intent.ACTION_USER_PRESENT),
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+                userPresentRegistered = true
+            }
+            val info = serviceInfo
+            if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                serviceInfo = info
+            }
+        }
+        if (initialized) ActivationController.autoActivate()
+    }
+
+    private fun initializeConnection(initialize: () -> Unit): Boolean {
+        try {
+            initialize()
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not initialize the accessibility service", failure)
+            disconnect()
+            return false
         }
         instance = this
-        val info = serviceInfo
-        if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
-            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-            serviceInfo = info
-        }
-        ActivationController.autoActivate()
+        return true
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

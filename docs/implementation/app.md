@@ -81,7 +81,9 @@ Primary sends `system.repair` through the ready session and publishes the return
 
 The Daemon snapshot reports Android's accessibility configuration. Companion tracks the actual service binding in its own process. Android can leave the component enabled while the service is unbound. In that state the [connection page](ui.md#manage-the-connection-and-read-saved-preferences) reports the missing binding even when the configuration check passes.
 
-On unbind or destruction, [the service](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt) clears its own connection before releasing the receiver and overlay. It cancels pending work and stops the current attempt. Destruction of a previous instance leaves a replacement's connection intact.
+[The service](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt) reports a connection after receiver registration and service configuration succeed. If Android throws a runtime exception during setup, Companion logs the error and cleans up the partial connection. The failed connection cannot trigger activation.
+
+On setup failure, unbind or destruction, the service clears its own connection before releasing the receiver and overlay. It cancels pending work and stops the current attempt. Cleanup leaves a replacement's connection intact.
 
 Restore the Managed Profile's storage or install-source grants through [Bootstrap deployment grants](bootstrap-helper.md#部署授权). Authority checks at the product entry points determine when to open the read-only reinstall page. [UX entry points](ui.md)
 

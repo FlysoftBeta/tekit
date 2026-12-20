@@ -82,6 +82,35 @@ class ManagementStatusInstrumentedTest {
     }
 
     @Test
+    fun accessibilityInitializationFailureClearsTheFailedConnection() {
+        val service = EngineerModeActivationService()
+        val type = service.javaClass
+        val instance = type.getDeclaredField("instance").apply { isAccessible = true }
+        val registered = type.getDeclaredField("userPresentRegistered").apply { isAccessible = true }
+        val initialize = type.getDeclaredMethod("initializeConnection", Function0::class.java)
+            .apply { isAccessible = true }
+        val failAfterRegistration: () -> Unit = {
+            registered.setBoolean(service, true)
+            throw SecurityException("Android rejected the service configuration")
+        }
+        assertNull(EngineerModeActivationService.current())
+        try {
+            instance.set(null, service)
+            assertEquals(false, initialize.invoke(service, failAfterRegistration))
+            assertFalse(EngineerModeActivationService.isConnected())
+            assertFalse(registered.getBoolean(service))
+
+            val replacement = EngineerModeActivationService()
+            instance.set(null, replacement)
+            assertEquals(false, initialize.invoke(service, failAfterRegistration))
+            assertEquals(replacement, EngineerModeActivationService.current())
+            assertFalse(registered.getBoolean(service))
+        } finally {
+            instance.set(null, null)
+        }
+    }
+
+    @Test
     fun launcherShowsOnlyReinstallStatus() {
         assertReinstallStatus(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)

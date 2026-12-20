@@ -217,6 +217,8 @@ The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed`, `t
 
 Install both App APKs on an AVD in the matrix. Main User runs tekit without registering it as an administrator. Cross-profile cases require a Managed Profile test argument and are skipped in this mode.
 
+The [service lifecycle tests](../../app/src/androidTest/kotlin/app/tekit/ui/ManagementStatusInstrumentedTest.kt) simulate an accessibility setup exception and an unbind on an unattached service. Both paths must clear the failed instance and its receiver registration flag while preserving a replacement connection. These tests leave Android accessibility settings untouched.
+
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 node tools/emulator/run.js --avd tekit28_aosp `
