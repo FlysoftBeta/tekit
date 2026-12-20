@@ -66,7 +66,7 @@ class ConnectionOwnerRoutingTest {
 
     @Test
     fun companionTunWithoutABridgeIsUnknown() {
-        val routing = ConnectionOwnerRouting(local, companionBridge = { null })
+        val routing = ConnectionOwnerRouting(local)
 
         assertNull(routing.resolve(protocol, source, target, COMPANION_TUN_INBOUND))
         assertEquals(0, localCalls)
@@ -90,29 +90,5 @@ class ConnectionOwnerRoutingTest {
         assertEquals("managed-app", routing.resolve(protocol, source, target))
         assertEquals(0, bridge.calls)
         assertEquals(1, localCalls)
-    }
-
-    @Test
-    fun theRegistrySuppliesTheCompanionBridge() {
-        val previous = CompanionOwnerBridgeRegistry.bridge
-        CompanionOwnerBridgeRegistry.bridge = Bridge("companion-app")
-        try {
-            val routing = ConnectionOwnerRouting(local)
-            assertEquals("companion-app", routing.resolve(protocol, source, target, COMPANION_TUN_INBOUND))
-        } finally {
-            CompanionOwnerBridgeRegistry.bridge = previous
-        }
-    }
-
-    @Test
-    fun anAbsentRegistryBridgeIsUnknown() {
-        val previous = CompanionOwnerBridgeRegistry.bridge
-        CompanionOwnerBridgeRegistry.bridge = null
-        try {
-            val routing = ConnectionOwnerRouting(local)
-            assertNull(routing.resolve(protocol, source, target, COMPANION_TUN_INBOUND))
-        } finally {
-            CompanionOwnerBridgeRegistry.bridge = previous
-        }
     }
 }

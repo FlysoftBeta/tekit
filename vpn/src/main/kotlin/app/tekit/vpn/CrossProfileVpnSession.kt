@@ -45,13 +45,19 @@ object CrossProfileVpnSession {
     const val AUTHORIZATION_ACTION = "app.tekit.vpn.AUTHORIZE_COMPANION"
 
     @Volatile
-    internal var processMode = VpnProcessMode.DISABLED
-        private set
-
-    @Volatile
-    private var session: VpnProfileSession? = null
+    private var installation: Installation? = null
+    internal val processMode: VpnProcessMode
+        get() = installation?.mode ?: VpnProcessMode.DISABLED
+    private val session: VpnProfileSession?
+        get() = installation?.session
     private val coreSession: VpnProfileSession?
-        get() = session?.takeIf { processMode == VpnProcessMode.CORE }
+        get() = installation?.takeIf { it.mode == VpnProcessMode.CORE }?.session
+    private val forwarderSession: VpnProfileSession?
+        get() = installation?.takeIf { it.mode == VpnProcessMode.FORWARDER }?.session
+    internal val companionTunChannel: CompanionTunChannel?
+        get() = session
+    internal val companionOwnerBridge: CompanionOwnerBridge?
+        get() = coreSession
     private val mutableState = MutableStateFlow(CrossProfileVpnState.Disconnected)
     val state = mutableState.asStateFlow()
     private val mutableVpnWanted = MutableStateFlow<Boolean?>(null)
@@ -62,22 +68,12 @@ object CrossProfileVpnSession {
     @Synchronized
     fun install(context: Context, mode: VpnProcessMode, hasForwarderAuthority: () -> Boolean = { false }) {
         require(mode != VpnProcessMode.DISABLED)
-        check(processMode == VpnProcessMode.DISABLED)
+        check(installation == null)
 
-        val current = VpnProfileSession(context.applicationContext, mutableState, mutableVpnWanted)
-            .takeIf { it.validLocalProfile(mode) }
-        if (current != null) {
-            CompanionTunChannelRegistry.channel = current
-            if (mode == VpnProcessMode.CORE) {
-                CompanionOwnerBridgeRegistry.bridge = current
-            } else {
-                ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul {
-                    hasForwarderAuthority() && current.isAvailable()
-                }
-            }
-        }
-        processMode = mode
-        session = current
+        val current = VpnProfileSession(
+            context.applicationContext, mutableState, mutableVpnWanted, hasForwarderAuthority,
+        ).takeIf { it.validLocalProfile(mode) }
+        installation = Installation(mode, current)
         current?.monitor()
     }
 
@@ -114,8 +110,7 @@ object CrossProfileVpnSession {
 
     fun incomingGrant(intent: Intent): Uri? {
         if (intent.action != AUTHORIZATION_ACTION) return null
-        return session?.takeIf { processMode == VpnProcessMode.FORWARDER }
-            ?.incomingGrant(intent.data, intent.flags)
+        return forwarderSession?.incomingGrant(intent.data, intent.flags)
     }
 
     /** Rechecks authorization inside the serialized write, immediately before storing the grant. */
@@ -126,8 +121,9 @@ object CrossProfileVpnSession {
         coreSession?.reportCoreTun(ready, token)
     }
 
-    internal fun handlesForwarderAcknowledgment(): Boolean =
-        session != null && processMode == VpnProcessMode.FORWARDER
+    internal fun isForwarderBackhaulAvailable(): Boolean = forwarderSession?.hasBackhaul() == true
+
+    internal fun handlesForwarderAcknowledgment(): Boolean = forwarderSession != null
 
     internal fun forwarderAttached(): Boolean = session?.forwarderAttached() == true
 
@@ -137,12 +133,15 @@ object CrossProfileVpnSession {
 
     internal fun connect(callerPackage: String?, nonce: String, endpoint: IBinder): String? =
         coreSession?.connect(callerPackage, nonce, endpoint)
+
+    private class Installation(val mode: VpnProcessMode, val session: VpnProfileSession?)
 }
 
 private class VpnProfileSession(
     val context: Context,
     private val state: MutableStateFlow<CrossProfileVpnState>,
     private val vpnWanted: MutableStateFlow<Boolean?>,
+    private val hasForwarderAuthority: () -> Boolean,
 ) : CompanionTunChannel, CompanionOwnerBridge {
     private val userManager = context.getSystemService(UserManager::class.java)
     private val ownUid = Process.myUid()
@@ -466,7 +465,9 @@ private class VpnProfileSession(
         return answer?.takeIf { currentPrimaryPeer() === peer }
     }
 
-    fun isAvailable(): Boolean {
+    fun hasBackhaul(): Boolean = hasForwarderAuthority() && isAvailable()
+
+    private fun isAvailable(): Boolean {
         val active = synchronized(lock) {
             companionPeer?.takeIf { state.value == CrossProfileVpnState.Connected }
         } ?: return false

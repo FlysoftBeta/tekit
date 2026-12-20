@@ -12,6 +12,12 @@ import org.junit.Test
 
 class CrossProfileVpnSessionTest {
     @Test
+    fun uninstalledSessionHasNoCompanionTunChannelOrBackhaul() {
+        assertNull(CrossProfileVpnSession.companionTunChannel)
+        assertFalse(CrossProfileVpnSession.isForwarderBackhaulAvailable())
+    }
+
+    @Test
     fun requiresTheExpectedProfileAndAppIdInBothDirections() {
         val main = 10_245
         val work = 1_010_245

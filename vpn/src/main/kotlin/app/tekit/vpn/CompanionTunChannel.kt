@@ -22,9 +22,3 @@ interface CompanionTunChannel {
 
     suspend fun withdraw()
 }
-
-/** The channel the App installs for the current process; null until the App has installed it. */
-object CompanionTunChannelRegistry {
-    @Volatile
-    var channel: CompanionTunChannel? = null
-}

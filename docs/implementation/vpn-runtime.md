@@ -73,7 +73,7 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 ## 升级注意事项
 
 - 新增描述符路径时，须明确 `detachFd()` 前后、原生入口失败及监听器关闭时的所有权。每个新 Companion TUN 使用新 token。token 与描述符归属由[跨资料 VPN 会话](bridge.md#跨资料-vpn-会话)约定。
-- Companion 的回程提供者和进程角色须在服务可运行前就绪，涵盖系统 always-on 入口。
+- `CrossProfileVpnSession` 在服务启动前装配进程模式和本侧会话。Companion 每次检查转发条件时核对主用户管理权限和会话可用性，系统 Always-on 入口也使用该检查。
 - Rewriter 所用 PEM 随 APK 编译，打包与设备、主机的证书约定见 [发布](release.md)。运行中重载沿用当前 `CoreOverrides.rewriterRules`，新域名集合在下次 Core 启动时生成。
 - 目标系统需要验证 DPM 策略配置及撤销、跨资料 URI 授权与撤回、重启和工作资料暂停后的恢复，以及跨资料 TUN 的实际读写、连接归属和 Lockdown 的断线行为。代码中的会话与挂载状态仅表示对应的检查有结果。
 
@@ -83,7 +83,7 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 | --- | --- |
 | [TekitVpnService.kt](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt)、[VpnController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt)、[VpnState.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnState.kt) | 服务、状态和应用动作 |
 | [TekitApplication.kt](../../app/src/main/kotlin/app/tekit/TekitApplication.kt)、[VpnProcessMode.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt) | 按角色选择 VPN 模式 |
-| [PrimaryVpnStartup.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt)、[CompanionVpnStartup.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt)、[ForwarderBackhaul.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ForwarderBackhaul.kt) | 两侧 VPN 策略收敛、服务启动和回程 |
+| [PrimaryVpnStartup.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt)、[CompanionVpnStartup.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt) | 两侧 VPN 策略收敛和服务启动 |
 | [CompanionTunChannel.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunChannel.kt)、[CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt)、[CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) | 租约接口、采样决策和跨资料会话 |
 | [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt)、[ProcNetSockets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProcNetSockets.kt)、[CompanionOwnerBridge.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionOwnerBridge.kt) | 连接归属识别 |
 | [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/primary/VpnConfigMapping.kt)、[VpnStateSource.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | 策略快照与窗口 |

@@ -13,9 +13,3 @@ const val COMPANION_TUN_INBOUND = "companion-tun"
 interface CompanionOwnerBridge {
     fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String?
 }
-
-/** The bridge installed in the process that hosts the core. */
-object CompanionOwnerBridgeRegistry {
-    @Volatile
-    var bridge: CompanionOwnerBridge? = null
-}
