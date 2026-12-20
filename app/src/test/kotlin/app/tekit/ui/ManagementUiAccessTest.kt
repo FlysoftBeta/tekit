@@ -32,7 +32,7 @@ class ManagementUiAccessTest {
         val userId = 10
         var managedProfileUser: Int? = userId
         var authorized = true
-        fun access() = managementUiAccess(RuntimeRole.PRIMARY, RuntimeRole.PRIMARY) {
+        fun access(processRole: RuntimeRole = RuntimeRole.PRIMARY) = managementUiAccess(RuntimeRole.PRIMARY, processRole) {
             RoleResolver.resolve(
                 userId,
                 primaryAllowed = { ManagementAuthority.primaryAllowed(userId, { managedProfileUser }, { authorized }) },
@@ -46,6 +46,8 @@ class ManagementUiAccessTest {
         managedProfileUser = null
         assertEquals(ManagementUiAccess.REINSTALL, access())
         managedProfileUser = userId
+        assertEquals(ManagementUiAccess.ALLOWED, access())
+        assertEquals(ManagementUiAccess.REINSTALL, access(RuntimeRole.UNSUPPORTED))
         authorized = false
         assertEquals(ManagementUiAccess.REINSTALL, access())
     }

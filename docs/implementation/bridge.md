@@ -78,7 +78,7 @@ Companion waits for the initial Provider query only until that deadline. If the 
 
 The page, receiver, Provider and live connection run in each user's main App process. Companion queries the exact granted URI with a null projection and no selection. The unexported `ProfileStatusProvider` returns `IPrimaryBridge` in cursor extras under `app.tekit.status.reader`. Companion closes the cursor and uses the Binder for subsequent exchanges. Primary binds the endpoint to the original URI and caller UID and validates the Main User package and app ID, selected profile, local authority, unlock state, and exact persisted read grant. Companion checks its own authority, selected source and permission before it uses the connection. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [IPrimaryBridge](../../app/src/main/aidl/app/tekit/sharing/IPrimaryBridge.aidl) · [Profile access](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)
 
-The cursor has no data rows. `IPrimaryBridge.readPreferences()` returns a two-element `long[]` from Primary's published product record or an empty array when the record is unavailable. `sync()` carries the same array in its `preferences` field. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
+The cursor has no data rows. `sync(nonce, companion)` carries a two-element `long[]` from Primary's published product record in its `preferences` field. `IPrimaryBridge.readPreferences(nonce)` reads the same values for the current live Companion endpoint. A missing or stale nonce or an unavailable record returns an empty array. A rejected caller or URI grant can raise `SecurityException`. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
 
 | Array index | Value | Saved source |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ Each runtime owns one `statusSharing` instance for its Android user. On Primary,
 
 ### Fresh preference reads for automatic Activation
 
-Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation)
+Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences(nonce)` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation)
 
 ### Dock command
 
@@ -105,7 +105,9 @@ Companion uses the current connection with a live preference snapshot and checks
 
 Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the URI permission. Companion moves the URI to a pending release record before releasing the persisted permission. Either side can retry the release using the retained record. Disconnect ends preference access and the VPN exchange and invalidates existing Binder references to that grant.
 
-The persisted URI can open the bridge again after process death or when the selected profile and management authority return. To resume using Primary's preferences, Companion must sync successfully on the new connection. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. If Primary revokes access, Companion clears its saved URI once both users are available and Android confirms the persisted read permission is gone. While the connection page is visible and waiting for a snapshot, it checks the local permission once per second until a snapshot arrives or Android reports that access has ended. [Work profile pointer](protocol.md#工作资料指针)
+The persisted URI can open the bridge again after process death or when the selected profile and management authority return. Both app processes must have started with valid local roles. Restoring the pointer lets an existing Primary serve requests again. A process that started with `UNSUPPORTED` has no runtime and shows reinstall guidance. To resume using Primary's preferences, Companion must sync successfully on the new connection.
+
+While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. If Primary revokes access, Companion clears its saved URI once both users are available and Android confirms the persisted read permission is gone. While the connection page is visible and waiting for a snapshot, it checks the local permission once per second until a snapshot arrives or Android reports that access has ended. [Work profile pointer](protocol.md#工作资料指针)
 
 <a id="跨资料-vpn-会话"></a>
 
@@ -127,7 +129,7 @@ Each attempt to open the Provider has a six-second deadline. Companion checks th
 
 | Endpoint and method | Result |
 | --- | --- |
-| `IPrimaryBridge.sync(nonce, companion)` | `preferences` contains the same two-element `long[]` as `readPreferences()`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
+| `IPrimaryBridge.sync(nonce, companion)` | `preferences` contains the same two-element `long[]` as `readPreferences(nonce)`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
 | `ICompanionEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
 | `ICompanionEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
 | `ICompanionEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |

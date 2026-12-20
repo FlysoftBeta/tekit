@@ -183,7 +183,7 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-[Cross-profile instrumentation](../../app/src/androidTest/kotlin/app/tekit/sharing/CrossProfileStatusSharingInstrumentedTest.kt) connects Companion from Primary's Network page with the saved VPN switch off. The test checks that both sides connect, Companion persists exactly one qualified URI, and the Provider returns the same Binder that supplies Companion's live snapshot. The preference page shows both values from that snapshot.
+[Cross-profile instrumentation](../../app/src/androidTest/kotlin/app/tekit/sharing/CrossProfileStatusSharingInstrumentedTest.kt) connects Companion from Primary's Network page with the saved VPN switch off. The test checks that both sides connect, Companion persists exactly one qualified URI, and the Provider returns the same Binder that supplies Companion's live snapshot. A fresh read must return both preferences for the current session and no values for a missing or incorrect nonce. The default scenario also checks that a replacement session rejects the prior nonce while retaining the URI. The preference page shows both values from the live snapshot.
 
 Before connecting, Companion's VPN page must show that the switch value is unknown and hide the policy and service rows. Once connected with the switch off, the page must show both rows and a stopped service. Both states keep VPN start and recovery controls hidden.
 

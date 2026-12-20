@@ -126,7 +126,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         fun readPreferences(): SharedPrimaryPreferences? {
             if (!hasCurrentGrant()) return null
             val preferences = companionStatusOperation(null) {
-                bridge.readPreferences()?.let(::decodeStatusValues)
+                bridge.readPreferences(nonce)?.let(::decodeStatusValues)
             }
             if (preferences == null) close()
             return preferences?.takeIf { hasCurrentGrant() }

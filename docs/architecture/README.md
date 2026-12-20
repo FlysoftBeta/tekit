@@ -63,9 +63,10 @@ Android's parent-profile forwarder. Companion verifies the package and selected 
 persists URI read access and establishes the connection without another tekit prompt. Both
 sides check their management authority and the work profile pointer.
 
-Primary's app process serves saved preferences through `IPrimaryBridge.readPreferences()`.
-`sync(nonce, companion)` returns the same preferences with core TUN status and registers the
-reverse endpoint for Main User TUN delivery and owner lookups. Companion uses one nullable
+`IPrimaryBridge.sync(nonce, companion)` registers the reverse endpoint for Main User TUN
+delivery and owner lookups and returns Primary's saved preferences with core TUN status.
+Fresh reads through `readPreferences(nonce)` require that same live Companion session.
+Companion uses one nullable
 `livePrimaryPreferences` snapshot for display, Dock navigation, automatic Activation and VPN.
 Companion holds this snapshot in memory for the lifetime of the connection. On connection loss,
 it discards the snapshot and stops forwarding. It can reconnect while Android retains URI access. Companion writes Android VPN policy

@@ -511,29 +511,29 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
-    fun `fresh reads require a synchronized connection and leave its snapshot and deadline in place`() {
+    fun `fresh reads send the synchronized connection's nonce and preserve its snapshot and deadline`() {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        var reads = 0
-        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
-            reads++
+        val reads = mutableListOf<String?>()
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge { nonce ->
+            reads += nonce
             longArrayOf(0, 1)
         }) { true }
         val published = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
 
         assertNull(live.liveConnection())
         assertNull(connection.readPreferences())
-        assertEquals(0, reads)
+        assertTrue(reads.isEmpty())
         assertTrue(connection.accept(published))
         now = 5_999L
         assertEquals(SharedPrimaryPreferences(false, true), live.liveConnection()?.readPreferences())
-        assertEquals(1, reads)
+        assertEquals(listOf(connection.nonce), reads)
         assertEquals(published, live.preferences.value)
 
         now = 6_000L
         assertNull(connection.readPreferences())
         assertNull(live.preferences.value)
-        assertEquals(1, reads)
+        assertEquals(listOf(connection.nonce), reads)
     }
 
     @Test
@@ -559,7 +559,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `a malformed unavailable or denied fresh read closes the connection`() {
-        val reads: List<() -> LongArray?> = listOf(
+        val reads: List<(String?) -> LongArray?> = listOf(
             { longArrayOf(1, 2) },
             { longArrayOf() },
             { throw SecurityException("Grant revoked") },
@@ -717,7 +717,7 @@ class PrimaryPreferenceSyncTest {
         isAlive: () -> Boolean = { true },
         callbacks: BinderCallbacks = BinderCallbacks(),
         openDock: (String?) -> Boolean = { throw AssertionError("Unexpected Dock request") },
-        read: () -> LongArray? = { error("Unexpected preference read") },
+        read: (String?) -> LongArray? = { error("Unexpected preference read") },
     ): IPrimaryBridge {
         val binder = Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, args ->
             when (method.name) {
@@ -732,7 +732,7 @@ class PrimaryPreferenceSyncTest {
         } as IBinder
         return object : IPrimaryBridge {
             override fun asBinder(): IBinder = binder
-            override fun readPreferences(): LongArray? = read()
+            override fun readPreferences(nonce: String?): LongArray? = read(nonce)
             override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? = error("Unexpected bridge sync")
             override fun openDock(nonce: String?): Boolean = openDock.invoke(nonce)
         }

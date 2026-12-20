@@ -169,6 +169,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         val firstConnection = checkNotNull(companion.liveConnection())
         assertEquals(initialPreferences, companion.livePrimaryPreferences.value)
         assertBridgePreferences(firstBridge, initialPreferences)
+        assertArrayEquals(longArrayOf(), firstBridge.readPreferences(null))
+        assertArrayEquals(longArrayOf(), firstBridge.readPreferences(UUID.randomUUID().toString()))
         openCompanionStatusSharing(connected = true)
         assertShownPreferences(initialPreferences)
 
@@ -217,8 +219,9 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         val vpnSmoke = profileSmoke.takeIf { vpnSmokeEnabled }
         vpnSmoke?.verify(whileRunning = {
+            val nonceBeforePointerClear = checkNotNull(companion.liveConnection()).nonce
             withTemporaryProfilePointer(null) {
-                assertBridgeDenied(activeBridge)
+                assertBridgeDenied(activeBridge, nonceBeforePointerClear)
                 awaitProfileUnavailable("without a profile pointer")
                 assertStatusReadGrantUnchanged(profileUser, firstPermission)
             }
@@ -268,7 +271,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val connectionBeforeDisconnect = checkNotNull(companion.liveConnection())
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
-        assertBridgeDenied(activeBridge)
+        assertBridgeDenied(activeBridge, connectionBeforeDisconnect.nonce)
         assertVpnDisconnected()
         assertConnectionClosed(connectionBeforeDisconnect)
 
@@ -313,10 +316,12 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgePreferences(secondBridge, savedPreferences)
         assertStatusReadDenied(firstUri)
         if (profileSmoke == null) {
-            assertBridgeDenied(activeBridge)
+            assertBridgeDenied(activeBridge, connectionBeforeDisconnect.nonce)
         } else {
             // Revocation was checked on the live Binder before stopping the profile.
-            assertThrows(DeadObjectException::class.java) { activeBridge.readPreferences() }
+            assertThrows(DeadObjectException::class.java) {
+                activeBridge.readPreferences(connectionBeforeDisconnect.nonce)
+            }
             assertFalse(activeBridge.asBinder().isBinderAlive)
         }
 
@@ -366,7 +371,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             withTimeoutOrNull(UI_TIMEOUT_MS) { companionSharing.savedGrantPresence().first { !it } }
         }
         assertEquals("Companion retained the incoming URI after Primary revoked its grant", false, savedGrant)
-        assertBridgeDenied(secondBridge)
+        assertBridgeDenied(secondBridge, dockNonce)
         assertVpnDisconnected()
 
         assertConnectionClosed(dockConnection)
@@ -648,12 +653,13 @@ class CrossProfileStatusSharingInstrumentedTest {
     ): IPrimaryBridge {
         val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = vpnWanted)
         assertShownPreferences(expected)
+        val previousNonce = checkNotNull(companionRuntime.liveConnection()).nonce
 
         withStoppedProfile(profileUser, profile) {
             findText(R.string.status_sharing_unavailable)
             assertPreferencesHidden()
             assertStatusReadGrantUnchanged(profileUser, permission)
-            assertThrows(RemoteException::class.java) { bridge.readPreferences() }
+            assertThrows(RemoteException::class.java) { bridge.readPreferences(previousNonce) }
             whileStopped()
         }
 
@@ -663,6 +669,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertStatusReadGrantUnchanged(profileUser, permission)
         val restoredBridge = assertProviderBridge(uri)
         assertNotEquals(bridge.asBinder(), restoredBridge.asBinder())
+        assertArrayEquals(longArrayOf(), restoredBridge.readPreferences(previousNonce))
         assertBridgePreferences(restoredBridge, expected)
         assertEquals(expected, companionRuntime.livePrimaryPreferences.value)
         return restoredBridge
@@ -705,8 +712,9 @@ class CrossProfileStatusSharingInstrumentedTest {
         bridge: IPrimaryBridge,
     ) {
         val missingProfile = unusedProfileId(profileUser)
+        val previousNonce = checkNotNull(companionRuntime.liveConnection()).nonce
         withTemporaryProfilePointer(missingProfile) {
-            assertBridgeDenied(bridge)
+            assertBridgeDenied(bridge, previousNonce)
             assertStatusReadDenied(uri)
             assertVpnDisconnected()
             findText(R.string.status_sharing_unavailable)
@@ -721,15 +729,17 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertRetainedStatusSharing(profileUser, permission, uri, bridge)
+        assertArrayEquals(longArrayOf(), bridge.readPreferences(previousNonce))
 
         launchPrimarySettings(profileUser)
         assertPrimarySettingsVisible()
         val primaryPid = primaryProcessId(profileUser)
+        val settingsNonce = checkNotNull(companionRuntime.liveConnection()).nonce
         withTemporaryProfilePointer(missingProfile) {
             assertPrimaryReinstallStatus()
             assertEquals("The open Settings screen must check access in its existing process",
                 primaryPid, primaryProcessId(profileUser))
-            assertBridgeDenied(bridge)
+            assertBridgeDenied(bridge, settingsNonce)
             assertStatusReadDenied(uri)
             assertStatusReadGrantUnchanged(profileUser, permission)
             assertVpnDisconnected()
@@ -750,9 +760,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         openStatusSharingFromPrimarySettings()
         findText(R.string.status_sharing_shared)
         findText(R.string.status_sharing_revoke)
+        val statusNonce = checkNotNull(companionRuntime.liveConnection()).nonce
         withTemporaryProfilePointer(missingProfile) {
             assertPrimaryReinstallStatus()
-            assertBridgeDenied(bridge)
+            assertBridgeDenied(bridge, statusNonce)
             assertStatusReadDenied(uri)
             assertStatusReadGrantUnchanged(profileUser, permission)
             assertVpnDisconnected()
@@ -846,16 +857,18 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
     }
 
-    private fun assertBridgeDenied(bridge: IPrimaryBridge) {
-        assertThrows(SecurityException::class.java) { bridge.readPreferences() }
+    private fun assertBridgeDenied(bridge: IPrimaryBridge, nonce: String) {
+        assertThrows(SecurityException::class.java) { bridge.readPreferences(nonce) }
         val endpoint = ICompanionEndpoint.Stub.asInterface(Binder())
-        assertThrows(SecurityException::class.java) { bridge.sync(UUID.randomUUID().toString(), endpoint) }
+        assertThrows(SecurityException::class.java) { bridge.sync(nonce, endpoint) }
     }
 
     private fun assertBridgePreferences(bridge: IPrimaryBridge, expected: SharedPrimaryPreferences) {
+        val connection = checkNotNull(companionRuntime.liveConnection())
+        assertEquals(bridge.asBinder(), connection.binder)
         assertArrayEquals(
             longArrayOf(if (expected.autoActivation) 1L else 0L, if (expected.vpnWanted) 1L else 0L),
-            bridge.readPreferences(),
+            bridge.readPreferences(connection.nonce),
         )
     }
 

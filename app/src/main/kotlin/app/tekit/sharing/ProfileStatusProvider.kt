@@ -14,6 +14,7 @@ import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.state.DockOpenMode
+import app.tekit.state.SharedPrimaryPreferences
 
 class ProfileStatusProvider : ContentProvider() {
     private var bridge: PrimaryBridge? = null
@@ -58,23 +59,27 @@ class ProfileStatusProvider : ContentProvider() {
         private val caller: String?,
         val authorizedUid: Int,
     ) : IPrimaryBridge.Stub() {
-        override fun readPreferences(): LongArray {
-            val uid = requireCaller()
-            val pid = Binder.getCallingPid()
-            return withLocalStatusIdentity {
-                runtime.statusSharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, _ ->
-                    preferences?.encodeStatusValues() ?: longArrayOf()
-                }
+        override fun readPreferences(nonce: String?): LongArray {
+            if (!hasLiveCompanion(nonce)) return longArrayOf()
+            return readAuthorized { preferences, _ ->
+                preferences?.encodeStatusValues() ?: longArrayOf()
             }
         }
 
-        private fun authorizedConnectionId(): String? {
+        private fun hasLiveCompanion(nonce: String?): Boolean {
+            val connectionId = authorizedConnectionId() ?: return false
+            return nonce != null && runtime.profileConnection.hasActiveCompanion(connectionId, nonce)
+        }
+
+        private fun authorizedConnectionId(): String? = readAuthorized { preferences, token ->
+            token.takeIf { preferences != null }
+        }
+
+        private fun <T> readAuthorized(result: (SharedPrimaryPreferences?, String) -> T): T {
             val uid = requireCaller()
             val pid = Binder.getCallingPid()
             return withLocalStatusIdentity {
-                runtime.statusSharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, token ->
-                    token.takeIf { preferences != null }
-                }
+                runtime.statusSharing.readForCaller(uri, caller, uid, pid, allowPending = false, result = result)
             }
         }
 
@@ -90,9 +95,7 @@ class ProfileStatusProvider : ContentProvider() {
         }
 
         override fun openDock(nonce: String?): Boolean {
-            val connectionId = authorizedConnectionId() ?: return false
-            if (nonce == null) return false
-            if (!runtime.profileConnection.hasActiveCompanion(connectionId, nonce)) return false
+            if (!hasLiveCompanion(nonce)) return false
             return withLocalStatusIdentity {
                 statusOperation(false) {
                     val primary = checkNotNull(context)

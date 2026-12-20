@@ -4,14 +4,13 @@ import android.database.MatrixCursor
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StatusSnapshotTest {
     private val bridge = object : IPrimaryBridge.Stub() {
-        override fun readPreferences(): LongArray = longArrayOf(0, 1)
+        override fun readPreferences(nonce: String?): LongArray = error("Unexpected preference read")
         override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? = null
         override fun openDock(nonce: String?): Boolean = false
     }
@@ -20,7 +19,6 @@ class StatusSnapshotTest {
     fun readyHandoffSuppliesTheBridgeFromAnEmptyCursor() {
         val handedOff = checkNotNull(cursor(bridge).use(::readPrimaryBridge))
         assertSame(bridge, handedOff)
-        assertArrayEquals(longArrayOf(0, 1), handedOff.readPreferences())
     }
 
     @Test
