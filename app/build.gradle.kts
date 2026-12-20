@@ -210,6 +210,7 @@ dependencies {
     debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
     releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     androidTestImplementation("junit:junit:4.13.2")

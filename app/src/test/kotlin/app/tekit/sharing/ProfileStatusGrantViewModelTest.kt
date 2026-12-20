@@ -3,23 +3,19 @@ package app.tekit.sharing
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.DisposableHandle
-import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -73,12 +69,14 @@ class ProfileStatusGrantViewModelTest {
     @Test
     fun `cancellation cleans up a stalled query before a new request`() = verifyStalledQuery(expire = false)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun verifyStalledQuery(expire: Boolean) = runBlocking {
         val model = ProfileStatusGrantViewModel()
         val replacement = ProfileStatusGrantViewModel()
         val queries = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val timer = ManualTimeout()
-        val nowMs = AtomicLong(DEADLINE - 10_000)
+        val scheduler = TestCoroutineScheduler()
+        val dispatcher = UnconfinedTestDispatcher(scheduler)
+        val remainingMs = 10_000L
         val queryStarted = CompletableDeferred<Unit>()
         val releaseQuery = CountDownLatch(1)
         var reservedUri: String? = null
@@ -87,7 +85,7 @@ class ProfileStatusGrantViewModelTest {
         suspend fun accept(uri: String, deadlineMs: Long, query: () -> Boolean) = acceptStatusGrant(
             queryScope = queries,
             deadlineMs = deadlineMs,
-            nowMs = nowMs::get,
+            nowMs = { DEADLINE - remainingMs + scheduler.currentTime },
             reserve = { stillAccepting ->
                 check(stillAccepting())
                 assertNull(reservedUri)
@@ -113,7 +111,7 @@ class ProfileStatusGrantViewModelTest {
 
         try {
             val acceptance = model.accept {
-                withContext(timer) {
+                withContext(dispatcher) {
                     accept("original", DEADLINE) {
                         queryStarted.complete(Unit)
                         check(releaseQuery.await(5, TimeUnit.SECONDS))
@@ -127,13 +125,16 @@ class ProfileStatusGrantViewModelTest {
             assertEquals("original", persistedUri)
             firstObserver.cancelAndJoin()
 
-            nowMs.set(DEADLINE - 1)
+            scheduler.advanceTimeBy(remainingMs - 1)
+            scheduler.runCurrent()
             val rotatedAcceptance = model.accept { error("The original attempt should be retained") }
             assertSame(acceptance, rotatedAcceptance)
-            assertEquals(10_000L, timer.timeoutMs)
+            assertFalse(rotatedAcceptance.isCompleted)
+            assertEquals("original", reservedUri)
+            assertEquals("original", persistedUri)
             if (expire) {
-                nowMs.set(DEADLINE)
-                timer.expire()
+                scheduler.advanceTimeBy(1)
+                scheduler.runCurrent()
                 assertEquals(StatusGrantAcceptance.Failed, withTimeout(5_000) { rotatedAcceptance.await() })
             } else {
                 model.cancelAcceptance()
@@ -234,26 +235,6 @@ class ProfileStatusGrantViewModelTest {
             release.countDown()
             queries.cancel()
         }
-    }
-
-    @OptIn(InternalCoroutinesApi::class)
-    private class ManualTimeout : CoroutineDispatcher(), Delay {
-        var timeoutMs: Long? = null
-            private set
-        private val pending = AtomicReference<Runnable?>()
-
-        override fun dispatch(context: CoroutineContext, block: Runnable) = Dispatchers.IO.dispatch(context, block)
-
-        override fun invokeOnTimeout(timeMillis: Long, block: Runnable, context: CoroutineContext): DisposableHandle {
-            timeoutMs = timeMillis
-            check(pending.compareAndSet(null, block))
-            return DisposableHandle { pending.compareAndSet(block, null) }
-        }
-
-        override fun scheduleResumeAfterDelay(timeMillis: Long, continuation: CancellableContinuation<Unit>) =
-            error("Only timeout scheduling is expected")
-
-        fun expire() = checkNotNull(pending.getAndSet(null)).run()
     }
 
     private companion object {
