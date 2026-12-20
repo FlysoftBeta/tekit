@@ -271,16 +271,95 @@ class CompanionOperationTest {
     }
 
     @Test
-    fun `confirmed removal reports a record write failure and keeps the last saved state`() {
+    fun `confirmed removal resets Home when the record write recovers`() {
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
+        val installed = AppState(
+            companionInstalled = true,
+            dockOpenMode = DockOpenMode.HOME,
+            vpnWanted = false,
+            appListBlocklist = listOf("com.example.blocked"),
+        )
+        withController(installed, sessions) { fixture, controller ->
+            controller.observeConnection()
+            val daemon = fixture.attachReady(1)
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
+            val call = daemon.next(Methods.CompanionRemove)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
+            runCurrent()
+
+            advanceTimeBy(1_000)
+            runCurrent()
+            val manualOnly = installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
+            assertEquals(manualOnly, savedState())
+            assertEquals(CompanionOperation.REMOVE, controller.operation.value)
+
+            unblockRecordWrites(blocker)
+            sessions.value = CompanionSession(1L, true)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(removal.isCompleted)
+            assertTrue(removal.await().failures.isEmpty())
+            assertEquals(manualOnly.copy(companionInstalled = false, dockOpenMode = DockOpenMode.OFF), savedState())
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+        }
+    }
+
+    @Test
+    fun `a new peer observed during a removal record retry confirms installation after it disconnects`() {
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
+        val installed = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
+        withController(installed, sessions) { fixture, controller ->
+            controller.observeConnection()
+            val daemon = fixture.attachReady(1)
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
+            val call = daemon.next(Methods.CompanionRemove)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
+            runCurrent()
+            assertEquals(CompanionOperation.REMOVE, controller.operation.value)
+
+            sessions.value = CompanionSession(2L, false)
+            runCurrent()
+            sessions.value = null
+            runCurrent()
+            unblockRecordWrites(blocker)
+
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(removal.isCompleted)
+            assertTrue(removal.await().failures.isEmpty())
+            assertEquals(
+                installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY, dockOpenMode = DockOpenMode.OFF),
+                savedState(),
+            )
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+        }
+    }
+
+    @Test
+    fun `confirmed removal stays reserved until persistent record write failure is reported`() {
         val installed = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
         val published = mutableListOf<AppState>()
         withController(installed, onPublish = { published += it }) { fixture, controller ->
             val daemon = fixture.attachReady(1)
             val removal = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
             val call = daemon.next(Methods.CompanionRemove)
-            temp.newFolder("${AppStateStore.FILE_NAME}.tmp")
+            blockRecordWrites()
             call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
+            advanceTimeBy(1_999)
+            runCurrent()
+            assertFalse(removal.isCompleted)
+            assertEquals(CompanionOperation.REMOVE, controller.operation.value)
+            assertEquals("域外 Companion 移除正在进行，请在移除结束后重试设置", controller.retry())
+            val duplicate = runCatching { controller.remove() }.exceptionOrNull() as RpcException
+            assertEquals(ErrorCode.UNAVAILABLE, duplicate.code)
 
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(removal.isCompleted)
             val failure = removal.await().exceptionOrNull() as CompanionRemovalRecordWriteException
             assertTrue(failure.cause?.cause is IOException)
             val manualOnly = installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)

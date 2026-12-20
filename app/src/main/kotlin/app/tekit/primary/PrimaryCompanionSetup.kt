@@ -43,6 +43,7 @@ internal class PrimaryCompanionSetup(
     // The record lock covers operation admission and connection observations.
     private var requested = false
     private var removedCompanionSessionId: Long? = null
+    private var companionObservedAfterRemoval = false
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
 
@@ -61,10 +62,11 @@ internal class PrimaryCompanionSetup(
             try {
                 record.withStateLock {
                     // A session can change while the observer is waiting for the record lock.
-                    if (companionSession.value?.id == sessionId && sessionId != removedCompanionSessionId &&
-                        !record.state.companionInstalled
-                    ) {
-                        record.persist { it.copy(companionInstalled = true) }
+                    if (companionSession.value?.id == sessionId && sessionId != removedCompanionSessionId) {
+                        companionObservedAfterRemoval = true
+                        if (!record.state.companionInstalled) {
+                            record.persist { it.copy(companionInstalled = true) }
+                        }
                     }
                 }
                 return
@@ -160,24 +162,44 @@ internal class PrimaryCompanionSetup(
 
     private suspend fun runRemoval(attachment: Attachment): CompanionRemoveResult {
         val result = daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
-        if (result.failures.isEmpty()) {
-            record.withStateLock {
-                // Binder death may arrive after the package manager confirms removal.
-                removedCompanionSessionId = companionSession.value?.id
-                try {
+        if (result.failures.isEmpty()) saveConfirmedRemoval()
+        return result
+    }
+
+    private suspend fun saveConfirmedRemoval() {
+        record.withStateLock {
+            // Binder death may arrive after the package manager confirms removal.
+            removedCompanionSessionId = companionSession.value?.id
+            companionObservedAfterRemoval = false
+        }
+        var retriesLeft = REMOVAL_RECORD_RETRIES
+        while (true) {
+            try {
+                record.withStateLock {
+                    // A new verified peer confirms installation even if it disconnects during a retry.
+                    val sessionId = companionSession.value?.id
+                    if (sessionId != null && sessionId != removedCompanionSessionId) {
+                        companionObservedAfterRemoval = true
+                    }
                     record.persist {
                         val modeAfterRemoval = if (it.dockOpenMode == DockOpenMode.HOME) DockOpenMode.OFF else it.dockOpenMode
                         it.copy(
-                            companionInstalled = false,
+                            companionInstalled = companionObservedAfterRemoval,
                             dockOpenMode = modeAfterRemoval,
                         )
                     }
-                } catch (failure: RuntimeException) {
+                }
+                return
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RuntimeException) {
+                if (failure.cause !is IOException || retriesLeft == 0) {
                     throw CompanionRemovalRecordWriteException(failure)
                 }
             }
+            retriesLeft--
+            delay(REMOVAL_RECORD_RETRY_MS)
         }
-        return result
     }
 
     private suspend fun runSetup(attachment: Attachment): String? {
@@ -205,6 +227,8 @@ internal class PrimaryCompanionSetup(
     private companion object {
         const val TAG = "PrimaryCompanionSetup"
         const val INSTALLATION_OBSERVATION_RETRY_MS = 5_000L
+        const val REMOVAL_RECORD_RETRIES = 2
+        const val REMOVAL_RECORD_RETRY_MS = 1_000L
         // Covers the daemon's main Companion install and its post-install ensure pass.
         const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
         // Covers the exclusive wait, the uninstall observer and the package readback.

@@ -19,7 +19,9 @@ To perform both operations from Maintenance, remove Companion first. When Daemon
 
 Primary owns the saved Companion setup intent. After confirmation, `PrimaryRuntime.companionSetup.remove()` selects the ready attachment and persists `CompanionSetupIntent.MANUAL_ONLY` before sending the RPC. This prevents automatic Companion setup and records the user's preference independently of the package's installation state. A save failure prevents dispatch. If a setup job is active, Primary saves the preference and asks the user to retry removal after setup ends. Primary runs an accepted removal in application scope. Closing Maintenance leaves the operation running. A second removal or setup request during that time returns a busy error without changing the saved intent. A failed or unconfirmed removal leaves the saved preference at manual only. The user can explicitly request Companion setup in Maintenance. [Primary Companion setup](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionSetup.kt)
 
-After Daemon confirms removal, Primary saves `companionInstalled=false` and changes the Home opening mode to Off. If this write fails, Maintenance reports that Companion was removed and warns that the saved installation status may be stale. Primary continues displaying the last saved record.
+After Daemon confirms removal, Primary clears the installation record and changes the Home opening mode to Off in one write. Overlay and Off keep their current values. On a storage I/O error, Primary retries the local write up to twice at one-second intervals. The removal stays reserved during the waits and Daemon receives a single request.
+
+Primary ignores the Companion session present at confirmation. If it observes a new authenticated session during a retry, it records the new installation and completes the Home reset. If the write ultimately fails, Maintenance reports the confirmed removal and warns that the displayed installation status may be stale.
 
 Daemon performs removal in its fixed Main User scope.
 
