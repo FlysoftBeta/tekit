@@ -15,7 +15,6 @@ import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
 import app.tekit.ui.ManagementGatedActivity
-import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.TekitTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -28,7 +27,7 @@ import kotlinx.coroutines.launch
  * the read-only status page.
  */
 class DockActivity : ManagementGatedActivity() {
-    override val productEntry get() = ProductUiEntry.DOCK
+    override val requiredRole: RuntimeRole? get() = null
 
     private val window = DockWindowGate()
     private var forwarding: Job? = null

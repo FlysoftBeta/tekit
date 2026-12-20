@@ -22,7 +22,9 @@ import app.tekit.protocol.Endpoints
 
 /** Applies the same management check before opening or returning to a product window. */
 abstract class ManagementGatedActivity : ComponentActivity() {
-    internal open val productEntry: ProductUiEntry get() = ProductUiEntry.PRIMARY
+    /** Null admits either authorized runtime role. */
+    protected open val requiredRole: RuntimeRole? get() = RuntimeRole.PRIMARY
+
     private val authority by lazy { ManagementAuthority(this) }
     private var observingOwner = false
     private var observingPointer = false
@@ -99,22 +101,21 @@ abstract class ManagementGatedActivity : ComponentActivity() {
 
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
-        val entry = productEntry
-        val access = entry.access(currentUserId()) {
-            val role = authority.resolveRole()
-            role != RuntimeRole.UNSUPPORTED && (application as TekitApplication).role == role
+        val processRole = (application as? TekitApplication)?.role ?: RuntimeRole.UNSUPPORTED
+        val access = managementUiAccess(requiredRole, processRole) {
+            authority.resolveRole()
         }
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)
         return false
     }
 
-    internal fun closeForManagementAccess(access: ManagementUiAccess) {
+    private fun closeForManagementAccess(access: ManagementUiAccess) {
         if (isFinishing) return
         window.decorView.visibility = View.INVISIBLE
         onProductAccessLost()
-        if (access != ManagementUiAccess.CLOSE) {
-            ManagementStatusActivity.open(this, companion = access == ManagementUiAccess.REINSTALL_COMPANION)
+        if (access == ManagementUiAccess.REINSTALL) {
+            ManagementStatusActivity.open(this)
         }
         finish()
     }

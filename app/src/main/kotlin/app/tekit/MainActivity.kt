@@ -5,11 +5,10 @@ import android.os.Bundle
 import app.tekit.companion.activation.ActivationController
 import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.ui.ManagementGatedActivity
-import app.tekit.ui.ProductUiEntry
 
 /** The windowless launcher checks local management authority before dispatching either role. */
 class MainActivity : ManagementGatedActivity() {
-    override val productEntry get() = ProductUiEntry.LAUNCHER
+    override val requiredRole: RuntimeRole? get() = null
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
         val app = application as TekitApplication

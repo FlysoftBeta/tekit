@@ -1,62 +1,86 @@
 package app.tekit.ui
 
 import app.tekit.ManagementAuthority
+import app.tekit.RoleResolver
+import app.tekit.RuntimeRole
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ManagementUiAccessTest {
     @Test
-    fun `all denied entries show reinstall guidance for their Android user`() {
-        val checks = listOf<() -> Boolean>(
-            { false },
-            { throw SecurityException("owner query denied") },
+    fun `authorized processes can open matching and shared entries`() {
+        for (role in listOf(RuntimeRole.PRIMARY, RuntimeRole.COMPANION)) {
+            assertEquals(ManagementUiAccess.ALLOWED, managementUiAccess(role, role) { role })
+            assertEquals(ManagementUiAccess.ALLOWED, managementUiAccess(null, role) { role })
+        }
+    }
+
+    @Test
+    fun `authorized processes close entries reserved for the other role`() {
+        assertEquals(
+            ManagementUiAccess.CLOSE,
+            managementUiAccess(RuntimeRole.PRIMARY, RuntimeRole.COMPANION) { RuntimeRole.COMPANION },
         )
-        for (entry in ProductUiEntry.entries) {
-            for (check in checks) {
-                assertEquals(entry.name, ManagementUiAccess.REINSTALL_COMPANION, entry.access(0, check))
-                assertEquals(entry.name, ManagementUiAccess.REINSTALL_PRIMARY, entry.access(10, check))
-            }
-        }
+        assertEquals(
+            ManagementUiAccess.CLOSE,
+            managementUiAccess(RuntimeRole.COMPANION, RuntimeRole.PRIMARY) { RuntimeRole.PRIMARY },
+        )
     }
 
     @Test
-    fun `Primary entries recheck the configured profile and local management authority`() {
-        val entries = ProductUiEntry.entries - setOf(ProductUiEntry.COMPANION_VPN, ProductUiEntry.STATUS_SHARING_RECEIVER)
-        for (entry in entries) {
-            var managedProfileUser: Int? = 10
-            var authorized = true
-            fun access() = entry.access(10) {
-                ManagementAuthority.primaryAllowed(10, { managedProfileUser }, { authorized })
-            }
-
-            assertEquals(ManagementUiAccess.ALLOWED, access())
-            managedProfileUser = 11
-            assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
-            managedProfileUser = null
-            assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
-            managedProfileUser = 10
-            authorized = false
-            assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
+    fun `Primary rechecks the configured profile and local management authority`() {
+        val userId = 10
+        var managedProfileUser: Int? = userId
+        var authorized = true
+        fun access() = managementUiAccess(RuntimeRole.PRIMARY, RuntimeRole.PRIMARY) {
+            RoleResolver.resolve(
+                userId,
+                primaryAllowed = { ManagementAuthority.primaryAllowed(userId, { managedProfileUser }, { authorized }) },
+                companionAllowed = { false },
+            )
         }
+
+        assertEquals(ManagementUiAccess.ALLOWED, access())
+        managedProfileUser = 11
+        assertEquals(ManagementUiAccess.REINSTALL, access())
+        managedProfileUser = null
+        assertEquals(ManagementUiAccess.REINSTALL, access())
+        managedProfileUser = userId
+        authorized = false
+        assertEquals(ManagementUiAccess.REINSTALL, access())
     }
 
     @Test
-    fun `Companion entries recheck local management authority`() {
-        for (entry in ProductUiEntry.entries - ProductUiEntry.PRIMARY) {
-            var authorized = true
-            fun access() = entry.access(0) { ManagementAuthority.companionAllowed(0) { authorized } }
-
-            assertEquals(ManagementUiAccess.ALLOWED, access())
-            authorized = false
-            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, access())
+    fun `Companion rechecks local management authority`() {
+        var authorized = true
+        fun access() = managementUiAccess(RuntimeRole.COMPANION, RuntimeRole.COMPANION) {
+            RoleResolver.resolve(
+                0,
+                primaryAllowed = { false },
+                companionAllowed = { ManagementAuthority.companionAllowed(0) { authorized } },
+            )
         }
+
+        assertEquals(ManagementUiAccess.ALLOWED, access())
+        authorized = false
+        assertEquals(ManagementUiAccess.REINSTALL, access())
     }
 
     @Test
-    fun `authorized entries close when opened in the wrong Android user`() {
-        assertEquals(ManagementUiAccess.CLOSE, ProductUiEntry.PRIMARY.access(0) { true })
-        assertEquals(ManagementUiAccess.CLOSE, ProductUiEntry.COMPANION_VPN.access(10) { true })
-        assertEquals(ManagementUiAccess.CLOSE, ProductUiEntry.STATUS_SHARING_RECEIVER.access(10) { true })
-        assertEquals(ManagementUiAccess.ALLOWED, ProductUiEntry.STATUS_SHARING.access(10) { true })
+    fun `a process started without authority requires reinstall even after authority is granted`() {
+        var liveRole = RuntimeRole.UNSUPPORTED
+        fun access() = managementUiAccess(null, RuntimeRole.UNSUPPORTED) { liveRole }
+
+        assertEquals(ManagementUiAccess.REINSTALL, access())
+        liveRole = RuntimeRole.COMPANION
+        assertEquals(ManagementUiAccess.REINSTALL, access())
+    }
+
+    @Test
+    fun `failed authority query requires reinstall even for an entry reserved for the other role`() {
+        val access = managementUiAccess(RuntimeRole.PRIMARY, RuntimeRole.COMPANION) {
+            throw SecurityException("owner query denied")
+        }
+        assertEquals(ManagementUiAccess.REINSTALL, access)
     }
 }

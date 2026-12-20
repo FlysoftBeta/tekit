@@ -1,29 +1,26 @@
 package app.tekit.ui
 
-import app.tekit.protocol.Endpoints
+import app.tekit.RuntimeRole
 import app.tekit.verifyManagementAuthority
 
 internal enum class ManagementUiAccess {
     ALLOWED,
-    REINSTALL_PRIMARY,
-    REINSTALL_COMPANION,
+    REINSTALL,
     CLOSE,
 }
 
-internal enum class ProductUiEntry {
-    LAUNCHER,
-    PRIMARY,
-    DOCK,
-    COMPANION_VPN,
-    STATUS_SHARING,
-    STATUS_SHARING_RECEIVER;
-
-    fun access(userId: Int, allowed: () -> Boolean): ManagementUiAccess {
-        val mainUser = userId == Endpoints.USER_ID
-        if (!verifyManagementAuthority(allowed)) {
-            return if (mainUser) ManagementUiAccess.REINSTALL_COMPANION else ManagementUiAccess.REINSTALL_PRIMARY
-        }
-        val wrongUser = if (mainUser) this == PRIMARY else this == COMPANION_VPN || this == STATUS_SHARING_RECEIVER
-        return if (wrongUser) ManagementUiAccess.CLOSE else ManagementUiAccess.ALLOWED
+internal fun managementUiAccess(
+    requiredRole: RuntimeRole?,
+    processRole: RuntimeRole,
+    resolveLiveRole: () -> RuntimeRole,
+): ManagementUiAccess {
+    val authorized = verifyManagementAuthority {
+        val liveRole = resolveLiveRole()
+        liveRole != RuntimeRole.UNSUPPORTED && liveRole == processRole
+    }
+    return when {
+        !authorized -> ManagementUiAccess.REINSTALL
+        requiredRole != null && requiredRole != processRole -> ManagementUiAccess.CLOSE
+        else -> ManagementUiAccess.ALLOWED
     }
 }

@@ -9,8 +9,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withResumed
 import app.tekit.R
+import app.tekit.RuntimeRole
 import app.tekit.ui.ManagementGatedActivity
-import app.tekit.ui.ProductUiEntry
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 /** Accepts the Companion connection grant Android forwards from Primary. */
 class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
-    override val productEntry get() = ProductUiEntry.STATUS_SHARING_RECEIVER
+    override val requiredRole get() = RuntimeRole.COMPANION
     private val grantModel: ProfileStatusGrantViewModel by viewModels()
 
     override fun onProductCreate(savedInstanceState: Bundle?) {

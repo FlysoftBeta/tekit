@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import app.tekit.protocol.Endpoints
 import app.tekit.ui.HeroCard
 import app.tekit.ui.HeroTone
 import app.tekit.ui.PageContent
@@ -23,20 +24,20 @@ class ManagementStatusActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val companion = intent.getBooleanExtra(EXTRA_COMPANION, false)
+        val mainUser = currentUserId() == Endpoints.USER_ID
         setContent {
             TekitTheme {
                 Scaffold(topBar = { PageTopBar(title = R.string.status_title) }) { insets ->
                     Box(Modifier.padding(insets)) {
                         PageContent {
                             HeroCard(
-                                icon = if (companion) TekitIcons.Vpn else TekitIcons.Daemon,
+                                icon = if (mainUser) TekitIcons.Vpn else TekitIcons.Daemon,
                                 title = stringResource(
-                                    if (companion) R.string.management_companion_authority_title
+                                    if (mainUser) R.string.management_companion_authority_title
                                     else R.string.management_reinstall_title,
                                 ),
                                 summary = stringResource(
-                                    if (companion) R.string.management_companion_authority_message
+                                    if (mainUser) R.string.management_companion_authority_message
                                     else R.string.management_reinstall_primary,
                                 ),
                                 tone = HeroTone.Problem,
@@ -49,12 +50,9 @@ class ManagementStatusActivity : ComponentActivity() {
     }
 
     internal companion object {
-        private const val EXTRA_COMPANION = "companion"
-
-        fun open(activity: Activity, companion: Boolean) {
+        fun open(activity: Activity) {
             activity.startActivity(
                 Intent(activity, ManagementStatusActivity::class.java)
-                    .putExtra(EXTRA_COMPANION, companion)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             )
         }

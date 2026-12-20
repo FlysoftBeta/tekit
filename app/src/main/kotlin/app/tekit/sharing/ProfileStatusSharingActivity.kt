@@ -25,8 +25,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withResumed
 import app.tekit.R
-import app.tekit.currentUserId
-import app.tekit.protocol.Endpoints
+import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
 import app.tekit.ui.AccessibilityHealth
 import app.tekit.ui.DetailRow
 import app.tekit.ui.Hint
@@ -34,7 +34,6 @@ import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
 import app.tekit.ui.PageTopBar
-import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.SectionRow
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitTheme
@@ -50,10 +49,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ProfileStatusSharingActivity : ManagementGatedActivity() {
-    override val productEntry get() = ProductUiEntry.STATUS_SHARING
+    override val requiredRole: RuntimeRole? get() = null
     private val primarySharing by lazy { PrimaryStatusSharing(applicationContext) }
     private val companionSharing by lazy { CompanionStatusSharing(applicationContext) }
-    private val primary = currentUserId() != Endpoints.USER_ID
+    private val primary get() = (application as TekitApplication).role == RuntimeRole.PRIMARY
     private val connectCompanion get() = intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)
     private var refresh: Job? = null
     private var revocation: Job? = null

@@ -20,7 +20,6 @@ import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
-import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitIcons
@@ -36,7 +35,7 @@ import kotlinx.coroutines.launch
 
 /** Shows Main User VPN state and the Companion connection. */
 class MainUserVpnActivity : ManagementGatedActivity() {
-    override val productEntry get() = ProductUiEntry.COMPANION_VPN
+    override val requiredRole get() = RuntimeRole.COMPANION
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
