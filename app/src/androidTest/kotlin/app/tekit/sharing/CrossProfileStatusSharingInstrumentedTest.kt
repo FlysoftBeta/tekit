@@ -4,11 +4,14 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import app.tekit.R
@@ -38,12 +41,15 @@ import org.junit.rules.Timeout
 import org.junit.runner.Description
 
 class CrossProfileStatusSharingInstrumentedTest {
+    private val vpnSmokeEnabled = InstrumentationRegistry.getArguments().getString("vpnSmoke") == "true"
+
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(75)
+    val timeout: Timeout = Timeout.seconds(if (vpnSmokeEnabled) 120 else 75)
 
     @get:Rule
     val uiOnFailure: TestWatcher = object : TestWatcher() {
         override fun failed(error: Throwable, description: Description) {
+            if (vpnSmokeEnabled) return
             val visible = runCatching {
                 device.findObjects(By.pkg(app.packageName)).asSequence()
                     .mapNotNull { it.text ?: it.contentDescription }
@@ -114,6 +120,13 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
         assertTrue(hasVpnGrant(profileUser))
         assertVpnPairedAndOff()
+
+        if (vpnSmokeEnabled) {
+            VpnPolicySmoke(app, profileUser, ::shell).verify()
+            assertTrue(hasVpnGrant(profileUser))
+            assertTrue(statusGrants(profileUser).isEmpty())
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
+        }
     }
 
     private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences) {
@@ -126,12 +139,21 @@ class CrossProfileStatusSharingInstrumentedTest {
     }
 
     private fun assertShownPreference(label: Int, value: Int) {
-        // The label and selectable value are separate accessibility nodes in the same row.
-        val labelBounds = findText(label).visibleBounds
-        val values = device.findObjects(By.pkg(app.packageName).text(app.getString(value)))
-        assertTrue("Tekit did not show ${app.getString(value)} for ${app.getString(label)}", values.any {
-            it.visibleBounds.centerY() in labelBounds.top until labelBounds.bottom
-        })
+        val labelSelector = By.pkg(app.packageName).text(app.getString(label))
+        val valueSelector = By.pkg(app.packageName).text(app.getString(value))
+        val deadline = SystemClock.elapsedRealtime() + UI_TIMEOUT_MS
+        do {
+            try {
+                val bounds = device.findObject(labelSelector)?.visibleBounds
+                if (bounds != null && device.findObjects(valueSelector).any {
+                        it.visibleBounds.centerY() in bounds.top until bounds.bottom
+                    }) return
+            } catch (_: StaleObjectException) {
+                // A refresh replaced the row. Read both nodes again from the current layout.
+            }
+            Thread.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Tekit did not show ${app.getString(value)} for ${app.getString(label)}")
     }
 
     private fun saveAutoActivationOff(profileUser: Int) {
@@ -162,13 +184,19 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertFalse(hasVpnGrant(profileUser))
         assertEquals(CrossProfileVpnState.Disconnected, CrossProfileVpnSession.state.value)
         assertNull(CrossProfileVpnSession.vpnWanted.value)
-        assertEquals(VpnState.Stopped, VpnController.state.value)
+        assertCompanionVpnStopped()
     }
 
     private fun assertVpnPairedAndOff() {
         assertEquals(CrossProfileVpnState.Connected, CrossProfileVpnSession.state.value)
         assertEquals(false, CrossProfileVpnSession.vpnWanted.value)
-        assertEquals(VpnState.Stopped, VpnController.state.value)
+        assertCompanionVpnStopped()
+    }
+
+    private fun assertCompanionVpnStopped() {
+        val state = VpnController.state.value
+        assertTrue("Companion (user ${currentUserId()}) VPN service is ${state.javaClass.simpleName}",
+            state == VpnState.Stopped)
     }
 
     private fun hasVpnGrant(profileUser: Int): Boolean {

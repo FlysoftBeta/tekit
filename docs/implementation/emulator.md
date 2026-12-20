@@ -64,7 +64,19 @@ Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为�
 
 Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
 
-用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。Companion 撤销状态共享后，原状态 URI 应拒绝查询，VPN 的读授权和 Binder 会话应继续有效。测试范围不含从设置首页进入共享页的导航、自动激活执行、Always-on 与 Lockdown 策略生效或 TUN 转发。
+用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。Companion 撤销状态共享后，原状态 URI 应拒绝查询，VPN 的读授权和 Binder 会话应继续有效。默认用例到此结束。测试范围不含从设置首页进入共享页的导航或自动激活执行。
+
+## Android 9 双侧 VPN 策略与 TUN 交接
+
+在双用户用例上显式添加 `--vpn-smoke`。此选项只适用于 `tekit28_test` 的临时数据分区，要求同时提供 Debug APK 和对应的测试 APK。
+
+```powershell
+node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --vpn-smoke `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk `
+  --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+配对完成后，Primary 打开 VPN 开关。两侧分别读取本用户的 Always-on VPN 包名、Lockdown 和 VPN 授权，并检查服务运行状态。Companion 等待 Primary 确认已接管本次转发 TUN。关闭开关后，两侧检查服务停止和策略撤回。测试通过需要收到 `tekitVpnSmoke=passed` 和 instrumentation 成功结果。该用例不发送业务请求，TUN 交接确认仅证明描述符已交付并挂载。
 
 ## 单用户管理权限、启动回执与 URI 授权
 

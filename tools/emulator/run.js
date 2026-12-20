@@ -23,12 +23,13 @@ const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk>]
+  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk> [--vpn-smoke]]
 
 Options:
   --sdk <dir>              Android SDK directory
   --boot-timeout <seconds>  Emulator startup deadline (default 240)
-  --test-timeout <seconds>  Device test deadline (default 180)`;
+  --test-timeout <seconds>  Device test deadline (default 180)
+  --vpn-smoke              Enable VPN checks in the managed profile test with both APKs`;
 
 function seconds(value, option) {
     const number = Number(value);
@@ -46,6 +47,7 @@ function parseOptions(args) {
             avd: { type: 'string' },
             smoke: { type: 'boolean' },
             'managed-profile-smoke': { type: 'boolean' },
+            'vpn-smoke': { type: 'boolean' },
             'test-apk': { type: 'string' },
             'target-apk': { type: 'string' },
             runner: { type: 'string' },
@@ -61,11 +63,16 @@ function parseOptions(args) {
             throw new Error(`--${option} requires a nonempty value`);
         }
     }
+    const managedProfileSmoke = Boolean(values['managed-profile-smoke']);
+    const vpnSmoke = Boolean(values['vpn-smoke']);
+    if (vpnSmoke && (!managedProfileSmoke || !values['test-apk'])) {
+        throw new Error('--vpn-smoke requires --managed-profile-smoke with --target-apk and --test-apk');
+    }
     if (values.smoke) {
-        if (values['managed-profile-smoke'] || values['test-apk'] || values['target-apk'] || values.runner) {
+        if (managedProfileSmoke || values['test-apk'] || values['target-apk'] || values.runner) {
             throw new Error('--smoke cannot be combined with device test options');
         }
-    } else if (values['managed-profile-smoke']) {
+    } else if (managedProfileSmoke) {
         if (values.avd !== 'tekit28_test') throw new Error('--managed-profile-smoke requires tekit28_test');
         if (!values['target-apk'] || values.runner) {
             throw new Error('--managed-profile-smoke requires --target-apk and selects its own instrumentation runner');
@@ -80,7 +87,8 @@ function parseOptions(args) {
     return {
         avd: values.avd,
         api: avds.get(values.avd),
-        managedProfileSmoke: Boolean(values['managed-profile-smoke']),
+        managedProfileSmoke,
+        vpnSmoke,
         sdk: values.sdk,
         testApk: values['test-apk'],
         targetApk: values['target-apk'],
@@ -362,7 +370,23 @@ function requireManagedProfileSuccess(output) {
     return report[1];
 }
 
-async function runManagedProfileSmoke(adb, target, testApk, timeout) {
+function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
+    return [
+        'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
+        ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : []),
+        '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ];
+}
+
+function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
+    instrumentationCount(output);
+    if (vpnSmoke && !adbLines(output).includes('INSTRUMENTATION_STATUS: tekitVpnSmoke=passed')) {
+        throw new Error('VPN smoke instrumentation did not report tekitVpnSmoke=passed');
+    }
+}
+
+async function runManagedProfileSmoke(adb, target, testApk, { testTimeout, vpnSmoke }) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
@@ -376,7 +400,7 @@ async function runManagedProfileSmoke(adb, target, testApk, timeout) {
         'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
         managedProfileEntry, managedProfileFixture,
         ...(testApk ? ['--status-sharing'] : []),
-    ], timeout);
+    ], testTimeout);
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
@@ -393,18 +417,14 @@ async function runManagedProfileSmoke(adb, target, testApk, timeout) {
     const launch = await requireAdb([
         'shell', 'am', 'start', '-W', '--user', profileUser, '-a', 'app.tekit.test.OPEN_STATUS_SHARING',
         '-n', 'app.tekit/.sharing.testfixture.StatusSharingPrimaryLauncherActivity',
-    ], timeout);
+    ], testTimeout);
     if (/Error:|Status: timeout/.test(launch)) throw new Error(`Could not open Primary status sharing\n${launch}`);
 
-    const test = await adb([
-        'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
-        '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
-        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
-    ], timeout);
+    const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke), testTimeout);
     process.stdout.write(test.stdout);
     process.stderr.write(test.stderr);
     if (test.code !== 0) throw new Error(`Status sharing instrumentation exited with ${test.code}`);
-    instrumentationCount(test.stdout);
+    requireCrossProfileInstrumentationSuccess(test.stdout, vpnSmoke);
 }
 
 async function run(options, controller) {
@@ -452,8 +472,9 @@ async function run(options, controller) {
         console.log(`Starting ${options.avd} on ${serial}`);
         await waitForBoot(adb, report, options, controller.signal);
         if (options.managedProfileSmoke) {
-            await runManagedProfileSmoke(adb, target, testApk, options.testTimeout);
-            outcome = `Managed profile${testApk ? ' and status sharing' : ''} smoke passed on ${serial}`;
+            await runManagedProfileSmoke(adb, target, testApk, options);
+            const checks = options.vpnSmoke ? ', status sharing and VPN' : testApk ? ' and status sharing' : '';
+            outcome = `Managed profile${checks} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
                 if (!apk) continue;
@@ -513,7 +534,8 @@ async function main() {
 }
 
 module.exports = {
-    adbLines, emulatorArguments, instrumentationCount, parseOptions, requireManagedProfileSuccess, requireOnlyMainUser,
+    adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
+    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireOnlyMainUser,
 };
 
 if (require.main === module) void main();

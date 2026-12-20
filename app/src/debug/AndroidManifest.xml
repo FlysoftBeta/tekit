@@ -25,6 +25,11 @@
             android:directBootAware="false"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+        <receiver
+            android:name=".sharing.testfixture.VpnPolicySmokeReceiver"
+            android:directBootAware="false"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
         <provider
             android:name=".sharing.testfixture.StatusFixtureProvider"
             android:authorities="${applicationId}.status-sharing-fixture"

@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-    adbLines, emulatorArguments, instrumentationCount, parseOptions, requireManagedProfileSuccess, requireOnlyMainUser,
+    adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
+    requireCrossProfileInstrumentationSuccess, requireManagedProfileSuccess, requireOnlyMainUser,
 } = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
@@ -15,6 +16,8 @@ test('parses Windows emulator console replies without changing the AVD name', ()
 const api28 = ['--avd', 'tekit28_test'];
 const runner = 'app.tekit.daemon.test/androidx.test.runner.AndroidJUnitRunner';
 const instrumentation = ['--test-apk', 'daemon-debug-androidTest.apk', '--runner', runner];
+const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
+const appTestApk = ['--test-apk', 'app-debug-androidTest.apk'];
 
 test('requires an explicitly selected test AVD and mode', () => {
     assert.throws(() => parseOptions(['--smoke']), /--avd/);
@@ -36,17 +39,44 @@ test('accepts self-targeting instrumentation and an optional separate target', (
 });
 
 test('requires the Android 9 test AVD and a dedicated APK for the managed profile test', () => {
-    const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
     const options = parseOptions([...api28, ...managed]);
     assert.equal(options.managedProfileSmoke, true);
     assert.equal(options.targetApk, 'app-debug.apk');
-    const sharing = parseOptions([...api28, ...managed, '--test-apk', 'app-debug-androidTest.apk']);
+    const sharing = parseOptions([...api28, ...managed, ...appTestApk]);
     assert.equal(sharing.testApk, 'app-debug-androidTest.apk');
     assert.equal(parseOptions([...api28, '--smoke']).managedProfileSmoke, false);
     assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed]), /requires tekit28_test/);
     assert.throws(() => parseOptions([...api28, '--managed-profile-smoke']), /requires --target-apk/);
     assert.throws(() => parseOptions([...api28, ...managed, '--smoke']), /cannot be combined/);
     assert.throws(() => parseOptions([...api28, ...managed, ...instrumentation]), /own instrumentation runner/);
+});
+
+test('allows VPN smoke only on Android 9 with both managed profile APKs', () => {
+    assert.equal(parseOptions([...api28, ...managed, ...appTestApk, '--vpn-smoke']).vpnSmoke, true);
+    assert.throws(() => parseOptions([...api28, '--smoke', '--vpn-smoke']), /--managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, ...instrumentation, '--vpn-smoke']), /--managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, ...managed, '--vpn-smoke']), /--test-apk/);
+    assert.throws(() => parseOptions([
+        ...api28, '--managed-profile-smoke', ...appTestApk, '--vpn-smoke',
+    ]), /--target-apk/);
+    assert.throws(() => parseOptions([
+        '--avd', 'tekit36', ...managed, ...appTestApk, '--vpn-smoke',
+    ]), /requires tekit28_test/);
+});
+
+test('passes vpnSmoke to cross-profile instrumentation only when explicitly enabled', () => {
+    const sharingArgs = [...api28, ...managed, ...appTestApk];
+    const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', '10'];
+    const target = [
+        '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ];
+    assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions(sharingArgs).vpnSmoke), [
+        ...start, ...target,
+    ]);
+    assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions([...sharingArgs, '--vpn-smoke']).vpnSmoke), [
+        ...start, '-e', 'vpnSmoke', 'true', ...target,
+    ]);
 });
 
 test('requires the fresh emulator user inventory to contain only user 0', () => {
@@ -101,6 +131,15 @@ function status(code, name = 'executes') {
 }
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
+
+test('requires a VPN smoke completion report in addition to a passing test when enabled', () => {
+    const ordinaryOutput = `${status(0)}\r\n${summary}`;
+    const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
+    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false));
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
+    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, true));
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
+});
 
 test('counts actual passing test completions alongside ignored tests', () => {
     assert.equal(instrumentationCount([

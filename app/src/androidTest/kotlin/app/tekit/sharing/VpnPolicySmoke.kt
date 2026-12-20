@@ -1,0 +1,90 @@
+package app.tekit.sharing
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.os.SystemClock
+import app.tekit.currentUserId
+import app.tekit.sharing.testfixture.VpnPolicySmokeReceiver
+import app.tekit.sharing.testfixture.VpnPolicySmokeState
+import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
+import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
+import app.tekit.sharing.testfixture.readVpnPolicySmokeState
+import app.tekit.ui.ManagementUiAuthority
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.isForwarderTunAttachedForSmoke
+import org.junit.Assert.assertTrue
+
+/** Checks both users' policy and the production TUN handoff without sending test traffic. */
+internal class VpnPolicySmoke(
+    private val app: Context,
+    private val profileUser: Int,
+    private val shell: (String) -> String,
+) {
+    private val component = ComponentName(app, VpnPolicySmokeReceiver::class.java).flattenToShortString()
+    private val primarySide = "Primary (user $profileUser)"
+    private val companionSide = "Companion (user ${currentUserId()})"
+
+    fun verify() {
+        assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
+        assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
+            ManagementUiAuthority(app).mainUserVpnAllowed())
+        awaitBoth(wanted = false, phase = "before start")
+
+        var failure: Throwable? = null
+        try {
+            requestPrimary(VpnPolicySmokeReceiver.START)
+            awaitBoth(wanted = true, phase = "after start")
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                requestPrimary(VpnPolicySmokeReceiver.DISABLE)
+                awaitBoth(wanted = false, phase = "after disable")
+            } catch (cleanupFailure: Throwable) {
+                if (failure == null) throw cleanupFailure
+                failure.addSuppressed(cleanupFailure)
+            }
+        }
+    }
+
+    private fun awaitBoth(wanted: Boolean, phase: String) {
+        val expected = VpnPolicySmokeState.expected(wanted)
+        val primaryExpected = expected.report()
+        val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
+        var primary: String
+        var companion: VpnPolicySmokeState
+        var attached: Boolean
+        do {
+            primary = checkNotNull(requestPrimary(VpnPolicySmokeReceiver.READ)) {
+                "$primarySide did not report VPN policy and service categories"
+            }
+            companion = readVpnPolicySmokeState(app, CrossProfileVpnSession.vpnWanted.value)
+            attached = isForwarderTunAttachedForSmoke()
+            if (primary == primaryExpected && companion == expected && attached == wanted) return
+            Thread.sleep(POLL_INTERVAL_MS)
+        } while (SystemClock.elapsedRealtime() < deadline)
+
+        throw AssertionError(
+            "VPN $phase expected $primaryExpected and TUN attached=$wanted. " +
+                "$primarySide $primary. $companionSide ${companion.report()} attached=$attached.",
+        )
+    }
+
+    private fun requestPrimary(action: String): String? {
+        val reply = shell("am broadcast --user $profileUser -a $action -n $component")
+            .lineSequence().mapNotNull { BROADCAST_RESULT.matchEntire(it.trim()) }.singleOrNull()
+        checkNotNull(reply) { "$primarySide did not return an ordered result for $action" }
+        val status = reply.groupValues[1].toInt()
+        val report = reply.groups[2]?.value
+        check(status == Activity.RESULT_OK) { "$primarySide rejected $action ($status, ${report ?: "no category"})" }
+        return report
+    }
+
+    private companion object {
+        const val POLL_INTERVAL_MS = 250L
+        const val SETTLE_TIMEOUT_MS = 25_000L
+        val BROADCAST_RESULT = Regex("""Broadcast completed: result=(-?\d+)(?:, data="([a-zA-Z0-9_= -]+)")?""")
+    }
+}

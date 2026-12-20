@@ -69,9 +69,7 @@ class TekitVpnService : VpnService() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        // START_STICKY can restart the service before the user unlocks the device. The profile is in
-        // device-protected storage, but the App state is not, so the service declines and the App
-        // starts it again after the unlock.
+        // A START_STICKY restart can precede user unlock. Each user starts its VPN after unlock.
         val userManager = getSystemService(UserManager::class.java)
         if (userManager?.isUserUnlocked != true) {
             Log.i(TAG, "Deferring the VPN until the user unlocks the device")

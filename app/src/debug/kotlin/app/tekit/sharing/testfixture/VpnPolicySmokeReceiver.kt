@@ -1,0 +1,126 @@
+package app.tekit.sharing.testfixture
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
+import app.tekit.ui.ManagementUiAuthority
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.vpn.ProfileVpnPolicy
+import app.tekit.vpn.ProfileVpnReadiness
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
+import app.tekit.vpn.VpnState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Drives the real Primary VPN switch and reports policy and service categories for the smoke test. */
+class VpnPolicySmokeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (!isOrderedBroadcast || intent.data != null || intent.extras != null) return
+        if (action != START && action != DISABLE && action != READ) return
+
+        val pending = goAsync()
+        scope.launch {
+            try {
+                runAction(context.applicationContext as TekitApplication, action, pending)
+            } catch (failure: Exception) {
+                pending.reject(failure.javaClass.simpleName)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private suspend fun runAction(app: TekitApplication, action: String, result: PendingResult) {
+        if (!isVpnPolicySmokeEmulator()) return result.reject("unsupported-emulator")
+        if (app.role != RuntimeRole.PRIMARY || VpnProcessMode.current != VpnProcessMode.CORE ||
+            !hasVpnSmokeProfileOwner(app) || !ManagementUiAuthority(app).primaryAllowed()
+        ) return result.reject("primary-authority")
+        val runtime = app.primaryRuntime
+        if (!runtime.configLoaded) return result.reject("primary-config-unavailable")
+
+        when (action) {
+            START -> {
+                val before = readVpnPolicySmokeState(app, runtime.state.vpnWanted)
+                if (before != VpnPolicySmokeState.expected(false)) return result.reject(before.report())
+                runtime.startVpn()
+            }
+            DISABLE -> runtime.disableVpn()
+        }
+
+        if (action != READ) {
+            val wanted = action == START
+            val saved = withTimeoutOrNull(INTENT_TIMEOUT_MS) {
+                runtime.snapshotFlow.first { it.state.vpnWanted == wanted }
+            }
+            if (saved == null) return result.reject("intent-not-saved")
+        } else {
+            result.resultData = readVpnPolicySmokeState(app, runtime.state.vpnWanted).report()
+        }
+        result.resultCode = Activity.RESULT_OK
+    }
+
+    private fun PendingResult.reject(reason: String) {
+        resultData = reason
+        resultCode = Activity.RESULT_CANCELED
+    }
+
+    internal companion object {
+        const val START = "app.tekit.test.START_VPN_SMOKE"
+        const val DISABLE = "app.tekit.test.DISABLE_VPN_SMOKE"
+        const val READ = "app.tekit.test.READ_VPN_SMOKE"
+        private const val INTENT_TIMEOUT_MS = 5_000L
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}
+
+internal fun isVpnPolicySmokeEmulator(): Boolean = Build.VERSION.SDK_INT == Build.VERSION_CODES.P &&
+    Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" && (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+
+internal fun hasVpnSmokeProfileOwner(context: Context): Boolean =
+    context.getSystemService(DevicePolicyManager::class.java)?.isProfileOwnerApp(context.packageName) == true
+
+internal fun readVpnPolicySmokeState(context: Context, wanted: Boolean?): VpnPolicySmokeState {
+    val policy = ProfileVpnPolicy(context)
+    val readiness = if (wanted == false) policy.readiness(false) else policy.readiness()
+    return VpnPolicySmokeState(
+        wanted = wanted,
+        readiness = readiness,
+        service = when (VpnController.state.value) {
+            VpnState.Starting -> "Starting"
+            VpnState.Stopped -> "Stopped"
+            is VpnState.Running -> "Running"
+            is VpnState.Failed -> "Failed"
+        },
+        session = CrossProfileVpnSession.state.value,
+    )
+}
+
+internal data class VpnPolicySmokeState(
+    val wanted: Boolean?,
+    val readiness: ProfileVpnReadiness,
+    val service: String,
+    val session: CrossProfileVpnState,
+) {
+    fun report(): String = "wanted=$wanted readiness=$readiness service=$service session=$session"
+
+    companion object {
+        fun expected(wanted: Boolean) = VpnPolicySmokeState(
+            wanted = wanted,
+            readiness = if (wanted) ProfileVpnReadiness.READY else ProfileVpnReadiness.INACTIVE,
+            service = if (wanted) "Running" else "Stopped",
+            session = CrossProfileVpnState.Connected,
+        )
+    }
+}
