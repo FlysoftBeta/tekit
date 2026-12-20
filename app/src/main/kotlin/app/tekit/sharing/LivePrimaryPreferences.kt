@@ -2,6 +2,8 @@ package app.tekit.sharing
 
 import android.os.IBinder
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.vpn.ForwarderBackhaul
+import java.io.Closeable
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -9,38 +11,76 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Owns Companion's current Primary Binder and its synchronized preferences. */
+/** Owns the selected Companion connection and its synchronized preferences. */
 internal class PrimaryPreferenceSync(private val now: () -> Long) {
     private val mutablePreferences = MutableStateFlow<SharedPrimaryPreferences?>(null)
     val preferences = mutablePreferences.asStateFlow()
+    private val lock = Any()
     private var current: Connection? = null
 
-    @Synchronized
+    interface Endpoint : ForwarderBackhaul, Closeable {
+        val callback: ICompanionEndpoint
+
+        /** Applies the core status under the connection lock and returns any withdrawn publication. */
+        fun applyCoreTun(reply: PrimarySyncReply): Closeable?
+    }
+
     fun open(
         uri: String,
         grant: StatusGrant,
         bridge: IPrimaryBridge,
         attempt: CompanionRefreshes.Attempt,
+        createEndpoint: (Connection) -> Endpoint,
+        selectWithGrant: (() -> Boolean) -> Boolean,
         isGrantActive: () -> Boolean,
     ): Connection? {
-        val connection = Connection(uri, grant, bridge, isGrantActive)
-        if (!attempt.tryBind(connection)) return null
-        current = connection
-        mutablePreferences.value = null
-        return connection
+        if (!attempt.isOpening()) return null
+        val connection = Connection(uri, grant, bridge, isGrantActive, createEndpoint)
+        val linked = companionStatusOperation(false) {
+            connection.binder.linkToDeath(connection, 0)
+            true
+        }
+        if (!linked) {
+            connection.endpoint.close()
+            return null
+        }
+
+        var displaced: Connection? = null
+        var installed = false
+        try {
+            val selected = selectWithGrant {
+                synchronized(lock) {
+                    if (!connection.binder.isBinderAlive || !attempt.tryBind(connection)) return@synchronized false
+                    displaced = current
+                    current = connection
+                    installed = true
+                    mutablePreferences.value = null
+                    true
+                }
+            }
+            return connection.takeIf { selected }
+        } finally {
+            displaced?.release()
+            if (!installed) connection.release()
+        }
     }
 
-    @Synchronized
-    fun liveConnection(): Connection? = current?.takeIf { it.isLive() }
+    fun currentConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isOpen() }
 
-    @Synchronized
+    fun liveConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isLive() }
+
     fun revoke(uri: String) {
-        if (current?.uri == uri) clear()
+        val detached = synchronized(lock) {
+            if (current?.uri == uri) detachLocked() else null
+        }
+        detached?.release()
     }
 
-    private fun clear() {
+    private fun detachLocked(): Connection? {
+        val detached = current
         current = null
         mutablePreferences.value = null
+        return detached
     }
 
     inner class Connection internal constructor(
@@ -48,22 +88,22 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         val grant: StatusGrant,
         private val bridge: IPrimaryBridge,
         private val isGrantActive: () -> Boolean,
-    ) {
-        val binder: IBinder get() = bridge.asBinder()
+        createEndpoint: (Connection) -> Endpoint,
+    ) : IBinder.DeathRecipient {
+        val binder: IBinder = bridge.asBinder()
         val nonce: String = UUID.randomUUID().toString()
         private var lastResponseAt = now()
+        val endpoint = createEndpoint(this)
 
         /** Checks the Binder lifetime and synchronized intent. */
-        fun matchesVpnIntent(wanted: Boolean): Boolean = synchronized(this@PrimaryPreferenceSync) {
-            isOpenAt(now()) && mutablePreferences.value?.vpnWanted == wanted
-        }
+        fun matchesVpnIntent(wanted: Boolean): Boolean = withVpnIntent(wanted) { true } == true
 
         /** Checks the local grant as well as the intent for Companion policy and startup. */
         fun canApplyVpnIntent(wanted: Boolean): Boolean = checkWithGrant { matchesVpnIntent(wanted) }
 
-        fun sync(companion: ICompanionEndpoint): PrimarySyncReply? = companionStatusOperation(null) {
+        fun sync(): PrimarySyncReply? = companionStatusOperation(null) {
             if (!isOpen()) return@companionStatusOperation null
-            val reply = bridge.sync(nonce, companion) ?: return@companionStatusOperation null
+            val reply = bridge.sync(nonce, endpoint.callback) ?: return@companionStatusOperation null
             val preferences = reply.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)
                 ?: return@companionStatusOperation null
             val coreTun = reply.getString(SYNC_CORE_TUN) ?: return@companionStatusOperation null
@@ -75,6 +115,8 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 
         /** Rechecks the selected profile and persisted URI before acting on a live snapshot. */
         fun hasCurrentGrant(): Boolean = checkWithGrant(::isLive)
+
+        fun hasOpenGrant(): Boolean = checkWithGrant(::isOpen)
 
         fun readPreferences(): SharedPrimaryPreferences? {
             if (!hasCurrentGrant()) return null
@@ -99,34 +141,60 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
             return stillCurrent()
         }
 
-        fun isLive(): Boolean = synchronized(this@PrimaryPreferenceSync) {
-            isOpenAt(now()) && mutablePreferences.value != null
+        fun isLive(): Boolean = withOpen { mutablePreferences.value != null } == true
+
+        fun isOpen(): Boolean = withOpen { true } == true
+
+        fun <T> withVpnIntent(wanted: Boolean, use: (Long) -> T): T? = withOpen { time ->
+            if (mutablePreferences.value?.vpnWanted == wanted) use(time) else null
         }
 
-        fun isOpen(): Boolean = synchronized(this@PrimaryPreferenceSync) { isOpenAt(now()) }
-
-        private fun isOpenAt(time: Long): Boolean {
-            if (current !== this) return false
-            if (binder.isBinderAlive && profileResponseFresh(lastResponseAt, time)) return true
-            clear()
-            return false
+        fun <T> withOpen(use: (Long) -> T): T? {
+            var detached: Connection? = null
+            try {
+                return synchronized(lock) {
+                    if (current !== this) return@synchronized null
+                    val time = now()
+                    if (binder.isBinderAlive && profileResponseFresh(lastResponseAt, time)) {
+                        return@synchronized use(time)
+                    }
+                    detached = detachLocked()
+                    null
+                }
+            } finally {
+                detached?.release()
+            }
         }
 
-        /** The selected peer applies its TUN status before publishing preferences. */
-        fun acceptSync(
-            reply: PrimarySyncReply,
-            applyCoreTun: () -> Unit,
-        ): Boolean = synchronized(this@PrimaryPreferenceSync) {
-            val acceptedAt = now()
-            if (!isOpenAt(acceptedAt)) return@synchronized false
-            applyCoreTun()
-            lastResponseAt = acceptedAt
-            mutablePreferences.value = reply.preferences
-            true
+        /** Applies the core status before publishing the preferences from the same reply. */
+        fun acceptSync(reply: PrimarySyncReply): Boolean {
+            var withdrawn: Closeable? = null
+            val accepted = withOpen { acceptedAt ->
+                withdrawn = endpoint.applyCoreTun(reply)
+                lastResponseAt = acceptedAt
+                mutablePreferences.value = reply.preferences
+                true
+            }
+            withdrawn?.close()
+            return accepted == true
         }
 
-        fun close() = synchronized(this@PrimaryPreferenceSync) {
-            if (current === this) clear()
+        override fun binderDied() = close()
+
+        fun close() {
+            val detached = synchronized(lock) {
+                if (current === this) detachLocked() else null
+            }
+            detached?.release()
+        }
+
+        /** Called by the owner of a detached, or never selected, connection. */
+        internal fun release() {
+            try {
+                binder.unlinkToDeath(this, 0)
+            } finally {
+                endpoint.close()
+            }
         }
     }
 }
@@ -165,7 +233,7 @@ internal class CompanionRefreshes(private val scope: CoroutineScope, private val
             val bound = synchronized(this) {
                 connection ?: return isOpening()
             }
-            // Publishing a connection takes the preference lock before binding the attempt.
+            // Selecting a connection takes the connection lock before binding the attempt.
             return bound.isOpen()
         }
     }

@@ -82,14 +82,15 @@ class ProfileConnectionTest {
             readerCopy
         })
 
-        published.clear()
-        published.clear()
+        val detached = checkNotNull(published.withdraw())
+        assertNull(published.withdraw())
+        detached.close()
 
         assertEquals("session/offer", reader.token)
         assertEquals(1, sessionCopy.closes)
         assertEquals(0, reader.descriptor.closes)
         assertNull(published.copy { error("No disconnected lease should be copied") })
-        assertNull(published.ownerLookup())
+        assertNull(detached.ownerLookup())
         reader.descriptor.close()
         assertEquals(1, readerCopy.closes)
     }
@@ -100,48 +101,54 @@ class ProfileConnectionTest {
         val first = Descriptor()
         val second = Descriptor()
         published.publish("first") { first }
-        val firstLookup = checkNotNull(published.ownerLookup())
+        val firstPublication = checkNotNull(published.publication)
+        val firstLookup = checkNotNull(firstPublication.ownerLookup())
         published.publish("first") { error("Same token must retain ownership") }
         assertThrows(IOException::class.java) {
             published.publish("second") { throw IOException("dup failed") }
         }
         assertEquals(0, first.closes)
         assertEquals(0, firstLookup.closes)
-        assertSame(firstLookup, published.ownerLookup())
+        assertSame(firstPublication, published.publication)
+        assertSame(firstLookup, published.publication?.ownerLookup())
 
-        published.publish("second") { second }
+        val replaced = published.publish("second") { second }
+        assertSame(firstPublication, replaced)
+        replaced?.close()
+        firstPublication.close()
 
         assertEquals(1, first.closes)
         assertEquals(1, firstLookup.closes)
-        assertFalse(published.ownsLookup(firstLookup))
+        assertNull(firstPublication.ownerLookup())
         assertEquals("second", published.copy { Descriptor() }?.token)
-        val secondLookup = checkNotNull(published.ownerLookup())
-        assertTrue(published.ownsLookup(secondLookup))
-        published.clear()
-        published.clear()
+        val secondPublication = checkNotNull(published.publication)
+        val secondLookup = checkNotNull(secondPublication.ownerLookup())
+        published.withdraw()?.close()
+        assertNull(published.withdraw())
         assertEquals(1, second.closes)
         assertEquals(1, secondLookup.closes)
-        assertFalse(published.ownsLookup(secondLookup))
+        assertNull(secondPublication.ownerLookup())
 
         published.publish("second", ::Descriptor)
-        val resumedLookup = checkNotNull(published.ownerLookup())
+        val resumedLookup = checkNotNull(published.publication?.ownerLookup())
         assertNotSame(secondLookup, resumedLookup)
-        assertFalse(published.ownsLookup(secondLookup))
-        published.clear()
+        assertNotSame(secondPublication, published.publication)
+        published.withdraw()?.close()
     }
 
     @Test
     fun failedDescriptorCloseStillReleasesTheOwnerLookupOnce() {
         val published = PublishedTun<Closeable, Descriptor>(::Descriptor, Descriptor::close)
         published.publish("offer") { Closeable { throw IOException("close failed") } }
-        val lookup = checkNotNull(published.ownerLookup())
+        val publication = checkNotNull(published.publication)
+        val lookup = checkNotNull(publication.ownerLookup())
 
-        published.clear()
-        published.clear()
+        published.withdraw()?.close()
+        assertNull(published.withdraw())
 
         assertEquals(1, lookup.closes)
         assertNull(published.token)
-        assertNull(published.ownerLookup())
+        assertNull(publication.ownerLookup())
     }
 
     @Test
@@ -151,7 +158,7 @@ class ProfileConnectionTest {
             closeOwnerLookup = { error("No lookup was opened") },
         )
         published.publish("offer", ::Descriptor)
-        published.clear()
+        published.withdraw()?.close()
     }
 
     private class Descriptor : Closeable {

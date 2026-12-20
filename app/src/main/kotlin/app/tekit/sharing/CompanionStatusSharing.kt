@@ -130,31 +130,33 @@ internal class CompanionStatusSharing(
         return companionStatusView(persisted != null, visible)
     }
 
-    /** Checks the local grant records and Android permission without contacting Primary. */
-    fun connectionId(): String? = companionStatusOperation(null) { activeGrant()?.second?.token }
-
     fun savedGrantPresence(): Flow<Boolean> = incomingGrantPresence(settings)
 
-    fun primaryConnection(attempt: CompanionRefreshes.Attempt): PrimaryPreferenceSync.Connection? =
+    fun currentConnection(): PrimaryPreferenceSync.Connection? = preferenceSync.currentConnection()
+
+    fun openPrimaryConnection(
+        attempt: CompanionRefreshes.Attempt,
+        createEndpoint: (PrimaryPreferenceSync.Connection) -> PrimaryPreferenceSync.Endpoint,
+    ): PrimaryPreferenceSync.Connection? =
         companionStatusOperation(null) {
-            val (uri, grant) = activeGrant(clearRevoked = true) ?: return@companionStatusOperation null
+            val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
             if (!attempt.isOpening()) return@companionStatusOperation null
             val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
-            withActiveGrant(uri, grant) {
-                preferenceSync.open(uri.toString(), grant, bridge, attempt) {
-                    withLocalStatusIdentity { isActive(uri, grant) }
-                }
+            preferenceSync.open(uri.toString(), grant, bridge, attempt, createEndpoint, selectWithGrant = { select ->
+                withActiveGrant(uri, grant, select) == true
+            }) {
+                withLocalStatusIdentity { isActive(uri, grant) }
             }
         }
 
-    private fun activeGrant(clearRevoked: Boolean = false): Pair<Uri, StatusGrant>? {
+    private fun activeGrant(): Pair<Uri, StatusGrant>? {
         val recorded = synchronized(grantLock) {
             if (grantChangeInProgress()) return null
             recordedGrant()
         } ?: return null
         val (uri, grant) = recorded
         if (isActive(uri, grant)) return recorded
-        if (clearRevoked) clearRevokedGrant(uri, grant)
+        clearRevokedGrant(uri, grant)
         return null
     }
 

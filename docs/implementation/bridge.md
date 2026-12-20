@@ -121,6 +121,8 @@ A successful exchange establishes the live connection even with the saved VPN sw
 
 Dock, automatic Activation and forwarding share one connection. Each side starts a six-second deadline when it opens its endpoint and renews it on a successful sync. Primary checks the deadline, Binder and grant every two seconds without calling Companion from the monitor. Companion checks every two seconds while it holds the saved URI and retries when the profile becomes available.
 
+On Companion, [`PrimaryPreferenceSync`](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) selects one connection under the grant check. The connection owns its Binder death notification, reverse endpoint and Main User TUN publication. A valid sync applies the core TUN status before publishing the preferences from that reply. Revocation, expiry, Binder death or a failed preference read clears the matching connection and its snapshot together. Cleanup releases the detached endpoint's resources outside the connection lock. An old callback cannot remove a replacement, even when both connections use the same URI.
+
 Each attempt to open the Provider has a six-second deadline. Companion checks the grant and the deadline again before accepting the returned Binder. An expired query cannot replace the active connection. If a sync stalls past the connection deadline, Companion clears the snapshot. The monitor can retry either operation while the expired call finishes. Provider queries and syncs share a limit of two outstanding attempts. If both stall, further attempts wait for one to return. [Refresh scheduling](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt)
 
 | Endpoint and method | Result |
