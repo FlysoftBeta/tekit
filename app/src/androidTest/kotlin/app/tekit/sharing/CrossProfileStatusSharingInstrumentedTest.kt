@@ -3,6 +3,7 @@ package app.tekit.sharing
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.content.UriPermission
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -18,6 +19,7 @@ import app.tekit.R
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
+import app.tekit.sharing.testfixture.StatusSharingPrimaryLauncherActivity
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
@@ -30,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -78,46 +81,52 @@ class CrossProfileStatusSharingInstrumentedTest {
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
 
-        findText(R.string.status_sharing_unpaired)
-        click(R.string.status_sharing_pair_action)
-        click(R.string.status_sharing_pair_action, dialogButton = true)
-        findText(R.string.status_sharing_receive_explanation)
-        assertTrue(statusGrants(profileUser).isEmpty())
-        click(R.string.status_sharing_receive_action, dialogButton = true)
-
+        confirmStatusSharing(profileUser)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        val permission = statusGrants(profileUser).single()
-        assertTrue(permission.isReadPermission)
-        assertFalse(permission.isWritePermission)
-        val uri = permission.uri.buildUpon().encodedAuthority("$profileUser@${app.packageName}.status-sharing").build()
-        assertProviderPreferences(uri, SharedPrimaryPreferences(true, false))
+        val firstPermission = singleStatusReadGrant(profileUser)
+        val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
+        assertProviderPreferences(firstUri, SharedPrimaryPreferences(true, false))
         assertVpnUnpairedAndOff(profileUser)
 
         saveAutoActivationOff(profileUser)
         assertTrue("Companion did not refresh the visible preferences", device.wait(
-            Until.gone(By.pkg(app.packageName).text(app.getString(R.string.status_sharing_preference_on))),
+            Until.gone(exactText(R.string.status_sharing_preference_on)),
             UI_TIMEOUT_MS,
         ) == true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        val refreshedPermission = statusGrants(profileUser).single()
-        assertEquals(permission.uri, refreshedPermission.uri)
-        assertEquals(permission.persistedTime, refreshedPermission.persistedTime)
-        assertTrue(refreshedPermission.isReadPermission)
-        assertFalse(refreshedPermission.isWritePermission)
-        assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
+        val refreshedPermission = singleStatusReadGrant(profileUser)
+        assertEquals(firstPermission.uri, refreshedPermission.uri)
+        assertEquals(firstPermission.persistedTime, refreshedPermission.persistedTime)
+        assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
 
         pairVpn(profileUser)
         assertTrue(hasVpnGrant(profileUser))
 
-        app.startActivity(ProfileStatusSharingActivity.intent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        openCompanionStatusSharing()
         findText(R.string.status_sharing_auto_activation)
         click(R.string.status_sharing_revoke)
-        findText(R.string.status_sharing_pair_instructions)
-        assertTrue(statusGrants(profileUser).isEmpty())
-        assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
+        assertStatusSharingCleared(profileUser, firstUri)
+        assertTrue(hasVpnGrant(profileUser))
+        assertVpnPairedAndOff()
+
+        openPrimaryStatusSharing(profileUser)
+        confirmStatusSharing(profileUser)
+        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+        val secondUri = qualifiedStatusUri(singleStatusReadGrant(profileUser).uri, profileUser)
+        assertNotEquals(firstUri, secondUri)
+        assertProviderPreferences(secondUri, SharedPrimaryPreferences(false, false))
+        assertStatusReadDenied(firstUri)
+
+        openPrimaryStatusSharing(profileUser)
+        findText(R.string.status_sharing_shared)
+        click(R.string.status_sharing_revoke)
+        findText(R.string.status_sharing_unpaired)
+        openCompanionStatusSharing()
+        assertStatusSharingCleared(profileUser, firstUri, secondUri)
         assertTrue(hasVpnGrant(profileUser))
         assertVpnPairedAndOff()
 
@@ -127,6 +136,45 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertTrue(statusGrants(profileUser).isEmpty())
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
         }
+    }
+
+    private fun openPrimaryStatusSharing(profileUser: Int) {
+        val component = ComponentName(app, StatusSharingPrimaryLauncherActivity::class.java).flattenToShortString()
+        val output = shell("am start -W --user $profileUser -a app.tekit.test.OPEN_STATUS_SHARING -n $component")
+        assertTrue(output, !output.contains("Error:") && !output.contains("Status: timeout"))
+    }
+
+    private fun openCompanionStatusSharing() {
+        app.startActivity(ProfileStatusSharingActivity.intent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun confirmStatusSharing(profileUser: Int) {
+        findText(R.string.status_sharing_unpaired)
+        click(R.string.status_sharing_pair_action)
+        click(R.string.status_sharing_pair_action, dialogButton = true)
+        findText(R.string.status_sharing_receive_explanation)
+        assertTrue(statusGrants(profileUser).isEmpty())
+        click(R.string.status_sharing_receive_action, dialogButton = true)
+    }
+
+    private fun singleStatusReadGrant(profileUser: Int): UriPermission = statusGrants(profileUser).single().also {
+        assertTrue(it.isReadPermission)
+        assertFalse(it.isWritePermission)
+    }
+
+    private fun qualifiedStatusUri(uri: Uri, profileUser: Int): Uri =
+        uri.buildUpon().encodedAuthority("$profileUser@${app.packageName}.status-sharing").build()
+
+    private fun assertStatusSharingCleared(profileUser: Int, vararg revokedUris: Uri) {
+        findText(R.string.status_sharing_pair_instructions)
+        assertFalse(device.hasObject(exactText(R.string.status_sharing_auto_activation)))
+        assertFalse(device.hasObject(exactText(R.string.status_sharing_vpn_switch)))
+        assertTrue(statusGrants(profileUser).isEmpty())
+        revokedUris.forEach(::assertStatusReadDenied)
+    }
+
+    private fun assertStatusReadDenied(uri: Uri) {
+        assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
     }
 
     private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences) {
@@ -139,8 +187,8 @@ class CrossProfileStatusSharingInstrumentedTest {
     }
 
     private fun assertShownPreference(label: Int, value: Int) {
-        val labelSelector = By.pkg(app.packageName).text(app.getString(label))
-        val valueSelector = By.pkg(app.packageName).text(app.getString(value))
+        val labelSelector = exactText(label)
+        val valueSelector = exactText(value)
         val deadline = SystemClock.elapsedRealtime() + UI_TIMEOUT_MS
         do {
             try {
@@ -217,12 +265,14 @@ class CrossProfileStatusSharingInstrumentedTest {
     )) { "Tekit did not show ${app.getString(label)}" }
 
     private fun click(label: Int, dialogButton: Boolean = false) {
-        val button = By.pkg(app.packageName).text(app.getString(label))
+        val button = exactText(label)
         if (dialogButton) button.res("android", "button1")
         checkNotNull(device.wait(Until.findObject(button), UI_TIMEOUT_MS)) {
             "Tekit did not offer ${app.getString(label)}"
         }.click()
     }
+
+    private fun exactText(label: Int) = By.pkg(app.packageName).text(app.getString(label))
 
     private companion object {
         const val UI_TIMEOUT_MS = 10_000L
