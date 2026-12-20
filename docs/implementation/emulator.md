@@ -168,7 +168,9 @@ Primary cycles the VPN twice. The first cycle verifies that Companion and the Pr
 
 Each cycle checks the Always-on VPN package, Lockdown, Android VPN authorization and service state on both sides. Companion waits for Primary to acknowledge the Main User TUN. With the VPN running, the test removes the profile pointer and checks that Companion stops forwarding and reports an unknown switch value while retaining Always-on VPN and Lockdown. Restoring the pointer must restore forwarding and TUN acknowledgment. Both scenarios check that the URI and persistence time of the original VPN grant are unchanged.
 
-Switching the VPN off must stop both services and withdraw both policies. The runner requires `tekitVpnSmoke=passed` and a successful instrumentation result. The test verifies TUN handoff without sending application traffic.
+The first cycle also stops the Managed Profile while the VPN is running. The status Binder must die, saved preferences must become unavailable, and Companion must stop forwarding while retaining Always-on VPN and Lockdown. After Android unlocks the profile, Companion must observe a live TUN acknowledgment before the test sends any diagnostic broadcast to Primary. The test reads the saved preferences through a new Binder and checks that both grants retain their original URIs and persistence times.
+
+Switching the VPN off must stop both services and withdraw both policies. The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed` and a successful instrumentation result. The test verifies TUN handoff without sending application traffic.
 
 ## 单用户管理权限、启动回执与 URI 授权
 

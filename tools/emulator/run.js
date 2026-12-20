@@ -442,7 +442,7 @@ function requireInstrumentationReports(output, scenario, reports) {
 
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     const required = vpnSmoke
-        ? ['tekitVpnSmoke=passed']
+        ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitStatusNotification=passed',

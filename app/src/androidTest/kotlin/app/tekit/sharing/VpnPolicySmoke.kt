@@ -56,17 +56,24 @@ internal class VpnPolicySmoke(
         assertSavedPreference(false)
     }
 
-    fun awaitProfilePointerLoss() {
+    fun awaitProfileUnavailable(phase: String) {
         val expected = VpnPolicySmokeState(
             wanted = null,
             readiness = ProfileVpnReadiness.READY,
             service = "Stopped",
             session = CrossProfileVpnState.Disconnected,
         )
-        awaitState("without a profile pointer", expected, expectedAttached = false)
+        awaitState(phase, expected, expectedAttached = false)
     }
 
     fun awaitProfilePointerRecovery() = awaitBoth(wanted = true, phase = "after restoring the profile pointer")
+
+    fun awaitProfileRestartRecovery() {
+        val phase = "after restarting the profile"
+        // The debug READ broadcast can bring Primary up. Require a live TUN before using it.
+        awaitState(phase, VpnPolicySmokeState.expected(true), expectedAttached = true)
+        awaitBoth(wanted = true, phase = phase)
+    }
 
     private fun awaitBoth(wanted: Boolean, phase: String) {
         val expected = VpnPolicySmokeState.expected(wanted)
@@ -92,7 +99,7 @@ internal class VpnPolicySmoke(
             companion = readVpnPolicySmokeState(app, CrossProfileVpnSession.vpnWanted.value)
             attached = isForwarderTunAttachedForSmoke()
             if (expected.wanted == null) {
-                assertNotEquals("Losing the profile pointer must not publish a disable intent", false, companion.wanted)
+                assertNotEquals("VPN $phase published a disable intent", false, companion.wanted)
             }
             if (primary == primaryExpected && companion == expected && attached == expectedAttached) return
             Thread.sleep(POLL_INTERVAL_MS)
