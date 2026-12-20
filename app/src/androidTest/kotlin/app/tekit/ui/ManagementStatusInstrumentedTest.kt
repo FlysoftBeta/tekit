@@ -1,0 +1,91 @@
+package app.tekit.ui
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Intent
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import app.tekit.MainUserVpnActivity
+import app.tekit.R
+import app.tekit.currentUserId
+import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.protocol.Endpoints
+import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.vpn.VpnProcessMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+class ManagementStatusInstrumentedTest {
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(45)
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = instrumentation.targetContext
+    private val device by lazy { UiDevice.getInstance(instrumentation) }
+
+    @Before
+    fun checkUnmanagedMainUser() {
+        assumeFalse(InstrumentationRegistry.getArguments().containsKey("managedProfileUser"))
+        assertEquals(Endpoints.USER_ID, currentUserId())
+        val manager = checkNotNull(app.getSystemService(DevicePolicyManager::class.java))
+        assertFalse(manager.isDeviceOwnerApp(app.packageName))
+        assertFalse(manager.isProfileOwnerApp(app.packageName))
+        assertFalse(manager.isAdminActive(ComponentName(app, PrimaryAdminReceiver::class.java)))
+    }
+
+    @Test
+    fun vpnEntryShowsOnlyReinstallStatus() {
+        assertReinstallStatus(
+            Intent(app, MainUserVpnActivity::class.java),
+            R.string.vpn_main_title,
+            R.string.vpn_policy_title,
+            R.string.vpn_pair_status,
+            R.string.vpn_pair_action,
+            R.string.network_vpn_start,
+            R.string.status_sharing_receive,
+        )
+    }
+
+    @Test
+    fun statusSharingShowsOnlyReinstallStatus() {
+        assertReinstallStatus(
+            ProfileStatusSharingActivity.intent(app),
+            R.string.status_sharing_title,
+            R.string.status_sharing_incoming,
+            R.string.status_sharing_pair_instructions,
+            R.string.status_sharing_revoke,
+        )
+    }
+
+    private fun assertReinstallStatus(intent: Intent, vararg hiddenLabels: Int) {
+        app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+        try {
+            assertShown(R.string.status_title)
+            assertShown(R.string.management_companion_authority_title)
+            assertShown(R.string.management_companion_authority_message)
+            for (label in hiddenLabels) {
+                val text = app.getString(label)
+                assertFalse("Tekit showed $text", device.hasObject(By.pkg(app.packageName).text(text)))
+            }
+            assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+        } finally {
+            if (device.currentPackageName == app.packageName) device.pressBack()
+        }
+    }
+
+    private fun assertShown(label: Int) {
+        val text = app.getString(label)
+        assertTrue(
+            "Tekit did not show $text",
+            device.wait(Until.hasObject(By.pkg(app.packageName).text(text)), 10_000) == true,
+        )
+    }
+}

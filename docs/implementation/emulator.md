@@ -64,7 +64,7 @@ Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收
 
 用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。Companion 撤销状态共享后，原状态 URI 应拒绝查询，VPN 的读授权和 Binder 会话应继续有效。测试范围不含从设置首页进入共享页的导航、自动激活执行、Always-on 与 Lockdown 策略生效或 TUN 转发。
 
-## 单用户回执与 URI 授权边界
+## 单用户管理权限、启动回执与 URI 授权
 
 App 测试需要同时安装 Debug APK 和测试 APK。将 `--avd` 设为 `tekit28_test` 或 `tekit36`，逐台运行。
 
@@ -75,6 +75,8 @@ node tools/emulator/run.js --avd tekit28_test `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk `
   --runner app.tekit.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+单用户用例要求 Main User 中的 tekit 未登记为管理员。测试分别打开域外 VPN 和状态共享页面，检查页面只显示管理权限缺失和重装指引，且进程的 VPN 模式为 `DISABLED`。
 
 启动回执测试在 Main User 验证普通应用调用被拒绝、shell 可查询、资料用户不匹配时读不到回执。匹配的资料用户由内存记录模拟。
 
