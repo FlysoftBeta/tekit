@@ -99,7 +99,9 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --vpn-smok
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-配对完成后，Primary 打开 VPN 开关。两侧分别读取本用户的 Always-on VPN 包名、Lockdown 和 VPN 授权，并检查服务运行状态。Companion 等待 Primary 确认已接管本次转发 TUN。关闭开关后，两侧检查服务停止和策略撤回。测试通过需要收到 `tekitVpnSmoke=passed` 和 instrumentation 成功结果。该用例不发送业务请求，TUN 交接确认仅证明描述符已交付并挂载。
+Primary 在 VPN 配对后和状态共享撤销后各开关一次 VPN。第一轮检查 Companion 前台页面与 Provider 返回的 VPN 偏好都随开关变化，自动激活保持关闭，状态 URI、只读权限和持久化时间保持不变。第二轮检查 VPN 独立运行，状态共享授权保持为空。
+
+每轮启动时，两侧分别读取本用户的 Always-on VPN 包名、Lockdown 和 VPN 授权，并检查服务运行状态。Companion 等待 Primary 确认已接管本次转发 TUN。关闭开关后，两侧检查服务停止和策略撤回。测试通过需要收到 `tekitVpnSmoke=passed` 和 instrumentation 成功结果。该用例不发送业务请求，TUN 交接确认仅证明描述符已交付并挂载。
 
 ## 单用户管理权限、启动回执与 URI 授权
 

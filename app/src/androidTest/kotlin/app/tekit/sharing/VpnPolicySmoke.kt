@@ -25,16 +25,18 @@ internal class VpnPolicySmoke(
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
 
-    fun verify() {
+    fun verify(assertSavedPreference: (Boolean) -> Unit = {}) {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
         assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
             ManagementAuthority(app).mainUserVpnAllowed())
         awaitBoth(wanted = false, phase = "before start")
+        assertSavedPreference(false)
 
         var failure: Throwable? = null
         try {
             requestPrimary(VpnPolicySmokeReceiver.START)
             awaitBoth(wanted = true, phase = "after start")
+            assertSavedPreference(true)
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -47,6 +49,7 @@ internal class VpnPolicySmoke(
                 failure.addSuppressed(cleanupFailure)
             }
         }
+        assertSavedPreference(false)
     }
 
     private fun awaitBoth(wanted: Boolean, phase: String) {

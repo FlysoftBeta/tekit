@@ -96,17 +96,23 @@ class CrossProfileStatusSharingInstrumentedTest {
         ) == true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        val refreshedPermission = singleStatusReadGrant(profileUser)
-        assertEquals(firstPermission.uri, refreshedPermission.uri)
-        assertEquals(firstPermission.persistedTime, refreshedPermission.persistedTime)
+        assertStatusReadGrantUnchanged(profileUser, firstPermission)
         assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
 
         pairVpn(profileUser)
         assertTrue(hasVpnGrant(profileUser))
 
+        val vpnSmoke = if (vpnSmokeEnabled) VpnPolicySmoke(app, profileUser, ::shell) else null
         openCompanionStatusSharing()
         findText(R.string.status_sharing_auto_activation)
+        vpnSmoke?.verify { wanted ->
+            val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
+            assertShownPreference(R.string.status_sharing_vpn_switch, value)
+            assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+            assertProviderPreferences(firstUri, SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted))
+            assertStatusReadGrantUnchanged(profileUser, firstPermission)
+        }
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
         assertTrue(hasVpnGrant(profileUser))
@@ -130,8 +136,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertTrue(hasVpnGrant(profileUser))
         assertVpnPairedAndOff()
 
-        if (vpnSmokeEnabled) {
-            VpnPolicySmoke(app, profileUser, ::shell).verify()
+        if (vpnSmoke != null) {
+            vpnSmoke.verify()
             assertTrue(hasVpnGrant(profileUser))
             assertTrue(statusGrants(profileUser).isEmpty())
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
@@ -160,6 +166,12 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun singleStatusReadGrant(profileUser: Int): UriPermission = statusGrants(profileUser).single().also {
         assertTrue(it.isReadPermission)
         assertFalse(it.isWritePermission)
+    }
+
+    private fun assertStatusReadGrantUnchanged(profileUser: Int, original: UriPermission) {
+        val current = singleStatusReadGrant(profileUser)
+        assertEquals(original.uri, current.uri)
+        assertEquals(original.persistedTime, current.persistedTime)
     }
 
     private fun qualifiedStatusUri(uri: Uri, profileUser: Int): Uri =
