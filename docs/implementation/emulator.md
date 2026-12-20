@@ -60,6 +60,8 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为关。Primary 返回就绪回执后，启动器直接打开状态共享页。用例通过两侧的确认界面建立授权，检查 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
 
+Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
+
 用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。Companion 撤销状态共享后，原状态 URI 应拒绝查询，VPN 的读授权和 Binder 会话应继续有效。测试范围不含从设置首页进入共享页的导航、自动激活执行、Always-on 与 Lockdown 策略生效或 TUN 转发。
 
 ## 单用户回执与 URI 授权边界
