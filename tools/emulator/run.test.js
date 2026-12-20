@@ -752,16 +752,18 @@ test('requires the install result and the corresponding uninstall or offline UI 
     }
 });
 
-test('single-user App instrumentation requires both the remote handshake and Companion setup reply checks', () => {
+test('single-user App instrumentation requires the remote handshake, setup reply and dispatch checks', () => {
     const appRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
     const passed = `${status(0)}\r\n${summary}`;
     const handshake = 'INSTRUMENTATION_STATUS: tekitDaemonHandshake=passed';
     const setup = 'INSTRUMENTATION_STATUS: tekitCompanionSetupReply=passed';
+    const dispatch = 'INSTRUMENTATION_STATUS: tekitDaemonDispatch=passed';
     assert.equal(standaloneInstrumentationCount(passed, runner), 1);
     assert.throws(() => standaloneInstrumentationCount(`${setup}\n${passed}`, appRunner), /tekitDaemonHandshake/);
     assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${passed}`, appRunner), /tekitCompanionSetupReply/);
     assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${setup}\n${summary}`, appRunner), /at least one/);
-    assert.equal(standaloneInstrumentationCount(`${handshake}\r\r\n${setup}\n${passed}`, appRunner), 1);
+    assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${setup}\n${passed}`, appRunner), /tekitDaemonDispatch/);
+    assert.equal(standaloneInstrumentationCount(`${handshake}\r\r\n${setup}\n${dispatch}\n${passed}`, appRunner), 1);
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

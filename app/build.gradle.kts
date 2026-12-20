@@ -182,6 +182,8 @@ dependencies {
     // app_process loads these entry points from the APK. App code uses :bridge and :protocol.
     runtimeOnly(project(":bootstrap"))
     runtimeOnly(project(":daemon"))
+    // The private Debug Binder fixture calls the Daemon's generic dispatcher.
+    debugImplementation(project(":daemon"))
     implementation(project(":vpn"))
     // The config editor validates profiles through MihomoCore; :vpn keeps :mihomo internal.
     implementation(project(":mihomo"))

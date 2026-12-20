@@ -82,7 +82,7 @@ The Gradle root project is `tekit`. The table shows direct project dependencies.
 
 | Module | Build role | Direct project dependencies |
 | --- | --- | --- |
-| [`:app`](../../app/build.gradle.kts) | Android application containing Primary, Companion, their cross-profile Binder connection and the Compose UX | `:protocol`, `:bridge`, `:activation`, `:vpn`, `:mihomo`, plus `:bootstrap` and `:daemon` (`runtimeOnly`) |
+| [`:app`](../../app/build.gradle.kts) | Android application containing Primary, Companion, their cross-profile Binder connection and the Compose UX | `:protocol`, `:bridge`, `:activation`, `:vpn`, `:mihomo`, plus `:bootstrap` and `:daemon` (`runtimeOnly`). The Binder fixture also uses `:daemon` through `debugImplementation`. |
 | [`:protocol`](../../protocol/build.gradle.kts) | Kotlin/JVM library for endpoints, methods, DTOs, framing, errors, dispatch and `DaemonLaunch` | None |
 | [`:bridge`](../../bridge/build.gradle.kts) | Android library for `IDaemonService` and `IDaemonCallback` AIDL | None |
 | [`:hidden-api`](../../hidden-api/build.gradle.kts) | Android library of compile-time Android framework stubs | None |
@@ -96,7 +96,7 @@ The Gradle root project is `tekit`. The table shows direct project dependencies.
 | [`:okhttp-idna-mapping-table`](../../okhttp/idna/build.gradle.kts) | Kotlin/JVM code generator in `okhttp/idna/` | None |
 | [`:install-fixture`](../../tools/emulator/install-fixture/build.gradle.kts) | Standalone Android APK used in emulator install scenarios | None |
 
-The `runtimeOnly` declarations package Bootstrap and Daemon in the App APK for `app_process` and keep both implementations off the App compile classpath. App code uses `:protocol` for message types and `:bridge` for Daemon Binder interfaces. [Process architecture](../architecture/README.md) · [Release keep rules](../../app/proguard-rules.pro)
+The `runtimeOnly` declarations package Bootstrap and Daemon in the App APK for `app_process` and keep both implementations off the Release compile classpath. The private Debug services use the [dispatcher fixture](../../daemon/src/debug/kotlin/app/tekit/daemon/RegistryFixtureDispatcher.kt) to run generic calls through Daemon's production dispatcher with simulated handlers. App code uses `:protocol` for message types and `:bridge` for Daemon Binder interfaces. [Process architecture](../architecture/README.md) · [Release keep rules](../../app/proguard-rules.pro)
 
 `VpnConfig` exposes the Rewriter's `LocalPolicy` type, and `RewriterServer` exposes OkHttp types. The VPN module includes the root `mock/` directory as Android assets and compiles the configured Rewriter PEM into `BuildConfig.DEFAULT_REWRITER_PEM`. [VPN build](../../vpn/build.gradle.kts) · [Rewriter build](../../rewriter/build.gradle.kts)
 

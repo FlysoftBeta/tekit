@@ -7,10 +7,12 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.RemoteException
 import android.util.Log
 import app.tekit.BuildConfig
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.daemon.RegistryFixtureDispatcher
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
@@ -26,9 +28,8 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.WireJson
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
@@ -79,7 +80,7 @@ abstract class RegistryBinderService(
                     uid = Process.myUid(),
                     state = DaemonState.SERVING,
                     daemonVersion = statusVersion,
-                    appUid = Binder.getCallingUid(),
+                    appUid = Process.myUid(),
                     appConnected = true,
                     cgroupDetached = false,
                     lastError = null,
@@ -108,25 +109,36 @@ abstract class RegistryBinderService(
             }
             on(RegistryHandshakeFixture.calls) { synchronized(calls) { calls.toList() } }
         }
+        private val dispatcher = RegistryFixtureDispatcher(handlers)
 
-        override fun call(method: String, paramsJson: String, callback: IDaemonCallback) {
-            if (method != RegistryHandshakeFixture.calls.name) recordCall(method)
-            val response = try {
-                val params = WireJson.json.parseToJsonElement(paramsJson)
-                runBlocking { handlers.dispatch(0, method, params) }
-            } catch (failure: SerializationException) {
-                Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "Malformed fixture request: ${failure.message}"))
-            }
-            callback.onFrame(FrameCodec.encode(response))
+        override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
+            val callerUid = Binder.getCallingUid()
+            if (method != RegistryHandshakeFixture.calls.name) recordCall(method.toString())
+            submit(callerUid, method, paramsJson, callback)
         }
 
         override fun callWithFile(
             method: String?, paramsJson: String?, file: ParcelFileDescriptor?, callback: IDaemonCallback?,
-        ) = reject("callWithFile($method)", callback, file)
+        ) {
+            val callerUid = Binder.getCallingUid()
+            recordCall("callWithFile($method)")
+            submit(callerUid, method, paramsJson, callback, listOfNotNull(file), requiresFile = true)
+        }
 
         override fun callWithFiles(
             method: String?, paramsJson: String?, files: Array<out ParcelFileDescriptor?>?, callback: IDaemonCallback?,
-        ) = reject("callWithFiles($method)", callback, *files.orEmpty())
+        ) {
+            val callerUid = Binder.getCallingUid()
+            recordCall("callWithFiles($method)")
+            val present = files?.filterNotNull().orEmpty()
+            val descriptors = if (files != null && present.size != files.size) {
+                present.forEach(::closeFd)
+                emptyList()
+            } else {
+                present
+            }
+            submit(callerUid, method, paramsJson, callback, descriptors, requiresFile = true)
+        }
 
         override fun openTaskSnapshot(taskId: Int, snapshot: Array<out ParcelFileDescriptor?>?): String {
             recordCall("openTaskSnapshot")
@@ -144,10 +156,44 @@ abstract class RegistryBinderService(
 
         private fun recordCall(method: String) = synchronized(calls) { calls += method }
 
-        private fun reject(method: String, callback: IDaemonCallback?, vararg files: ParcelFileDescriptor?) {
+        private fun submit(
+            callerUid: Int,
+            method: String?,
+            paramsJson: String?,
+            callback: IDaemonCallback?,
+            files: List<ParcelFileDescriptor> = emptyList(),
+            requiresFile: Boolean = false,
+        ) {
+            val frame = try {
+                if (callback == null) return
+                // Finish within this Binder transaction to preserve the ordered fixture trace.
+                runBlocking { dispatcher.dispatch(callerUid, method, paramsJson, files, requiresFile) }
+            } finally {
+                files.forEach(::closeFd)
+            }
+            reply(callback, FrameCodec.encode(frame))
+        }
+
+        private fun reject(method: String, callback: IDaemonCallback?, file: ParcelFileDescriptor?) {
             recordCall(method)
-            files.forEach { it?.close() }
-            callback?.onFrame(unsupported)
+            file?.let(::closeFd)
+            if (callback != null) reply(callback, unsupported)
+        }
+
+        private fun reply(callback: IDaemonCallback, frame: String) {
+            try {
+                callback.onFrame(frame)
+            } catch (failure: RemoteException) {
+                Log.w("RegistryBinderService", "Could not deliver fixture reply", failure)
+            }
+        }
+
+        private fun closeFd(file: ParcelFileDescriptor) {
+            try {
+                file.close()
+            } catch (failure: IOException) {
+                Log.w("RegistryBinderService", "Could not close fixture descriptor", failure)
+            }
         }
 
         private val unsupported = FrameCodec.encode(

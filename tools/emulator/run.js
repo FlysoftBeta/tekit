@@ -555,7 +555,7 @@ function requireInstrumentationReports(output, scenario, reports) {
 function standaloneInstrumentationCount(output, runner) {
     return runner === appInstrumentationRunner
         ? requireInstrumentationReports(output, 'Single-user App', [
-            'tekitDaemonHandshake=passed', 'tekitCompanionSetupReply=passed',
+            'tekitDaemonHandshake=passed', 'tekitCompanionSetupReply=passed', 'tekitDaemonDispatch=passed',
         ])
         : instrumentationCount(output);
 }

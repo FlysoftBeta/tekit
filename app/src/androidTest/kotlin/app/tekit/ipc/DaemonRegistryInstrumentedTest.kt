@@ -9,11 +9,16 @@ import android.content.ServiceConnection
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.UserManager
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import app.tekit.BuildConfig
 import app.tekit.EngineerModeActivationService
+import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.currentUserId
 import app.tekit.ipc.testfixture.FirstRegistryBinderService
@@ -26,6 +31,9 @@ import app.tekit.primary.PrimaryDaemonSession.State
 import app.tekit.primary.PrimaryState
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Frame
+import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Methods
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -77,6 +85,60 @@ class DaemonRegistryInstrumentedTest {
         assertFalse("The activation service must be inactive", EngineerModeActivationService.isConnected())
         assertFalse("The registry must start disconnected", DaemonRegistry.isConnected())
         assertFalse("The registry must start idle", DaemonRegistry.isAttaching())
+    }
+
+    @Test
+    fun remoteDispatchRejectsInvalidRequestsAndClosesReceivedFiles() = runBlocking {
+        FixtureBinding(app, FirstRegistryBinderService::class.java).use { fixture ->
+            val daemon = fixture.connect()
+            DaemonRegistry.attach(daemon)
+            attachedFixture = true
+            val unknown = "fixture.missing"
+            val policy = Methods.SystemPolicy.name
+            expectFailure(ErrorCode.BAD_REQUEST) { daemon.call(policy, "{", it) }
+            expectFailure(ErrorCode.UNKNOWN_METHOD) { daemon.call(unknown, "{}", it) }
+            expectFailure(ErrorCode.BAD_REQUEST) { daemon.callWithFiles(unknown, "{}", emptyArray(), it) }
+
+            val (read, write) = ParcelFileDescriptor.createPipe()
+            read.use {
+                write.use {
+                    expectFailure(ErrorCode.UNKNOWN_METHOD) { daemon.callWithFile(unknown, "{}", write, it) }
+                    expectFailure(ErrorCode.UNKNOWN_METHOD) {
+                        daemon.callWithFiles(unknown, "{}", arrayOf(write, write), it)
+                    }
+                    assertTrue("The caller owns the original descriptor", write.fileDescriptor.valid())
+                }
+                val reader = StructPollfd().apply {
+                    fd = read.fileDescriptor
+                    events = OsConstants.POLLIN.toShort()
+                }
+                assertEquals(1, Os.poll(arrayOf(reader), 1_000))
+                assertTrue("Remote descriptors leaked", reader.revents.toInt() and OsConstants.POLLHUP != 0)
+            }
+
+            // A malformed exclusive call must leave the gate available for the next valid policy.
+            val client = DaemonClient()
+            client.call(Methods.SystemPolicy, RegistryHandshakeFixture.policy, WAIT_MS)
+            assertEquals(
+                listOf(policy, unknown, "callWithFiles($unknown)", "callWithFile($unknown)", "callWithFiles($unknown)", policy),
+                client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
+            )
+        }
+        awaitDisconnection()
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("tekitDaemonDispatch", "passed")
+        })
+    }
+
+    private suspend fun expectFailure(expected: ErrorCode, send: (IDaemonCallback) -> Unit) {
+        val reply = CompletableDeferred<String>()
+        send(object : IDaemonCallback.Stub() {
+            override fun onFrame(frame: String) {
+                reply.complete(frame)
+            }
+        })
+        val frame = FrameCodec.decode(withTimeout(WAIT_MS) { reply.await() })
+        assertEquals(expected, (frame as Frame.Failure).error.code)
     }
 
     @Test
