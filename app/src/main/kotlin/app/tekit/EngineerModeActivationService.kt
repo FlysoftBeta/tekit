@@ -174,7 +174,10 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             ActivationController.finished(getString(R.string.activation_target_missing))
             return
         }
-        ActivationAttempts.mark(this)
+        if (!ActivationAttempts.mark(this)) {
+            ActivationController.finished("无法保存激活记录")
+            return
+        }
         val sourceDir = applicationInfo.sourceDir
         if (sourceDir.isNullOrBlank()) {
             ActivationController.finished("找不到 App APK 路径")
