@@ -21,7 +21,7 @@ flowchart LR
 
 Bootstrap uses the saved work profile pointer. If there is no pointer, Android creates the work profile when its provisioning policy allows it. Bootstrap saves the new profile's ID before installing Primary and registering tekit as its Profile Owner.
 
-Primary loads its settings and confirms readiness when its Settings page has focus in the unlocked profile and its Android management checks pass. The status and Network pages, local Dock and work profile app management are available with Daemon offline. Primary can also configure and run the work profile VPN under Android's local VPN policy.
+Primary loads its settings and confirms readiness when its Settings page has focus in the unlocked profile and its Android management checks pass. The status and Network pages, work profile app management and the Dock app grid are available with Daemon offline. Open Dock through Android Files or choose Overlay and grant Android overlay permission to use the floating shortcut. Primary can also configure and run the work profile VPN under Android's local VPN policy.
 
 <a id="中途失败"></a>
 

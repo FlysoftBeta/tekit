@@ -6,7 +6,7 @@ Primary owns the saved VPN switch and runs mihomo and the [Rewriter](rewriter-ru
 
 ## Switch and per-user policy
 
-Primary loads `AppState.vpnWanted` from the product record. A switch change saves the value before waking `PrimaryVpnStartup`. Primary can start its core with only the Managed Profile TUN. **Connect Companion** (连接 Companion) on the Network page opens one connection for reading the saved preferences and exchanging TUN status and descriptors. [Product record](state.md) · [Cross-profile handoff](bridge.md#cross-profile-handoff)
+Primary loads `AppState.vpnWanted` from the product record. The switch in Network → Advanced saves the value before waking `PrimaryVpnStartup`. The page reminds the user to stay on Boot Network while VPN is off. The App's OEM request client manages Boot Network relay availability independently of the VPN switch. Primary can start its core with only the Managed Profile TUN. **Connect Companion** (连接 Companion) on the Network page opens one connection for reading the saved preferences and exchanging TUN status and descriptors. [Network UI](ui.md#network-ui) · [Boot Network relay](rewriter-runtime.md#主机侧-boot-网络) · [Cross-profile handoff](bridge.md#cross-profile-handoff)
 
 `ProfileVpnPolicy` uses the local management identity and `DevicePolicyManager` to select tekit as the Always-on VPN provider and enable Lockdown within that Android user. Android grants VPN service authorization. Readiness requires tekit as the selected provider, Lockdown enabled, local owner authority and `VpnService.prepare(context)` returning `null`. The readiness result distinguishes another provider, missing authority, missing configuration or authorization, and failed policy reads. tekit changes only its own Always-on selection or an empty selection. [Management checks](app.md#management-checks) · [Android policy primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)
 
@@ -16,6 +16,8 @@ Primary loads `AppState.vpnWanted` from the product record. A switch change save
 - **Connection loss.** Companion clears the live preference snapshot, stops forwarding and keeps its Android policy. Lockdown can block Main User network access while forwarding is unavailable. The session becomes unavailable if either side loses management authority, the work profile pauses, the pointer changes or the grant is revoked. When the selected profile returns, Companion can reconnect with a valid grant and resume forwarding once its start checks pass. [Connection recovery](bridge.md#preference-sync-and-vpn-forwarding)
 
 The startup watchers normally check every five seconds, with earlier wakeups for Primary switch changes or Companion preference updates. They use a start backoff from five seconds to one minute. The saved intent, local Android policy, local service state and mounted Companion token are independent readings. [Network UI](ui.md#network-ui)
+
+Each user's VPN page offers Android recovery actions while that user's VPN intent is on. Missing service authorization offers the system consent prompt and VPN Settings. Missing configuration, another selected provider or an unavailable policy read offers VPN Settings. A successful consent result triggers a fresh policy read and retries startup only while the policy is ready and the user still has management authority and an on intent. Companion revalidates the live Primary connection before recovery and retry. [VpnRecovery.kt](../../app/src/main/kotlin/app/tekit/ui/VpnRecovery.kt)
 
 <a id="服务入口和状态"></a>
 

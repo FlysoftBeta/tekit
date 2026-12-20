@@ -43,12 +43,12 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 
 ### Bridge identifiers
 
-`BRIDGE_AUTHORITY` is `app.tekit.bridge` and `BRIDGE_METHOD_ATTACH` is `attach`. The Provider verifies the caller and the running APK before checking versions. The reply to a request with a missing or mismatched Daemon version contains only the App's `versionCode`. The full reply describes the App process, its installed APK and the Android services available to the session. [Attach request and reply](bridge.md#attach-request-and-reply)
+`BRIDGE_AUTHORITY` is `app.tekit.bridge` and `BRIDGE_METHOD_ATTACH` is `attach`. The Provider verifies the caller and the running APK before comparing product versions. The reply to a request with a missing or mismatched Daemon product version contains only the App's `productVersion`. The full reply describes the App process, its installed APK and the Android services available to the session. [Attach request and reply](bridge.md#attach-request-and-reply)
 
 | Constant | Bundle key | Type or meaning |
 | --- | --- | --- |
 | `BRIDGE_EXTRA_DAEMON` | `daemon` | `IDaemonService` Binder |
-| `BRIDGE_EXTRA_VERSION_CODE` | `versionCode` | Daemon build code (Int) |
+| `BRIDGE_EXTRA_PRODUCT_VERSION` | `productVersion` | Daemon's compiled product version (String) |
 | `BRIDGE_EXTRA_PID` | `pid` | Caller PID (Int) |
 | `BRIDGE_EXTRA_UID` | `uid` | Caller UID (Int) |
 | `BRIDGE_REPLY_PACKAGE_MANAGER` | `packageManager` | `IPackageManager` Binder |
@@ -61,8 +61,9 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 | `BRIDGE_REPLY_PACKAGE` | `packageName` | App package name (String) |
 | `BRIDGE_REPLY_SOURCE_DIR` | `sourceDir` | Installed APK path (String) |
 | `BRIDGE_REPLY_PROCESS_SOURCE_DIR` | `processSourceDir` | Running APK path captured at Provider creation (String) |
-| `BRIDGE_REPLY_VERSION_CODE` | `versionCode` | App build code (Int) |
-| `BRIDGE_REPLY_VERSION_NAME` | `versionName` | Installed version name (String) |
+| `BRIDGE_REPLY_PRODUCT_VERSION` | `productVersion` | App's compiled product version (String) |
+| `BRIDGE_REPLY_VERSION_CODE` | `versionCode` | Android package version code (Int) |
+| `BRIDGE_REPLY_VERSION_NAME` | `versionName` | Installed Android package version name (String) |
 | `BRIDGE_REPLY_SIGNATURE` | `signature` | Signing certificate MD5 (String) |
 | `BRIDGE_REPLY_MD5` | `md5` | Installed APK MD5 (String) |
 | `BRIDGE_REPLY_SIZE` | `size` | Installed APK size in bytes (Long) |
@@ -119,10 +120,10 @@ In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup
 After verifying the selected profile and installed package, Bootstrap writes one deployment receipt to standard output.
 
 ```text
-tekit-adb: primary-ready user=<userId> versionCode=<versionCode> sha256=<digest> [versionName=<name>]
+tekit-adb: primary-ready user=<userId> versionCode=<versionCode> sha256=<digest> [versionName=<name>] productVersion=<productVersion>
 ```
 
-The user ID and version code follow the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. Bootstrap includes the optional display name only when it matches `[A-Za-z0-9._+-]{1,128}`. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
+The user ID and version code follow the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. Bootstrap includes the optional Android package version name only when it matches `[A-Za-z0-9._+-]{1,128}`. The required `productVersion` is Bootstrap's `BuildConfig.PRODUCT_VERSION`. It has three dot-separated decimal components, each written as `0` or as a positive integer without leading zeros. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
 
 Bootstrap reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
 
@@ -187,7 +188,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `mdm.uninstall` | `PackageParams` | `Unit` | `call` | Main User package services | Yes | Primary |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | Catalogue | No | Primary |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | Catalogue | Yes | Primary |
-| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | Package services in both users | Yes | Primary |
+| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | Managed Profile package services and install allowlist | Yes | Primary |
 | `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | Main User | Yes | Primary |
 | `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | Main User | Yes | Primary |
 | `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | Managed Profile and Main User settings | Yes | Primary |
@@ -200,7 +201,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 ### Operation ownership
 
-- `update.install` always installs or updates Primary and updates Companion if it is installed when the call begins. The request version must meet or exceed the version at each installed location. Daemon owns package installs, catalogue refresh and the restart from the updated Primary APK. When Companion is present this also includes its own catalogue row. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
+- `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
 - Primary supplies a component to `system.startActivity`, which targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
@@ -211,12 +212,13 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 | Type | Fields and values |
 | --- | --- |
-| `HelloResult` | `daemonVersionCode: Int`, `pid: Int`, `uid: Int`, `state: DaemonState` |
-| `DaemonStatus` | `pid: Int`, `uid: Int`, `state: DaemonState`, `daemonVersionCode: Int`, `appUid: Int`, `appConnected: Boolean`, `cgroupDetached: Boolean`, `lastError: String?` |
+| `HelloResult` | `daemonVersion: String`, `pid: Int`, `uid: Int`, `state: DaemonState` |
+| `DaemonStatus` | `pid: Int`, `uid: Int`, `state: DaemonState`, `daemonVersion: String`, `appUid: Int`, `appConnected: Boolean`, `cgroupDetached: Boolean`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
-| `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi`, `allowBluetooth` and `autoActivation`, plus `alwaysRunApps: List<String>` |
+| `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi`, `allowBluetooth` and `autoActivation`, `alwaysRunApps: List<String>`, and `dockAssistant: Boolean = false` |
 | `PermissionSnapshot` | Required Boolean `accessibility` for tekit’s Main User accessibility service |
 | `IflyLoginState` | String fields `userId`, `schoolId`, `classId` and `grantType`. The derived `loggedIn` is true for a nonempty `userId` other than `"0"`. |
+| `UpdateInstallParams` | `packageName: String`, `versionCode: Int`, `versionName: String`, `signature: String`, `md5: String`, `size: Long`, `timeoutMs: Long` |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
 | `UpdateStatus` | `phase: UpdatePhase`, `targetVersionCode: Int`, `detail: String? = null` |
 | `CompanionSetupResult` | `failures: List<CompanionSetupFailure>` |
@@ -224,7 +226,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
 | `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |
 
-Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Preference sync and VPN forwarding](bridge.md#preference-sync-and-vpn-forwarding)
+Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary sets `DevicePolicy.dockAssistant` when Home mode is selected and Companion installation is confirmed. Daemon uses it to manage tekit's Main User Assistant assignment. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Preference sync and VPN forwarding](bridge.md#preference-sync-and-vpn-forwarding)
 
 `MdmRow` has `appId: Long`, `name`, `iconUrl: String? = null`, `packageName`, `downloadUrl`, `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5` and `rating: Float`. Fields without an explicit type in this list are strings. [Catalogue and application list](mdm.md) · [Main User install result](installation.md#main-user-install-result)
 
@@ -240,16 +242,17 @@ Primary can use all registered generic methods. Companion can use only `system.h
 
 | Version or asset | Source | Use |
 | --- | --- | --- |
-| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile the same release identity into their own build constants. `DaemonVersion` supplies the Daemon's compiled code for attachment, `system.hello` and `system.status`. |
+| Product version | `tekitProductVersion` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile their own `BuildConfig.PRODUCT_VERSION`. `DaemonVersion` supplies Daemon's compiled product version for attachment, `system.hello` and `system.status`. |
+| Android package version | Fixed `tekitAndroidCode = "110"` and `tekitAndroidName = "tekit"` in the [Gradle version catalog](../../gradle/libs.versions.toml) | Android package metadata in the full Bridge reply and the update request. |
 | Rewriter certificate | `develop/release/cert/iflytek.pem`, embedded in `:vpn` as `BuildConfig.DEFAULT_REWRITER_PEM` | On-device Rewriter. [Release packaging](release.md#build-and-package) |
 
-During Bridge attachment the App and Daemon each check the other's `versionCode` before publishing their binding. `system.hello` and `system.status` report the compiled version code of the APK Daemon started from. In Primary's handshake, both replies must match `BuildConfig.VERSION_CODE` before Primary sends policy and reads permissions. [Primary handshake](app.md#daemon-attachment-and-companion-setup)
+During Bridge attachment the App and Daemon each check the other's `productVersion` before publishing their binding. `system.hello` and `system.status` report `daemonVersion`, the compiled product version of the APK Daemon started from. In Primary's handshake, both replies must match `BuildConfig.PRODUCT_VERSION` before Primary sends policy and reads permissions. Primary also checks `daemonVersion` on subsequent status reads. [Primary handshake](app.md#daemon-attachment-and-companion-setup)
 
 <a id="升级与代码入口"></a>
 
 ## Compatibility and code entry points
 
-App, Daemon, Bootstrap and their AIDL interfaces ship in one APK. Wire fields, strict JSON decoding, frame shapes, error codes and flags, method names, Binder transactions, and Bridge keys are shared contracts. Version checks use the APK's `versionCode`. Changes to the contract require corresponding updates on both ends. New methods use the serializers in `Methods` and the dispatcher for their transport. `MutatingMethods` governs exclusivity, `CompanionMethods` governs generic Companion access and the typed Binder methods enforce their own role checks. [Release preparation](release.md#prepare-a-release) · [Rewriter route contract](rewriter-runtime.md)
+App, Daemon, Bootstrap and their AIDL interfaces ship in one APK. Wire fields, strict JSON decoding, frame shapes, error codes and flags, method names, Binder transactions, and Bridge keys are shared contracts. Attachment and handshake require a matching product version. Changes to the contract require corresponding updates on both ends. New methods use the serializers in `Methods` and the dispatcher for their transport. `MutatingMethods` governs exclusivity, `CompanionMethods` governs generic Companion access and the typed Binder methods enforce their own role checks. [Release preparation](release.md#prepare-a-release) · [Rewriter route contract](rewriter-runtime.md)
 
 | Code | Responsibility |
 | --- | --- |

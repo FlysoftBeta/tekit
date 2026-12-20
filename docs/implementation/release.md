@@ -55,10 +55,10 @@ node tools/release/package.js --skip-build
 
 The [packager](../../tools/release/package.js) runs these steps in order.
 
-1. Run `gradlew.bat :app:assembleRelease` by default. Read the application ID and the first APK entry's filename, `versionName`, and `versionCode` from `app/build/outputs/apk/release/output-metadata.json`. The archive filename uses `versionName` and `versionCode`. The script rejects `versionName` characters `\ / : * ? " < > |`.
-2. Verify the APK with `apksigner` and require exactly one signer. Use `keytool` to read the configured keystore alias and compare its certificate's SHA-256 fingerprint with the APK signer's fingerprint.
-3. Generate the host Rewriter's built-in response data and check that the APK DEX contains the `BEGIN PRIVATE KEY` marker. [Mock generator](../../boot/scripts/build-mocks.js)
-4. Stage the APK, boot suite, and PEM. Set `../../cert/iflytek.pem` as the certificate path in the staged Rewriter example and configuration module. Check that the staged installer defaults to `update/tekit.apk`, that the Rewriter example and default both resolve to `cert/iflytek.pem`, and that the staged files outside the APK contain no `develop/tmp` references. [Rewriter example](../../boot/config.example/rewriter.json) · [Rewriter configuration module](../../boot/rewriter/config.js)
+1. Run `gradlew.bat :app:assembleRelease` by default. Read the application ID and the first APK entry's filename from `app/build/outputs/apk/release/output-metadata.json`. Require `versionName = tekit` and `versionCode = 110` in that metadata.
+2. Stage the APK and verify it with `apksigner`. Require exactly one signer. Use `keytool` to read the configured keystore alias and compare its certificate's SHA-256 fingerprint with the APK signer's fingerprint.
+3. Read `productVersion` from the signed APK's `assets/tekit-version.properties`. Require exactly one copy of the asset with a version matching `[A-Za-z0-9][A-Za-z0-9._+-]*`. Check that the APK DEX contains the `BEGIN PRIVATE KEY` marker.
+4. Generate the host Rewriter's built-in response data and stage the boot suite and PEM. Set `../../cert/iflytek.pem` as the certificate path in the staged Rewriter example and configuration module. Check that the staged installer defaults to `update/tekit.apk`, that the Rewriter example and default both resolve to `cert/iflytek.pem`, and that the staged files outside the APK contain no `develop/tmp` references. [Mock generator](../../boot/scripts/build-mocks.js) · [Rewriter example](../../boot/config.example/rewriter.json) · [Rewriter configuration module](../../boot/rewriter/config.js)
 5. Write the package README and checksum manifest, then create the archive. Check its required entries and the single `boot/config.example/` directory. Extract the archive and verify its inner manifest. Write the archive checksum and generate the Gitee volumes and their manifest.
 
 The packager reads signing properties from the local file shown above. It uses `JAVA_HOME` to locate the JDK. To find `apksigner.bat`, it checks SDK locations from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, and `LOCALAPPDATA`, in that order.
@@ -67,14 +67,14 @@ The packager reads signing properties from the local file shown above. It uses `
 
 ## Inspect the artifacts
 
-The packager writes the following files under `develop/release/out/`.
+The packager writes the following files under `develop/release/out/`. It uses the signed APK's product version and the fixed Android version code in the archive and volume names.
 
 ```text
-tekit-<versionName>-<versionCode>.tar.zst
+tekit-<productVersion>-110.tar.zst
 SHA256SUMS
 volumes/
-  tekit-<versionName>-<versionCode>.tar.zst.00
-  tekit-<versionName>-<versionCode>.tar.zst.01
+  tekit-<productVersion>-110.tar.zst.00
+  tekit-<productVersion>-110.tar.zst.01
   ...
   SHA256SUMS
   README.txt
@@ -101,18 +101,23 @@ Each packaging run recreates the staging, extraction, and volume directories. In
 
 ## Prepare a release
 
-For an authorized version change, update `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) together in a dedicated `version:` commit. The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile the same release identity into their own build constants. An already running Daemon reports the version of the APK it started from. The App requires a matching version code during the handshake.
+For an authorized product version change, update `tekitProductVersion` in the [Gradle version catalog](../../gradle/libs.versions.toml) in a dedicated `version:` commit. The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile it as `BuildConfig.PRODUCT_VERSION`. The App build also writes it into `assets/tekit-version.properties`. Daemon reports the product version of the APK it started from, and the App requires an exact match during the handshake. [Sessions and versions](protocol.md#sessions-and-versions)
 
-After [building and packaging](#build-and-package), run the following from the project root to derive release variables from the same APK metadata as the packager. Verify that the archive matches the build before an authorized upload.
+After [building and packaging](#build-and-package), run the following from the project root. It reads the product version from the archive filename in the packager's outer checksum manifest and verifies the archive against that manifest before an authorized upload.
 
 ```powershell
-$metadata = Get-Content -Raw app/build/outputs/apk/release/output-metadata.json | ConvertFrom-Json
-$name = $metadata.elements[0].versionName
-$code = $metadata.elements[0].versionCode
-$tag = "tekit-$name"
-$title = "tekit $name"
-$notes = "tekit $name (versionCode $code)"
-$archive = "develop/release/out/tekit-$name-$code.tar.zst"
+$outDir = 'develop/release/out'
+$checksum = (Get-Content -Raw "$outDir/SHA256SUMS").Trim()
+$entry = [regex]::Match($checksum, '^(?<sha256>[a-f0-9]{64})  (?<archive>tekit-(?<productVersion>[A-Za-z0-9][A-Za-z0-9._+-]*)-110\.tar\.zst)$')
+if (!$entry.Success) { throw 'Invalid release checksum manifest' }
+$archive = Join-Path $outDir $entry.Groups['archive'].Value
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $entry.Groups['sha256'].Value) {
+  throw 'Release archive checksum mismatch'
+}
+$productVersion = $entry.Groups['productVersion'].Value
+$tag = "tekit-$productVersion"
+$title = "tekit $productVersion"
+$notes = "tekit $productVersion (versionCode 110)"
 ```
 
 <a id="分发"></a>
@@ -190,14 +195,14 @@ From the directory containing the downloaded volumes, use `sha256sum -c SHA256SU
 For a two-volume archive on Windows, replace the version placeholders with the actual filenames and run the following command.
 
 ```powershell
-cmd /c copy /b tekit-<name>-<code>.tar.zst.00+tekit-<name>-<code>.tar.zst.01 tekit-<name>-<code>.tar.zst
+cmd /c copy /b tekit-<productVersion>-110.tar.zst.00+tekit-<productVersion>-110.tar.zst.01 tekit-<productVersion>-110.tar.zst
 ```
 
 <a id="维护打包契约"></a>
 
 ## Maintain the packaging contract
 
-- When changing APK metadata or signing configuration, check the packager's version parsing, single-signer check, and keystore certificate comparison. Reuse the APK and metadata from the same Release build.
+- When changing the APK version asset, metadata, or signing configuration, check the packager's version parsing, single-signer check, and keystore certificate comparison. Reuse the APK and metadata from the same Release build.
 - When changing the package layout, preserve the APK and PEM paths, the single `boot/config.example/` directory, runtime path resolution, and extraction checks. Keep the inner checksum manifest and README at the root of `tekit/`.
 - The packager coordinates the relative certificate paths in the source and staged trees. Check the VPN build, host example, and host default together when changing the certificate input. [Packager](../../tools/release/package.js)
 - Keep the signing keystore, signing properties, MDM SDK properties, and `develop/tmp/` local. Check manifest paths and filenames for each upload. GitHub takes the complete archive and Gitee takes the volumes.

@@ -8,7 +8,7 @@ Daemon opens the App's `BRIDGE_AUTHORITY` with `IActivityManager.getContentProvi
 
 ### Attach request and reply
 
-`BridgeProvider` accepts the synchronous `attach` call from Binder UID `SYSTEM_UID`. The request carries the `daemon` Binder for `IDaemonService`, a positive `pid`, the `uid` and the Daemon build's `versionCode`. The PID and UID must match the actual caller. The Provider checks the running APK against the installed APK. If the Daemon version is missing or differs, the reply contains only the App's `versionCode`. A full attachment requires an assembled runtime. Primary must be in the selected work profile and retain management authority. Companion must be in Main User with [management authority](app.md#management-checks) and access to local VPN policy. The Provider checks runtime eligibility before and after obtaining the APK digest. [BridgeProvider](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) · [DaemonAttachAccess](../../app/src/main/kotlin/app/tekit/ipc/DaemonAttachAccess.kt) · [Bridge identifiers](protocol.md#bridge-标识)
+`BridgeProvider` accepts the synchronous `attach` call from Binder UID `SYSTEM_UID`. The request carries the `daemon` Binder for `IDaemonService`, a positive `pid`, the `uid` and the Daemon build's `productVersion`. The PID and UID must match the actual caller. The Provider checks the running APK against the installed APK. If the Daemon product version is missing or differs, the reply contains only the App's `productVersion`. A full attachment requires an assembled runtime. Primary must be in the selected work profile and retain management authority. Companion must be in Main User with [management authority](app.md#management-checks) and access to local VPN policy. The Provider checks runtime eligibility before and after obtaining the APK digest. [BridgeProvider](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) · [DaemonAttachAccess](../../app/src/main/kotlin/app/tekit/ipc/DaemonAttachAccess.kt) · [Bridge identifiers](protocol.md#bridge-标识)
 
 | Reply fields | Value |
 | --- | --- |
@@ -16,10 +16,11 @@ Daemon opens the App's `BRIDGE_AUTHORITY` with `IActivityManager.getContentProvi
 | `windowManager`, `activityTaskManager`, `usageStatsManager` | Binders for `window`, `activity_task` and `usagestats`. `activityTaskManager` is optional on Android 9. |
 | `appUid`, `userId` | App UID and Android user ID, as integers |
 | `packageName`, `sourceDir`, `processSourceDir` | Package and installed APK path, plus the running APK path captured when the Provider was created |
-| `versionCode`, `versionName` | App process build code and installed version name |
+| `productVersion` | App process's compiled product version |
+| `versionCode`, `versionName` | App's fixed Android package version metadata |
 | `signature`, `md5`, `size` | Certificate MD5, installed APK MD5 and APK size in bytes |
 
-The Provider caches the APK digest by path and size in its process. Daemon checks `versionCode` against its build before reading the rest of the reply, then checks that `appUid` is nonnegative, `userId` matches the expected user and the running and installed APK paths agree. A malformed or mismatched reply fails with `PROTOCOL` and the connection loop retries. The loop publishes only a validated session.
+The Provider caches the APK digest by path and size in its process. Daemon checks `productVersion` against its own compiled product version and validates the Android `versionCode` before reading the rest of the reply. It checks that `appUid` is nonnegative, `userId` matches the expected user and the running and installed APK paths agree. A malformed or mismatched reply fails with `PROTOCOL` and the connection loop retries. The loop publishes only a validated session.
 
 During instance handoff, `AppBridge.announce` offers the Binder to Primary before Daemon acquires the instance lock. It retries at 200 ms intervals within a 30-second window and returns `ANSWERED`, `PERSISTENT` or `NO_ANSWER`. If Primary is still running a replaced APK, the announcement can end a nonpersistent process once and retry. Daemon handles persistent process recovery after taking the lock. [Daemon instance handoff](daemon.md)
 

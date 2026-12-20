@@ -117,7 +117,8 @@ When changing Go or the NDK, verify both `libmihomo.so` ABIs and the correspondi
 
 | Value | Source | Build or runtime use |
 | --- | --- | --- |
-| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App build](../../app/build.gradle.kts) supplies APK metadata, handshake and update versions. The [Daemon build](../../daemon/build.gradle.kts) supplies its own compiled constants for attachment, `system.hello` and `system.status`. |
+| Product version | `tekitProductVersion` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile their own `BuildConfig.PRODUCT_VERSION` for attachment and handshake. The App build generates `assets/tekit-version.properties` for each APK variant and the packager reads the signed Release APK's asset. |
+| Android package version | `tekitAndroidCode = "110"` and `tekitAndroidName = "tekit"` in the [Gradle version catalog](../../gradle/libs.versions.toml) | Fixed Android package metadata, the Daemon's package checks and the corresponding `output-metadata.json` fields. |
 | Rewriter PEM | `develop/release/cert/iflytek.pem` | `BuildConfig.DEFAULT_REWRITER_PEM`, host Rewriter TLS and Boot Network certificate checks |
 | OEM MDM SDK fields | `develop/release/mdm-sdk.properties` | `BuildConfig.MDM_SDK_*` fields used by `MdmApi` |
 

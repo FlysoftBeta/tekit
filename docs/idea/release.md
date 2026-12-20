@@ -2,7 +2,7 @@
 
 # Release
 
-A tekit release archive contains the signed APK, host installer and Rewriter, the Rewriter certificate material, usage instructions and checksums. The APK and Daemon share one build identity. The same release supports [first install](first-install.md) and [installing an update](update.md).
+A tekit release archive contains the signed APK, host installer and Rewriter, the Rewriter certificate material, usage instructions and checksums. The product version identifies the release and the App and Daemon builds. Android package metadata uses the fixed name `tekit` and code `110`. The same release supports [first install](first-install.md) and [installing an update](update.md).
 
 ```mermaid
 flowchart LR

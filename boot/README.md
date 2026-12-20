@@ -92,7 +92,7 @@ directory, and the first existing file wins.
 | `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-installer-<token>.apk`. With `appConfig`, pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-<token>-app-config.json`. Each invocation generates its own token. | Every requested push exits 0 |
 | `bootstrap` | Runs the pushed APK's `BootstrapMain` through `app_process` as UID 2000. Sets `CLASSPATH` and the APK argument to the staged APK path and supplies `--app-config <path>` when configured. | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
-| `install` | Compares the SHA-256 in Bootstrap's deployment receipt with the APK selected in the device phase. | The digests match. The installer can now report the profile user and installed version. |
+| `install` | Compares the SHA-256 in Bootstrap's deployment receipt with the APK selected in the device phase. | The digests match. The installer can now report the profile user, product version and Android package version code. |
 | `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
@@ -156,15 +156,16 @@ configuration is handled by Companion setup. A missing, unreadable or larger-tha
 file fails Bootstrap during input validation.
 
 In Primary, `SettingsActivity` passes the extra to `PrimaryRuntime.prepareSettings` only when
-the startup request matches the current Managed Profile and app version. While the product
-record has `installerConfigPending=true`, Settings preparation clears that field and saves the
-configuration in the same write. A valid payload replaces the whole `config` object, using
+the startup request matches the current Managed Profile and Android package version code. While
+the product record has `installerConfigPending=true`, Settings preparation clears that field and
+saves the configuration in the same write. A valid payload replaces the whole `config` object, using
 defaults for omitted fields. An absent, empty, or invalid payload keeps the current configuration.
 If preparation stops before the save commits, a rerun can retry even after Primary restarts.
 [Installer configuration](../docs/implementation/state.md#installer-configuration)
 
-The successful run prints the serial, available App version, managed profile user and either the
-observed Daemon PID or the assistance outcome.
+The successful run prints the serial, product version and Android package version code (for example,
+`app.tekit 3.0.0 (versionCode 110)`), Managed Profile user and either the observed Daemon PID or the
+assistance outcome.
 
 ### Installer diagnostics
 
@@ -275,7 +276,7 @@ step before `node --test`.
 ## Composite release package
 
 `node tools/release/package.js` (from the project root) builds the signed APK and the archive
-`develop/release/out/tekit-<versionName>-<versionCode>.tar.zst`; its contents, checksums and Gitee
+`develop/release/out/tekit-<productVersion>-110.tar.zst`; its contents, checksums and Gitee
 volumes are described in `docs/implementation/release.md` of the source tree. The archive root is `tekit/`:
 
 ```text

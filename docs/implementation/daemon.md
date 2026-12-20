@@ -21,7 +21,7 @@ The runtime creates its system service wrappers, RPC server, bridges, lifecycle,
 
 The abstract local socket `app.tekit.daemon` is the shared instance lock. If binding fails, the incoming instance checks whether a holder is reachable by connecting and closing, which is also the App's liveness probe. The holder checks the socket peer's exact UID before accepting a yield request. Only system UID 1000 can request yield. A connection that closes without a request has no effect. The lock is released when the holder exits.
 
-Both entry modes use the same handoff, including when the holder serves the same Managed Profile. Handoff accepts a system UID peer regardless of build version. App attachment independently requires matching `versionCode` and a valid reply for the expected user. [App attachment](bridge.md)
+Both entry modes use the same handoff, including when the holder serves the same Managed Profile. Handoff accepts a system UID peer regardless of product version. App attachment independently requires matching product versions and a valid reply for the expected user. [App attachment](bridge.md)
 
 Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. It proceeds with handoff for all three outcomes. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. A recovery failure is reported through `system.status.lastError` and the log.
 
@@ -70,6 +70,8 @@ With Companion installed, `system.policy` applies the policy and starts the loop
 
 The permission snapshot reports whether Android has enabled accessibility and listed tekit's service in Main User (`accessibility`). Each app checks VPN authorization, Always-on VPN and Lockdown in its own Android user. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0`. Companion uses that mirror together with the live preference snapshot to decide whether to attempt automatic Activation. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
 
+`DevicePolicy.dockAssistant` requests the Main User `assistant` assignment for Companion's Dock entry. When true, Ensure assigns tekit. When false, Ensure clears tekit's assignment and preserves other Assistant selections. Primary derives the value from Home mode and its confirmed Companion installation record. [Dock entry](ui.md#open-dock-from-assistant)
+
 ## Companion setup and recovery
 
 `companion.setup` is a parameterless, exclusive Primary call. Daemon owns the operation and captures its Primary session, Main User package services, installer, and Ensure engine at the start. Missing services or policy return or record `UNAVAILABLE`. Setup pauses Ensure and recovers any pending journal before attempting a new installation or verifying the registration of an existing Companion. An installation uses Primary's installed APK and waits up to 120 seconds.
@@ -79,7 +81,7 @@ Setup uses a journal to restore Main User Private DNS and `mdmservice` after tem
 After installation or registration, Daemon applies the recorded policy. It polls every 200 milliseconds for up to 5 seconds until all of the following hold in the same readback.
 
 - Android reports the expected package version in Main User.
-- Accessibility, Assistant and the automatic Activation mirror match the recorded policy.
+- Accessibility is enabled, and the tekit Assistant assignment and automatic Activation mirror match the recorded policy.
 - The published Companion session belongs to `app.tekit` in Main User and matches Primary's APK version code and digest.
 
 Companion checks Main User management authority when it accepts an attachment. Setup can use an existing matching session. A missing session leaves setup unconfirmed. The [c6 service policy](../primitives/12-acl.md) limits Daemon's access to the device policy service. Installing the APK alone does not grant owner authority.
@@ -102,7 +104,9 @@ Daemon then verifies the catalogue self row's version and digest. A failed stage
 
 `FrameworkInstall` validates install requests, coordinates registration, and uses one Android package installer session for a base APK and its splits in the specified user. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
 
-`SelfRegistration` manages the tekit self row. Companion setup, updates with Companion installed, catalogue list application with Companion installed, and Companion removal each own their applicable catalogue changes. The operation that installs a package or changes the catalogue coordinates its own refresh. [MDM operation contracts](mdm.md)
+`SelfRegistration` manages the tekit self row. Companion setup, catalogue list application with Companion installed, and Companion removal each own their applicable catalogue changes and refreshes. [MDM operation contracts](mdm.md)
+
+`update.install` uses the Primary session's installer and package service with the install allowlist. Daemon validates the candidate against Primary's signer and the fixed Android package metadata. It confirms the installed version code, version name, signer, size and digest before scheduling a restart from the installed APK. If an install or scheduling error occurs, Daemon schedules recovery from that path only when the same exact APK can be confirmed by readback. The RPC reports the original failure. [Primary update](installation.md#tekit-self-update)
 
 `ProviderClient` opens external Providers under the Daemon's system identity, retries unavailable Providers for up to 2 seconds, and maps failures to `RpcException`. `SettingsStore` uses the settings Provider for Secure and Global reads and writes, supplies `_user` for user-scoped calls, and serializes list updates. Global settings are device-wide. `IflyLogin` reads the OEM login Provider with a 1 MiB response limit. Missing user, school, or class data reports a signed-out state, and malformed data returns `PROTOCOL`. [Provider primitive](../primitives/01-provider.md)
 
@@ -119,6 +123,6 @@ Register generic and file methods with `Handlers` or `FileHandlers`, and methods
 | [AppBridgeTargets](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt), [DaemonServer](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) | App user routing, caller authorization, and RPC dispatch |
 | [MainScope](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt), [EnsureEngine](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) | Main User services and policy reconciliation |
 | [CompanionSetupHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupHandlers.kt), [CompanionSetupFlow](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupFlow.kt), [CompanionSetupRecovery](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt) | Setup, verification, and recovery |
-| [FrameworkInstall](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt), [UpdateFlow](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt) | Package installation and cross-user updates |
+| [FrameworkInstall](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt), [UpdateFlow](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt) | Package installation and Primary update readback |
 | [DisplayRouting](../../daemon/src/main/kotlin/app/tekit/daemon/DisplayRouting.kt), [SystemHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/SystemHandlers.kt), [CoreHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt) | Display and system operations |
 | [BootCoordinator](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt), [SelfRegistration](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) | Display baseline and catalogue self row |

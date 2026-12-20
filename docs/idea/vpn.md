@@ -24,10 +24,12 @@ Primary can run VPN for the Managed Profile on its own. Each side uses its local
 
 On Primary's Network page, tap **Connect Companion** (连接 Companion) and use Primary's VPN switch to turn VPN on or off. Main User forwarding requires live Primary preferences with the switch on, a ready Primary core and management authority on both sides. When connection owner lookup is enabled, Companion resolves Main User connection owners and Primary resolves Managed Profile connection owners. Unavailable lookups leave the owner unknown.
 
+When the local VPN needs authorization or configuration, the Network page can open Android's consent dialog or VPN settings in that user. Companion offers recovery while it can read the enabled VPN preference from Primary.
+
 <a id="关闭与断开"></a>
 
 ## Turn off the VPN or disconnect
 
-When the switch is off, Primary tries to clear tekit's VPN policy in the Managed Profile and stops the service. Companion does the same in Main User when its live preferences report off. When those preferences are unavailable, Companion stops forwarding. Companion writes VPN policy only with live preferences, so configured Lockdown may block network access while the connection is down.
+Primary saves the switch change as soon as you make it. When the switch is off, Primary reminds you to stay on the Boot Network, tries to clear tekit's VPN policy in the Managed Profile and stops the service. Companion does the same policy and service cleanup in Main User when its live preferences report off. When those preferences are unavailable, Companion stops forwarding. Companion writes VPN policy only with live preferences, so configured Lockdown may block network access while the connection is down.
 
 [Companion connection](companion.md#connect-companion) · [VPN runtime](../implementation/vpn-runtime.md) · [Cross-profile bridge](../implementation/bridge.md#preference-sync-and-vpn-forwarding)

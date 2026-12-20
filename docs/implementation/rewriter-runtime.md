@@ -64,7 +64,7 @@ CONNECT 使用请求中的 authority 作为目标。Server 还提供 `RewriterMo
 
 主机 Boot Rewriter 是独立的 Node.js 进程，配置、监听器及私有协议见 [Boot README](../../boot/README.md)。它与设备侧部署使用同一打包 PEM，App 和主机通过共享的端点约定访问 Boot 网络的私有状态及 V7 passthrough。设备侧监听器处理前述 OEM API 路由，私有 Boot API 由主机侧监听器处理。
 
-`BootNetworkProbe` 通过固定 PEM 的 TLS 连接读取主机的私有状态。探测可用时，`ApiClient` 经 `BootNetworkRelay` 发送 App 的已签名 V7 请求。探测不可用时直接请求源站，若返回符合 Boot 拒绝判定的 `403 Forbidden`，则以独立的超时预算尝试一次 relay。私有转发失败会报告错误。直接响应读取上限为 4 MiB，解压上限为 16 MiB。Relay 帧上限为 32 MiB，解压上限为 16 MiB。打包时注入的凭据和 PEM 见 [发布](release.md)。
+`BootNetworkRelay.available()` checks the boot host's private status endpoint over TLS with the pinned certificate. When available, the relay forwards the signed V7 request. Otherwise `ApiClient` contacts the origin and attempts one relay request on a matching Boot Network denial (HTTP 403). Direct responses are limited to 4 MiB, relay frames to 32 MiB and decompressed data to 16 MiB. [Build inputs](release.md)
 
 ## 升级注意事项
 
@@ -82,4 +82,4 @@ CONNECT 使用请求中的 authority 作为目标。Server 还提供 `RewriterMo
 | [Rules.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/Rules.kt)、[RuleTable.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/RuleTable.kt)、[RewriterPolicy.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterPolicy.kt) | 规则、匹配与策略 |
 | [JsonBodyRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/JsonBodyRewrite.kt)、[HidingRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/HidingRewrite.kt)、[LoginWayRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/LoginWayRewrite.kt) | 响应解码与改写 |
 | [AndroidMockAssets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/AndroidMockAssets.kt)、[MihomoRules.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoRules.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | APK 资源、域名规则和本地窗口 |
-| [BootNetworkProbe.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/BootNetworkProbe.kt)、[BootNetworkRelay.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/BootNetworkRelay.kt)、[ApiClient.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/ApiClient.kt) | Boot 网络状态、转发和 OEM 请求客户端 |
+| [BootNetworkRelay.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/BootNetworkRelay.kt) · [ApiClient.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/ApiClient.kt) | Boot Network availability, relay and OEM request client |
