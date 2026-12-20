@@ -554,7 +554,9 @@ function requireInstrumentationReports(output, scenario, reports) {
 
 function standaloneInstrumentationCount(output, runner) {
     return runner === appInstrumentationRunner
-        ? requireInstrumentationReports(output, 'Single-user App', ['tekitDaemonHandshake=passed'])
+        ? requireInstrumentationReports(output, 'Single-user App', [
+            'tekitDaemonHandshake=passed', 'tekitCompanionSetupReply=passed',
+        ])
         : instrumentationCount(output);
 }
 
@@ -565,7 +567,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall
             'tekitHomeGesture=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
-        'tekitConnectCompanion=passed', 'tekitDockForwarding=passed',
+        'tekitConnectCompanion=passed', 'tekitDockForwarding=passed', 'tekitCompanionInstallRecord=passed',
         ...(hostInstall ? ['tekitHostPreferences=passed'] : []),
     ]);
 }

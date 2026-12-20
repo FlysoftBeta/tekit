@@ -669,7 +669,8 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const dock = 'INSTRUMENTATION_STATUS: tekitDockForwarding=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileReport}\r\n${reader}\r\n${ordinaryOutput}`, false), /tekitPrimaryPointer=passed/);
-    const commonReports = [reader, vpnPointer, liveSync, connection, dock].join('\r\n');
+    const installRecord = 'INSTRUMENTATION_STATUS: tekitCompanionInstallRecord=passed';
+    const commonReports = [reader, vpnPointer, liveSync, connection, dock, installRecord].join('\r\n');
     const profileSession = [profileReport, pointerReport].join('\r\n');
     const duringSync = 'INSTRUMENTATION_STATUS: tekitSaveDuringSync=passed';
     const homeGesture = 'INSTRUMENTATION_STATUS: tekitHomeGesture=passed';
@@ -699,6 +700,9 @@ test('requires the shared Companion connection, live preferences and Dock dispat
             /tekitConnectCompanion=passed/);
         assert.throws(() => requireCrossProfileInstrumentationSuccess(
             `${reported}\r\n${liveSync}\r\n${connection}\r\n${ordinaryOutput}`, vpn), /tekitDockForwarding=passed/);
+        assert.throws(() => requireCrossProfileInstrumentationSuccess(
+            `${reported}\r\n${liveSync}\r\n${connection}\r\n${dock}\r\n${ordinaryOutput}`, vpn),
+            /tekitCompanionInstallRecord=passed/);
         assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(
             `${scenario}\r\n${commonReports}\r\n${ordinaryOutput}`, vpn));
     }
@@ -743,14 +747,16 @@ test('requires the install result and the corresponding uninstall or offline UI 
     }
 });
 
-test('single-user App instrumentation must complete the remote handshake', () => {
+test('single-user App instrumentation requires both the remote handshake and Companion setup reply checks', () => {
     const appRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
     const passed = `${status(0)}\r\n${summary}`;
-    const marker = 'INSTRUMENTATION_STATUS: tekitDaemonHandshake=passed';
+    const handshake = 'INSTRUMENTATION_STATUS: tekitDaemonHandshake=passed';
+    const setup = 'INSTRUMENTATION_STATUS: tekitCompanionSetupReply=passed';
     assert.equal(standaloneInstrumentationCount(passed, runner), 1);
-    assert.throws(() => standaloneInstrumentationCount(passed, appRunner), /tekitDaemonHandshake/);
-    assert.throws(() => standaloneInstrumentationCount(`${marker}\n${summary}`, appRunner), /at least one/);
-    assert.equal(standaloneInstrumentationCount(`${marker}\r\r\n${passed}`, appRunner), 1);
+    assert.throws(() => standaloneInstrumentationCount(`${setup}\n${passed}`, appRunner), /tekitDaemonHandshake/);
+    assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${passed}`, appRunner), /tekitCompanionSetupReply/);
+    assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${setup}\n${summary}`, appRunner), /at least one/);
+    assert.equal(standaloneInstrumentationCount(`${handshake}\r\r\n${setup}\n${passed}`, appRunner), 1);
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

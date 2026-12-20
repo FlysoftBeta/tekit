@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
@@ -25,6 +26,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import app.tekit.DockActivity
 import app.tekit.MainUserVpnActivity
@@ -85,7 +87,13 @@ class CrossProfileStatusSharingInstrumentedTest {
                     R.string.activation_title,
                     R.string.vpn_connection,
                     R.string.connect_companion_action,
+                    R.string.companion_installation_confirmed,
+                    R.string.companion_installation_unconfirmed,
+                    R.string.companion_install_action,
+                    R.string.companion_reinstall_action,
                     R.string.permissions_title,
+                    R.string.permission_accessibility,
+                    R.string.permission_accessibility_repair,
                     R.string.vpn_main_title,
                     R.string.status_sharing_title,
                     R.string.status_sharing_outgoing,
@@ -138,6 +146,15 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         val savedPreferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val initialPreferences = savedPreferences.copy(autoActivation = !hostVpnSmokeEnabled)
+        launchPrimarySettings(profileUser)
+        openStatusFromPrimarySettings()
+        awaitPageText(R.string.vpn_connection)
+        awaitPageText(
+            R.string.status_sharing_outgoing,
+            absent = listOf(R.string.permission_accessibility, R.string.permission_accessibility_repair),
+        )
+        openNetworkFromPrimaryStatus()
+        assertPrimaryCompanionSetupOffered(installationConfirmed = false)
         val firstPermission = connectCompanion(profileUser, initialPreferences)
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
         val firstBridge = assertProviderBridge(firstUri)
@@ -229,12 +246,38 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgeDenied(activeBridge)
         assertVpnDisconnected()
 
+        openPrimaryNetwork(profileUser)
+        assertPrimaryCompanionSetupOffered(installationConfirmed = true)
+        if (profileSmoke != null) {
+            // Restart without a grant so a live connection cannot confirm installation again.
+            withStoppedProfile(profileUser, profile) {
+                assertTrue(statusGrants(profileUser).isEmpty())
+                assertVpnDisconnected()
+            }
+        }
+
+        // Wait for Settings to load Primary's saved record before the VPN fixture reads it.
+        launchPrimarySettings(profileUser)
+        openStatusFromPrimarySettings()
+        awaitPageText(R.string.permission_accessibility)
+        awaitPageText(R.string.permission_accessibility_repair)
+        openNetworkFromPrimaryStatus()
+        assertPrimaryCompanionSetupOffered(installationConfirmed = true)
+        assertTrue(
+            "The saved installation check must run without a Companion grant",
+            statusGrants(profileUser).isEmpty(),
+        )
+
         val secondPermission = if (vpnSmoke == null) {
             connectCompanion(profileUser, savedPreferences)
         } else {
             vpnSmoke.verifyDisconnectedStart(
-                enable = { enablePrimaryVpn(profileUser) },
-                reconnect = { connectCompanion(profileUser, savedPreferences.copy(vpnWanted = true)) },
+                enable = ::enablePrimaryVpn,
+                reconnect = {
+                    openPrimaryNetwork(profileUser)
+                    assertPrimaryCompanionSetupOffered(installationConfirmed = true)
+                    connectCompanion(profileUser, savedPreferences.copy(vpnWanted = true))
+                },
             )
         }
         val secondUri = qualifiedStatusUri(secondPermission.uri, profileUser)
@@ -243,7 +286,13 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertNotEquals(activeBridge.asBinder(), secondBridge.asBinder())
         assertBridgePreferences(secondBridge, savedPreferences)
         assertStatusReadDenied(firstUri)
-        assertBridgeDenied(activeBridge)
+        if (profileSmoke == null) {
+            assertBridgeDenied(activeBridge)
+        } else {
+            // Revocation was checked on the live Binder before stopping the profile.
+            assertThrows(DeadObjectException::class.java) { activeBridge.readPreferences() }
+            assertFalse(activeBridge.asBinder().isBinderAlive)
+        }
         if (hostVpnSmokeEnabled) {
             openCompanionStatusSharing(connected = true)
             assertShownPreferences(savedPreferences)
@@ -299,7 +348,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitDockForwarding", "passed") })
 
         if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
-            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnPointer", "passed") })
+            instrumentation.sendStatus(2, Bundle().apply {
+                putString("tekitVpnPointer", "passed")
+                putString("tekitCompanionInstallRecord", "passed")
+            })
         }
         instrumentation.sendStatus(2, Bundle().apply {
             putString("tekitStatusReader", "passed")
@@ -832,18 +884,35 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.vpn_work_title)
     }
 
-    private fun enablePrimaryVpn(profileUser: Int) {
-        openPrimaryNetwork(profileUser)
-        clickPageLink(R.string.network_advanced_title)
+    private fun openNetworkFromPrimaryStatus() {
+        clickPageLink(R.string.vpn_connection, Direction.UP)
+        findText(R.string.vpn_work_title)
+    }
+
+    private fun enablePrimaryVpn() {
+        clickPageLink(R.string.network_advanced_title, Direction.UP)
         click(R.string.network_vpn_switch)
+    }
+
+    private fun assertPrimaryCompanionSetupOffered(installationConfirmed: Boolean) {
+        awaitPageText(R.string.companion_connection_disconnected)
+        awaitPageText(
+            if (installationConfirmed) R.string.companion_installation_confirmed
+            else R.string.companion_installation_unconfirmed,
+        )
+        val label = if (installationConfirmed) R.string.companion_reinstall_action else R.string.companion_install_action
+        awaitPageText(label) { action ->
+            assertTrue("${app.getString(label)} must be disabled with Daemon offline",
+                generateSequence(action) { it.parent }.any { !it.isEnabled })
+        }
+        awaitPageText(R.string.msg_daemon_not_connected)
     }
 
     private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {
         val existingUris = resolver.persistedUriPermissions.map { it.uri }.toSet()
         assertTrue(statusGrants(profileUser).isEmpty())
         assertVpnDisconnected()
-        openPrimaryNetwork(profileUser)
-        clickPageLink(R.string.connect_companion_action)
+        clickPageLink(R.string.connect_companion_action, Direction.UP)
         if (expected.vpnWanted) {
             runBlocking {
                 withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it == expected } }
@@ -851,9 +920,15 @@ class CrossProfileStatusSharingInstrumentedTest {
         } else {
             awaitStoppedWithPreferences(expected)
         }
-        findText(R.string.companion_connection_connected)
         findText(R.string.tab_network)
         assertTrue(device.wait(Until.gone(exactText(R.string.connect_companion_action)), UI_TIMEOUT_MS) == true)
+        awaitPageText(R.string.companion_connection_connected, Direction.UP)
+        awaitPageText(R.string.companion_installation_confirmed)
+        // Check the rest of the connection section, including rows below the current viewport.
+        awaitPageText(
+            R.string.network_kernel_title,
+            absent = listOf(R.string.companion_install_action, R.string.companion_reinstall_action),
+        )
         return singleStatusReadGrant(profileUser).also { grant ->
             assertEquals(existingUris + grant.uri, resolver.persistedUriPermissions.map { it.uri }.toSet())
         }
@@ -890,23 +965,35 @@ class CrossProfileStatusSharingInstrumentedTest {
         Until.findObject(By.pkg(app.packageName).textContains(app.getString(label))), UI_TIMEOUT_MS,
     )) { "Tekit did not show ${app.getString(label)}" }
 
-    private fun clickPageLink(label: Int) {
-        val link = exactText(label)
+    private fun clickPageLink(label: Int, direction: Direction = Direction.DOWN) =
+        awaitPageText(label, direction) { it.click() }
+
+    private fun awaitPageText(
+        label: Int,
+        direction: Direction = Direction.DOWN,
+        absent: List<Int> = emptyList(),
+        onFound: (UiObject2) -> Unit = {},
+    ) {
+        val selector = exactText(label)
         val page = By.pkg(app.packageName).scrollable(true)
         val deadline = SystemClock.elapsedRealtime() + UI_TIMEOUT_MS
         do {
             try {
-                val target = device.wait(Until.findObject(link), 200L)
+                val target = device.wait(Until.findObject(selector), 200L)
+                for (unexpected in absent) {
+                    assertFalse("Primary showed ${app.getString(unexpected)} before ${app.getString(label)}",
+                        device.hasObject(exactText(unexpected)))
+                }
                 if (target != null) {
-                    target.click()
+                    onFound(target)
                     return
                 }
-                device.findObject(page)?.scroll(Direction.DOWN, 0.7f)
+                device.findObject(page)?.scroll(direction, if (absent.isEmpty()) 0.7f else 0.5f)
             } catch (_: StaleObjectException) {
                 // Scrolling can replace Compose accessibility nodes. Resolve them again on the next pass.
             }
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Tekit did not offer ${app.getString(label)}")
+        throw AssertionError("Tekit did not show ${app.getString(label)}")
     }
 
     private fun click(label: Int) {

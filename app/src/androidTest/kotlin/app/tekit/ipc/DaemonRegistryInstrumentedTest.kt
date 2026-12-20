@@ -20,33 +20,51 @@ import app.tekit.ipc.testfixture.FirstRegistryBinderService
 import app.tekit.ipc.testfixture.RegistryHandshakeFixture
 import app.tekit.ipc.testfixture.SecondRegistryBinderService
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.primary.PrimaryCompanionSetup
 import app.tekit.primary.PrimaryDaemonSession
 import app.tekit.primary.PrimaryDaemonSession.State
+import app.tekit.primary.PrimaryState
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
+import app.tekit.state.AppConfig
+import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
+import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.DockOpenMode
 import java.io.Closeable
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 
 class DaemonRegistryInstrumentedTest {
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext
     private var attachedFixture = false
 
-    @Test
-    fun remoteHandshakeRejectsMismatchedStatusAndRestoresSurvivorAfterDeath() = runBlocking {
+    @Before
+    fun requireUnmanagedMainUser() {
         assumeFalse(InstrumentationRegistry.getArguments().containsKey("managedProfileUser"))
         assumeTrue("The Binder fixture runs in Main User", currentUserId() == Endpoints.USER_ID)
         val users = checkNotNull(app.getSystemService(UserManager::class.java))
@@ -59,7 +77,10 @@ class DaemonRegistryInstrumentedTest {
         assertFalse("The activation service must be inactive", EngineerModeActivationService.isConnected())
         assertFalse("The registry must start disconnected", DaemonRegistry.isConnected())
         assertFalse("The registry must start idle", DaemonRegistry.isAttaching())
+    }
 
+    @Test
+    fun remoteHandshakeRejectsMismatchedStatusAndRestoresSurvivorAfterDeath() = runBlocking {
         val readyAttachments = mutableListOf<DaemonRegistry.Attachment>()
         val session = PrimaryDaemonSession(this, { RegistryHandshakeFixture.policy }, { readyAttachments += it })
         val observer = session.start()
@@ -141,6 +162,90 @@ class DaemonRegistryInstrumentedTest {
         })
     }
 
+    @Test
+    fun remoteCompanionSetupReplyPersistsSuccessOnlyAfterExplicitRetry() = runBlocking {
+        val directory = Files.createTempDirectory(app.cacheDir.toPath(), "companion-setup-").toFile()
+        val fixtureJob = Job(coroutineContext.job)
+        val scope = CoroutineScope(coroutineContext + fixtureJob)
+        try {
+            val file = directory.resolve(AppStateStore.FILE_NAME)
+            val store = AppStateStore(file)
+            val pending = AppState(
+                config = AppConfig(allowDocumentsUi = true, autoActivation = false),
+                companionSetupIntent = CompanionSetupIntent.PENDING,
+                vpnWanted = false,
+                dockOpenMode = DockOpenMode.OVERLAY,
+            )
+            store.loadOrSeed(pending)
+            var published = AppState()
+            val record = PrimaryState(store, scope, { published }, { state, _ -> published = state }) { error(it) }
+            record.start {}
+            assertNull(withTimeout(WAIT_MS) { record.awaitLoad() })
+
+            fun assertRecord(expected: AppState) {
+                assertEquals(expected, record.state)
+                assertEquals(expected, AppStateCodec.decode(file.readText()))
+            }
+
+            lateinit var setup: PrimaryCompanionSetup
+            val session = PrimaryDaemonSession(scope, { record.state.toDevicePolicy() }, { setup.onDaemonReady(it) })
+            val setupError = CompletableDeferred<Pair<String, DaemonRegistry.Attachment?>>()
+            setup = PrimaryCompanionSetup(scope, record, session, MutableStateFlow<Long?>(null)) { message, attachment ->
+                setupError.complete(message to attachment)
+            }
+            setup.observeConnection()
+            session.start()
+            FixtureBinding(
+                app, FirstRegistryBinderService::class.java, RegistryHandshakeFixture.COMPANION_SETUP_ACTION,
+            ).use { first ->
+                val daemon = first.connect()
+                DaemonRegistry.attach(daemon)
+                attachedFixture = true
+                val attachment = checkNotNull(DaemonRegistry.attachment())
+                val initial = awaitReady(session, attachment)
+                val (error, failedAttachment) = withTimeout(WAIT_MS) { setupError.await() }
+                assertSame(attachment, failedAttachment)
+                assertEquals(
+                    "域外 Companion 设置未完成，2 项失败：UNAVAILABLE：fixture prerequisite unavailable；" +
+                        "IO_ERROR：fixture write failed",
+                    error,
+                )
+                withTimeout(WAIT_MS) { setup.operation.first { it == null } }
+                assertRecord(pending)
+
+                val automaticSetupCalls = handshakeCalls + Methods.CompanionSetup.name
+                val client = session.requireReadyClient()
+                assertEquals(automaticSetupCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
+
+                // Await onReady as well so a replay cannot race the trace read.
+                withTimeout(WAIT_MS) { checkNotNull(session.retry()).join() }
+                assertEquals(initial.status, awaitReady(session, attachment).status)
+                assertNull(setup.operation.value)
+                val rehandshakeCalls = automaticSetupCalls + handshakeCalls
+                assertEquals(rehandshakeCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
+                assertRecord(pending)
+
+                assertNull(withTimeout(WAIT_MS) { setup.retry() })
+                assertRecord(pending.copy(companionSetupIntent = CompanionSetupIntent.DONE, companionInstalled = true))
+                assertEquals(
+                    rehandshakeCalls + Methods.CompanionSetup.name,
+                    client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
+                )
+            }
+            awaitDisconnection()
+            assertFalse("The activation service must stay inactive", EngineerModeActivationService.isConnected())
+        } finally {
+            withContext(NonCancellable) {
+                fixtureJob.cancelAndJoin()
+                check(directory.deleteRecursively()) { "Unable to delete the temporary Companion setup record" }
+            }
+        }
+
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("tekitCompanionSetupReply", "passed")
+        })
+    }
+
     @After
     fun verifyFixtureCleanup() {
         if (attachedFixture) runBlocking { awaitDisconnection() }
@@ -170,8 +275,12 @@ class DaemonRegistryInstrumentedTest {
         assertEquals("The registry did not disconnect after closing the last fixture binding", true, disconnected)
     }
 
-    private class FixtureBinding(private val app: Context, service: Class<out Service>) : ServiceConnection, Closeable {
-        private val intent = Intent(app, service)
+    private class FixtureBinding(
+        private val app: Context,
+        service: Class<out Service>,
+        action: String? = null,
+    ) : ServiceConnection, Closeable {
+        private val intent = Intent(app, service).setAction(action)
         private val token = CompletableDeferred<IBinder>()
         private var bound = false
 
