@@ -2,7 +2,7 @@
 
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
-// Primary in an administrator-provisioned work profile. The installer verifies the managed App
+// Primary in a new or verified tekit work profile. The installer verifies the managed App
 // package and target marker, and reports the optional daemon process observation.
 
 const crypto = require('node:crypto');
@@ -517,7 +517,7 @@ async function bootstrapPhase(run, options) {
     const outcome = outcomes.length === 1 ? /^tekit-adb: daemon-assist (process-observed|failed)$/.exec(outcomes[0]) : null;
     run.daemonAssist = result.timedOut ? 'timed-out' : outcome?.[1] ?? 'unreported';
     for (const line of result.stderr.split(/\r?\n/)) {
-        if (/^tekit-adb: (Deployment WakeLock unavailable|Could not release the deployment WakeLock)\b/.test(line)) {
+        if (/^tekit-adb: Could not release the deployment WakeLock\b/.test(line)) {
             options.log(`[installer] warning: ${oneLine(line)}`);
         }
     }

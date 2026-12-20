@@ -42,11 +42,14 @@ class BootstrapPreflightTest {
     fun releasesAtDeadlineWhenDeploymentIsStillRunning() {
         val releases = AtomicInteger()
         val released = CountDownLatch(1)
-        deployWithWakeLock(10, release = {
-            releases.incrementAndGet()
-            released.countDown()
-        }) {
-            assertTrue(released.await(5, TimeUnit.SECONDS))
+        assertThrows(BootstrapFailure::class.java) {
+            deployWithWakeLock(10, release = {
+                releases.incrementAndGet()
+                released.countDown()
+            }) { requireWakeLock ->
+                assertTrue(released.await(5, TimeUnit.SECONDS))
+                requireWakeLock()
+            }
         }
         assertEquals(1, releases.get())
     }

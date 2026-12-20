@@ -1,4 +1,4 @@
-package app.tekit.daemon.profile
+package app.tekit.adb
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

@@ -7,8 +7,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 
 /**
- * Reads the managed-profile user id that the uid 1000 bootstrap helper publishes in
- * `Settings.Global`.
+ * Reads the work profile pointer published by Bootstrap in `Settings.Global`.
  *
  * The marker is the decimal id of a user other than the main user. A missing, malformed, or
  * out-of-range value has no target, and a failed Settings read is reported and yields the same

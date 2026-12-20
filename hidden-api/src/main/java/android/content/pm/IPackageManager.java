@@ -22,6 +22,10 @@ public interface IPackageManager extends IInterface {
     /** Android 9 AIDL: boolean hasSystemFeature(String name, int version). */
     boolean hasSystemFeature(String name, int version) throws RemoteException;
 
+    /** Android 9 AIDL: install the device's existing package for a single user. */
+    int installExistingPackageAsUser(String packageName, int userId, int installFlags,
+            int installReason) throws RemoteException;
+
     void deletePackageVersioned(VersionedPackage versionedPackage, IPackageDeleteObserver2 observer,
             int userId, int flags) throws RemoteException;
 

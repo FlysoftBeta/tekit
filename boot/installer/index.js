@@ -15,10 +15,10 @@ const {
 
 const USAGE = `Usage: node boot/installer/index.js [options]
 
-An authorized administrator first completes Android work profile provisioning with tekit as
-Profile Owner and unlocks both the main user and the work profile. The installer pushes the App
-APK (and an optional opaque appConfig) over adb. The helper verifies the provisioned profile,
-deploys Primary, verifies that its page is ready, and reports optional daemon assistance.
+Unlock Main User and authorize this host over ADB. The installer pushes the App APK and any
+optional appConfig. Bootstrap creates a managed profile when Android permits it, or verifies
+an existing unlocked tekit-managed profile. It checks the Primary page's readiness and reports
+optional daemon assistance separately. Existing profiles are never pruned.
 
 Options:
   --config <path>   Installer config. Default: boot/config/installer.json.

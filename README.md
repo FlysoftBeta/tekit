@@ -8,9 +8,9 @@
 
 3.0.0 面向全新部署。跨主版本的资料、应用安装位置、设备策略与运行状态不提供自动迁移。配置记录按独立的格式版本校验，详见[状态与配置](docs/implementation/state.md)。[应用更新](docs/idea/update.md)适用于相同部署结构内的包替换。
 
-获授权的设备管理员在已解锁的 Main User 中打开「tekit 管理员部署」，通过 Android 的工作资料注册流程核对并确认 tekit 的管理权限。已有资料或第三方管理策略由设备管理员处理，系统提示移除现有资料时应取消部署。
+在适配的 Android 9 设备上，解锁 Main User、关闭锁屏界面并停留在 Main User，然后在设备上授权 Host 的 ADB 连接。Bootstrap 使用指针指定的工作资料。没有指针时，Bootstrap 请求 Android 创建工作资料，成功后写入指针，再安装 Primary 并登记 Profile Owner。流程见 [首次安装](docs/idea/first-install.md)。
 
-工作资料注册完成并启用后，由设备使用者解锁 Main User 和工作资料，关闭锁屏界面，停留在 Main User 并在设备上授权 ADB 连接。Host 使用 Node.js 20 或更高版本执行 [Bootstrap](docs/idea/first-install.md)。在项目根目录准备本地配置，将 `apk` 设置为用于注册的同一签名 APK 路径。已有配置时直接核对其内容。
+Host 使用 Node.js 20 或更高版本。在项目根目录准备本地配置，将 `apk` 设置为签名部署 APK 的路径。若设备已安装 `app.tekit` 且 Bootstrap 要新建工作资料，使用与设备上现有基准 APK 完全相同的文件。已有配置时直接核对其内容。
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null

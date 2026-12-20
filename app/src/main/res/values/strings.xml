@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="launcher_label">tekit</string>
-    <string name="profile_provisioning_title">tekit 管理员部署</string>
-    <string name="profile_provisioning_prompt">此入口供设备管理员部署新的工作资料。请在 Android 中核对并确认 tekit 的管理权限。若系统提示移除现有工作资料，请取消部署。</string>
-    <string name="profile_provisioning_start">打开系统部署</string>
-    <string name="profile_provisioning_unavailable">当前设备或系统策略不允许部署新的工作资料，或此设备已有资料。请联系设备管理员核对。</string>
-    <string name="profile_provisioning_started">Android 已接受部署请求。请完成系统配置并启用、解锁工作资料，再继续 Bootstrap 安装。</string>
-    <string name="profile_provisioning_cancelled">Android 未接受部署请求。请核对系统提示和设备策略。</string>
     <string name="dock_label">tekit Dock</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>

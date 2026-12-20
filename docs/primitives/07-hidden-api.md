@@ -164,11 +164,8 @@ wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId)   // 回到
 在 Android 9 上，system Context 的 `UserManager` 提供隐藏的 profile 方法，按设备上的签名反射调用。
 
 ```kotlin
-// Android 9 的隐藏方法
-val getProfiles = manager.javaClass.getMethod(
-    "getProfiles", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-)
-val profiles = getProfiles.invoke(manager, parentUserId, false) // false: 含禁用 profile
+val getProfiles = manager.javaClass.getMethod("getProfiles", Int::class.javaPrimitiveType)
+val profiles = getProfiles.invoke(manager, parentUserId)
 
 val remove = manager.javaClass.getMethod(
     "removeUser", Int::class.javaPrimitiveType,
@@ -179,15 +176,18 @@ val getUserInfo = manager.javaClass.getMethod("getUserInfo", Int::class.javaPrim
 val exists = getUserInfo.invoke(manager, userId) != null
 ```
 
-- 部分构建提供一参 `getProfiles(int)`，返回启用及禁用的 profile。
+- AOSP Android 9 的 `UserManager.getProfiles(int)` 查询整个资料组，包含自身和禁用的资料，过滤正在创建或删除的资料。启用子集由 `UserManager.getEnabledProfiles(int)` 查询。Binder 层对应 `IUserManager.getProfiles(int, boolean enabledOnly)`。跨用户查询资料组要求 `MANAGE_USERS` 或 `CREATE_USERS`。[AOSP UserManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/UserManager.java#L2268-L2315) · [AOSP IUserManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/IUserManager.aidl#L55-L58) · [AOSP UserManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/UserManagerService.java#L656-L736)
 - `removeUser(int)` 是 UserManager 的隐藏方法，应用 Android 用户删除限制。布尔返回值表示平台是否接受请求。删除是异步的，用户可处于删除中。
 - `getUserInfo(int)` 按用户 ID 返回 `UserInfo` 或 null，可读到 `getProfiles` 省略的删除中用户。删除确认按目标 ID 回读。方法缺失或读失败表示无法确认用户状态。
 - 隐藏类 `UserInfo` 的 `id` 和 `flags` 是可反射读取的公开字段。`FLAG_INITIALIZED = 0x10`、
   `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`。
   `FLAG_DISABLED` 位未设置时表示已启用。
 - 公开的 `isQuietModeEnabled(UserHandle)`、`isUserRunning(UserHandle)` 和 `isUserUnlocked(UserHandle)`
-  分别查询安静模式、运行与解锁状态。
+  分别查询安静模式、运行状态和凭据加密存储的解锁状态。资料可供需要该存储的应用运行时，
+  资料已启用、安静模式关闭、用户已启动且已解锁。`isUserRunning` 对前台和后台用户均可返回 `true`。
+  查询其他资料组的运行或解锁状态要求 `MANAGE_USERS` 或 `INTERACT_ACROSS_USERS`。
   可通过 `UserHandle.getUserHandleForUid(userId * 100000)` 得到用户句柄，`UserHandle.of(int)` 属于隐藏 API。
+  [AOSP 运行与解锁查询](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/UserManager.java#L1440-L1544) · [AOSP 安静模式查询](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/UserManager.java#L2440-L2455) · [AOSP UserManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/UserManagerService.java#L1107-L1153)
 - 包的枚举和 `FEATURE_MANAGED_USERS` 查询走 `IPackageManager`：Android 9 的
   `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
   `MATCH_ANY_USER = 0x00400000`、`MATCH_UNINSTALLED_PACKAGES = 0x00002000`；`hasSystemFeature(name, version)`
@@ -202,13 +202,21 @@ val exists = getUserInfo.invoke(manager, userId) != null
 
 ## 7.8 DPC 工作资料注册
 
-- `PackageManager.hasSystemFeature(FEATURE_MANAGED_USERS)` 查询设备是否支持托管用户。`DevicePolicyManager.isProvisioningAllowed(ACTION_PROVISION_MANAGED_PROFILE)` 查询当前调用方能否按系统政策发起工作资料注册。实际注册由系统 Activity 与用户确认流程执行。[Android DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
-- `Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)` 可通过 `EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` 指定调用方同包的 `DeviceAdminReceiver` 组件，值为 `ComponentName`。注册 Activity 返回 `RESULT_OK` 表示同步部分成功，完整注册结果由系统回调确认。[Android 工作资料注册](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
-- 系统在工作资料中向 DPC 发送 `ACTION_PROFILE_PROVISIONING_COMPLETE`，由 `DeviceAdminReceiver.onProfileProvisioningComplete(Context, Intent)` 接收。DPC 完成初始化后，用 `DevicePolicyManager.setProfileEnabled(admin)` 启用当前工作资料。[Android Enterprise DPC 指南](https://developer.android.com/work/dpc/build-dpc#finish-enabling-the-work-profile)
+- Android 9 的 `IDevicePolicyManager.getDeviceOwnerComponent(true)` 查询调用用户的 Device Owner。跨用户查询要求 `MANAGE_USERS`。`getActiveAdmins(userId)` 返回活动管理员列表，管理员的激活状态和 Owner 身份是两项独立事实。[AOSP Device Owner 查询](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L6770-L6785)
+- Android 9 分别检查新增工作资料和新增普通用户的限制。工作资料注册检查会核验发起包所属的 UID，并判断新增限制是否适用于发起注册的管理者。设置限制的管理者可在系统判定该限制对自己不生效时发起注册。[AOSP 调用身份检查](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10115-L10136) · [AOSP 工作资料注册条件](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10214-L10255)
+
+- `PackageManager.hasSystemFeature(FEATURE_MANAGED_USERS)` 查询设备是否支持托管用户。`DevicePolicyManager.isProvisioningAllowed(ACTION_PROVISION_MANAGED_PROFILE)` 返回当前调用包是否可按系统策略发起工作资料注册。Android 系统负责注册、用户确认和 Profile Owner 授权，授权作用于注册的工作资料。[Android DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE) · [AOSP DevicePolicyManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L10899-L10917)
+- `Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)` 可通过 `EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` 指定调用方同包的 `DeviceAdminReceiver` 组件，值为 `ComponentName`。Activity 返回 `RESULT_OK` 表示同步部分成功。系统在工作资料中向 DPC 发送 `ACTION_PROFILE_PROVISIONING_COMPLETE`，由 `DeviceAdminReceiver.onProfileProvisioningComplete(Context, Intent)` 接收。[AOSP Android 9 注册 Intent](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/admin/DevicePolicyManager.java#L160-L208) · [Android Enterprise DPC 指南](https://developer.android.com/work/dpc/build-dpc#finish-enabling-the-work-profile)
+- `DevicePolicyManager.isProfileOwnerApp(packageName)` 在指定包是调用用户的 Profile Owner 时返回 `true`。`isAdminActive(admin)` 按调用用户和 `ComponentName` 返回管理员组件是否启用。隐藏的 `isAdminActiveAsUser(admin, userId)` 对其他用户执行同一查询时应用 `INTERACT_ACROSS_USERS_FULL` 权限检查。Android 9 的 DPM 服务不可用时，两类查询返回 `false`。[AOSP 管理员组件查询](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/admin/DevicePolicyManager.java#L1806-L1830) · [AOSP Profile Owner 查询](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/admin/DevicePolicyManager.java#L5479-L5499) · [AOSP DevicePolicyManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L3739-L3748)
+- `DevicePolicyManager.setProfileEnabled(admin)` 返回 `void`。系统检查调用者是当前工作资料的有效 Profile Owner，不满足时抛出 `SecurityException`。资料已启用时该调用直接返回。资料的启用状态可从 `UserInfo.flags` 读回。[AOSP DevicePolicyManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/app/admin/DevicePolicyManager.java#L5437-L5454) · [AOSP DevicePolicyManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/devicepolicy/java/com/android/server/devicepolicy/DevicePolicyManagerService.java#L7695-L7724)
 
 ## 7.9 工作资料软件包保留策略
 
-参考策略的输入是已安装软件包的名称与 `ApplicationInfo.flags`。取 `FLAG_SYSTEM`（`0x00000001`）已置位、包名非空白且不在下列保留集合中的名称，去重后按名称排序，得到 `disallowedPackages` 字符串数组。`FLAG_UPDATED_SYSTEM_APP`（`0x00000080`）单独置位不满足系统包条件。
+AOSP Android 9 的隐藏方法 `UserManager.createProfileForUser(String name, int flags, int parentUserId, String[] disallowedPackages)` 返回新资料的 `UserInfo`，无法创建时返回 `null`。`FLAG_MANAGED_PROFILE` 对应工作资料。系统按 `flags` 检查创建权限，仅设置该位时接受 `MANAGE_USERS` 或 `CREATE_USERS`，并检查调用用户的 `DISALLOW_ADD_MANAGED_PROFILE`、父用户资格和资料数量上限。权限不足时抛出 `SecurityException`。[AOSP UserManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/UserManager.java#L1852-L1888) · [AOSP 创建权限](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/UserManagerService.java#L1883-L1899) · [AOSP 用户创建策略](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/UserManagerService.java#L2558-L2638)
+
+`disallowedPackages` 以包名指定新资料初始安装时排除的系统包。AOSP Android 9 的包服务按资料用户 ID 设置安装位，系统包在排除数组之外时默认安装。该数组的作用范围为初始安装，Profile Owner 的注册由 Android 单独处理。AOSP Android 10 提供相同四参签名，Android 11 的带排除数组重载增加 `String userType`，工作资料类型为 `UserManager.USER_TYPE_PROFILE_MANAGED`。[AOSP Android 9 包服务](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/Settings.java#L4100-L4127) · [AOSP Android 10 UserManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/os/UserManager.java#L2065-L2091) · [AOSP Android 11 UserManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-11.0.0_r1/core/java/android/os/UserManager.java#L2879-L2907)
+
+参考策略的输入是已安装软件包的名称与 `ApplicationInfo.flags`。取 `FLAG_SYSTEM`（`0x00000001`）已置位、包名非空白且不在下列 14 个包的保留集合中的名称，去重后按名称排序，得到 `disallowedPackages` 字符串数组。仅有 `FLAG_UPDATED_SYSTEM_APP`（`0x00000080`）的记录不进入排除数组。[AOSP ApplicationInfo](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/content/pm/ApplicationInfo.java#L139-L194)
 
 ```text
 android
@@ -226,3 +234,9 @@ com.android.settings
 com.android.keychain
 com.sprd.engineermode
 ```
+
+`IPackageManager.getInstalledPackages(0, profileUserId).getList()` 返回目标资料当前已安装且对调用方可见的包，查询受跨用户权限约束。使用 `MATCH_ANY_USER` 或 `MATCH_UNINSTALLED_PACKAGES` 时，结果可包含目标资料未安装的包，返回条目的 `ApplicationInfo.FLAG_INSTALLED` 表示该包在目标资料中的安装状态。[AOSP PackageManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageManagerService.java#L7881-L7927) · [AOSP PackageParser](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/content/pm/PackageParser.java#L7389-L7400)
+
+## 7.10 CPU 唤醒锁
+
+`PowerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)` 返回 `WakeLock`。持有锁期间 CPU 保持运行，屏幕可以关闭。调用 `acquire(timeoutMillis)` 获取带超时的锁，调用 `release()` 可提前释放，两者均返回 `void`。获取和释放要求 `android.permission.WAKE_LOCK`。用户解锁状态由 [资料状态 API](#77-用户与-managed-profile) 独立报告。[AOSP PowerManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/PowerManager.java#L117-L125) · [AOSP WakeLock](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/os/PowerManager.java#L1480-L1559) · [AOSP PowerManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/power/PowerManagerService.java#L4140-L4185)

@@ -69,7 +69,11 @@ private inline fun <T> queryUnlockState(subject: String, read: () -> T): T = try
     throw BootstrapFailure("Could not confirm $subject: ${failure.describe()}", failure)
 }
 
-internal fun <T> holdDeploymentWakeLock(context: Context, warn: (String) -> Unit, deploy: () -> T): T {
+internal fun <T> holdDeploymentWakeLock(
+    context: Context,
+    warn: (String) -> Unit,
+    deploy: (requireWakeLock: () -> Unit) -> T,
+): T {
     val lock = try {
         if (context.checkPermission(Manifest.permission.WAKE_LOCK, Process.myPid(), Process.myUid()) !=
             PackageManager.PERMISSION_GRANTED
@@ -80,10 +84,10 @@ internal fun <T> holdDeploymentWakeLock(context: Context, warn: (String) -> Unit
         power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tekit:primary-deployment").apply {
             setReferenceCounted(false)
             acquire(DEPLOYMENT_WAKE_LOCK_TIMEOUT_MS)
+            check(isHeld) { "PowerManager did not acquire the deployment WakeLock" }
         }
     } catch (failure: RuntimeException) {
-        warn("Deployment WakeLock unavailable (${failure.describe()})")
-        return deploy()
+        throw BootstrapFailure("Could not acquire the deployment WakeLock (${failure.describe()})", failure)
     }
     return deployWithWakeLock(DEPLOYMENT_WAKE_LOCK_TIMEOUT_MS, release = {
         try {
@@ -94,11 +98,23 @@ internal fun <T> holdDeploymentWakeLock(context: Context, warn: (String) -> Unit
     }, deploy = deploy)
 }
 
-internal fun <T> deployWithWakeLock(timeoutMs: Long, release: () -> Unit, deploy: () -> T): T {
+internal fun <T> deployWithWakeLock(
+    timeoutMs: Long,
+    release: () -> Unit,
+    deploy: (requireWakeLock: () -> Unit) -> T,
+): T {
     // PowerManager schedules its timeout on an ActivityThread handler. app_process does not run
     // the main looper, so a worker also bounds the lock while synchronous deployment is blocked.
     val guard = Any()
     var released = false
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+    fun requireHeld() {
+        synchronized(guard) {
+            if (released || System.nanoTime() - deadline >= 0) {
+                throw BootstrapFailure("The deployment WakeLock expired after $timeoutMs ms")
+            }
+        }
+    }
     fun releaseOnce() {
         synchronized(guard) {
             if (released) return
@@ -111,7 +127,7 @@ internal fun <T> deployWithWakeLock(timeoutMs: Long, release: () -> Unit, deploy
     }
     try {
         timeoutWorker.schedule(Runnable(::releaseOnce), timeoutMs, TimeUnit.MILLISECONDS)
-        return deploy()
+        return deploy(::requireHeld).also { requireHeld() }
     } finally {
         releaseOnce()
         timeoutWorker.shutdownNow()

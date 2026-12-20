@@ -224,21 +224,6 @@
                 android:resource="@xml/engineer_mode_accessibility" />
         </service>
 
-        <activity
-            android:name=".primary.ProfileProvisioningActivity"
-            android:directBootAware="false"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="@string/profile_provisioning_title"
-            android:launchMode="singleTop"
-            android:process=":primary_admin"
-            android:taskAffinity="">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
         <receiver
             android:name=".primary.PrimaryAdminReceiver"
             android:exported="true"
@@ -246,7 +231,6 @@
             android:process=":primary_admin">
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
             </intent-filter>
             <meta-data
                 android:name="android.app.device_admin"

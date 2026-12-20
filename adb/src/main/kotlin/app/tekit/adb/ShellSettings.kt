@@ -28,8 +28,13 @@ internal object ShellSettings {
 
     fun putSecure(key: String, value: String) = write(SECURE_PUT, key, value)
 
-    private fun read(method: String, key: String): String? =
-        settings.call(method, key, userArguments())?.getString(VALUE)
+    @Suppress("DEPRECATION")
+    private fun read(method: String, key: String): String? {
+        val result = checkNotNull(settings.call(method, key, userArguments())) {
+            "the settings provider did not return a result for $key"
+        }
+        return result.get(VALUE) as String?
+    }
 
     private fun write(method: String, key: String, value: String) {
         settings.call(method, key, userArguments().apply { putString(VALUE, value) })

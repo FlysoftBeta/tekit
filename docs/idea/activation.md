@@ -29,6 +29,6 @@ Companion 在屏幕解锁、Android 已连接无障碍服务且目标标记可�
 
 ## 启动和停止的边界
 
-Bootstrap 校验已由 Android 托管注册的资料后启动 Daemon，安装更新安排同一目标的 Daemon 替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。域内包操作和两侧 VPN 可独立运行，在线依赖见[架构](../architecture/README.md#daemon-dependencies)。
+Bootstrap 收到 Primary 就绪回执后尝试启动 Daemon，安装更新安排同一目标的 Daemon 替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。域内包操作和两侧 VPN 可独立运行，在线依赖见[架构](../architecture/README.md#daemon-dependencies)。
 
 Main User 尚未安装 Companion 时，可以从 [首次安装](first-install.md) 恢复 Bootstrap，也可在 Daemon 接入后通过 [Companion 设置](companion.md) 安装它。直接替换见 [安装更新](update.md)，删除范围见 [移除](removal.md)。

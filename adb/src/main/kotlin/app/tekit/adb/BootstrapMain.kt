@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
+import android.net.LocalServerSocket
 import android.os.Looper
+import android.os.Process
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.util.Base64
@@ -37,10 +39,9 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
 /**
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
- * Bootstrap verifies the Android Profile Owner and readiness of the main user's managed profile
- * before installing the APK into that user. It records the verified target, configures the managed
- * Primary's permissions and VPN AppOp, then starts Primary. It reports the optional daemon
- * assistance after the formal deployment result.
+ * Bootstrap installs Primary in a new Android work profile or a ready tekit-managed profile.
+ * It verifies the Profile Owner, records the target, and waits for the Primary startup receipt.
+ * It reports daemon assistance after formal deployment.
  */
 object BootstrapMain {
     @JvmStatic
@@ -176,11 +177,13 @@ object BootstrapMain {
 /** The ordered bootstrap steps; each one either finishes or throws [BootstrapFailure]. */
 private object Bootstrap {
     fun run(apkPath: String, appConfigBase64: String?) {
+        if (Process.myUid() != Endpoints.SHELL_UID) {
+            throw BootstrapFailure("Bootstrap requires the Android ADB shell identity")
+        }
         val systemContext = ShellContext.systemContext()
         // The system Context reports `android` (uid 1000); settings and AppOps must be attributed
         // to com.android.shell (uid 2000), so they use its package Context.
         val shellContext = ShellContext.shellContext(systemContext)
-        requireMainUserUnlocked(shellContext)
         val metadata = ApkMetadata.read(systemContext.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure(
@@ -194,33 +197,43 @@ private object Bootstrap {
                 "signature=${metadata.signature}",
         )
 
-        val profiles = ProvisionedProfile(shellContext)
-        val managedUserId = profiles.requireReady()
-        Log.i(TAG, "verified the Android Profile Owner for managed profile user $managedUserId")
-        requireMainUserUnlocked(shellContext)
-        ensureInstallWhitelist()
-        val managedSourceDir = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) {
-            installApk(apkPath, managedUserId)
-            verifyManagedInstalled(managedUserId, metadata.versionCode)
-            profiles.requireReady(managedUserId)
-            profiles.recordTarget(managedUserId)
-            grantStoragePermissions(managedUserId)
-            // The managed Primary runs its own VPN core, so the AppOp is set before it launches.
-            allowVpnAppOp(shellContext, managedUserId)
-            profiles.requireReady(managedUserId)
-            requireMainUserUnlocked(shellContext)
-            val startup = PrimaryStartup(managedUserId, metadata.versionCode)
-            startManagedPrimary(managedUserId, appConfigBase64, startup.request)
-            startup.awaitReceipt()
-            verifyManagedInstalled(managedUserId, metadata.versionCode).also {
-                profiles.requireReady(managedUserId)
-                profiles.requireRecordedTarget(managedUserId)
+        val deployment = deploymentLock().use {
+            holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
+                requireMainUserUnlocked(shellContext)
+                val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
+                val installed = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
+                    if (freshProfile) {
+                        ShellInstaller.installForNewProfile(
+                            File(apkPath), Endpoints.APP_PACKAGE, userId, shellContext.packageName,
+                        )
+                    } else {
+                        ensureInstallWhitelist()
+                        installApk(apkPath, userId)
+                    }
+                    verifyManagedInstalled(userId, metadata.versionCode)
+                }
+                requireWakeLock()
+                grantStoragePermissions(installed.userId)
+                allowVpnAppOp(shellContext, installed.userId)
+                requireMainUserUnlocked(shellContext)
+                requireWakeLock()
+                val startup = PrimaryStartup(installed.userId, metadata.versionCode)
+                startManagedPrimary(installed.userId, appConfigBase64, startup.request)
+                startup.awaitReceipt()
+                installed
             }
         }
+        val (managedUserId, managedSourceDir) = deployment
         System.out.println("$TAG: primary-ready user=$managedUserId versionCode=${metadata.versionCode}")
         System.out.flush()
         reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
         removePushedApk(apkPath)
+    }
+
+    private fun deploymentLock(): LocalServerSocket = try {
+        LocalServerSocket("${Endpoints.APP_PACKAGE}.primary-deployment")
+    } catch (failure: IOException) {
+        throw BootstrapFailure("Could not reserve the device's Primary deployment lock (${failure.describe()})", failure)
     }
 
     private fun warnWakeLock(message: String) {

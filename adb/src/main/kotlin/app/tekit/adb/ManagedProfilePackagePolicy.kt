@@ -1,12 +1,10 @@
-package app.tekit.daemon.profile
+package app.tekit.adb
 
 /** A package name and its `ApplicationInfo.flags`. */
 internal data class ProfilePackageFact(val name: String, val flags: Int)
 
 /**
- * Reference calculation for the 14-package retention policy. It maps a package inventory to
- * `disallowedPackages` without platform calls. Android selects the initial package set for DPC
- * deployment.
+ * Maps the Android system package inventory to the new profile's `disallowedPackages`.
  */
 internal object ManagedProfilePackagePolicy {
     /** `ApplicationInfo.FLAG_SYSTEM`. */

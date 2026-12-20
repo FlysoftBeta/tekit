@@ -2,7 +2,7 @@
 
 Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请求。域内流程由 Android 的公开 `PackageInstaller` 处理。域外流程由 Daemon 操作 Main User 的目录和软件包。各用户的包查询提供对应用户的安装事实，Android 可在用户之间共享同包名应用的版本。请求版本、目录版本和观测版本各有独立语义。
 
-首次部署在 Android 完成工作资料注册后由 Bootstrap 安装基准 APK，并用 Primary 页面就绪回执和安装复核结算。Daemon 辅助启动单独报告，流程见 [Bootstrap 实现](bootstrap-helper.md)。目录字段和刷新见 [mdm.md](mdm.md)，RPC 数据形状见 [protocol.md](protocol.md)，Companion 和资料的移除见 [removal.md](removal.md)。
+首次部署由 Bootstrap 在指针指定的工作资料中安装单个基准 APK，等待 Primary 页面就绪回执。新资料创建成功即写入指针。流程见 [Bootstrap 实现](bootstrap-helper.md)。目录字段和刷新见 [mdm.md](mdm.md)，RPC 数据形状见 [protocol.md](protocol.md)，Companion 和资料的移除见 [removal.md](removal.md)。
 
 ## 导入软件包
 

@@ -6,7 +6,7 @@ run on the build machine, never on the device.
 
 | Tool | Entry | Role |
 | --- | --- | --- |
-| Installer | `node boot/installer/index.js` | Runs the device-side `tekit-adb` helper, verifies Primary readiness and installation in the managed profile, and reports optional Daemon startup assistance |
+| Installer | `node boot/installer/index.js` | Deploys Primary into a new or verified tekit work profile, checks readiness and installation, and reports optional Daemon startup assistance |
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
 The composite release package carries this directory under `tekit/boot/`. The architecture,
@@ -55,13 +55,11 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 
 ## Installer
 
-In the unlocked Main User, an authorized administrator installs the signed APK through an approved
-channel and opens **tekit 管理员部署**. The entry point opens Android's work profile setup when the
-device supports managed users, the app sees no other profile, and device policy permits enrollment.
-Cancel if Android asks to remove an existing work profile. Android determines the initial set of
-enabled system apps in the profile. After enrollment, enable the work profile. The device user
-unlocks both users, dismisses the lock screen, leaves the Main User in the foreground, and authorizes
-the host's ADB connection on the device. Run the installer with the same signed APK.
+On a compatible Android 9 device, unlock Main User, dismiss the lock screen and leave Main User in
+the foreground. Authorize the host's ADB connection on the device. Run the installer with the signed
+APK. Bootstrap uses the profile named by `Settings.Global.tekit_managed_profile_user`. When the
+setting is absent, Bootstrap requests a new work profile from Android. It records the returned user
+ID before installing Primary or registering its Profile Owner. Android policy governs creation.
 
 ```powershell
 # from the project root
@@ -105,29 +103,18 @@ from `/data/local/tmp`, including on failure. Use the helper output and filtered
 
 The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed APK. In order it:
 
-1. Verifies that Main User is in the foreground, running and unlocked, with the lock screen
-   dismissed. Reads the APK metadata and requires package `app.tekit`.
-2. Verifies that the main user has exactly one managed profile, with an active tekit Profile Owner,
-   and that the profile is enabled, initialized, running, unlocked, and out of quiet mode.
-3. Rechecks Main User, prepares the install conditions and installs the single base APK into the
-   verified profile with a shell-owned PackageInstaller session. The helper attempts to hold a
-   partial wake lock for deployment, with a 180 s limit. A wake lock failure produces a warning.
-4. Checks the installed version and APK source path, rechecks the profile, and records its user ID as
-   `Settings.Global.tekit_managed_profile_user` when the marker is absent. An existing marker must
-   match that user ID.
-5. Grants the managed App both storage permissions and the `android:activate_vpn` AppOp.
-6. Rechecks the profile and Main User, then starts `app.tekit/.SettingsActivity` as the managed
-   user with a startup request and any installer appConfig. Waits up to 30 s for a matching receipt
-   from the resumed, focused Primary page with a loaded record and verified management authority.
-7. Rechecks the managed install, profile and marker, then reports
-   `tekit-adb: primary-ready user=<id> versionCode=<code>`.
-8. Attempts Daemon startup assistance on the engineering-mode page, reports the independent
-   `daemon-assist` result and deletes the pushed APK when it is under `/data/local/tmp`.
+1. Checks Main User and reads the metadata for the `app.tekit` base APK.
+2. Uses the stored user ID or asks Android to create a work profile and immediately stores the new
+   user ID. The 14-package retention list applies to new profiles.
+3. Installs Primary and ensures tekit is registered as Profile Owner in the target. Starts the
+   Primary settings page with a startup request and any installer appConfig. After a matching
+   receipt, reports `tekit-adb: primary-ready user=<id> versionCode=<code>`.
+4. Attempts Daemon startup on the engineering-mode page and reports the independent `daemon-assist`
+   result. The helper removes the pushed APK when it is under `/data/local/tmp`.
 
-Android owns profile enrollment and the Profile Owner assignment. Bootstrap stops on a missing or
-ambiguous profile, an unavailable policy query, a missing or third-party owner, or a conflicting
-marker. An authorized administrator verifies the device state and resolves enrollment or marker
-conflicts. A failed Bootstrap leaves completed steps in place, and a rerun verifies the target again.
+Android owns the profile and its management state. If Android refuses creation or an operation on
+the stored target fails, Bootstrap reports a deployment failure. On retry, a saved user ID is used
+again.
 The app's Companion setup is available after Primary establishes a Daemon session.
 
 ### Engineering-mode page
@@ -298,8 +285,8 @@ tekit/
 The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output, and the
 packaging step rewrites the example certificate path to the package-local `../../cert/iflytek.pem`.
 
-Run it on a host with Node.js 20+ and adb after completing work profile enrollment, unlocking both
-users and authorizing the host on the device.
+Run it on a host with Node.js 20+ and adb after unlocking Main User and authorizing the host on the
+device. Enable and unlock the work profile first if reusing one.
 
 ```powershell
 tar -xf (Get-Item develop\release\out\tekit-*.tar.zst)

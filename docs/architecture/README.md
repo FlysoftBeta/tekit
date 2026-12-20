@@ -52,7 +52,7 @@ flowchart LR
 | Companion 安装与设置、主侧设备策略、显示试调 | 是 | Primary 提交意图，Daemon 应用并读回 Main User 设备状态。Companion 的安装配置与 Android 管理身份、VPN 配对各有独立前提。 |
 | Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过主侧管理检查后，经自己的 Daemon 会话发起固定目标跳转。 |
 | tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
-| 首次部署与手动或自动激活 | 无需已在线 | 正式部署先由 Android 托管注册，Bootstrap 接续并启动 Daemon。激活负责启动 Daemon，用回连确认结果。 |
+| 首次部署与手动或自动激活 | 无需已在线 | Bootstrap 在指针指定的资料中部署 Primary，以页面回执确认就绪并单独报告 Daemon 辅助启动。激活负责启动 Daemon，用回连确认结果。 |
 | 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
 | 判断是否启用自动激活 | 否 | Companion 读取上次成功写入的 Main User 镜像。缺失或无效时禁止自动尝试。 |
 | 在 Companion 查看 Primary 保存的自动激活和 VPN 开关偏好 | 否 | 用户确认状态共享后，Companion 向已解锁且可用的 Primary 查询。该查询使用独立的 Android URI 读授权。 |
@@ -66,7 +66,7 @@ flowchart LR
 | Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
 | 状态共享 | Primary 保存发出的授权并提供两项已保存偏好的查询。Companion 保存授权 URI，前台显示查询结果。Android 管理 URI 访问权限，任一侧可撤销共享。 |
 | Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
-| Android 用户与安装状态 | Android 托管注册建立资料并赋予 Profile Owner 身份。用户服务与包服务提供当前事实，Bootstrap 校验资料并记录目标，Daemon 执行资料删除并清理标记。 |
+| Android 用户与安装状态 | Android 用户、设备策略和包服务管理资料、Profile Owner 与安装状态。Bootstrap 读写 tekit 工作资料指针，Daemon 执行资料删除并清理匹配的指针。 |
 | MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
 | 显示 | Daemon 拥有 Main User 的密度基线、运行中的试调计时和回退。Primary 保存试调记录。 |
 | VPN | Primary 拥有开启意图、核心和规则配置，Android 管理各用户的 VPN 策略与授权。Companion 创建 Main User TUN，跨资料会话管理租约和描述符交付。 |
@@ -87,7 +87,7 @@ flowchart LR
 | 应用目录 | OEM Provider 读写与目录刷新。同步仅应用经过审核的选择 | [MDM Provider](../primitives/02-mdmservice.md) · [OEM API](../primitives/04-api-server.md) |
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
-| 资料与跨用户会话 | Android 注册 Profile Owner，Bootstrap 校验并记录资料目标，Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
+| 资料与跨用户会话 | Bootstrap 请求 Android 创建资料并保存用户 ID，或使用指针指定的资料。Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
 | 状态共享 | Android 转交单条 URI 的读授权，Companion 直接查询 Primary 的只读 Provider | [跨资料 Intent 与 URI 读授权](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
@@ -96,9 +96,9 @@ flowchart LR
 
 ## 首次安装与资料建立
 
-Android 的工作资料托管注册建立 Managed Profile 并将 tekit 管理员组件注册为该资料的 Profile Owner。Bootstrap 接续已注册资料，验证 Main User 下有唯一的目标工作资料，确认 tekit 为已激活的资料所有者、资料已初始化且运行解锁，保存或核对资料标记。Bootstrap 在该资料中安装单个基础 APK，再启动 Primary 和固定目标的 Daemon。Primary 仅在新建记录时应用可选的安装器配置。Main User 的 Companion 与设备设置交由 Companion 设置完成。
+设备使用者解锁 Main User 并授权 ADB。Bootstrap 通过 `Settings.Global.tekit_managed_profile_user` 定位工作资料。指针缺失时，Bootstrap 请求 Android 创建工作资料，在创建成功后立即写入用户 ID，再安装 Primary 和登记 Profile Owner。Android 负责资料创建和管理权限。
 
-失败后已完成的注册、标记或安装可供 Bootstrap 重跑校验和复用。资料缺失、所有者不符或目标冲突时，部署停在校验阶段，由获授权的管理员处理。域内普通应用安装和 Daemon 的框架安装路径支持基础 APK 加拆分包。[首次安装构想](../idea/first-install.md) · [Bootstrap 实现](../implementation/bootstrap-helper.md)
+Bootstrap 等待 Primary 页面回执，主机据此核对部署。Daemon 辅助启动单独报告，Main User 的 Companion 与设备设置交由 Companion 设置。重跑使用已保存的同一个资料指针。[首次安装构想](../idea/first-install.md) · [Bootstrap 实现](../implementation/bootstrap-helper.md)
 
 <a id="companion-setup-intent"></a>
 

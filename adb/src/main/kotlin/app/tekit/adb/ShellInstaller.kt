@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.IPackageInstallerSession
 import android.content.pm.IPackageManager
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
 import android.os.RemoteException
@@ -15,7 +17,9 @@ import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
+import java.io.IOException
 import java.lang.reflect.InvocationTargetException
+import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -40,6 +44,39 @@ internal object ShellInstaller {
      * the only installer setting consulted.
      */
     fun install(apk: File, packageName: String, userId: Int) {
+        installSession(apk, packageName, userId, Endpoints.PACKAGE_INSTALLER_PACKAGE, replace = true)
+    }
+
+    /** Installs only for a newly created profile, using the shell package as the installer. */
+    fun installForNewProfile(apk: File, packageName: String, userId: Int, shellPackage: String) {
+        requireValidUserId(userId)
+        val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+            ?: throw BootstrapFailure("the package service is unavailable")
+        val existing = mapped("read the device's installed code for $packageName") {
+            packageManager.getPackageInfo(
+                packageName,
+                MATCH_ANY_USER or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                userId,
+            )
+        }
+        if (existing == null) {
+            installSession(apk, packageName, userId, shellPackage, replace = false)
+            return
+        }
+        requireMatchingApk(apk, existing, packageName)
+        val status = mapped("install the existing $packageName for work profile user $userId") {
+            packageManager.installExistingPackageAsUser(packageName, userId, 0, PackageManager.INSTALL_REASON_USER)
+        }
+        if (status != INSTALL_SUCCEEDED) {
+            throw BootstrapFailure("Android refused to install the existing $packageName in user $userId (status $status)")
+        }
+        val installed = mapped("read the installed $packageName for work profile user $userId") {
+            packageManager.getPackageInfo(packageName, 0, userId)
+        } ?: throw BootstrapFailure("Android did not report $packageName installed in work profile user $userId")
+        requireMatchingApk(apk, installed, packageName)
+    }
+
+    private fun installSession(apk: File, packageName: String, userId: Int, installerPackage: String, replace: Boolean) {
         requireValidUserId(userId)
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")
@@ -49,16 +86,12 @@ internal object ShellInstaller {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(packageName)
         params.setSize(apk.length())
-        allowReplaceAndDowngrade(params)
+        if (replace) allowReplaceAndDowngrade(params)
 
-        // The OEM only skips the user-action prompt when install_whitelist lists the package and
-        // the session names this installer; a null installer is derived from uid 2000, so the
-        // session would come back STATUS_PENDING_USER_ACTION.
         val sessionId = mapped(
-            "create the install session for user $userId as installer " +
-                Endpoints.PACKAGE_INSTALLER_PACKAGE,
+            "create the install session for user $userId as installer $installerPackage",
         ) {
-            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, userId)
+            installer.createSession(params, installerPackage, userId)
         }
         val raw = mapped("open the install session") { installer.openSession(sessionId) }
             ?: throw BootstrapFailure("install session $sessionId is unavailable")
@@ -80,11 +113,41 @@ internal object ShellInstaller {
                 failure,
             )
         }
-        receiver.await(packageName, userId)
+        try {
+            receiver.await(packageName, userId)
+        } catch (failure: Exception) {
+            if (!replace) abandon(session)
+            throw failure
+        }
         Log.i(
             TAG,
             "installed $packageName for user $userId from ${apk.absolutePath} in session $sessionId",
         )
+    }
+
+    private fun requireMatchingApk(apk: File, info: PackageInfo, packageName: String) {
+        val sourceDir = info.applicationInfo?.sourceDir
+            ?: throw BootstrapFailure("the device's existing $packageName has no readable base APK")
+        val matches = mapped("compare the requested and existing APKs for $packageName") {
+            info.splitNames.isNullOrEmpty() && apk.sha256().contentEquals(File(sourceDir).sha256())
+        }
+        if (!matches) {
+            throw BootstrapFailure("The device already has a different APK for $packageName. Use a deployment " +
+                "package that matches the installed APK.")
+        }
+    }
+
+    private fun File.sha256(): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val bytes = input.read(buffer)
+                if (bytes < 0) break
+                digest.update(buffer, 0, bytes)
+            }
+        }
+        return digest.digest()
     }
 
     /** Wraps the raw session binder in the public type, whose byte protocol matches the release. */
@@ -150,6 +213,8 @@ internal object ShellInstaller {
     } catch (failure: RemoteException) {
         throw mapFailure(what, failure)
     } catch (failure: RuntimeException) {
+        throw mapFailure(what, failure)
+    } catch (failure: IOException) {
         throw mapFailure(what, failure)
     } catch (failure: LinkageError) {
         throw mapFailure(what, failure)
@@ -228,8 +293,7 @@ internal object ShellInstaller {
                 PackageInstaller.STATUS_SUCCESS -> Unit
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> throw BootstrapFailure(
                     "installing $packageName for user $userId needs user confirmation " +
-                        "(status $status): check ${Endpoints.INSTALL_WHITELIST_KEY} and installer " +
-                        "${Endpoints.PACKAGE_INSTALLER_PACKAGE}; $message",
+                        "(status $status): $message",
                 )
                 else -> throw BootstrapFailure(
                     "the install session refused $packageName for user $userId " +
@@ -242,6 +306,8 @@ internal object ShellInstaller {
     private const val TAG = "tekit-adb"
     private const val BASE_APK = "base.apk"
     private const val SESSION_TIMEOUT_MS = 120_000L
+    private const val MATCH_ANY_USER = 0x00400000
+    private const val INSTALL_SUCCEEDED = 1
 
     /** `PackageManager.INSTALL_REPLACE_EXISTING` / `INSTALL_ALLOW_DOWNGRADE`, hidden constants. */
     private const val INSTALL_REPLACE_EXISTING = 0x00000002
