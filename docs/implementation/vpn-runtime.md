@@ -1,6 +1,8 @@
 # VPN 运行时
 
-Primary (Managed Profile) 的 VPN 服务运行 mihomo 和 [Rewriter](rewriter-runtime.md)。Companion (Main User) 的 VPN 服务建立 Main User TUN，经独立的跨资料会话提供给 Primary。两种模式共用 `TekitVpnService` 和 `VpnController`。跨用户文件描述符和连接归属的桥接契约见 [Bridge](bridge.md)，平台验证边界见下文。
+Primary (Managed Profile) 和 Companion (Main User) 的 VPN 服务各自建立一个 TUN。Companion 保留原始文件描述符，Primary 通过跨资料 Binder 会话调用 `ICompanionVpnEndpoint.take()` 取得 Main User TUN 的文件描述符副本。Primary 中的同一个 mihomo 实例直接读写两个 TUN。文件描述符交接和流量处理均独立于 Daemon。
+
+两种模式共用 `TekitVpnService` 和 `VpnController`。Primary 同时运行 [Rewriter](rewriter-runtime.md)。文件描述符和连接归属的桥接契约见 [跨资料 VPN 会话](bridge.md#跨资料-vpn-会话)，平台验证边界见下文。
 
 ## 服务入口和状态
 

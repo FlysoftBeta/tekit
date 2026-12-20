@@ -49,7 +49,7 @@ Primary 的状态共享 Provider 通过 `AppStateStore.readSharedPreferences()` 
 ## 业务写入边界
 
 - **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户确认移除时先写 `MANUAL_ONLY` 再请求 Daemon，表示 Companion 只能手动设置。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应设置已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
-- **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。通过主用户管理检查的 Companion 装配 `CrossProfileVpnSession`，会话连接后直接接收 Primary 的意图。Companion 结合直连会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
+- **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。通过主用户管理检查的 Companion 装配 `CrossProfileVpnSession`，经跨资料 Binder 会话读取 Primary 的 `vpnWanted`。Companion 结合会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
 - **显示密度**。`DisplayState(baseDensity, targetDensity, trial)` 存储 `DisplayTrialState(density, startedAt)`。Primary 在 `display.try` 前保存试调，确认更新目标密度，成功取消后清除试调。Daemon 管理十秒计时和退出回滚，App 启动时无独立恢复任务。
 - **安装与目录**。域外登记写入 `mdmScope`，删除目录成功后移出范围。域外文件安装请求发送前保存 `InstallClaim(packageName, versionCode, claimedAt)`。安装成功写入 `managedApps` 并清除本次申请。明确未执行时恢复请求前的申请，可能已执行时保留待确认记录。目录回读中包名与实际安装版本均匹配的申请归入 `managedApps`，其余申请保持待确认。域外卸载完成后清除该包的安装记录和申请。域外列表及清单同步的保留集合使用这三项记录中的包名，安装事实由 Main User 回读。应用列表排除项入库前去空白、去空项、去重并排序。
 - **更新**。`UpdateState(phase, targetVersionCode, targetMd5, startedAt, detail)` 在 `update.install` 前写入。`UpdateRecovery` 按 Primary 的已安装版本结算，已生效时将 `INSTALLED` 或 `FAILED` 结算为 `COMPLETE`。`INSTALLING` 的结算宽限期是 `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`。参见 [安装更新](installation.md)。
