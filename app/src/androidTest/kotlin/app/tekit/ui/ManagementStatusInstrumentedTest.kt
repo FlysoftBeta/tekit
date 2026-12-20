@@ -86,7 +86,7 @@ class ManagementStatusInstrumentedTest {
     }
 
     @Test
-    fun accessibilityInitializationFailureClearsTheFailedConnection() {
+    fun accessibilityCanReconnectAfterInitializationFailure() {
         val service = EngineerModeActivationService()
         val type = service.javaClass
         val instance = type.getDeclaredField("instance").apply { isAccessible = true }
@@ -99,13 +99,19 @@ class ManagementStatusInstrumentedTest {
         }
         assertNull(EngineerModeActivationService.current())
         try {
-            instance.set(null, service)
+            val success: () -> Unit = {}
+            assertEquals(true, initialize.invoke(service, success))
             assertEquals(false, initialize.invoke(service, failAfterRegistration))
             assertFalse(EngineerModeActivationService.isConnected())
             assertFalse(registered.getBoolean(service))
 
+            assertEquals(true, initialize.invoke(service, success))
+            assertEquals(service, EngineerModeActivationService.current())
+            service.onUnbind(Intent())
+            assertFalse(EngineerModeActivationService.isConnected())
+
             val replacement = EngineerModeActivationService()
-            instance.set(null, replacement)
+            assertEquals(true, initialize.invoke(replacement, success))
             assertEquals(false, initialize.invoke(service, failAfterRegistration))
             assertEquals(replacement, EngineerModeActivationService.current())
             assertFalse(registered.getBoolean(service))

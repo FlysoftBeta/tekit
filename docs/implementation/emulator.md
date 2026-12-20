@@ -245,7 +245,7 @@ The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed`, `t
 
 Install both App APKs on an AVD in the matrix. Main User runs tekit without registering it as an administrator. Cross-profile cases require a Managed Profile test argument and are skipped in this mode.
 
-The [service lifecycle tests](../../app/src/androidTest/kotlin/app/tekit/ui/ManagementStatusInstrumentedTest.kt) simulate an accessibility setup exception and an unbind on an unattached service. Both paths must clear the failed instance and its receiver registration flag while preserving a replacement connection. These tests leave Android accessibility settings untouched.
+The [service lifecycle tests](../../app/src/androidTest/kotlin/app/tekit/ui/ManagementStatusInstrumentedTest.kt) simulate an accessibility setup exception and an unbind on an unattached service. Both paths must clear the failed instance and its receiver registration flag. The same instance must accept a fresh connection after setup fails. Late cleanup from that instance must preserve a replacement connection. The tests invoke the app's connection callbacks directly and leave Android accessibility settings untouched.
 
 The [Primary handoff tests](../../app/src/androidTest/kotlin/app/tekit/sharing/PrimaryConnectionInstrumentedTest.kt) simulate two windows trying to launch the same prepared Intent and a window resuming at the deadline. Only one launch callback may run for a valid request. The test supplies the Android result locally and checks that Primary verifies the original token once. The expired request must finish without dispatching an Intent or reporting success.
 
