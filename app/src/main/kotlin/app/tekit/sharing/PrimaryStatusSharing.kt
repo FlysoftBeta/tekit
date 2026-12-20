@@ -38,12 +38,15 @@ internal class PrimaryStatusSharing(private val context: Context) {
         }
     }
 
-    fun finishAuthorization(token: String) = statusOperation(Unit) {
+    fun finishAuthorization(token: String, verify: Boolean): Boolean = statusOperation(false) {
         synchronized(grantLock) {
-            val uri = access.recordedUri(GRANT) ?: return@synchronized
-            val grant = access.parseQualifiedUri(uri) ?: return@synchronized
-            if (outgoingGrant(grant).canDiscard(token)) revokeRecordedGrant(uri)
-            Unit
+            val uri = access.recordedUri(GRANT) ?: return@synchronized false
+            val grant = access.parseQualifiedUri(uri)?.let(::outgoingGrant) ?: return@synchronized false
+            if (grant.canDiscard(token)) {
+                revokeRecordedGrant(uri)
+                return@synchronized false
+            }
+            verify && grant.token == token && access.primaryAllowed() && readSharingState() == PrimarySharingView.Shared
         }
     }
 

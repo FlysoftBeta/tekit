@@ -219,6 +219,8 @@ Install both App APKs on an AVD in the matrix. Main User runs tekit without regi
 
 The [service lifecycle tests](../../app/src/androidTest/kotlin/app/tekit/ui/ManagementStatusInstrumentedTest.kt) simulate an accessibility setup exception and an unbind on an unattached service. Both paths must clear the failed instance and its receiver registration flag while preserving a replacement connection. These tests leave Android accessibility settings untouched.
 
+The [Primary handoff test](../../app/src/androidTest/kotlin/app/tekit/sharing/PrimaryConnectionInstrumentedTest.kt) simulates two windows trying to launch the same prepared Intent. Only one launch callback may run. The test supplies the Android result locally and checks that Primary verifies the original token once.
+
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 node tools/emulator/run.js --avd tekit28_aosp `
