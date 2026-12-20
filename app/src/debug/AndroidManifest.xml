@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <service
+            android:name=".ipc.testfixture.FirstRegistryBinderService"
+            android:exported="false"
+            android:process=":registry_binder_first" />
+        <service
+            android:name=".ipc.testfixture.SecondRegistryBinderService"
+            android:exported="false"
+            android:process=":registry_binder_second" />
         <activity
             android:name=".sharing.testfixture.StatusSharingPrimaryLauncherActivity"
             android:directBootAware="false"

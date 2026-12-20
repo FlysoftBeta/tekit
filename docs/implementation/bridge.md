@@ -49,6 +49,12 @@ Provider 按 APK 路径和大小在进程内复用文件摘要。`activityTaskMa
 
 交接时，`AppBridge.announce` 在取得实例锁前向 Primary 交付 Binder，间隔 200 毫秒重试，调用窗口为 30 秒。它返回 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`。若 Provider 报告运行中 APK 已被替换，普通进程最多结束一次后重试，persistent 进程由 Daemon 取得锁后重建。交接流程见 [daemon.md](daemon.md)。
 
+### App-side Binder replacement
+
+[`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) selects the most recently attached Binder and listens for its death. If it dies, the registry restores the most recent surviving Binder. Each selection gets a new generation, including a return to the same Binder. When the last Binder dies the registry reports a disconnection. A superseded Binder can die without changing the current selection.
+
+The [Android instrumentation test](../../app/src/androidTest/kotlin/app/tekit/ipc/DaemonRegistryInstrumentedTest.kt) binds two nonexported Debug services in separate processes. Each service returns an inert Binder and exits its own process on unbind. The test exercises Android death notifications and generation changes in the app registry. Daemon authentication and socket handoff have separate checks.
+
 ## 通用调用与权限
 
 Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`，只匹配 Companion 得到 `COMPANION`，同时匹配或均未匹配得到 `PERMISSION_DENIED`。Primary 可调用全部通用方法，`dock.open` 专属于 Companion。Companion 的通用调用仅限 `system.hello`、`system.status`、`dock.open`，文件调用返回 `PERMISSION_DENIED`。
