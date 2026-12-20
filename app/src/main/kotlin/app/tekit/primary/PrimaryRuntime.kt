@@ -164,29 +164,19 @@ internal class PrimaryRuntime(
                 return@withContext message
             }
             if (!record.loaded) return@withContext snapshot.lastError ?: "产品记录未就绪"
-            if (applied) {
-                Log.i(TAG, "applied the installer appConfig")
-                scope.launch { pushCurrentPolicy() }
-                scope.launch { logs.applyConfig() }
-            }
+            if (applied) Log.i(TAG, "applied the installer appConfig")
             null
         }
 
-    /** Persists the config and reconciles device policy when the Primary session is ready. */
-    suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
-        val next = try {
+    /** Persists and publishes the config, queuing any affected runtime work. */
+    suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState =
+        try {
             record.persistConfig(block)
         } catch (failure: RuntimeException) {
             val message = "保存配置失败：${failure.describe()}"
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        scope.launch {
-            pushCurrentPolicy()
-            logs.applyConfig()
-        }.join()
-        return next
-    }
 
     /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() = daemonSession.stop(::reportError)
@@ -289,13 +279,15 @@ internal class PrimaryRuntime(
     }
 
     private fun publishState(state: AppState, initial: Boolean) {
-        val sharedPreferencesChanged = synchronized(publishLock) {
+        val changes = synchronized(publishLock) {
             val previous = snapshot.state
             mutableSnapshot.value = snapshot.copy(state = state)
             vpn.onStatePublished(previous, state, initial)
-            !initial && previous.toSharedPrimaryPreferences() != state.toSharedPrimaryPreferences()
+            primaryStateChanges(previous, state, initial)
         }
-        if (sharedPreferencesChanged) scope.launch { statusAccess.notifyPreferencesChanged() }
+        if (changes.devicePolicy) scope.launch { pushCurrentPolicy() }
+        if (changes.logCollection) scope.launch { logs.applyConfig() }
+        if (changes.sharedPreferences) scope.launch { statusAccess.notifyPreferencesChanged() }
     }
 
     private fun publish(transform: (PrimarySnapshot) -> PrimarySnapshot) {
@@ -308,4 +300,19 @@ internal class PrimaryRuntime(
         private const val TAG = "PrimaryRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
     }
+}
+
+internal data class PrimaryStateChanges(
+    val devicePolicy: Boolean = false,
+    val logCollection: Boolean = false,
+    val sharedPreferences: Boolean = false,
+)
+
+internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Boolean): PrimaryStateChanges {
+    if (initial) return PrimaryStateChanges()
+    return PrimaryStateChanges(
+        devicePolicy = previous.config.toDevicePolicy() != next.config.toDevicePolicy(),
+        logCollection = previous.config.logCollect != next.config.logCollect,
+        sharedPreferences = previous.toSharedPrimaryPreferences() != next.toSharedPrimaryPreferences(),
+    )
 }

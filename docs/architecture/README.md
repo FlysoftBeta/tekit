@@ -84,6 +84,7 @@ flowchart LR
 | Capability | Requires a ready Daemon connection | Owner and prerequisites |
 | --- | --- | --- |
 | Primary Settings, status and local Dock | No | Primary checks its Android management authority. A failed check opens the read-only work profile reinstall page. |
+| Save VPN process lookup, Rewriter preferences or log collection settings | No | Primary saves the record locally. A log settings change refreshes capture configuration. Log streams that read from Daemon require a ready session. |
 | Load Dock's recent tasks, usage history and snapshots, or act on tasks | Yes | Primary binds task operations to its ready session. The local app grid stays usable when that session ends. |
 | List, launch and uninstall apps in the Managed Profile | No | Primary uses the profile's package service and Android's uninstall UI. It checks for package absence after a successful uninstall receipt. |
 | Install an app in the Managed Profile | No | Primary always submits a local `PackageInstaller` session, regardless of Daemon connection state. Android decides whether user confirmation is required. After a successful receipt, Primary verifies the installed package name and version in the profile. |

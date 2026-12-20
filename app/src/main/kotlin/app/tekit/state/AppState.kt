@@ -59,9 +59,9 @@ data class AppConfig(
     val logCollect: LogCollectConfig = LogCollectConfig(),
 ) {
     /**
-     * The policy the daemon enforces. Telemetry, local policy, process lookup and log collection
-     * are App-side concerns absent from [DevicePolicy]; [autoActivation] is the App intent the
-     * daemon mirrors to the main user. The VPN wire field is reserved.
+     * Primary submits these settings to Daemon for Main User policy reconciliation.
+     * VPN intent travels through the cross-profile session. Primary handles telemetry,
+     * local policy, process lookup configuration and log collection locally.
      */
     fun toDevicePolicy(): DevicePolicy =
         DevicePolicy(

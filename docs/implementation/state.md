@@ -50,7 +50,7 @@ Schema `3` is the supported version and the upgrade table is empty. The upgrade 
 
 `logCollect.windows` maps trigger names to `LogWindow` entries. The default window captures `before=1000` and `after=500` lines. `before=null` selects the entire system buffer. `LogWindow.MAX_BEFORE` is `10000` for finite windows.
 
-`AppConfig.toDevicePolicy()` projects `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `autoActivation`, and `alwaysRunApps`. The app uses the telemetry, local policy, process lookup, and log collection settings. During the session handshake and after configuration saves, `PrimaryDaemonSession` serializes policy submissions and reads the latest saved policy when it holds the policy lock.
+`AppConfig.toDevicePolicy()` projects `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `autoActivation`, and `alwaysRunApps`. The app uses the telemetry, local policy, process lookup, and log collection settings. `PrimaryDaemonSession` submits policy during the handshake and when a save changes the projected policy on a ready session. It serializes these submissions and reads the latest saved policy while holding the policy lock. A change to `logCollect` schedules a separate refresh in `PrimaryLogs`.
 
 <a id="编解码与升级"></a>
 
@@ -60,7 +60,7 @@ Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFI
 
 [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. An absent or empty payload leaves the current configuration in use. Primary logs invalid input and ignores the whole payload. A valid payload replaces `config` in the current record, with default values for omitted fields.
 
-Primary marks the configuration as applied after the save and publication succeed, then schedules a policy push and a log configuration refresh. If the record fails to load or the configuration fails to save, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A save failure leaves the published record in use. A new request can retry the save in the same process while the configuration remains eligible.
+Primary marks the installer configuration as applied after the save and publication succeed. Installer settings use the same [configuration](#configuration) change checks as edits in Settings. If the record fails to load or the configuration fails to save, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A save failure leaves the published record in use. A new request can retry the save in the same process while the configuration remains eligible.
 
 <a id="已共享偏好的读取"></a>
 <a id="shared-preference-record"></a>

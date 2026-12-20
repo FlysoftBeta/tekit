@@ -5,6 +5,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.LogCollectConfig
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -89,11 +90,15 @@ class PrimaryStateTest {
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val store = AppStateStore(file)
         var published = AppState()
+        val changes = mutableListOf<PrimaryStateChanges>()
         val record = PrimaryState(
             store = store,
             scope = this,
             readPublished = { published },
-            publish = { next, _ -> published = next },
+            publish = { next, initial ->
+                changes.add(primaryStateChanges(published, next, initial))
+                published = next
+            },
             reportError = { error(it) },
         )
         record.start { assertTrue(it) }
@@ -116,9 +121,57 @@ class PrimaryStateTest {
 
         assertTrue(current.await())
         assertTrue(cancelled.isCancelled)
+        assertEquals(listOf(PrimaryStateChanges(), PrimaryStateChanges(devicePolicy = true)), changes)
         val expected = AppState(config = config, companionSetupIntent = CompanionSetupIntent.PENDING)
         assertEquals(expected, record.state)
         assertEquals(expected, AppStateCodec.decode(file.readText()))
+    }
+
+    @Test
+    fun publicationOfSavedConfigIdentifiesChangedSettings() = runBlocking {
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        val saved = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
+        store.loadOrSeed(AppState(config = saved))
+        var published = AppState()
+        lateinit var changes: PrimaryStateChanges
+        val record = PrimaryState(
+            store = store,
+            scope = this,
+            readPublished = { published },
+            publish = { next, initial ->
+                assertEquals(next, AppStateCodec.decode(file.readText()))
+                changes = primaryStateChanges(published, next, initial)
+                published = next
+            },
+            reportError = { error(it) },
+        )
+        record.start { assertTrue(it) }
+        record.awaitLoad()
+        assertEquals(PrimaryStateChanges(), changes)
+
+        record.persist { it.copy(vpnWanted = false) }
+        assertEquals(PrimaryStateChanges(sharedPreferences = true), changes)
+        record.persistConfig { it.copy() }
+        assertEquals(PrimaryStateChanges(), changes)
+        record.persistConfig {
+            it.copy(
+                findProcess = true,
+                blockTelemetry = false,
+                useLocalPolicy = false,
+                localPolicy = it.localPolicy.copy(teaManage = false),
+            )
+        }
+        assertEquals(PrimaryStateChanges(), changes)
+
+        record.persistConfig { it.copy(usbDebugging = false) }
+        assertEquals(PrimaryStateChanges(devicePolicy = true), changes)
+        record.persistConfig { it.copy(logCollect = it.logCollect.copy(bootTrigger = true)) }
+        assertEquals(PrimaryStateChanges(logCollection = true), changes)
+        record.persistConfig { AppConfig() }
+        assertEquals(PrimaryStateChanges(logCollection = true), changes)
+        record.persistConfig { it.copy(autoActivation = false, logCollect = it.logCollect.copy(enabled = true)) }
+        assertEquals(PrimaryStateChanges(devicePolicy = true, logCollection = true, sharedPreferences = true), changes)
     }
 
     @Test
@@ -146,18 +199,22 @@ class PrimaryStateTest {
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val store = AppStateStore(file)
         val published = mutableListOf<AppState>()
+        val changes = mutableListOf<PrimaryStateChanges>()
         val record = PrimaryState(
             store = store,
             scope = this,
             readPublished = { published.last() },
-            publish = { next, _ -> published.add(next) },
+            publish = { next, initial ->
+                changes.add(primaryStateChanges(published.lastOrNull() ?: AppState(), next, initial))
+                published.add(next)
+            },
             reportError = { error(it) },
         )
         record.start { assertTrue(it) }
         record.awaitLoad()
         val initial = published.single()
         val original = file.readText()
-        val config = AppConfig(usbDebugging = true)
+        val config = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
 
         // A directory at the sibling temp-file path prevents the actual store write.
         val blockedWrite = temp.newFolder("${file.name}.tmp")
@@ -168,6 +225,7 @@ class PrimaryStateTest {
         assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("cannot write app state"))
         assertEquals(original, file.readText())
         assertEquals(listOf(initial), published)
+        assertEquals(listOf(PrimaryStateChanges()), changes)
 
         assertTrue(blocker.delete())
         assertTrue(blockedWrite.delete())
@@ -176,5 +234,9 @@ class PrimaryStateTest {
         val expected = initial.copy(config = config)
         assertEquals(expected, store.loadOrSeed(AppState()).state)
         assertEquals(listOf(initial, expected), published)
+        assertEquals(
+            listOf(PrimaryStateChanges(), PrimaryStateChanges(devicePolicy = true, logCollection = true)),
+            changes,
+        )
     }
 }
