@@ -282,6 +282,10 @@ private fun Status(
             state.message,
         )
         is InstallUiState.RegistrationFailed -> FailureDetails(R.string.apps_register_failed_title, state.message)
+        is InstallUiState.ProfileInstallUnconfirmed -> CenteredText(
+            stringResource(R.string.install_profile_unconfirmed),
+            MaterialTheme.colorScheme.error,
+        )
         is InstallUiState.OutsideInstallPending -> FailureDetails(R.string.install_pending_title, state.message)
     }
 }
@@ -604,6 +608,7 @@ private fun Actions(
             }
             is InstallUiState.PreparationFailed, is InstallUiState.OutsideInstallPending ->
                 Action(R.string.install_close, onClose)
+            is InstallUiState.ProfileInstallUnconfirmed -> Action(R.string.install_finish, onClose)
             is InstallUiState.Working -> Unit
         }
     }

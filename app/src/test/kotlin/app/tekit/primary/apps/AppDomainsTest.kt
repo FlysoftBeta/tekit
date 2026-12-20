@@ -1,6 +1,8 @@
 package app.tekit.primary.apps
 
 import android.content.pm.PackageInstaller
+import android.os.UserManager
+import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.StreamedFile
 import app.tekit.protocol.Endpoints
@@ -12,9 +14,11 @@ import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,11 +83,55 @@ class AppDomainsTest {
         val apk = LocalApk("example", longVersionCode, "1.7", "signature", "digest", 1L, "Example")
 
         assertEquals(Int.MAX_VALUE, ManagedApps.toMdmRow(apk).versionCode)
-        assertFalse(apk.matchesProfileInstall(null, null))
-        assertFalse(apk.matchesProfileInstall("another.package", longVersionCode))
-        assertFalse(apk.matchesProfileInstall("example", apk.versionCode.toLong()))
-        assertFalse(apk.matchesProfileInstall("example", longVersionCode + 1L))
-        assertTrue(apk.matchesProfileInstall("example", longVersionCode))
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            apk.confirmProfileInstall { "another.package" to longVersionCode }
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            apk.confirmProfileInstall { "example" to apk.versionCode.toLong() }
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            apk.confirmProfileInstall { "example" to (longVersionCode + 1L) }
+        }
+        apk.confirmProfileInstall { "example" to longVersionCode }
+    }
+
+    @Test
+    fun aProfilePackageReadFailureLeavesTheInstallUnconfirmed() {
+        val apk = LocalApk("example", 7L, "1.7", "signature", "digest", 1L, "Example")
+        val failure = IllegalStateException("package manager unavailable")
+
+        val unconfirmed = assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            apk.confirmProfileInstall { throw failure }
+        }
+
+        assertSame(failure, unconfirmed.cause)
+    }
+
+    @Test
+    fun cancellingTheProfilePackageReadPreservesCancellation() {
+        val apk = LocalApk("example", 7L, "1.7", "signature", "digest", 1L, "Example")
+        val cancelled = CancellationException("cancelled")
+
+        val failure = assertThrows(CancellationException::class.java) {
+            apk.confirmProfileInstall { throw cancelled }
+        }
+
+        assertSame(cancelled, failure)
+    }
+
+    @Test
+    fun eitherProfilePolicyRestrictionTakesPrecedenceOverSourceAuthorization() {
+        assertEquals(R.string.install_apps_restricted, profileInstallSourceFailure({ true }, { error("restricted") }))
+        assertEquals(
+            R.string.install_apps_restricted,
+            profileInstallSourceFailure({ it == UserManager.DISALLOW_INSTALL_APPS }, { true }),
+        )
+        assertEquals(
+            R.string.install_source_restricted,
+            profileInstallSourceFailure({ it == UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES }, { false }),
+        )
+        assertEquals(R.string.install_source_missing, profileInstallSourceFailure({ false }, { false }))
+        assertNull(profileInstallSourceFailure({ false }, { true }))
     }
 
     @Test

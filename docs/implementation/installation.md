@@ -26,7 +26,9 @@ Primary 以当前工作资料的 Profile Owner 身份调用 [`ProfileApps.instal
 
 安装来源授权由 [Bootstrap 部署](bootstrap-helper.md#部署授权) 配置，Android 按安装发起者及其所在用户判定授权。是否要求用户确认由安装会话按 Android 的规则决定。
 
-Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。收到待确认或被阻止的回执时，如果 tekit 缺少安装来源授权，Primary 结束会话。Android 报告 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 时显示工作资料策略限制，其余情况下提示重新运行 Bootstrap。验证方式见 [Android 9 域内安装受限](emulator.md#android-9-域内安装受限)。其他回执按下表处理。
+Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 [`InstallStatusReceiver`](../../app/src/main/kotlin/app/tekit/InstallStatusReceiver.kt) 分发给对应会话。
+
+收到待确认或被阻止的回执时，Primary 检查工作资料的[安装策略](../primitives/03-install.md#工作资料的安装策略)。资料禁止安装应用或禁止启用未知来源时，安装页说明对应限制。策略允许安装但 tekit 缺少安装来源授权时，安装页提示重新运行 Bootstrap。设备验证分别覆盖[策略拒绝](emulator.md#android-9-域内安装受限)和[系统确认](emulator.md#android-9-域内安装确认)。
 
 | 系统回执 | 安装页结果 |
 | --- | --- |
@@ -36,7 +38,7 @@ Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个�
 | `STATUS_FAILURE_BLOCKED` | 安装被系统阻止 |
 | 其他状态 | 系统安装失败 |
 
-读回失败、包缺失或版本不符时，安装页提示无法确认结果。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。查询应用启动入口失败时保留安装成功结果，隐藏“打开”按钮。
+系统报告成功后，如果读回失败、包缺失或版本不符，安装页提示无法确认结果，释放源文件并只提供关闭操作。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。查询应用启动入口失败时保留安装成功结果，隐藏“打开”按钮。
 
 “我的应用”通过系统卸载界面提出请求，在回到前台后通过当前资料的 `PackageManager` 查询应用列表。收到 `RESULT_OK` 时按本次请求的包名判断，列表中缺少该包才显示已卸载，列表中仍有该包则显示应用仍在域内。目标包名缺失或查询失败时显示结果无法确认，查询失败时提供重试。系统取消、拒绝和其他失败按回执提示。
 

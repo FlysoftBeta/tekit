@@ -19,6 +19,7 @@ import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.ProfileApps
 import app.tekit.primary.apps.ProfileInstallException
+import app.tekit.primary.apps.ProfileInstallUnconfirmedException
 import app.tekit.primary.apps.SplitPlan
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
@@ -98,6 +99,8 @@ internal sealed interface InstallUiState {
         val message: String,
         val cancelled: Boolean = false,
     ) : PackageAvailable
+
+    data class ProfileInstallUnconfirmed(override val facts: InstallFacts) : InstallUiState
 
     data class OutsideInstallPending(override val facts: InstallFacts, val message: String) : InstallUiState
 }
@@ -183,6 +186,8 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
                     facts = facts,
                     launch = try {
                         packageManager.getLaunchIntentForPackage(facts.packageName)
+                    } catch (failure: CancellationException) {
+                        throw failure
                     } catch (_: RuntimeException) {
                         // The package and version were verified. Only the optional Open action is unavailable.
                         null
@@ -192,6 +197,8 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
                 )
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (_: ProfileInstallUnconfirmedException) {
+                InstallUiState.ProfileInstallUnconfirmed(facts)
             } catch (failure: ProfileInstallException) {
                 InstallUiState.InstallFailed(
                     facts = facts,

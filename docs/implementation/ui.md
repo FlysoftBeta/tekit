@@ -25,7 +25,7 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 安装窗口使用 [`InstallViewModel`](../../app/src/main/kotlin/app/tekit/ui/InstallViewModel.kt) 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，分包选择可以切换和重置。域内安装在 Android 要求时打开系统确认窗口，完成后可打开已安装应用。域外窗口分别显示登记确认、登记结果和安装结果。登记遇到域外安装版本未知时另行确认，观测到版本冲突时拒绝登记。域外安装替换已知版本且应用列入 `alwaysRunApps` 时，完成页提示重启设备。两侧版本信息分别显示，并提示 Android 可能在用户之间共享同包名应用的版本。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)，操作契约见 [安装更新](installation.md)。
 
-域内安装因缺少安装来源授权失败时，安装页提示重新运行 Bootstrap。Android 工作资料策略禁止从未知来源安装时，安装页显示专用的策略限制提示。
+域内安装因缺少安装来源授权失败时，安装页提示重新运行 Bootstrap。工作资料禁止安装应用或禁止启用未知来源时，安装页说明对应的策略限制。Android 返回成功但无法核实包名和版本时，安装页提示结果无法确认，只提供关闭操作。
 
 ## Compose 导航与操作状态
 

@@ -14,6 +14,7 @@ import java.io.IOException
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
 internal data class ProfileApp(
@@ -80,14 +81,13 @@ internal object ProfileApps {
                 while (true) {
                     val result = results.receive()
                     val outcome = profileInstallOutcome(result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE))
-                    if ((outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) &&
-                        !packageManager.canRequestPackageInstalls()
-                    ) {
-                        val restricted = context.getSystemService(UserManager::class.java)
-                            ?.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) == true
-                        throw ProfileInstallException(
-                            if (restricted) R.string.install_source_restricted else R.string.install_source_missing,
+                    if (outcome == ProfileInstallOutcome.CONFIRM || outcome == ProfileInstallOutcome.BLOCKED) {
+                        val users = context.getSystemService(UserManager::class.java)
+                        val sourceFailure = profileInstallSourceFailure(
+                            hasRestriction = { users?.hasUserRestriction(it) == true },
+                            canRequest = packageManager::canRequestPackageInstalls,
                         )
+                        if (sourceFailure != null) throw ProfileInstallException(sourceFailure)
                     }
                     when (outcome) {
                         ProfileInstallOutcome.CONFIRM -> {
@@ -114,15 +114,9 @@ internal object ProfileApps {
         } finally {
             runCatching { installer.abandonSession(id) }
         }
-        val installed = try {
-            packageManager.getPackageInfo(prepared.base.packageName, 0)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        } catch (_: SecurityException) {
-            null
-        }
-        if (!prepared.base.matchesProfileInstall(installed?.packageName, installed?.longVersionCode)) {
-            throw ProfileInstallException(R.string.install_profile_unconfirmed)
+        prepared.base.confirmProfileInstall {
+            val installed = packageManager.getPackageInfo(prepared.base.packageName, 0)
+            installed.packageName to installed.longVersionCode
         }
         return try {
             prepared.writeExpansions()
@@ -145,8 +139,32 @@ internal object ProfileApps {
 
 internal class ProfileInstallException(val messageId: Int, val detail: String? = null) : IOException()
 
-internal fun LocalApk.matchesProfileInstall(packageName: String?, longVersionCode: Long?): Boolean =
-    this.packageName == packageName && this.longVersionCode == longVersionCode
+internal class ProfileInstallUnconfirmedException(cause: Exception? = null) : IOException(cause)
+
+internal fun LocalApk.confirmProfileInstall(readInstalled: () -> Pair<String?, Long>) {
+    val (installedPackage, installedVersion) = try {
+        readInstalled()
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (failure: PackageManager.NameNotFoundException) {
+        throw ProfileInstallUnconfirmedException(failure)
+    } catch (failure: RuntimeException) {
+        throw ProfileInstallUnconfirmedException(failure)
+    }
+    if (installedPackage != packageName || installedVersion != longVersionCode) {
+        throw ProfileInstallUnconfirmedException()
+    }
+}
+
+internal fun profileInstallSourceFailure(
+    hasRestriction: (String) -> Boolean,
+    canRequest: () -> Boolean,
+): Int? = when {
+    hasRestriction(UserManager.DISALLOW_INSTALL_APPS) -> R.string.install_apps_restricted
+    hasRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) -> R.string.install_source_restricted
+    !canRequest() -> R.string.install_source_missing
+    else -> null
+}
 
 internal enum class ProfileInstallOutcome { CONFIRM, SUCCESS, CANCELLED, BLOCKED, FAILED }
 

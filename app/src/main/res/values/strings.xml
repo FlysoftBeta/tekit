@@ -111,7 +111,8 @@
     <string name="install_confirmation_missing">系统未返回安装确认界面。</string>
     <string name="install_cancelled">此次安装已中止。</string>
     <string name="install_blocked">Android 阻止了此次安装。</string>
-    <string name="install_source_restricted">工作资料策略禁止从未知来源安装应用，无法授权 tekit 安装此应用。</string>
+    <string name="install_apps_restricted">工作资料策略禁止安装应用。</string>
+    <string name="install_source_restricted">工作资料策略禁止从未知来源安装应用。</string>
     <string name="install_system_failure">Android 未能完成安装。</string>
     <string name="install_profile_unconfirmed">无法确认域内安装结果。</string>
     <string name="install_source_missing">缺少安装来源授权。请重新运行安装程序。</string>
