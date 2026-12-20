@@ -54,7 +54,6 @@ import androidx.compose.material.icons.twotone.Timer
 import androidx.compose.material.icons.twotone.Tune
 import androidx.compose.material.icons.twotone.Usb
 import androidx.compose.material.icons.twotone.VerifiedUser
-import androidx.compose.material.icons.twotone.VisibilityOff
 import androidx.compose.material.icons.twotone.VpnLock
 import androidx.compose.material.icons.twotone.Warning
 import androidx.compose.material.icons.twotone.WebAssetOff
@@ -90,7 +89,6 @@ internal object TekitIcons {
     val Panel: ImageVector get() = Icons.TwoTone.Dashboard
     val Kernel: ImageVector get() = Icons.TwoTone.Memory
     val ProcessLookup: ImageVector get() = Icons.TwoTone.ScreenSearchDesktop
-    val BlockTelemetry: ImageVector get() = Icons.TwoTone.VisibilityOff
     val Policy: ImageVector get() = Icons.AutoMirrored.TwoTone.FactCheck
     val BlockDialog: ImageVector get() = Icons.TwoTone.WebAssetOff
 

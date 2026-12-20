@@ -1,41 +1,31 @@
 package app.tekit.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import app.tekit.primary.mdm.BootNetworkProbe
-import app.tekit.primary.mdm.BootNetworkState
 import app.tekit.R
+import app.tekit.primary.CompanionOperation
 import app.tekit.sharing.PrimarySharingView
 import app.tekit.sharing.PrimaryStatusSharing
 import app.tekit.sharing.ProfileStatusSharingActivity
-import app.tekit.vpn.ProfileVpnPolicy
-import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.KernelReloadState
+import app.tekit.vpn.ProfileVpnPolicy
+import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** The VPN master switch, its kernel and what the VPN filters. */
+/** The VPN status, kernel and local policy. */
 @Composable
 internal fun NetworkScreen(
     config: AppConfig,
@@ -43,8 +33,13 @@ internal fun NetworkScreen(
     vpnState: VpnState,
     kernelReload: KernelReloadState,
     companionConnected: Boolean,
+    companionInstalled: Boolean,
+    companionOperation: CompanionOperation?,
+    daemonReady: Boolean,
+    settingsBusy: Boolean,
+    onSetupCompanion: () -> Unit,
     onEnableVpn: () -> Unit,
-    onDisableVpn: () -> Unit,
+    onOpenAdvanced: () -> Unit,
     connectingCompanion: Boolean,
     onConnectCompanion: (PrimarySharingView) -> Unit,
     onReload: () -> Unit,
@@ -52,21 +47,10 @@ internal fun NetworkScreen(
     onEditConfig: () -> Unit,
     onOpenLocalPolicy: () -> Unit,
     onFindProcessChange: (Boolean) -> Unit,
-    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
-    var showDisable by remember { mutableStateOf(false) }
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.network_filter_title)) {
-                SwitchItem(
-                    title = stringResource(R.string.network_block_telemetry),
-                    summary = stringResource(R.string.network_block_telemetry_summary),
-                    icon = TekitIcons.BlockTelemetry,
-                    checked = config.blockTelemetry,
-                    onCheckedChange = { checked ->
-                        onUpdateConfig { it.copy(blockTelemetry = checked) }
-                    },
-                )
                 LinkItem(
                     title = stringResource(R.string.local_policy_title),
                     summary = stringResource(R.string.local_policy_summary),
@@ -95,9 +79,18 @@ internal fun NetworkScreen(
             vpnEnabled = vpnEnabled,
             vpnState = vpnState,
             onEnableVpn = onEnableVpn,
-            onRequestDisable = { showDisable = true },
+            onOpenAdvanced = onOpenAdvanced,
         )
-        CompanionConnectionSection(companionConnected, connectingCompanion, onConnectCompanion)
+        CompanionConnectionSection(
+            companionConnected = companionConnected,
+            companionInstalled = companionInstalled,
+            companionOperation = companionOperation,
+            daemonReady = daemonReady,
+            settingsBusy = settingsBusy,
+            connecting = connectingCompanion,
+            onConnect = onConnectCompanion,
+            onSetup = onSetupCompanion,
+        )
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
                 title = stringResource(R.string.proxy_panel),
@@ -135,22 +128,18 @@ internal fun NetworkScreen(
             )
         }
     }
-    if (showDisable) {
-        DisableVpnDialog(
-            onConfirm = {
-                showDisable = false
-                onDisableVpn()
-            },
-            onDismiss = { showDisable = false },
-        )
-    }
 }
 
 @Composable
 private fun CompanionConnectionSection(
     companionConnected: Boolean,
+    companionInstalled: Boolean,
+    companionOperation: CompanionOperation?,
+    daemonReady: Boolean,
+    settingsBusy: Boolean,
     connecting: Boolean,
     onConnect: (PrimarySharingView) -> Unit,
+    onSetup: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -165,11 +154,12 @@ private fun CompanionConnectionSection(
     }
     SettingsSection(stringResource(R.string.status_sharing_title)) {
         CompanionConnectionStatus(companionConnected)
+        CompanionInstallationStatus(companionInstalled)
         if (sharing == PrimarySharingView.Inactive) {
             LinkItem(
                 title = stringResource(R.string.connect_companion_action),
                 summary = stringResource(R.string.connect_companion_summary),
-                enabled = !connecting,
+                enabled = !connecting && companionOperation == null,
                 onClick = { onConnect(sharing) },
             )
         } else {
@@ -180,16 +170,24 @@ private fun CompanionConnectionSection(
                 onClick = { context.startActivity(ProfileStatusSharingActivity.intent(context)) },
             )
         }
+        if (!companionConnected) {
+            CompanionSetupItem(
+                installed = companionInstalled,
+                operation = companionOperation,
+                daemonReady = daemonReady,
+                busy = settingsBusy || connecting,
+                onSetup = onSetup,
+            )
+        }
     }
 }
 
-/** The master switch, the live state and the retry entry when the wanted VPN is not running. */
 @Composable
 private fun VpnSection(
     vpnEnabled: Boolean,
     vpnState: VpnState,
     onEnableVpn: () -> Unit,
-    onRequestDisable: () -> Unit,
+    onOpenAdvanced: () -> Unit,
 ) {
     val readiness = localVpnReadiness(vpnEnabled)
     SettingsSection(stringResource(R.string.vpn_work_title)) {
@@ -197,24 +195,12 @@ private fun VpnSection(
             title = stringResource(R.string.vpn_policy_title),
             summary = stringResource(readiness.label),
         )
-        SwitchItem(
-            title = stringResource(R.string.network_vpn_switch),
-            summary = stringResource(
-                when {
-                    vpnEnabled -> R.string.network_vpn_summary
-                    else -> R.string.network_vpn_disabled_summary
-                },
-            ),
-            icon = TekitIcons.Vpn,
-            checked = vpnEnabled,
-            onCheckedChange = { checked ->
-                if (checked) onEnableVpn() else onRequestDisable()
-            },
-        )
         SettingsItem(
             title = stringResource(R.string.network_vpn_state),
+            summary = if (vpnEnabled) null else stringResource(R.string.network_vpn_boot_reminder),
             trailing = { ValueText(vpnStatusText(vpnEnabled, vpnState)) },
         )
+        VpnRecovery(vpnEnabled, readiness, onEnableVpn)
         if (vpnEnabled && vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
             SettingsItem(
                 title = stringResource(R.string.network_vpn_start),
@@ -233,6 +219,11 @@ private fun VpnSection(
                 },
             )
         }
+        LinkItem(
+            title = stringResource(R.string.network_advanced_title),
+            icon = TekitIcons.Sliders,
+            onClick = onOpenAdvanced,
+        )
     }
 }
 
@@ -268,71 +259,6 @@ private fun vpnStatusText(vpnEnabled: Boolean, vpnState: VpnState): String {
         !vpnEnabled -> stringResource(R.string.vpn_state_disabled)
         else -> vpnStateLabel(context, vpnState)
     }
-}
-
-/**
- * The warning shown before the intent goes off. The confirm waits for the boot network to identify
- * itself and for a fixed countdown.
- */
-@Composable
-private fun DisableVpnDialog(
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val probe = remember { BootNetworkProbe() }
-    val bootState by produceState<BootNetworkState?>(initialValue = null, probe) {
-        while (true) {
-            value = probe.probe()
-            delay(PROBE_INTERVAL_MS)
-        }
-    }
-    var seconds by remember { mutableStateOf(COUNTDOWN_SECONDS) }
-    LaunchedEffect(Unit) {
-        while (seconds > 0) {
-            delay(1_000L)
-            seconds -= 1
-        }
-    }
-    val bootColor = when (bootState) {
-        BootNetworkState.Connected -> BootConnected
-        BootNetworkState.Disconnected -> MaterialTheme.colorScheme.error
-        else -> BootUncertain
-    }
-    val bootLabel = when (bootState) {
-        BootNetworkState.Connected -> stringResource(R.string.boot_network_connected)
-        BootNetworkState.Disconnected -> stringResource(R.string.boot_network_disconnected)
-        BootNetworkState.Uncertain -> stringResource(R.string.boot_network_uncertain)
-        null -> stringResource(R.string.boot_network_probing)
-    }
-    val canConfirm =
-        seconds == 0 && bootState == BootNetworkState.Connected
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.vpn_disable_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-                Text(stringResource(R.string.vpn_disable_text))
-                Text(stringResource(R.string.boot_network_line, bootLabel), color = bootColor)
-                if (bootState != BootNetworkState.Connected) {
-                    Hint(stringResource(R.string.vpn_disable_boot_required))
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm, enabled = canConfirm) {
-                Text(
-                    if (seconds > 0) {
-                        stringResource(R.string.vpn_disable_confirm_countdown, seconds)
-                    } else {
-                        stringResource(R.string.vpn_disable_confirm)
-                    },
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
 }
 
 @Composable
@@ -413,8 +339,3 @@ private enum class LocalPolicyToggle(
         { config, enabled -> config.copy(appSite = enabled) },
     ),
 }
-
-private const val COUNTDOWN_SECONDS = 10
-private const val PROBE_INTERVAL_MS = 3_000L
-private val BootConnected = Color(0xFF2E7D32)
-private val BootUncertain = Color(0xFFF9A825)

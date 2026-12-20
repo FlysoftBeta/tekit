@@ -20,6 +20,7 @@ internal enum class Destination {
 internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
     data object Status : Route("status")
     data object LocalPolicy : Route("local-policy")
+    data object NetworkAdvanced : Route("network-advanced")
     data object Logs : Route("logs")
     data object LogSettings : Route("log-settings")
 
@@ -33,6 +34,7 @@ internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
             when (key) {
                 "status" -> Status
                 "local-policy" -> LocalPolicy
+                "network-advanced" -> NetworkAdvanced
                 "logs" -> Logs
                 "log-settings" -> LogSettings
                 "proxy" -> Proxy

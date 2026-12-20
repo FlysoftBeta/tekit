@@ -297,6 +297,7 @@
     <string name="network_vpn_switch">VPN</string>
     <string name="network_vpn_summary">域内和已连接的域外启用始终开启的 VPN，阻止未通过 VPN 的连接</string>
     <string name="network_vpn_disabled_summary">两侧 VPN 的目标状态为关闭</string>
+    <string name="network_advanced_title">高级</string>
     <string name="vpn_work_title">域内 VPN</string>
     <string name="vpn_main_title">域外 VPN</string>
     <string name="vpn_policy_title">Android VPN 策略</string>
@@ -324,23 +325,12 @@
     <string name="network_vpn_retry">重试</string>
     <string name="vpn_state_disabled">已禁用</string>
     <string name="vpn_state_disabling">正在禁用…</string>
-    <string name="vpn_disable_title">关闭 Tekit VPN</string>
-    <string name="vpn_disable_text">关闭后将停止域内和域外的 VPN。域外收到关闭设置后会撤回本侧 VPN 策略。</string>
-    <string name="vpn_disable_boot_required">需要有效的 Boot Network 连接才能继续。</string>
-    <string name="boot_network_line">Boot Network：%1$s</string>
-    <string name="boot_network_connected">已连接</string>
-    <string name="boot_network_disconnected">未连接</string>
-    <string name="boot_network_uncertain">不确定</string>
-    <string name="boot_network_probing">正在探测…</string>
-    <string name="vpn_disable_confirm_countdown">确定（%1$d）</string>
-    <string name="vpn_disable_confirm">确定</string>
+    <string name="network_vpn_boot_reminder">关闭 VPN 时，请勿离开 Boot Network。</string>
     <string name="overview_ok_summary_vpn_off">Daemon 与无障碍均已就绪，VPN 已禁用</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
     <string name="config_summary">管理内核的配置文件</string>
     <string name="network_filter_title">过滤与策略</string>
-    <string name="network_block_telemetry">屏蔽遥测</string>
-    <string name="network_block_telemetry_summary">拦截违规记录与数据上报，不发往服务器</string>
 
     <string name="network_find_process">获取请求来源</string>
     <string name="network_find_process_summary">查询每个连接所属的应用，供 PROCESS-NAME 规则使用；开启会增加开销</string>

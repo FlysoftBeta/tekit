@@ -53,6 +53,7 @@ import app.tekit.primary.apps.InstallPackages
 import app.tekit.OutsideInstallActivity
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.R
+import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
@@ -225,8 +226,13 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnState = vpnState,
                     kernelReload = kernelReload,
                     companionConnected = companionConnected,
-                    onEnableVpn = { vpn.setWanted(true) },
-                    onDisableVpn = { vpn.setWanted(false) },
+                    companionInstalled = snapshot.state.companionInstalled,
+                    companionOperation = companionOperation,
+                    daemonReady = snapshot.daemonReady,
+                    settingsBusy = ui.busy,
+                    onSetupCompanion = ui.maintenance::retryCompanionSetup,
+                    onEnableVpn = PrimaryVpnStartup::onVpnIntentChanged,
+                    onOpenAdvanced = { navigator.open(Route.NetworkAdvanced) },
                     connectingCompanion = connectingCompanion,
                     onConnectCompanion = connectCompanion,
                     onReload = vpn::reload,
@@ -234,7 +240,6 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     onEditConfig = { navigator.open(Route.Config) },
                     onOpenLocalPolicy = { navigator.open(Route.LocalPolicy) },
                     onFindProcessChange = ui::setFindProcess,
-                    onUpdateConfig = ui::updateConfig,
                 )
             }
             Destination.Device -> PageFrame(title = destination.label) {
@@ -292,6 +297,9 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {
                 LocalPolicyScreen(config = config, onUpdateConfig = ui::updateConfig)
+            }
+            Route.NetworkAdvanced -> PageFrame(title = R.string.network_advanced_title, onBack = back) {
+                NetworkAdvancedScreen(vpnEnabled = snapshot.state.vpnWanted, onVpnEnabledChange = vpn::setWanted)
             }
             Route.Logs -> LogsScreen(
                 config = config.logCollect,

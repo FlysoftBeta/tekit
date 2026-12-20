@@ -16,15 +16,16 @@ import app.tekit.companion.CompanionVpnStartup
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusSharingActivity
 import app.tekit.sharing.livePrimaryPreferences
+import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
 import app.tekit.ui.ProductUiEntry
-import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitIcons
 import app.tekit.ui.TekitTheme
+import app.tekit.ui.VpnRecovery
 import app.tekit.ui.localVpnReadiness
 import app.tekit.ui.vpnStateLabel
 import app.tekit.vpn.ProfileVpnReadiness
@@ -52,6 +53,22 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                             localVpnReadiness(wanted)
                         }
                         val scope = rememberCoroutineScope()
+                        val retryForwarder: () -> Unit = retry@{
+                            if (!checkManagementAccess()) return@retry
+                            scope.launch {
+                                try {
+                                    CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
+                                } catch (failure: CancellationException) {
+                                    throw failure
+                                } catch (failure: Exception) {
+                                    Toast.makeText(
+                                        this@MainUserVpnActivity,
+                                        failure.describe(),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
                         PageContent {
                             SettingsSection(stringResource(R.string.vpn_main_title)) {
                                 SettingsItem(
@@ -79,24 +96,10 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     LinkItem(
                                         title = stringResource(R.string.network_vpn_start),
                                         icon = TekitIcons.Vpn,
-                                        onClick = {
-                                            if (!checkManagementAccess()) return@LinkItem
-                                            scope.launch {
-                                                try {
-                                                    CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
-                                                } catch (failure: CancellationException) {
-                                                    throw failure
-                                                } catch (failure: Exception) {
-                                                    Toast.makeText(
-                                                        this@MainUserVpnActivity,
-                                                        failure.describe(),
-                                                        Toast.LENGTH_LONG,
-                                                    ).show()
-                                                }
-                                            }
-                                        },
+                                        onClick = retryForwarder,
                                     )
                                 }
+                                VpnRecovery(wanted, readiness, onRetry = retryForwarder)
                             }
                             SettingsSection(stringResource(R.string.status_sharing_title)) {
                                 LinkItem(

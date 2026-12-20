@@ -17,6 +17,11 @@ import java.net.URL
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.serialization.Serializable
+
+/** The boot host's answer to the relay's private status request. */
+@Serializable
+private data class BootNetworkStatus(val network: String, val role: String, val version: Int)
 
 /**
  * The App's client of the boot host's private passthrough.

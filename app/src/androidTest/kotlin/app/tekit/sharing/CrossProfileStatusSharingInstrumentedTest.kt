@@ -683,7 +683,8 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun enablePrimaryVpn(profileUser: Int) {
         openPrimaryNetwork(profileUser)
-        findText(R.string.network_vpn_disabled_summary).click()
+        clickPageLink(R.string.network_advanced_title)
+        click(R.string.network_vpn_switch)
     }
 
     private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {

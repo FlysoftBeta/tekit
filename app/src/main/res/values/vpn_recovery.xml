@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_recovery_authorize">授权 Tekit VPN</string>
+    <string name="vpn_recovery_authorize_failed">无法打开 Android VPN 授权窗口</string>
+    <string name="vpn_recovery_settings">打开 Android VPN 设置</string>
+    <string name="vpn_recovery_settings_failed">无法打开 Android VPN 设置</string>
+</resources>
