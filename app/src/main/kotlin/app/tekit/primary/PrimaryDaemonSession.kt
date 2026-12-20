@@ -125,7 +125,17 @@ internal class PrimaryDaemonSession(
         job
     }
 
-    fun markStopping(attachment: Attachment) {
+    /** Requests a stop on the current ready attachment and updates its state after the reply. */
+    suspend fun stop(reportError: (String, Attachment) -> Unit) {
+        val attachment = requireReadyAttachment()
+        try {
+            clientFor(attachment).call(Methods.SystemStop, Unit)
+        } catch (failure: RpcException) {
+            if (readyAttachment() === attachment) {
+                reportError("停止 daemon 失败：${failure.describe()}", attachment)
+            }
+            throw failure
+        }
         synchronized(lock) {
             if (attachments.value !== attachment) return
             handshakeJob?.cancel()

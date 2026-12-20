@@ -136,6 +136,62 @@ class PrimaryDaemonSessionTest {
     }
 
     @Test
+    fun stopReportsCurrentFailureAndMarksTheAttachmentStoppingAfterSuccess() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        val errors = mutableListOf<Pair<String, Attachment>>()
+        coroutineScope {
+            val failed = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { fixture.session.stop { message, session -> errors += message to session } }
+            }
+            daemon.next(Methods.SystemStop).fail(ErrorCode.INTERNAL)
+            assertEquals(ErrorCode.INTERNAL, (failed.await().exceptionOrNull() as RpcException).code)
+            assertTrue(errors.single().first.contains("INTERNAL"))
+            assertSame(attachment, errors.single().second)
+            assertSame(ready, fixture.session.current)
+
+            val stop = async(start = CoroutineStart.UNDISPATCHED) {
+                fixture.session.stop { message, _ -> error(message) }
+            }
+            val reply = daemon.next(Methods.SystemStop)
+            assertSame(ready, fixture.session.current)
+            reply.success(Methods.SystemStop, Unit)
+            stop.await()
+            val stopping = fixture.session.current as PrimaryDaemonSession.State.Stopping
+            assertSame(attachment, stopping.attachment)
+            assertNull(fixture.session.readyAttachment())
+        }
+    }
+
+    @Test
+    fun stopFailureFromAReplacedAttachmentOnlyReachesTheCaller() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        val errors = mutableListOf<String>()
+        coroutineScope {
+            val stop = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { fixture.session.stop { message, _ -> errors += message } }
+            }
+            val reply = daemon.next(Methods.SystemStop)
+            val replacement = FakeDaemon()
+            val attachment = fixture.attach(replacement, 2)
+            replacement.completeHandshake()
+            val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>()
+                .first { it.session === attachment }
+
+            reply.fail(ErrorCode.INTERNAL)
+            assertEquals(ErrorCode.DISCONNECTED, (stop.await().exceptionOrNull() as RpcException).code)
+            assertTrue(errors.isEmpty())
+            assertSame(ready, fixture.session.current)
+            assertTrue(replacement.calls.tryReceive().isFailure)
+        }
+    }
+
+    @Test
     fun dockTaskOperationsAndRepliesStayOnTheirOriginalAttachment() = withSession { fixture ->
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)

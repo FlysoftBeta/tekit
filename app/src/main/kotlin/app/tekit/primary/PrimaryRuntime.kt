@@ -191,16 +191,7 @@ internal class PrimaryRuntime(
     }
 
     /** Requests a deliberate daemon stop on the current Primary session. */
-    suspend fun stopDaemon() {
-        val attachment = daemonSession.requireReadyAttachment()
-        try {
-            daemonSession.clientFor(attachment).call(Methods.SystemStop, Unit)
-            daemonSession.markStopping(attachment)
-        } catch (failure: RpcException) {
-            reportError("停止 daemon 失败：${failure.describe()}")
-            throw failure
-        }
-    }
+    suspend fun stopDaemon() = daemonSession.stop(::reportError)
 
     /** Runs a handshake or refreshes a ready daemon session. */
     fun refresh() {
