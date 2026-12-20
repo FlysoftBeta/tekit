@@ -466,6 +466,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
     const liveRestart = 'INSTRUMENTATION_STATUS: tekitLiveProfileRestart=passed';
     const vpnOwners = 'INSTRUMENTATION_STATUS: tekitVpnOwners=passed';
+    const vpnTraffic = 'INSTRUMENTATION_STATUS: tekitVpnTraffic=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
     const pointerReport = 'INSTRUMENTATION_STATUS: tekitPrimaryPointer=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
@@ -482,9 +483,12 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${liveRestart}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnOwners=passed/);
+    const vpnSession = [vpnReport, liveRestart, vpnOwners].join('\r\n');
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        `${vpnSession}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnTraffic=passed/);
     for (const [vpn, scenario] of [
         [false, `${profileReport}\r\n${pointerReport}`],
-        [true, `${vpnReport}\r\n${liveRestart}\r\n${vpnOwners}`],
+        [true, `${vpnSession}\r\n${vpnTraffic}`],
     ]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),
             /tekitStatusReader=passed/);

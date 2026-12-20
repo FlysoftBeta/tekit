@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <queries>
         <package android:name="app.tekit" />
     </queries>
@@ -8,5 +10,9 @@
             android:name="app.tekit.sharing.StatusProbeActivity"
             android:excludeFromRecents="true"
             android:exported="true" />
+        <receiver
+            android:name="app.tekit.sharing.VpnTrafficReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

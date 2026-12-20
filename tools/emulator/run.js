@@ -506,7 +506,7 @@ function standaloneInstrumentationCount(output, runner) {
 
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     const required = vpnSmoke
-        ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed']
+        ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
@@ -724,6 +724,10 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     if (!/^Success\b/m.test(owner)) throw new Error(`Could not register the Companion test Profile Owner\n${owner}`);
     const testInstall = await requireAdb(['install', '--user', '0', '-t', testApk], installTimeout);
     if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the status sharing test APK\n${testInstall}`);
+    if (vpnSmoke) {
+        // The traffic receiver runs as the test APK's own UID in each Android user.
+        await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
+    }
 
     const test = await adb(crossProfileInstrumentationArguments(profileUser, vpnSmoke), testTimeout);
     process.stdout.write(test.stdout);

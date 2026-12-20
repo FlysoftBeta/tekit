@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.SystemClock
 import app.tekit.ManagementAuthority
 import app.tekit.currentUserId
+import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_ADDRESS
 import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_TIMEOUT_MS
 import app.tekit.sharing.testfixture.VpnOwnerSmokeResult
@@ -27,7 +28,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 
-/** Checks both users' policy, the production TUN handoff and socket owner routing. */
+/** Checks both users' policy, TUN handoff, socket owner routing and DNS traffic. */
 internal class VpnPolicySmoke(
     private val app: Context,
     private val profileUser: Int,
@@ -136,6 +137,32 @@ internal class VpnPolicySmoke(
         assertEquals("VPN owner routing $phase", VpnOwnerSmokeResult.PASSED, result)
     }
 
+    fun verifyTraffic(phase: String) {
+        assertTrue("$companionSide expected TUN acknowledgment $phase", isForwarderTunAttachedForSmoke())
+        val testUid = app.packageManager.getApplicationInfo(TRAFFIC_PACKAGE, 0).uid
+        val testAppId = testUid % Endpoints.USER_ID_RANGE
+        assertNotEquals("VPN traffic sender must have a different app ID from Tekit",
+            app.applicationInfo.uid % Endpoints.USER_ID_RANGE, testAppId)
+
+        val primaryInterface = requestTraffic(profileUser, primarySide, testAppId, phase)
+        val companionInterface = requestTraffic(Endpoints.USER_ID, companionSide, testAppId, phase)
+        assertNotEquals("Primary and Companion must report different TUN interfaces $phase",
+            primaryInterface, companionInterface)
+    }
+
+    private fun requestTraffic(userId: Int, side: String, appId: Int, phase: String): String {
+        val probe = "$side VPN traffic $phase"
+        val report = requestBroadcast(
+            "am broadcast --user $userId --include-stopped-packages -a $TRAFFIC_ACTION -n $TRAFFIC_COMPONENT",
+            probe,
+        )
+        val traffic = checkNotNull(report?.let(TRAFFIC_RESULT::matchEntire)) {
+            "$probe expected a sender UID and TUN interface. Reported $report"
+        }
+        assertEquals("$probe sender UID", userId * Endpoints.USER_ID_RANGE + appId, traffic.groupValues[1].toInt())
+        return traffic.groupValues[2]
+    }
+
     private fun awaitBoth(wanted: Boolean, phase: String) {
         val expected = VpnPolicySmokeState.expected(wanted)
         awaitState(phase, expected, expectedAttached = wanted, primaryExpected = expected.report())
@@ -183,19 +210,28 @@ internal class VpnPolicySmoke(
         "$primarySide did not report VPN policy and service categories"
     }
 
-    private fun requestPrimary(action: String): String? {
-        val reply = shell("am broadcast --user $profileUser -a $action -n $component")
+    private fun requestPrimary(action: String): String? = requestBroadcast(
+        "am broadcast --user $profileUser -a $action -n $component",
+        "$primarySide $action",
+    )
+
+    private fun requestBroadcast(command: String, probe: String): String? {
+        val reply = shell(command)
             .lineSequence().mapNotNull { BROADCAST_RESULT.matchEntire(it.trim()) }.singleOrNull()
-        checkNotNull(reply) { "$primarySide did not return an ordered result for $action" }
+        checkNotNull(reply) { "$probe did not return an ordered result" }
         val status = reply.groupValues[1].toInt()
         val report = reply.groups[2]?.value
-        check(status == Activity.RESULT_OK) { "$primarySide rejected $action ($status, ${report ?: "no category"})" }
+        check(status == Activity.RESULT_OK) { "$probe was rejected ($status, ${report ?: "no category"})" }
         return report
     }
 
     private companion object {
         const val POLL_INTERVAL_MS = 250L
         const val SETTLE_TIMEOUT_MS = 25_000L
+        const val TRAFFIC_PACKAGE = "app.tekit.test"
+        const val TRAFFIC_ACTION = "app.tekit.test.CHECK_VPN_TRAFFIC"
+        const val TRAFFIC_COMPONENT = "$TRAFFIC_PACKAGE/app.tekit.sharing.VpnTrafficReceiver"
         val BROADCAST_RESULT = Regex("""Broadcast completed: result=(-?\d+)(?:, data="([a-zA-Z0-9_= -]+)")?""")
+        val TRAFFIC_RESULT = Regex("""uid=(\d+) iface=(tun\d+)""")
     }
 }
