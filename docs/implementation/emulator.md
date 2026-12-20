@@ -226,7 +226,9 @@ Before and after the profile restart, the owner check opens a loopback TCP conne
 
 The [traffic receiver](../../app/src/androidTest/java/app/tekit/sharing/VpnTrafficReceiver.java) runs under the separate `app.tekit.test` UID in each user. Android excludes the VPN provider's own package, `app.tekit`, from both tunnels. The receiver sends a UDP DNS query for a synthetic `.test` name to `172.19.0.2` through its VPN network and checks mihomo's fake-IP answer. The test requires the expected test UID in each user and distinct VPN interfaces before and after the profile restart.
 
-The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed`, `tekitVpnOwners=passed` and `tekitVpnTraffic=passed` in addition to the shared cross-profile markers.
+The test keeps the original Companion connection across profile restart. Once its replacement is live, the original handle must reject preference reads, Dock requests and VPN policy checks. Closing that handle again must leave the replacement connected with the same preferences throughout the socket and traffic checks. Disconnecting from either side must invalidate the corresponding handle.
+
+The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed`, `tekitVpnOwners=passed`, `tekitVpnTraffic=passed` and `tekitCompanionSessionLifetime=passed` in addition to the shared cross-profile markers.
 
 <a id="单用户管理权限启动回执与-uri-授权"></a>
 

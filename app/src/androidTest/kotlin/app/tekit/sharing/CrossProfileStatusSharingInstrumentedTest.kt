@@ -53,6 +53,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -219,14 +220,30 @@ class CrossProfileStatusSharingInstrumentedTest {
             verifyOwners("before stopping the profile")
             verifyTraffic("before stopping the profile")
 
+            val connectionBeforeRestart = checkNotNull(companion.liveConnection())
             activeBridge = verifyStatusSharingAcrossProfileRestart(
                 profileUser, profile, firstPermission, firstUri, activeBridge, vpnWanted = true,
                 whileStopped = { awaitProfileUnavailable("while the profile is stopped") },
                 afterUnlock = { awaitProfileRestartRecovery() },
             )
+            val replacement = checkNotNull(companion.liveConnection())
+            assertNotSame(connectionBeforeRestart, replacement)
+            assertEquals(activeBridge.asBinder(), replacement.binder)
+            assertConnectionClosed(connectionBeforeRestart)
+            assertFalse(
+                "The old connection must not use the replacement's VPN intent",
+                connectionBeforeRestart.canApplyVpnIntent(true),
+            )
+            connectionBeforeRestart.close()
+            assertSame(replacement, companion.liveConnection())
+            val runningPreferences = savedPreferences.copy(vpnWanted = true)
+            assertEquals(runningPreferences, companion.livePrimaryPreferences.value)
+            assertEquals(runningPreferences, replacement.readPreferences())
+
             verifyOwners("after restarting the profile")
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnOwners", "passed") })
             verifyTraffic("after restarting the profile")
+            assertSame(replacement, companion.liveConnection())
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnTraffic", "passed") })
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveProfileRestart", "passed") })
         }) { wanted ->
@@ -241,10 +258,12 @@ class CrossProfileStatusSharingInstrumentedTest {
                 instrumentation.sendStatus(2, Bundle().apply { putString("tekitLivePreferenceSync", "passed") })
             }
         }
+        val connectionBeforeDisconnect = checkNotNull(companion.liveConnection())
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
         assertBridgeDenied(activeBridge)
         assertVpnDisconnected()
+        assertConnectionClosed(connectionBeforeDisconnect)
 
         openPrimaryNetwork(profileUser)
         assertPrimaryCompanionSetupOffered(installationConfirmed = true)
@@ -337,6 +356,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgeDenied(secondBridge)
         assertVpnDisconnected()
 
+        assertConnectionClosed(dockConnection)
         assertNull(companion.liveConnection())
         val companionForeground = resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
         assertDockOpenDenied(secondBridge, dockNonce)
@@ -356,6 +376,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         instrumentation.sendStatus(2, Bundle().apply {
             putString("tekitStatusReader", "passed")
             putString("tekitConnectCompanion", "passed")
+            if (vpnSmoke != null) putString("tekitCompanionSessionLifetime", "passed")
         })
     }
 
@@ -478,6 +499,12 @@ class CrossProfileStatusSharingInstrumentedTest {
             false
         }
         assertFalse("The revoked Primary bridge accepted a Dock request with its old nonce", dispatched)
+    }
+
+    private fun assertConnectionClosed(connection: PrimaryPreferenceSync.Connection) {
+        assertFalse("The old Companion connection is still open", connection.isOpen())
+        assertNull("The old Companion connection returned saved preferences", connection.readPreferences())
+        assertFalse("The old Companion connection accepted a Dock request", connection.openDock())
     }
 
     private fun assertDockIdle(originalForeground: String) {
