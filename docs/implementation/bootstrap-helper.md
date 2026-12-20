@@ -1,66 +1,60 @@
-# Bootstrap 实现
+# Bootstrap implementation
 
-Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台接口部署 Primary 并检查页面就绪回执。主机单独报告 Daemon 辅助启动结果。主机入口见 [boot/README.md](../../boot/README.md)，发布包见 [release.md](release.md)，Daemon 会话见 [daemon.md](daemon.md)。
+Bootstrap deploys Primary into the Managed Profile selected by the work profile pointer. A matching Settings receipt confirms that Primary is ready. The host then verifies the pointer and installation. [Host installer](../../boot/README.md) · [Release package](release.md)
 
-## 前检
+## Preflight
 
-Bootstrap requires an authorized ADB shell connection. Main User must be in the foreground, running and unlocked with the keyguard dismissed.
+Bootstrap runs with the authorized ADB shell identity. It checks that Main User is in the foreground, running, and unlocked with the keyguard dismissed. It checks these conditions again before opening Primary. The device entry point takes one base APK for `app.tekit` and an optional `--app-config` path. The APK defaults to the `CLASSPATH` entry. Extra APK arguments, unknown options, and repeated or blank configuration paths fail input validation. APK preflight checks the full `longVersionCode` against the receipt range of 1 through 2,147,483,647 before deployment changes the profile. [Device entry point](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) · [APK validation](../../bootstrap/src/main/kotlin/app/tekit/adb/ApkMetadata.kt)
 
-[`PrimaryDeployment`](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) checks the APK and holds an exclusive device lock and a partial WakeLock during deployment. [Bootstrap preflight](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapPreflight.kt) checks both the 180-second deadline and `WakeLock.isHeld` before profile work, at deployment checkpoints and after the matching Primary receipt. If the WakeLock expires, is lost or cannot be verified, deployment fails and Bootstrap withholds `primary-ready`.
+An exclusive device lock serializes Primary deployments. A partial WakeLock has a 180-second deadline. Bootstrap checks the deadline and `isHeld` at deployment checkpoints and again after it receives the matching receipt. If the WakeLock expires, is lost, or cannot be verified, Bootstrap fails the deployment and withholds `primary-ready`. [Deployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) · [Preflight checks](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapPreflight.kt)
 
-## 输入与安装结果
+<a id="资料指针"></a>
 
-The device entry point is `BootstrapMain <apk> [--app-config <path>]`. It accepts one base APK for `app.tekit`. When the path is omitted, Bootstrap reads it from `CLASSPATH`. [APK preflight](../../bootstrap/src/main/kotlin/app/tekit/adb/ApkMetadata.kt) checks the full `longVersionCode` against the Primary receipt's range of 1 through 2,147,483,647 before converting it to an integer or changing profile state. Extra APK paths, unknown arguments and duplicate or blank `--app-config` values are errors. Bootstrap exits with 0 on success and 1 on failure.
+## Work profile pointer and installation
 
-`--app-config` 是可选的原始字节文件，最大 64 KiB。指定文件缺失、读取失败或超限时，部署在资料校验前失败。Bootstrap 用无折行 Base64 将内容传给 `app.tekit.installer.APP_CONFIG`。Primary 在首次安装时验证并应用有效配置。配置格式与应用时机见 [state.md](state.md)。
+`Settings.Global.tekit_managed_profile_user` is the sole work profile pointer. Android owns the user and its management state. Bootstrap owns initial selection and records the user ID. It creates a profile only if the pointer is absent. A malformed value or an unusable target makes deployment fail. [Pointer format](protocol.md#工作资料指针)
 
-## 资料指针
+- **First deployment.** Bootstrap checks Android's Managed Profile provisioning policy before requesting creation under Main User. Android can authorize creation on a device without a Device Owner. The initial system package exclusion list comes from Android's package inventory and the 14-entry work profile system package keep list. Bootstrap validates the returned profile, checks the WakeLock, and saves and reads back the pointer before installing Primary. After installation, Bootstrap registers `app.tekit/app.tekit.primary.PrimaryAdminReceiver` as Profile Owner in the new Managed Profile. It verifies the owner and active admin, then starts the profile in the background and waits up to 20 seconds for it to be initialized, running, and unlocked with quiet mode off. [Profile selection and registration](../../bootstrap/src/main/kotlin/app/tekit/adb/ProvisionedProfile.kt) · [Android platform calls](../../bootstrap/src/main/kotlin/app/tekit/adb/AndroidProfilePlatform.kt) · [System package keep list](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)
+- **APK selection for a new profile.** When Android already has code for `app.tekit`, Bootstrap requires the base APK to have the same SHA-256 digest as the input and the existing package to have no splits. It then installs that package for the new profile and reads back the result. When Android has no existing package, Bootstrap submits a full installation session for that profile. [Package installer](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellInstaller.kt)
+- **Reinstall.** Bootstrap uses the saved user ID. The target must be an enabled, initialized Managed Profile of Main User, running and unlocked with quiet mode off, with the expected tekit Profile Owner and active admin. Bootstrap uses a replacement installation session for that user. On both paths, the installed package must be enabled, report the input version code, and have a nonblank APK source path. [Deployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) · [Installation implementation](installation.md)
 
-Bootstrap uses the decimal user ID in `Settings.Global.tekit_managed_profile_user` as its sole work profile pointer. When the pointer is absent, it requests a profile from Android, validates the returned user and checks the WakeLock before recording the ID. It reads the pointer back, installs Primary and registers `app.tekit/app.tekit.primary.PrimaryAdminReceiver` as Profile Owner.
+Bootstrap reports an installation session timeout, rejection, or pending user confirmation as a deployment failure. Once saved, the pointer persists through later deployment failures. A rerun applies the reinstall checks to that same ID, so a failed Profile Owner registration can prevent a rerun. If the WakeLock check fails immediately after profile creation, Bootstrap reports the new user ID and stops before saving the pointer or installing Primary. Managed Profile deletion clears the matching pointer after Android confirms that the profile is gone. [Managed Profile deletion](removal.md)
 
-If the WakeLock check fails immediately after creation, Bootstrap reports the new user ID and stops before writing the pointer or installing Primary. If installation fails after the pointer is saved, the pointer stays in place. A subsequent deployment requires the selected profile to have the expected active tekit Profile Owner and to be initialized, running and unlocked.
+<a id="部署授权"></a>
 
-创建资料时，[ManagedProfilePackagePolicy.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt) 根据系统包清单和 14 个保留包计算初始排除列表。包名见 [工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)。安装契约见 [安装实现](installation.md)。`managedProfile.delete` 在删除匹配的资料后清理指针。删除规则见 [移除实现](removal.md)。
+## Deployment grants
 
-## 部署授权
+Both deployment paths configure grants after verifying the target package and Profile Owner. Bootstrap reads the package service's granted flags and checks each AppOp mode it sets. If a required write fails or readback disagrees, Bootstrap ends deployment before opening Settings.
 
-初装和重跑都要核对工作资料中的 Primary 已启用、版本与输入 APK 一致且安装路径非空。登记或确认 Profile Owner 后，Bootstrap 以已获用户授权的 ADB shell 身份调用 Android 服务。必需授权写入失败或读回不符时，部署报错并在启动 Primary 前结束。
-
-| Android 9 授权项 | 接口与作用域 |
+| Android 9 grant | Scope and behavior |
 | --- | --- |
-| `READ_EXTERNAL_STORAGE`、`WRITE_EXTERNAL_STORAGE` | [包服务](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellPermissions.kt)向工作资料中的 tekit 授予运行时权限，用于文件选择与共享存储。 |
-| `WRITE_SECURE_SETTINGS` | 包服务按 development 权限授予。[AOSP 9](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/permission/PermissionManagerService.java#L1343-L1354) 按包保存这项授权，同包在其他用户中的安装也会受影响。 |
-| `WRITE_SETTINGS`、VPN 预授权 | [AppOps](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellAppOps.kt) 按工作资料中 tekit 的 UID 和包名设置 `android:write_settings` 与 `android:activate_vpn`。两侧的 Always-on 与 Lockdown 由各自的 VPN 策略管理。 |
-| 安装来源 | 在 Android 9 上，Bootstrap 检查目标资料的 `DISALLOW_INSTALL_UNKNOWN_SOURCES` 和 `DISALLOW_INSTALL_APPS`。两项均未设置时为 tekit 配置 `android:request_install_packages`。任一限制生效时，Bootstrap 报告限制，保留当前模式并继续启动 Primary。见[域内安装与卸载](installation.md#域内安装与卸载)。 |
+| `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` | Runtime permissions for Primary in the selected Managed Profile. [Package service implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellPermissions.kt) |
+| `WRITE_SECURE_SETTINGS` | Android 9 stores this development grant at package scope. It also affects installations of the same package in other users. [AOSP permission service](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/permission/PermissionManagerService.java#L1343-L1354) |
+| `android:write_settings` and `android:activate_vpn` | The operations are scoped to the installed Primary UID and package. Always-on VPN and Lockdown use each user's VPN policy. [AppOps implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellAppOps.kt) · [VPN runtime](vpn-runtime.md) |
+| `android:request_install_packages` | On Android 9, Bootstrap checks `DISALLOW_INSTALL_UNKNOWN_SOURCES` and `DISALLOW_INSTALL_APPS` in the target profile. If either restriction applies, Bootstrap reports that policy blocks external app installation, leaves the current AppOp mode in place, and continues Primary startup. Otherwise, Bootstrap sets the AppOp and verifies its mode. [Managed Profile installation](installation.md#域内安装与卸载) |
 
-安装来源授权允许发起安装请求。静默安装资格由 Android 的安装会话判定。[`INSTALL_PACKAGES`](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/res/AndroidManifest.xml#L2660-L2661) 属于签名或特权权限，ADB 的运行时授权接口无法授予它。
+Install source authorization lets Primary request installation. Android decides whether its install session requires user confirmation. `INSTALL_PACKAGES` is a signature or privileged permission outside the shell runtime grant contract. [Android 9 platform manifest](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/res/AndroidManifest.xml#L2660-L2661)
 
-## Primary 就绪
+<a id="primary-就绪"></a>
 
-接收安装配置的 `SettingsActivity` 要求外部调用方持有 `android.permission.DUMP`。ADB shell 可携带安装参数直接启动该页面。普通启动器通过 `MainActivity` 打开应用，Primary 使用新的显式 Intent 进入设置页。
+## Primary readiness
 
-Bootstrap 以 ADB shell 身份调用 [Android 9 的 `IActivityManager.startActivityAsUser`](../primitives/09-system-context.md#android-9-的-adb-shell-调用)，向目标资料中的 `app.tekit/.SettingsActivity` 发送显式 Intent。Intent 使用 `NEW_TASK`、`CLEAR_TOP` 和 `SINGLE_TOP`，携带本次启动请求和可选安装配置。请求绑定资料用户与 APK 版本。
+Bootstrap launches `SettingsActivity` in the selected profile with a request tied to that user ID and the APK version. The external Activity entry requires `android.permission.DUMP`. The explicit Intent uses `NEW_TASK`, `CLEAR_TOP` and `SINGLE_TOP`. [Android 9 Activity Manager call](../primitives/09-system-context.md#android-9-的-adb-shell-调用)
 
-启动调用和等待匹配回执共用 30 秒期限。系统报告启动成功、任务移到前台、请求交给栈顶实例或暂缓切换应用时，Bootstrap 继续等待回执。其他返回码使部署失败，错误包含目标组件、资料用户和系统返回码。
+Bootstrap shares a 30-second deadline between launch and receipt. It waits for the matching receipt when Android starts the Activity, brings its task forward, delivers the Intent to the top instance or queues the launch during a temporary app switch restriction. Other results fail deployment with the component, target user and Activity Manager result. [Startup implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryStartup.kt) · [Receipt contract](protocol.md#bootstrap-回执)
 
-设置页处理安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，核对资料指针与管理权限后发布内存回执。读取时，Provider 先验证调用者是 ADB shell，再以本侧身份复查资料指针与管理权限。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
+Bootstrap treats `--app-config` as an optional raw file of at most 64 KiB. A missing, unreadable, or oversized file fails input validation before profile work. Bootstrap sends its bytes as unwrapped standard Base64 in the `app.tekit.installer.APP_CONFIG` extra. Primary owns decoding and persistence. [Installer configuration](state.md#编解码与升级)
 
-首次安装时，有效的安装配置须保存并发布后才允许返回本次回执。保存失败时，Primary 显示错误，Bootstrap 等待回执超时。已有产品记录和无效配置的处理见[状态与配置](state.md)。
+Primary considers the payload only if `app-state.json` was absent at process start and no installer configuration or user configuration edit has been saved in that process. The decoder checks standard Base64, valid UTF-8, and strict `AppConfig` JSON. An absent or empty extra leaves the current record in use. Invalid input is logged and ignored as a whole. A valid config must be saved and published before the page can acknowledge startup. If the record cannot be loaded or the config cannot be saved, Primary reports the preparation error and withholds the receipt for that request. A missing receipt causes the host-visible startup timeout. [Decoder](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) · [Primary state](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) · [Settings Activity](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt)
 
-设置页收到新的启动请求时取消前一次等待。窗口重建沿用该请求的就绪截止时间。重复发布同一请求的回执时，保留首次发布的有效期。
+Settings publishes the receipt in memory after the product record is loaded, the Activity is resumed with window focus, and the profile is unlocked. It also verifies the pointer and Primary management authority. A new request cancels the previous wait. Activity recreation preserves the request deadline, and republishing the same request preserves its receipt expiration. The receipt provider checks for the ADB shell UID, then rechecks the pointer and authority under Primary's own identity. Bootstrap outputs `primary-ready` after receiving an exact match and rechecking the WakeLock. A mismatch or timeout fails deployment. [Receipt provider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
 
-Bootstrap 读取匹配回执后输出 `primary-ready`。主机核对回执、资料指针和安装结果。回执超时或不匹配属于正式部署失败。
+## Management entry points
 
-## Daemon 辅助启动
+Primary's Settings, installation, and Dock entry points require the current user to match the pointer, the tekit Profile Owner and admin component to be active in that Managed Profile, and the component to have access to the profile's Always-on VPN policy. Companion's Assistant and VPN entry points independently check Main User's Device Owner or Profile Owner, active admin, and local VPN policy access. If access fails, the corresponding read-only status page gives the reinstall or Main User management guidance. [Management authority](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) · [UX entry points](ui.md#界面入口与角色)
 
-Bootstrap 输出 `primary-ready` 后，使用工程模式尝试启动面向该资料的 Daemon，等待同名进程最多 60 秒，并输出独立的 `daemon-assist` 结果。辅助启动失败时设备端记录警告。主机在收到有效的就绪结果后遇到辅助启动超时、失败、结果缺失或复查未观察到同名进程时，将 `daemon` 阶段记为警告。主机以 Primary 部署及安装复核作为完成依据，并将 Daemon 会话状态报告为未知。RPC 可用性由 Primary 与 Daemon 的会话建立决定。
+## Deployment and Daemon assistance results
 
-## 管理入口权限
+The device entry point exits `1` for deployment failure and `0` for success. The host reports the failing phase, available device output, and a filtered `logcat` tail. The [host installer](../../boot/installer/pipeline.js) cleans up the APK and configuration it staged on success or failure. A direct caller of `BootstrapMain` retains ownership of its input files. [Installer diagnostics](../../boot/README.md#installer-diagnostics)
 
-Primary 的设置、安装和 Dock 要求当前用户与工作资料指针一致。入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。身份校验见 [ManagementAuthority.kt](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt)，窗口访问规则见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
-
-## 诊断与代码位置
-
-主机安装器报告失败阶段、设备端输出和筛选后的 `logcat`。设备端部署成功时清理位于 `/data/local/tmp` 的输入 APK。主机也清理它在该目录暂存的 APK 与配置文件。
-
-入口见 [BootstrapMain.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)，设备端回执见 [PrimaryStartup.kt](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryStartup.kt)。
+After `primary-ready`, Bootstrap reports a separate `daemon-assist` outcome. `process-observed` reports that it saw a process with the expected name. A failed attempt, missing result, assistance timeout, or failed host process check produces a warning when the host has verified the Primary deployment. The host reports the Daemon session as unknown. RPC availability depends on the session established between Primary and Daemon. [Result format](protocol.md#bootstrap-回执) · [Daemon sessions](daemon.md)
