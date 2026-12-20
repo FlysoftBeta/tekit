@@ -6,52 +6,18 @@ import android.net.LocalSocketAddress
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * The single-instance lock: the abstract socket [Endpoints.INSTANCE_LOCK_NAME].
- *
- * [acquire] binds the socket; another process that already bound it makes the call fail, which is
- * how a second daemon notices that it must leave the running instance alone. The holder calls
- * [serve] to answer lock connections:
- *
- * - a peer that only connects is probing whether the daemon runs and gets no reply;
- * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
- * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it;
- * - a single [VERSION_REQUEST] byte is answered with the holder's version code as one big-endian int;
- * - a single [TARGET_REQUEST] byte is answered with the holder's target user id.
- *
- * A new activation compares the holder's target user with its own before deciding whether to ask
- * the holder to attach again or to take the instance; a holder that cannot report its target user
- * is taken over.
- *
- * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
- * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
- * interface: the holder only decides to stop through its own lifecycle.
+ * The single-instance lock: the abstract socket [Endpoints.INSTANCE_LOCK_NAME]. Connecting and
+ * closing probes for a holder. Only a peer with [Endpoints.SYSTEM_UID] can request yield, and the
+ * holder handles that request through its own lifecycle.
  */
-class DaemonLock private constructor(
-    private val server: LocalServerSocket,
-    private val appUid: () -> Int?,
-    private val targetUserId: () -> Int,
-) {
-    @Volatile
-    internal var onAttachRequested: (() -> Unit)? = null
-
-    @Volatile
-    internal var onYieldRequested: (() -> Unit)? = null
-
-    private val served = AtomicBoolean(false)
-
-    /** Starts accepting lock connections; the callbacks run on this thread. */
-    internal fun serve() {
-        if (!served.compareAndSet(false, true)) {
-            return
-        }
+internal class DaemonLock private constructor(private val server: LocalServerSocket) {
+    /** Starts accepting lock connections and handles yield requests on the accept thread. */
+    fun serve(onYieldRequested: () -> Unit) {
         thread(isDaemon = true, name = "tekit-daemon-lock") {
             while (true) {
                 val peer = try {
@@ -61,9 +27,9 @@ class DaemonLock private constructor(
                     return@thread
                 }
                 try {
-                    peer.use(::handle)
+                    peer.use { handle(it, onYieldRequested) }
                 } catch (failure: IOException) {
-                    Log.w(TAG, "could not close a lock connection: ${failure.describe()}", failure)
+                    Log.w(TAG, "could not handle a lock connection: ${failure.describe()}", failure)
                 } catch (failure: RuntimeException) {
                     Log.e(TAG, "a lock connection failed: ${failure.describe()}", failure)
                 }
@@ -71,192 +37,75 @@ class DaemonLock private constructor(
         }
     }
 
-    private fun handle(peer: LocalSocket) {
-        val uid = try {
-            peer.peerCredentials.uid
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not read the uid of a lock connection: ${failure.describe()}", failure)
+    private fun handle(peer: LocalSocket, onYieldRequested: () -> Unit) {
+        if (peer.peerCredentials.uid != Endpoints.SYSTEM_UID) {
             return
         }
-        val app = appUid()
-        val mayAttach = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
-        val mayYield = uid == Endpoints.SYSTEM_UID
-        if (!mayAttach && !mayYield) {
-            Log.w(TAG, "ignoring a lock connection from uid $uid")
-            return
-        }
-        try {
-            peer.soTimeout = READ_TIMEOUT_MS
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not set the lock read timeout: ${failure.describe()}", failure)
-            return
-        }
-        val request = try {
-            peer.inputStream.read()
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not read a lock request from uid $uid: ${failure.describe()}", failure)
-            return
-        }
-        when (request) {
+        peer.soTimeout = READ_TIMEOUT_MS
+        when (val request = peer.inputStream.read()) {
             -1 -> Unit
-            ATTACH_REQUEST.toInt() -> if (mayAttach) {
-                Log.i(TAG, "the daemon was asked to attach to the App again")
-                invoke(onAttachRequested, "attach")
-            } else {
-                Log.w(TAG, "uid $uid may not ask the daemon to attach")
-            }
-            YIELD_REQUEST.toInt() -> if (mayYield) {
+            YIELD_REQUEST -> {
                 Log.i(TAG, "the daemon was asked to yield")
-                invoke(onYieldRequested, "yield")
-            } else {
-                Log.w(TAG, "uid $uid may not ask the daemon to yield")
+                onYieldRequested()
             }
-            VERSION_REQUEST.toInt() -> try {
-                DataOutputStream(peer.outputStream).apply {
-                    writeInt(DaemonVersion.code)
-                    flush()
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not answer a version request: ${failure.describe()}", failure)
-            }
-            TARGET_REQUEST.toInt() -> try {
-                DataOutputStream(peer.outputStream).apply {
-                    writeInt(targetUserId())
-                    flush()
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not answer a target-user request: ${failure.describe()}", failure)
-            }
-            else -> Log.w(TAG, "ignoring lock request $request from uid $uid")
-        }
-    }
-
-    private fun invoke(callback: (() -> Unit)?, what: String) {
-        if (callback == null) {
-            Log.w(TAG, "no $what callback is registered")
-            return
-        }
-        try {
-            callback()
-        } catch (failure: Throwable) {
-            Log.e(TAG, "the $what callback failed: ${failure.describe()}", failure)
+            else -> Log.w(TAG, "ignoring lock request $request")
         }
     }
 
     companion object {
-        internal const val ATTACH_REQUEST: Byte = 0x41
-        internal const val YIELD_REQUEST: Byte = 0x59
-        internal const val VERSION_REQUEST: Byte = 0x56
-        internal const val TARGET_REQUEST: Byte = 0x55
-
-        /**
-         * Binds the instance lock. [appUid] supplies the attached App's uid so its attach requests
-         * are accepted; until the first attach only uid 1000 may ask for one.
-         *
-         * A failed bind is classified by probing: when the name still answers, another instance owns
-         * it ([LockAcquisition.InUse]); when it does not, the bind failed for a real reason
-         * ([LockAcquisition.Failed]).
-         */
-        internal fun acquire(
-            appUid: () -> Int? = { null },
-            targetUserId: () -> Int,
-        ): LockAcquisition {
-            val lock = try {
-                DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid, targetUserId)
-            } catch (failure: IOException) {
-                return classify(failure)
-            } catch (failure: RuntimeException) {
-                return classify(failure)
-            }
-            return LockAcquisition.Acquired(lock)
-        }
-
-        /**
-         * Asks the holder to yield once, then binds the lock as soon as the holder's exit frees it.
-         * Returns null when the name stayed taken for [timeoutMs]. The wait only binds and never
-         * probes: connections would pile up on a holder that is busy running its exit hooks.
-         */
-        internal fun takeOver(
-            timeoutMs: Long,
-            appUid: () -> Int?,
-            targetUserId: () -> Int,
-        ): DaemonLock? {
-            requestYield()
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-            while (true) {
-                try {
-                    return DaemonLock(
-                        LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME),
-                        appUid,
-                        targetUserId,
-                    )
-                } catch (failure: IOException) {
-                    if (System.nanoTime() >= deadline) {
-                        Log.e(TAG, "the lock holder did not yield: ${failure.describe()}", failure)
-                        return null
-                    }
-                }
-                Thread.sleep(TAKE_OVER_POLL_MS)
-            }
-        }
-
-        /** The holder's version code, or null when it gives no answer. */
-        internal fun holderVersion(): Int? = queryInt(VERSION_REQUEST, "no version")
-
-        /** The holder's target user, or null when the holder gives no answer. */
-        internal fun holderTargetUserId(): Int? = queryInt(TARGET_REQUEST, "no target user")
-
-        private fun queryInt(request: Byte, failureLabel: String): Int? = try {
-            LocalSocket().use { socket ->
-                socket.connect(address())
-                socket.soTimeout = READ_TIMEOUT_MS
-                socket.outputStream.write(request.toInt())
-                socket.outputStream.flush()
-                DataInputStream(socket.inputStream).readInt()
-            }
+        /** Binds the lock, or returns null when another instance holds it. */
+        fun acquire(): DaemonLock? = try {
+            bind()
         } catch (failure: IOException) {
-            Log.i(TAG, "the lock holder answers $failureLabel: ${failure.describe()}")
+            if (!probe()) {
+                throw IllegalStateException(
+                    "could not bind ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}",
+                    failure,
+                )
+            }
+            Log.i(TAG, "another instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
             null
         }
 
-        private fun classify(failure: Throwable): LockAcquisition {
-            if (probe()) {
-                Log.i(TAG, "another instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
-                return LockAcquisition.InUse
+        /** Asks the holder to yield once, then waits up to [timeoutMs] for the name to be freed. */
+        fun takeOver(timeoutMs: Long): DaemonLock {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            requestYield()
+            while (true) {
+                try {
+                    return bind()
+                } catch (failure: IOException) {
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                    if (remainingMs <= 0L) {
+                        throw IllegalStateException(
+                            "the running tekit-daemon did not yield within ${timeoutMs}ms",
+                            failure,
+                        )
+                    }
+                    Thread.sleep(minOf(TAKE_OVER_POLL_MS, remainingMs))
+                }
             }
-            Log.e(TAG, "could not bind ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}", failure)
-            return LockAcquisition.Failed(failure)
         }
 
-        /** Whether another daemon answers on the lock. A probe writes nothing. */
-        fun probe(): Boolean = try {
+        private fun bind() = DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME))
+
+        private fun probe(): Boolean = try {
             LocalSocket().use { it.connect(address()) }
             true
-        } catch (failure: IOException) {
-            false
-        } catch (failure: RuntimeException) {
+        } catch (_: IOException) {
             false
         }
 
-        /** Asks the running daemon to attach to the App again; false when it is not reachable. */
-        fun requestAttach(): Boolean = request(ATTACH_REQUEST)
-
-        /** Asks the running daemon to yield; only uid 1000's request is acted on. */
-        fun requestYield(): Boolean = request(YIELD_REQUEST)
-
-        private fun request(value: Byte): Boolean = try {
-            LocalSocket().use { socket ->
-                socket.connect(address())
-                socket.outputStream.write(value.toInt())
-                socket.outputStream.flush()
+        private fun requestYield() {
+            try {
+                LocalSocket().use { socket ->
+                    socket.connect(address())
+                    // Android 9 flush waits for the peer to read. A single unbuffered write queues the request.
+                    socket.outputStream.write(YIELD_REQUEST)
+                }
+            } catch (failure: IOException) {
+                Log.w(TAG, "could not send the yield request: ${failure.describe()}", failure)
             }
-            true
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not send a lock request: ${failure.describe()}", failure)
-            false
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not send a lock request: ${failure.describe()}", failure)
-            false
         }
 
         private fun address() = LocalSocketAddress(
@@ -267,14 +116,6 @@ class DaemonLock private constructor(
 }
 
 private const val TAG = "tekit-daemon-lock"
+private const val YIELD_REQUEST = 0x59
 private const val READ_TIMEOUT_MS = 2_000
 private const val TAKE_OVER_POLL_MS = 100L
-
-/** The result of [DaemonLock.acquire]: the lock, another instance, or a real bind failure. */
-internal sealed interface LockAcquisition {
-    class Acquired(val lock: DaemonLock) : LockAcquisition
-
-    data object InUse : LockAcquisition
-
-    class Failed(val cause: Throwable) : LockAcquisition
-}

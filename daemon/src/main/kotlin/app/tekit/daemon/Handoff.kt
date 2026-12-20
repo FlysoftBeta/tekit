@@ -46,11 +46,16 @@ internal class Handoff(private val pollMs: Long = POLL_MS) {
         return close(mine)
     }
 
-    /** Records a yield request. False when no handoff runs, so the holder must stop by itself. */
-    fun onYieldRequested(): Boolean = synchronized(guard) {
-        val running = pending ?: return false
-        running.complete(true)
-        true
+    /** A waiting restart caller finishes its reply before exit. Other yields stop the holder. */
+    fun onYieldRequested(stopHolder: () -> Unit) {
+        synchronized(guard) {
+            val running = pending
+            if (running != null) {
+                running.complete(true)
+                return
+            }
+        }
+        stopHolder()
     }
 
     /** Ends an unanswered handoff; true when the yield request arrived first. */
@@ -65,32 +70,3 @@ internal class Handoff(private val pollMs: Long = POLL_MS) {
         const val POLL_MS = 50L
     }
 }
-
-/** What a starting daemon does when another instance already holds the lock. */
-internal enum class HeldLockAction {
-    /** Ask the holder to yield and take the instance. */
-    TAKE_OVER,
-
-    /** Leave the holder in place and ask it to attach to the App again. */
-    REATTACH,
-}
-
-/**
- * A `daemon` start is the replacement its holder spawned, so it always takes over. A `boot` start
- * is an activation: it takes over when the holder targets another user or cannot report its target,
- * is older than this build or reports no version; otherwise it only makes the running holder attach
- * again.
- */
-internal fun heldLockAction(
-    mode: StartMode,
-    holderVersion: Int?,
-    ownVersion: Int,
-    holderTarget: Int? = null,
-    ownTarget: Int,
-): HeldLockAction =
-    when {
-        mode == StartMode.DAEMON -> HeldLockAction.TAKE_OVER
-        holderTarget != ownTarget -> HeldLockAction.TAKE_OVER
-        holderVersion == null || holderVersion < ownVersion -> HeldLockAction.TAKE_OVER
-        else -> HeldLockAction.REATTACH
-    }

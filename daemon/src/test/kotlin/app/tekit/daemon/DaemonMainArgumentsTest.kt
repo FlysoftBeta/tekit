@@ -8,37 +8,31 @@ import org.junit.Test
 class DaemonMainArgumentsTest {
     @Test
     fun `boot and daemon require a managed target user`() {
-        assertEquals(
-            DaemonEntrypoint(StartMode.BOOT, 10),
-            DaemonMain.parseEntrypoint(arrayOf("boot", "10")),
-        )
-        assertEquals(
-            DaemonEntrypoint(StartMode.DAEMON, 10),
-            DaemonMain.parseEntrypoint(arrayOf("daemon", "10")),
-        )
+        assertEquals(10, DaemonMain.parseTargetUserId(arrayOf("boot", "10")))
+        assertEquals(10, DaemonMain.parseTargetUserId(arrayOf("daemon", "10")))
     }
 
     @Test
     fun `the main user is not a daemon target`() {
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", Endpoints.USER_ID.toString())))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("daemon", Endpoints.USER_ID.toString())))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", Endpoints.USER_ID.toString())))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("daemon", Endpoints.USER_ID.toString())))
     }
 
     @Test
-    fun `a mode without a user is rejected`() {
-        assertNull(DaemonMain.parseEntrypoint(emptyArray()))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("daemon")))
+    fun `a command without a user is rejected`() {
+        assertNull(DaemonMain.parseTargetUserId(emptyArray()))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("daemon")))
     }
 
     @Test
     fun `malformed arguments are rejected`() {
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "-1")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", (Endpoints.MAX_USER_ID + 1).toString())))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "abc")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("other")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("other", "10")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "10", "extra")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("10")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", "-1")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", (Endpoints.MAX_USER_ID + 1).toString())))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", "abc")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("other")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("other", "10")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", "10", "extra")))
+        assertNull(DaemonMain.parseTargetUserId(arrayOf("10")))
     }
 }

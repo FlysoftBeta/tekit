@@ -35,6 +35,8 @@ node tools/emulator/run.js --avd tekit28_test `
 
 需要单独安装被测应用时，加上 `--target-apk <file>`。`--test-timeout` 设置 instrumentation 期限，默认为 180 秒。运行器输出 instrumentation 结果，测试运行成功且至少一项通过时返回成功。
 
+Android 9 的 Daemon 测试包含 [实例锁用例](../../daemon/src/androidTest/kotlin/app/tekit/daemon/DaemonLockInstrumentedTest.kt)。普通测试进程先绑定 `app.tekit.daemon` 作为持有者，检查探测连接只产生 EOF、交接只发送一次 `0x59`，并验证持续占锁时接管超时。测试进程无法绑定时用例直接失败。UID 1000 的请求鉴权、持有者实际退出和新进程启动需在目标设备验证。
+
 ## Android 9 工作资料建置
 
 在 `tekit28_test` 的临时数据分区中执行。测试使用普通 ADB shell 和 Debug APK，主用户无需安装 tekit。

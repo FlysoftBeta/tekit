@@ -14,7 +14,7 @@
 | Activation（激活） | 启动面向指定 Managed Profile 的 Daemon，并用 Daemon 回连确认可用的过程。 |
 | Daemon | `tekit-daemon`，负责固定资料目标的会话和系统操作，并在固定 Main User 作用域维护设备输出。 |
 | AppSession | Daemon 已连接的一个 App 进程的会话记录，包含 UID、用户、已安装构建信息和系统服务连接。Primary 与 Companion 分别建立会话，Daemon 按会话识别和授权调用方。 |
-| Daemon 实例协调 | Daemon 启动时对已有实例进行识别，并根据启动模式、目标和版本决定让已有实例重新附着 App，或交接到接替实例。实例锁与交接属于进程生命周期。 |
+| Daemon 实例交接 | 新 Daemon 向持有实例锁的 Daemon 请求让渡。持有者自行退出，新实例取得锁后开始服务。App 会话另行核对 `versionCode`。 |
 | Profile Owner（资料所有者） | Android 在指定用户范围内授予管理应用的身份。Bootstrap 将 tekit 登记为新建工作资料的 Profile Owner。Main User 的管理身份需单独取得。 |
 | Device Owner（设备所有者） | Android 赋予设备管理应用的系统身份。主侧产品入口和 VPN 转发要求本包在 Main User 拥有 Device Owner 或 Profile Owner 身份、已激活指定管理员组件并能读取本侧 VPN 策略。 |
 | VPN 进程模式 | `VpnProcessMode` 标识本进程的 VPN 职责。Primary 使用 `CORE`，具有管理权限的 Companion 使用 `FORWARDER`，未装配 VPN 的进程使用 `DISABLED`。实际连接与运行状态见 [VPN 运行时](implementation/vpn-runtime.md)。 |

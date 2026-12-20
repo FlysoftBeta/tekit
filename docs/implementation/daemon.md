@@ -6,29 +6,28 @@
 
 `DaemonMain.main` 仅接受 `boot <userId>` 或 `daemon <userId>`。参数不匹配或用户 ID 超出 `1..99999` 时退出码为 1。参数有效时调用 `Os.setsid()`，按需准备主 Looper，并设进程名为 `tekit-daemon`。
 
-1. `DaemonRuntime` 先声明单实例，决定独占实例、交接或请求已运行的实例重连。
-2. Daemon 尝试脱离启动者 cgroup，建立系统 Context，通过 `ProfileDevices.profiles(0)` 校验目标存在且为 managed profile。
+1. `DaemonRuntime` 尝试脱离启动者 cgroup，建立系统 Context，通过 `ProfileDevices.profiles(0)` 校验目标为 Main User 的 Managed Profile。
+2. Daemon 尝试绑定实例锁。已有实例持锁时，新进程在运行时初始化后请求交接。
 3. Daemon 建立用户作用域、服务封装、协程作用域、生命周期和 Binder 服务，注册 RPC 方法和退出钩子。
-4. Daemon 持锁并开始服务锁套接字，进入 `SERVING`，按交接结果重建 Primary 进程，然后运行 Primary 连接循环。
+4. Daemon 取得锁后进入 `SERVING`，开始监听锁套接字，按交接结果重建 Primary 进程，然后运行 Primary 连接循环。
 5. Daemon 建立并发布 Primary 会话，初始化包服务，完成 `firstSession`，再启动 Companion 连接循环。
 
-若已运行的实例继续工作，新进程退出码为 0。实例锁绑定或交接失败时退出码为 1。Daemon 的 Provider 连接可唤起停止的对应 App 进程。启动辅助进程的所有权见 [bootstrap-helper.md](bootstrap-helper.md)。
+实例锁绑定或交接失败时，新进程退出码为 1。Daemon 的 Provider 连接可唤起停止的对应 App 进程。启动辅助进程的所有权见 [bootstrap-helper.md](bootstrap-helper.md)。
 
 ## 实例锁与交接
 
-实例锁使用抽象套接字 `app.tekit.daemon`。绑定失败时探测持有者，将存活持有者区分为 `InUse`。每条连接处理一个请求。Daemon 根据 `LocalSocket.peerCredentials` 识别调用方，授权范围为 UID 1000 和已连接的 Primary UID。让渡仅接受 UID 1000，停止由持有者自己的生命周期执行。
+实例锁使用抽象套接字 `app.tekit.daemon`。绑定失败时通过连接探测区分已有持有者和绑定错误。App 探测存活时仅连接并关闭。持有者根据 `LocalSocket.peerCredentials` 识别调用方，只接受 UID 1000 的让渡请求，并通过自己的生命周期退出。
 
 | 请求 | 字节 | 行为 |
 | --- | --- | --- |
-| `ATTACH_REQUEST` | `0x41` | 请求重新连接 Primary |
 | `YIELD_REQUEST` | `0x59` | 请求让渡 |
-| `VERSION_REQUEST` | `0x56` | 返回大端整数 `DaemonVersion.code` |
-| `TARGET_REQUEST` | `0x55` | 返回大端整数 `targetUserId` |
 | EOF | `-1` | 不执行操作 |
 
-`daemon` 模式对已有持有者执行 `TAKE_OVER`。`boot` 模式在目标一致且持有者版本大于等于启动版本时发送 attach 并退出。目标不同、目标或版本无法读取、持有者版本较低时执行 `TAKE_OVER`。
+`boot` 和 `daemon` 两种入口采用同一交接流程。任何版本的持有者都需让渡，目标资料相同时也遵循此规则。[App 会话](bridge.md)独立核对 `versionCode`。
 
-交接时，新 Daemon 先尝试向同版本 Primary 预告其 Binder，再通过实例锁请求持有者让渡，轮询绑定最多 35 秒。让渡请求适用于各构建版本。预告结果是 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`，其中 `PERSISTENT` 在取得锁后触发 Primary 进程重建。
+交接时，新 Daemon 先尝试向同版本 Primary 预告其 Binder。预告结果是 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`，其中 `PERSISTENT` 在取得锁后触发 Primary 进程重建。
+
+新 Daemon 在发送让渡请求前设定 35 秒的轮询期限，写入单个请求字节后关闭连接，随后尝试绑定实例锁。Android 9 的 `LocalSocket` 输出流调用 `flush()` 会等待对端读取，持有者无响应时会阻塞轮询。成功绑定实例锁才表示新进程获得服务权。
 
 `Handoff` 同时只启动一个替换进程，并发请求共享结果。替换进程继承输出，使用已安装 APK 的 `sourceDir` 作为 `CLASSPATH`。参数由 `daemonProcessArguments(targetUserId)` 生成，对应 `/system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain daemon <userId>`。持有者收到替换进程的让渡请求才确认交接。等待期间持有者继续服务，替换进程退出或无应答时也继续服务。
 
@@ -103,7 +102,7 @@ Primary 会话创建目标用户的 `Packages` 和 `Installer`，也给 `MainSco
 
 ## 升级与代码入口
 
-- 锁名称、请求字节和启动参数由 App、安装辅助进程与运行中的 Daemon 共享。调整时需要协调发布并验证实例交接。
+- App 与 Daemon 共享实例锁名称。让渡请求字节由交接双方约定，启动参数由启动方和 `DaemonMain` 约定。调整时需要协调发布并验证实例交接。
 - 目标用户经范围和 Managed Profile 双重校验。用户 0 的操作通过 `MainScope` 归属。
 - 新通用方法注册到 `Handlers` 或 `FileHandlers`，需要独占的方法登记到 `MutatingMethods`。长生命周期的资源注册退出钩子。
 - Ensure 写入依赖已记录策略与 Companion 包的实时安装状态。保留安装配置日志的读写兼容，让下一次配置能够完成恢复。

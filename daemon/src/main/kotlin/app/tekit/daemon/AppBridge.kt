@@ -21,19 +21,17 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pushes the daemon binder into the App through the App's exported bridge provider.
  *
  * The App may be starting, restarting or reinstalling, so attachment is a loop: while no reply
- * arrives it retries every [RETRY_MS]; once attached it waits for the provider binder to die or for
- * [reattach] and then attaches again. The provider handle is closed after the attach call, but the
+ * arrives it retries every [RETRY_MS]. Once attached it waits for the provider binder to die and
+ * then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
  * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
  * in [providerUserId]; a reply whose userId differs from [expectedUserId], or one without the user
@@ -57,7 +55,6 @@ internal class AppBridge(
         }
     }
 
-    private val kick = Channel<Unit>(Channel.CONFLATED)
     private val guard = Any()
     private var job: Job? = null
 
@@ -135,11 +132,6 @@ internal class AppBridge(
         }
     }
 
-    /** Asks the loop to push this daemon's binder into the App again. */
-    fun reattach() {
-        kick.trySend(Unit)
-    }
-
     /** Stops the loop and drops the current death recipient. */
     fun stop() {
         val running = synchronized(guard) {
@@ -153,11 +145,6 @@ internal class AppBridge(
         if (attachment != null) {
             unlink(attachment)
         }
-    }
-
-    private enum class End {
-        DEATH,
-        REATTACH,
     }
 
     private suspend fun run() {
@@ -175,35 +162,19 @@ internal class AppBridge(
                     null
                 }
                 if (next == null) {
-                    clearIfDead()
-                    withTimeoutOrNull(RETRY_MS) { kick.receive() }
+                    delay(RETRY_MS)
                     continue
                 }
-                val previous = current
                 current = next
                 try {
                     onAttached(next.session)
                     Log.i(TAG, "attached to ${next.session.packageName} (uid ${next.session.appUid})")
                 } catch (failure: Throwable) {
                     Log.e(TAG, "could not publish the App session: ${failure.describe()}", failure)
-                } finally {
-                    if (previous != null && previous !== next) {
-                        unlink(previous)
-                    }
                 }
-                val end = select<End> {
-                    next.gone.onAwait {
-                        Log.i(TAG, "the App went away; attaching again")
-                        End.DEATH
-                    }
-                    kick.onReceive {
-                        Log.i(TAG, "the App asked for a new attach")
-                        End.REATTACH
-                    }
-                }
-                if (end == End.DEATH) {
-                    clearIfCurrent(next)
-                }
+                next.gone.await()
+                Log.i(TAG, "the App went away; attaching again")
+                clearIfCurrent(next)
             }
         } finally {
             val attachment = current
@@ -211,14 +182,6 @@ internal class AppBridge(
             if (attachment != null) {
                 unlink(attachment)
             }
-        }
-    }
-
-    /** Withdraws the published session when the App died during an attach attempt. */
-    private fun clearIfDead() {
-        val attachment = current ?: return
-        if (attachment.gone.isCompleted) {
-            clearIfCurrent(attachment)
         }
     }
 

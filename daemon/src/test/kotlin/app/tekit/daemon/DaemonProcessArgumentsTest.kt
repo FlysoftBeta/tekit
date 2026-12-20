@@ -21,17 +21,7 @@ class DaemonProcessArgumentsTest {
             ),
             args,
         )
-        assertEquals("10", args.last())
-    }
-
-    @Test
-    fun `the replacement arguments name the daemon entrypoint for the target user`() {
-        val args = daemonProcessArguments(10)
-
-        assertEquals(
-            DaemonEntrypoint(StartMode.DAEMON, 10),
-            DaemonMain.parseEntrypoint(args.drop(4).toTypedArray()),
-        )
+        assertEquals(10, DaemonMain.parseTargetUserId(args.drop(4).toTypedArray()))
     }
 
     @Test

@@ -44,11 +44,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.system.exitProcess
 
-internal enum class StartMode {
-    BOOT,
-    DAEMON,
-}
-
 /**
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
  * package services, the lifecycle, the RPC surface and the App bridge.
@@ -88,9 +83,6 @@ internal class DaemonRuntime {
 
     @Volatile
     var lastError: String? = null
-        private set
-
-    var mode: StartMode = StartMode.DAEMON
         private set
 
     lateinit var lifecycle: Lifecycle
@@ -143,37 +135,25 @@ internal class DaemonRuntime {
         private set
 
     /** Held until the process exits; the exit is what frees the name for the next instance. */
-    private var lock: DaemonLock? = null
+    private lateinit var lock: DaemonLock
 
     private val handoff = Handoff()
-
-    /** Set by [takeOver] when the App process has to be rebuilt after the holder has left. */
-    private var rebuildAppProcess = false
 
     /** Completed when the first [session] is published. */
     private val firstSession = Job()
 
     private lateinit var bootCoordinator: BootCoordinator
 
-    /**
-     * Takes the instance and starts serving. Returns false when a running instance stays in charge;
-     * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
-     * the caller, which exits 1.
-     */
-    fun start(mode: StartMode, targetUserId: Int): Boolean {
-        DaemonTarget.requireValid(targetUserId)
-        this.targetUserId = targetUserId
-        val claim = claimInstance(mode)
-        if (claim == InstanceClaim.Leave) {
-            return false
-        }
-        this.mode = mode
+    /** Verifies the target, claims the instance and starts serving. */
+    fun start(targetUserId: Int) {
+        this.targetUserId = DaemonTarget.requireValid(targetUserId)
         cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
         if (!cgroupDetached) {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
         system = SystemContext.create()
         requireManagedTarget()
+        val acquired = DaemonLock.acquire()
         providers = ProviderClient()
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
@@ -252,25 +232,25 @@ internal class DaemonRuntime {
         lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
         lifecycle.onExit("main display density") { mainScope.display.close() }
-        val acquired = when (claim) {
-            is InstanceClaim.Held -> claim.lock
-            else -> takeOver()
+        // Announce the replacement before asking the holder to leave so the App can switch to it.
+        val announcement = if (acquired == null) bridge.announce(ANNOUNCE_TIMEOUT_MS) else null
+        if (announcement == Announcement.NO_ANSWER) {
+            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
         }
-        lock = acquired
-        serveLock(acquired)
+        lock = acquired ?: DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS)
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
         lifecycle.startServing()
-        if (rebuildAppProcess) {
+        lock.serve { handoff.onYieldRequested(lifecycle::stop) }
+        if (announcement == Announcement.PERSISTENT) {
             rebuildAppProcess()
         }
         bridge.start()
         Log.i(
             TAG,
-            "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}, ${mode.name.lowercase()}) " +
+            "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}) " +
                 "is serving as uid ${Process.myUid()} for user $targetUserId",
         )
-        return true
     }
 
     /**
@@ -367,8 +347,7 @@ internal class DaemonRuntime {
      *
      * The replacement runs `DaemonMain daemon <targetUserId>` with the managed target user as the
      * last argument. [targetUserId] defaults to this instance's target, so `system.restart` keeps
-     * replacing the same managed App. The replacement is a `daemon` start, so the target-aware lock
-     * lets it take over instead of leaving the holder in charge.
+     * serving the same managed App after the handoff.
      *
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
@@ -471,67 +450,6 @@ internal class DaemonRuntime {
         companionSession = null
     }
 
-    private fun serveLock(lock: DaemonLock) {
-        lock.onAttachRequested = { bridge.reattach() }
-        lock.onYieldRequested = {
-            if (!handoff.onYieldRequested()) {
-                lifecycle.stop()
-            }
-        }
-        lock.serve()
-    }
-
-    /** Binds the instance lock, or decides what to do about the instance that holds it. */
-    private fun claimInstance(mode: StartMode): InstanceClaim {
-        val acquisition = DaemonLock.acquire(
-            appUid = { session?.appUid },
-            targetUserId = { targetUserId },
-        )
-        when (acquisition) {
-            is LockAcquisition.Acquired -> return InstanceClaim.Held(acquisition.lock)
-            is LockAcquisition.Failed -> throw IllegalStateException(
-                "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
-                    acquisition.cause.describe(),
-                acquisition.cause,
-            )
-            LockAcquisition.InUse -> Unit
-        }
-        val holder = DaemonLock.holderVersion()
-        val holderTarget = DaemonLock.holderTargetUserId()
-        return when (heldLockAction(mode, holder, DaemonVersion.code, holderTarget, targetUserId)) {
-            HeldLockAction.REATTACH -> {
-                Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
-                DaemonLock.requestAttach()
-                InstanceClaim.Leave
-            }
-            HeldLockAction.TAKE_OVER -> {
-                Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
-                InstanceClaim.TakeOver
-            }
-        }
-    }
-
-    /**
-     * Connects this instance to the App first and only then asks the holder to leave, so the App
-     * has a daemon during the whole handoff. An App that cannot be reached does not block it.
-     */
-    private fun takeOver(): DaemonLock {
-        when (bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
-            Announcement.ANSWERED -> Unit
-            Announcement.PERSISTENT -> rebuildAppProcess = true
-            Announcement.NO_ANSWER ->
-                Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
-        }
-        return DaemonLock.takeOver(
-            TAKE_OVER_TIMEOUT_MS,
-            appUid = { session?.appUid },
-            targetUserId = { targetUserId },
-        )
-            ?: throw IllegalStateException(
-                "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
-            )
-    }
-
     /**
      * Ends a persistent App process that runs a replaced APK. tekit leaves the OEM list first, so the
      * record the system creates next is an ordinary one. That record still has the replaced APK path:
@@ -556,16 +474,6 @@ internal class DaemonRuntime {
         }
     }
 
-    private sealed interface InstanceClaim {
-        class Held(val lock: DaemonLock) : InstanceClaim
-
-        /** Another instance holds the lock and has to hand it over. */
-        data object TakeOver : InstanceClaim
-
-        /** Another instance holds the lock and stays in charge. */
-        data object Leave : InstanceClaim
-    }
-
     private companion object {
         const val TAG = "tekit-daemon"
         const val REPLY_GRACE_MS = 500L
@@ -579,7 +487,7 @@ internal class DaemonRuntime {
         /** Lets the system see the changed persistent-app list before it creates a process record. */
         const val PERSISTENT_LIST_GRACE_MS = 1_000L
 
-        /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */
+        /** Allows time for the holder's reply grace and exit hooks. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L
     }
 }
@@ -587,7 +495,7 @@ internal class DaemonRuntime {
 /**
  * The argv of the replacement daemon process for the managed target [userId]. The target user is
  * the last argument of `DaemonMain daemon <userId>`, which
- * [app.tekit.daemon.DaemonMain.parseEntrypoint] reads back.
+ * [app.tekit.daemon.DaemonMain.parseTargetUserId] reads back.
  */
 internal fun daemonProcessArguments(userId: Int): List<String> = listOf(
     "/system/bin/app_process",

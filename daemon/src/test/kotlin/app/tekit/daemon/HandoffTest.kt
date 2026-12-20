@@ -12,22 +12,28 @@ import org.junit.Test
 
 class HandoffTest {
     private val handoff = Handoff(pollMs = 5)
+    private val stops = AtomicInteger()
 
     @Test
-    fun aYieldRequestHandsTheInstanceOver() {
-        assertTrue(handoff.run(5_000, start = { handoff.onYieldRequested() }, isAlive = { true }))
+    fun aYieldWithoutARestartStopsTheHolder() {
+        requestYield()
+
+        assertEquals(1, stops.get())
     }
 
     @Test
     fun aReplacementThatExitsLeavesTheHolderInPlace() {
         assertFalse(handoff.run(5_000, start = {}, isAlive = { false }))
-        assertFalse(handoff.onYieldRequested())
+        assertEquals(0, stops.get())
+        requestYield()
+        assertEquals(1, stops.get())
     }
 
     @Test
     fun aSilentReplacementTimesOutAndAnotherHandoffMayStart() {
         assertFalse(handoff.run(20, start = {}, isAlive = { true }))
-        assertTrue(handoff.run(5_000, start = { handoff.onYieldRequested() }, isAlive = { true }))
+        assertTrue(handoff.run(5_000, start = ::requestYield, isAlive = { true }))
+        assertEquals(0, stops.get())
     }
 
     @Test
@@ -37,7 +43,9 @@ class HandoffTest {
         }.exceptionOrNull()
 
         assertTrue(failure is IOException)
-        assertFalse(handoff.onYieldRequested())
+        assertEquals(0, stops.get())
+        requestYield()
+        assertEquals(1, stops.get())
     }
 
     @Test
@@ -54,79 +62,18 @@ class HandoffTest {
             assertTrue(started.await(5, TimeUnit.SECONDS))
             val second = executor.submit<Boolean> { handoff.run(5_000, start) { true } }
 
-            assertTrue(handoff.onYieldRequested())
+            requestYield()
 
             assertTrue(first.get(5, TimeUnit.SECONDS))
             assertTrue(second.get(5, TimeUnit.SECONDS))
             assertEquals(1, starts.get())
+            assertEquals(0, stops.get())
         } finally {
             executor.shutdownNow()
         }
     }
 
-    @Test
-    fun aSpawnedReplacementAlwaysTakesOver() {
-        for (holder in listOf(null, 100, 101, 102)) {
-            assertEquals(
-                HeldLockAction.TAKE_OVER,
-                heldLockAction(StartMode.DAEMON, holder, 101, ownTarget = 10),
-            )
-        }
-    }
-
-    @Test
-    fun anActivationReplacesOnlyAnOlderOrUnknownHolder() {
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, null, 101, holderTarget = 10, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 10, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.REATTACH,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.REATTACH,
-            heldLockAction(StartMode.BOOT, 102, 101, holderTarget = 10, ownTarget = 10),
-        )
-    }
-
-    @Test
-    fun anActivationForAnotherUserTakesTheInstance() {
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 0, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 11),
-        )
-    }
-
-    @Test
-    fun anActivationTakesOverAHolderThatCannotReportItsUser() {
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 11),
-        )
-    }
-
-    @Test
-    fun anActivationForTheSameTargetKeepsACompatibleHolder() {
-        assertEquals(
-            HeldLockAction.REATTACH,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 10, ownTarget = 10),
-        )
+    private fun requestYield() {
+        handoff.onYieldRequested { stops.incrementAndGet() }
     }
 }

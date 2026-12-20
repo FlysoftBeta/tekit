@@ -11,7 +11,7 @@ Daemon 通过 `IActivityManager.getContentProviderExternal` 打开目标用户�
 | Primary (Managed Profile) | Daemon 的 managed target | `session` |
 | Companion (Main User) | 用户 0 | `companionSession` |
 
-Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安装器和 Ensure 资源后启动 Companion 连接。Daemon 在未收到有效应答时每 1 秒重试，连接后等待 Provider Binder 死亡或重连请求。App 侧 `DaemonRegistry` 跟踪当前 Binder 和接入代次。重复附着以及交接中的存活 Binder 恢复为当前绑定时，都会取得新的代次。Primary 在本次接入完成 [握手](app.md#daemon-握手与-companion-设置) 后才开放业务 RPC。Companion 使用本侧会话打开固定的 Dock 入口。
+Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安装器和 Ensure 资源后启动 Companion 连接。Daemon 在未收到有效应答时每 1 秒重试，连接后等到 Provider Binder 死亡再重连。App 侧 `DaemonRegistry` 跟踪当前 Binder 和接入代次。重复附着以及交接中的存活 Binder 恢复为当前绑定时，都会取得新的代次。Primary 在本次接入完成 [握手](app.md#daemon-握手与-companion-设置) 后才开放业务 RPC。Companion 使用本侧会话打开固定的 Dock 入口。
 
 ## Attach 请求
 
