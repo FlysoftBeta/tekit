@@ -5,6 +5,7 @@
 // Primary in a new or verified tekit work profile. The installer checks the receipt's APK digest
 // against the local APK and reports the optional daemon process observation.
 
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -19,8 +20,6 @@ const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
 const DAEMON_NAME = 'tekit-daemon';
-const REMOTE_APK = '/data/local/tmp/tekit-install.apk';
-const REMOTE_APP_CONFIG = '/data/local/tmp/tekit-installer-app-config.json';
 const PHASE_NAMES = Object.freeze([
     'device',
     'unlock',
@@ -85,7 +84,7 @@ function appConfigText(config) {
 }
 
 /** The `app_process` argv run through `adb shell`; no host shell is involved. */
-function bootstrapArgs(remoteApk = REMOTE_APK, remoteAppConfig = null) {
+function bootstrapArgs(remoteApk, remoteAppConfig) {
     const args = [
         `CLASSPATH=${remoteApk}`,
         'app_process',
@@ -100,10 +99,6 @@ function bootstrapArgs(remoteApk = REMOTE_APK, remoteAppConfig = null) {
     return args;
 }
 
-function bootstrapCommand(remoteAppConfig = null) {
-    return deviceCommand(bootstrapArgs(REMOTE_APK, remoteAppConfig));
-}
-
 function timeoutOf(config, name) {
     const timeouts = { ...DEFAULT_TIMEOUTS, ...(config.timeouts ?? {}) };
     return timeouts[name];
@@ -111,6 +106,7 @@ function timeoutOf(config, name) {
 
 function createRun(options) {
     const now = options.now;
+    const remotePrefix = `/data/local/tmp/tekit-installer-${randomBytes(16).toString('hex')}`;
     return {
         startedAt: iso(now()),
         config: options.config,
@@ -131,8 +127,9 @@ function createRun(options) {
         bootstrapLog: null,
         failedPhase: null,
         error: null,
-        apkPushed: false,
-        appConfigPushed: false,
+        remoteApk: `${remotePrefix}.apk`,
+        remoteAppConfig: hasAppConfig(options.config) ? `${remotePrefix}-app-config.json` : null,
+        attemptedPushes: [],
         appConfigTempDir: null,
     };
 }
@@ -418,27 +415,26 @@ function writeAppConfigFile(run) {
     return file;
 }
 
+function pushFile(run, local, remote, timeoutMs) {
+    // A failed push can leave a partial file on the device.
+    run.attemptedPushes.push(remote);
+    const result = run.adb.push(local, remote, timeoutMs);
+    if (!result.ok) {
+        throw new InstallerFailure(`adb push to ${remote} failed:\n${describeResult(result)}`);
+    }
+}
+
 async function pushPhase(run, options) {
     startPhase(run, 'push', options.log);
     const pushTimeoutMs = timeoutOf(run.config, 'pushSec') * 1000;
-    options.log(`[installer] pushing ${run.apk} (${run.apkSize} bytes) to ${REMOTE_APK}`);
-    const apkPush = run.adb.push(run.apk, REMOTE_APK, pushTimeoutMs);
-    if (!apkPush.ok) {
-        throw new InstallerFailure(`adb push to ${REMOTE_APK} failed:\n${describeResult(apkPush)}`);
-    }
-    run.apkPushed = true;
-    let detail = `pushed ${run.apkSize} bytes to ${REMOTE_APK}`;
-    if (hasAppConfig(run.config)) {
+    options.log(`[installer] pushing ${run.apk} (${run.apkSize} bytes) to ${run.remoteApk}`);
+    pushFile(run, run.apk, run.remoteApk, pushTimeoutMs);
+    let detail = `pushed ${run.apkSize} bytes to ${run.remoteApk}`;
+    if (run.remoteAppConfig !== null) {
         const file = writeAppConfigFile(run);
-        options.log(`[installer] pushing appConfig to ${REMOTE_APP_CONFIG}`);
-        const configPush = run.adb.push(file, REMOTE_APP_CONFIG, pushTimeoutMs);
-        if (!configPush.ok) {
-            throw new InstallerFailure(
-                `adb push to ${REMOTE_APP_CONFIG} failed:\n${describeResult(configPush)}`,
-            );
-        }
-        run.appConfigPushed = true;
-        detail += `; appConfig -> ${REMOTE_APP_CONFIG}`;
+        options.log(`[installer] pushing appConfig to ${run.remoteAppConfig}`);
+        pushFile(run, file, run.remoteAppConfig, pushTimeoutMs);
+        detail += `; appConfig -> ${run.remoteAppConfig}`;
     }
     endPhase(run, 'passed', detail, options.log);
 }
@@ -452,14 +448,14 @@ function helperOutput(result) {
     return stderr || stdout || '(no output)';
 }
 
-function bootstrapLogText(run, result) {
+function bootstrapLogText(run, args, result) {
     const exit = result.timedOut
         ? 'timed out'
         : result.error != null
             ? `error (${result.error.message})`
             : result.code;
     return [
-        `$ adb -s ${run.serial} shell ${bootstrapCommand(run.appConfigPushed ? REMOTE_APP_CONFIG : null)}`,
+        `$ adb -s ${run.serial} shell ${deviceCommand(args)}`,
         `exit: ${exit}`,
         '',
         '--- stdout ---',
@@ -474,10 +470,9 @@ function bootstrapLogText(run, result) {
 async function bootstrapPhase(run, options) {
     startPhase(run, 'bootstrap', options.log);
     await waitForUnlock(run, options);
-    const remoteAppConfig = run.appConfigPushed ? REMOTE_APP_CONFIG : null;
-    const args = bootstrapArgs(REMOTE_APK, remoteAppConfig);
+    const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
-    run.bootstrapLog = bootstrapLogText(run, result);
+    run.bootstrapLog = bootstrapLogText(run, args, result);
     const lines = result.stdout.split(/\r*\n/);
     const receipts = lines.filter(isPrimaryReceiptLine);
     const receipt = receipts.length === 1 ? parsePrimaryReceipt(receipts[0]) : null;
@@ -606,24 +601,13 @@ function donePhase(run, options) {
     endPhase(run, 'passed', 'verified managed Primary deployment', options.log);
 }
 
-function cleanupPushed(run, options) {
-    const adb = run.adb ?? run.rootAdb;
-    if (adb !== null && adb !== undefined) {
-        if (run.apkPushed) {
-            const result = adb.shell(['rm', '-f', REMOTE_APK], QUICK_TIMEOUT_MS);
-            if (!result.ok) {
-                options.log(`[installer] warning: could not remove ${REMOTE_APK}`);
-            }
-        }
-        if (run.appConfigPushed) {
-            const result = adb.shell(['rm', '-f', REMOTE_APP_CONFIG], QUICK_TIMEOUT_MS);
-            if (!result.ok) {
-                options.log(`[installer] warning: could not remove ${REMOTE_APP_CONFIG}`);
-            }
+function cleanupStaging(run, options) {
+    for (const remote of run.attemptedPushes) {
+        const result = run.adb.shell(['rm', '-f', remote], QUICK_TIMEOUT_MS);
+        if (!result.ok) {
+            options.log(`[installer] warning: could not remove ${remote}`);
         }
     }
-    run.apkPushed = false;
-    run.appConfigPushed = false;
     if (run.appConfigTempDir !== null) {
         try {
             fs.rmSync(run.appConfigTempDir, { recursive: true, force: true });
@@ -642,7 +626,7 @@ async function execute(run, options) {
         await pushPhase(run, options);
         receipt = await bootstrapPhase(run, options);
     } finally {
-        cleanupPushed(run, options);
+        cleanupStaging(run, options);
     }
     installPhase(run, options, receipt);
     await daemonPhase(run, options);
@@ -755,13 +739,9 @@ module.exports = {
     DAEMON_NAME,
     PHASE_NAMES,
     SETTINGS_ACTIVITY,
-    REMOTE_APP_CONFIG,
-    REMOTE_APK,
     InstallerError,
     InstallerFailure,
     appConfigText,
-    bootstrapArgs,
-    bootstrapCommand,
     collectLogcat,
     formatFailureReport,
     hasAppConfig,

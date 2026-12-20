@@ -90,15 +90,15 @@ directory, and the first existing file wins.
 | --- | --- | --- |
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
 | `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
-| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
-| `bootstrap` | Runs the pushed APK's `BootstrapMain` as uid 2000: `CLASSPATH=/data/local/tmp/tekit-install.apk app_process /system/bin --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config /data/local/tmp/tekit-installer-app-config.json]` | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
+| `push` | Pushes the APK to `/data/local/tmp/tekit-installer-<token>.apk`. With `appConfig`, pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-<token>-app-config.json`. Each invocation generates its own token. | Every requested push exits 0 |
+| `bootstrap` | Runs the pushed APK's `BootstrapMain` through `app_process` as UID 2000. Sets `CLASSPATH` and the APK argument to the staged APK path and supplies `--app-config <path>` when configured. | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
 | `install` | Compares the SHA-256 in Bootstrap's deployment receipt with the APK selected in the device phase. | The digests match. The installer can now report the profile user and installed version. |
 | `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
-On failure the remaining phases are marked `skipped`. The host cleans up the APK and appConfig it
-staged in `/data/local/tmp`, including on failure. A caller running Bootstrap directly owns its input
-files. Use the helper output and filtered logcat for diagnosis.
+On failure the remaining phases are marked `skipped`. The host attempts to remove each remote path
+it pushed to, including when a push fails partway through. A caller running Bootstrap directly owns
+its input files. Use the helper output and filtered logcat for diagnosis.
 
 ### Bootstrap sequence
 
@@ -110,8 +110,9 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
 3. Installs Primary, checks Profile Owner registration and applies the deployment permissions.
    Calls Android 9's Activity Manager to open the Primary settings page with a startup request
    and any installer appConfig. The launch and receipt check share a 30-second deadline.
-   After Settings confirms startup, Bootstrap reads the work profile pointer and installed package again. It checks the installed
-   base APK against the staged input and emits a [deployment receipt](../docs/implementation/protocol.md#bootstrap-回执).
+   After Settings confirms startup, Bootstrap checks the installed base APK against the staged input.
+   It verifies the deployment grants, Main User unlock state, profile pointer, profile availability
+   and owner authority before emitting a [deployment receipt](../docs/implementation/protocol.md#bootstrap-回执).
 4. Attempts Daemon startup on the engineering-mode page and reports the independent `daemon-assist`
    result.
 

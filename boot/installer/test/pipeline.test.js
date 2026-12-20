@@ -11,10 +11,7 @@ const { normalizeConfig } = require('../config');
 const {
     BOOTSTRAP_CLASS,
     PHASE_NAMES,
-    REMOTE_APP_CONFIG,
-    REMOTE_APK,
     InstallerError,
-    bootstrapArgs,
     formatFailureReport,
     runInstaller,
 } = require('../pipeline');
@@ -67,6 +64,7 @@ function failure(overrides = {}) {
 }
 
 function createFakeAdb(options = {}) {
+    const stagedFiles = options.stagedFiles ?? new Map();
     const state = {
         serial: null,
         props: { ...PROPS, ...(options.props ?? {}) },
@@ -132,6 +130,9 @@ function createFakeAdb(options = {}) {
                 return ok({ stdout: `${state.logcat.join('\n')}\n` });
             }
             if (command.startsWith('rm -f ')) {
+                for (const file of list.slice(2)) {
+                    stagedFiles.delete(file);
+                }
                 return ok();
             }
             if (list.includes(BOOTSTRAP_CLASS)) {
@@ -179,6 +180,11 @@ function createFakeAdb(options = {}) {
         push(src, dst, timeoutMs) {
             const content = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : null;
             calls.push.push({ src, dst, timeoutMs, content });
+            if (calls.push.length === options.failedPush) {
+                stagedFiles.set(dst, content.slice(0, 1));
+                return failure({ stderr: 'connection interrupted during push' });
+            }
+            stagedFiles.set(dst, content);
             return ok();
         },
         exec(args, timeoutMs) {
@@ -189,11 +195,11 @@ function createFakeAdb(options = {}) {
     return adb;
 }
 
-function fixture(t) {
+function fixture(t, apkBytes = APK_BYTES) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-pipeline-test-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const apk = path.join(directory, 'app.apk');
-    fs.writeFileSync(apk, APK_BYTES);
+    fs.writeFileSync(apk, apkBytes);
     return { directory, apk };
 }
 
@@ -209,6 +215,10 @@ async function failWith(options) {
     return failure;
 }
 
+function removalCommands(adb) {
+    return adb.calls.shell.filter((call) => call.args[0] === 'rm').map((call) => call.args);
+}
+
 test('runs all phases and passes the appConfig file with --app-config', async (t) => {
     const { apk, directory } = fixture(t);
     const adb = createFakeAdb();
@@ -218,7 +228,8 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
         appConfig: { allowBluetooth: false, nested: { list: [1, 2] } },
         timeouts: TIMEOUTS,
     };
-    const run = await runInstaller({ config, adb, log: () => {} });
+    const logs = [];
+    const run = await runInstaller({ config, adb, log: (line) => logs.push(line) });
 
     assert.deepEqual(run.phases.map((phase) => phase.name), PHASE_NAMES);
     assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
@@ -230,20 +241,22 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(run.profileUserId, 10);
 
     assert.equal(adb.calls.push.length, 2);
-    assert.equal(adb.calls.push[0].dst, REMOTE_APK);
-    assert.equal(adb.calls.push[1].dst, REMOTE_APP_CONFIG);
+    const [remoteApk, remoteAppConfig] = adb.calls.push.map((call) => call.dst);
+    assert.match(remoteApk, /^\/data\/local\/tmp\/tekit-installer-[a-f0-9]{32}\.apk$/);
+    assert.equal(remoteAppConfig, `${remoteApk.slice(0, -4)}-app-config.json`);
+    assert.ok(logs.some((line) => line.includes(`to ${remoteApk}`)));
+    assert.ok(logs.some((line) => line.includes(`appConfig to ${remoteAppConfig}`)));
     assert.equal(adb.calls.push[1].content, JSON.stringify(config.appConfig));
     assert.equal(fs.existsSync(adb.calls.push[1].src), false, 'the host temp file is removed');
 
     const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
-    assert.deepEqual(bootstrap.args, bootstrapArgs(REMOTE_APK, REMOTE_APP_CONFIG));
-    assert.equal(bootstrap.args[bootstrap.args.length - 2], '--app-config');
-    assert.equal(bootstrap.args[bootstrap.args.length - 1], REMOTE_APP_CONFIG);
+    assert.deepEqual(bootstrap.args, [
+        `CLASSPATH=${remoteApk}`, 'app_process', '/system/bin', '--nice-name=tekit-adb',
+        BOOTSTRAP_CLASS, remoteApk, '--app-config', remoteAppConfig,
+    ]);
+    assert.ok(run.bootstrapLog.startsWith(`$ adb -s SER1 shell ${bootstrap.args.join(' ')}\n`));
 
-    const removals = adb.calls.shell
-        .filter((call) => call.args[0] === 'rm')
-        .map((call) => call.args[2]);
-    assert.deepEqual(removals, [REMOTE_APK, REMOTE_APP_CONFIG]);
+    assert.deepEqual(removalCommands(adb), [['rm', '-f', remoteApk], ['rm', '-f', remoteAppConfig]]);
     assert.equal(fs.existsSync(path.dirname(adb.calls.push[1].src)), false);
 
     assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
@@ -259,14 +272,88 @@ test('does not create or pass an appConfig file when the config omits it', async
 
     assert.equal(run.phases.every((phase) => phase.status === 'passed'), true);
     assert.equal(adb.calls.push.length, 1);
+    const remoteApk = adb.calls.push[0].dst;
     const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
-    assert.deepEqual(bootstrap.args, bootstrapArgs(REMOTE_APK, null));
-    assert.equal(bootstrap.args.includes('--app-config'), false);
-    const removals = adb.calls.shell
-        .filter((call) => call.args[0] === 'rm')
-        .map((call) => call.args[2]);
-    assert.deepEqual(removals, [REMOTE_APK]);
+    assert.deepEqual(bootstrap.args, [
+        `CLASSPATH=${remoteApk}`, 'app_process', '/system/bin', '--nice-name=tekit-adb',
+        BOOTSTRAP_CLASS, remoteApk,
+    ]);
+    assert.deepEqual(removalCommands(adb), [['rm', '-f', remoteApk]]);
 });
+
+test('overlapping installs of the same APK pass each invocation its own appConfig', async (t) => {
+    const { apk } = fixture(t);
+    const stagedFiles = new Map();
+    const configsSeen = [];
+    function installer(autoActivation, sleep) {
+        const adb = createFakeAdb({ stagedFiles, keyguard: sleep ? [false, true, false] : [false] });
+        const shell = adb.shell;
+        adb.shell = (args, timeoutMs) => {
+            if (args.includes(BOOTSTRAP_CLASS)) {
+                const [base, option, config] = args.slice(-3);
+                assert.equal(stagedFiles.get(base), APK_BYTES);
+                assert.equal(option, '--app-config');
+                configsSeen.push(JSON.parse(stagedFiles.get(config)));
+            }
+            return shell(args, timeoutMs);
+        };
+        return runInstaller({
+            config: { apk, appConfig: { autoActivation }, timeouts: TIMEOUTS },
+            adb, sleep, log: () => {},
+        });
+    }
+
+    await installer(false, () => installer(true));
+    assert.deepEqual(configsSeen, [{ autoActivation: true }, { autoActivation: false }]);
+    assert.equal(stagedFiles.size, 0);
+});
+
+for (const failedPush of [1, 2]) {
+    const input = failedPush === 1 ? 'APK' : 'appConfig';
+    test(`a partial ${input} push cleans up its files while another run waits for Bootstrap`, async (t) => {
+        const { apk } = fixture(t);
+        const { apk: secondApk } = fixture(t, 'DIFFERENT-APK');
+        const stagedFiles = new Map();
+        const first = createFakeAdb({ stagedFiles, keyguard: [false, true, false] });
+        const second = createFakeAdb({ stagedFiles, failedPush });
+        const appConfig = { first: true };
+        let secondError;
+
+        const run = await runInstaller({
+            config: { apk, appConfig, timeouts: TIMEOUTS },
+            adb: first,
+            log: () => {},
+            sleep: async () => {
+                const [remoteApk, remoteAppConfig] = first.calls.push.map((call) => call.dst);
+                const firstFiles = new Map([
+                    [remoteApk, APK_BYTES],
+                    [remoteAppConfig, JSON.stringify(appConfig)],
+                ]);
+                assert.deepEqual(stagedFiles, firstFiles);
+                secondError = await failWith({
+                    config: { apk: secondApk, appConfig: { first: false }, timeouts: TIMEOUTS },
+                    adb: second,
+                    log: () => {},
+                });
+                assert.deepEqual(stagedFiles, firstFiles);
+            },
+        });
+
+        assert.equal(secondError.run.failedPhase, 'push');
+        const secondPaths = second.calls.push.map((call) => call.dst);
+        assert.ok(secondError.message.includes(`adb push to ${secondPaths.at(-1)} failed`));
+        assert.match(secondError.message, /connection interrupted during push/);
+        assert.equal(secondPaths.length, failedPush);
+        const firstPaths = first.calls.push.map((call) => call.dst);
+        assert.ok(secondPaths.every((file) => !firstPaths.includes(file)));
+        assert.deepEqual(removalCommands(second), secondPaths.map((file) => ['rm', '-f', file]));
+        assert.equal(second.calls.shell.some((call) => call.args.includes(BOOTSTRAP_CLASS)), false);
+        assert.equal(run.profileUserId, 10);
+        const bootstrap = first.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
+        assert.deepEqual(bootstrap.args.slice(-3), [firstPaths[0], '--app-config', firstPaths[1]]);
+        assert.equal(stagedFiles.size, 0);
+    });
+}
 
 test('passes a null appConfig as the JSON literal null', async (t) => {
     const { apk } = fixture(t);
@@ -451,7 +538,7 @@ test('cleans up a partial local config and only the staged APK when writing fail
     assert.equal(error.run.failedPhase, 'push');
     assert.match(error.message, /disk full/);
     assert.deepEqual(fs.readdirSync(directory), ['app.apk']);
-    assert.deepEqual(adb.calls.shell.filter(call => call.args[0] === 'rm').map(call => call.args[2]), [REMOTE_APK]);
+    assert.deepEqual(removalCommands(adb), [['rm', '-f', adb.calls.push[0].dst]]);
     assert.equal(adb.calls.shell.some(call => call.args.includes(BOOTSTRAP_CLASS)), false);
 });
 
@@ -470,12 +557,10 @@ test('fails at bootstrap, prints helper stdout/stderr and still cleans up', asyn
     assert.match(report, /bootstrap exploded/);
     assert.match(report, /partial stdout/);
     assert.match(report, /installer: helper output:/);
-    assert.match(report, /--app-config/);
+    const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
+    assert.ok(report.includes(`$ adb -s SER1 shell ${bootstrap.args.join(' ')}\n`));
 
-    const removals = adb.calls.shell
-        .filter((call) => call.args[0] === 'rm')
-        .map((call) => call.args[2]);
-    assert.deepEqual(removals, [REMOTE_APK, REMOTE_APP_CONFIG]);
+    assert.deepEqual(removalCommands(adb), adb.calls.push.map((call) => ['rm', '-f', call.dst]));
     assert.equal(fs.existsSync(path.dirname(adb.calls.push[1].src)), false);
 });
 
