@@ -36,24 +36,16 @@ function hasOwn(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key);
 }
 
-/** Decodes UTF-8/UTF-16 config bytes and drops a leading BOM. */
-function decodeConfigText(bytes) {
-    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-        return bytes.subarray(3).toString('utf8');
+/** TextDecoder consumes the BOM and rejects malformed input inside JSON strings. */
+function decodeConfigText(bytes, source = 'file') {
+    let encoding = 'utf-8';
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+    try {
+        return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    } catch {
+        throw new ConfigError(`the installer config ${source} has invalid ${encoding} encoding`);
     }
-    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-        return bytes.subarray(2).toString('utf16le');
-    }
-    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-        const swapped = Buffer.alloc(bytes.length - 2);
-        for (let index = 2; index + 1 < bytes.length; index += 2) {
-            swapped[index - 2] = bytes[index + 1];
-            swapped[index - 1] = bytes[index];
-        }
-        return swapped.toString('utf16le');
-    }
-    const text = bytes.toString('utf8');
-    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 function skipWhitespace(text, index) {
@@ -316,7 +308,7 @@ function loadConfig(file, options = {}) {
         }
         throw new ConfigError(`cannot read the installer config ${configPath}: ${error.message}`);
     }
-    const text = decodeConfigText(bytes);
+    const text = decodeConfigText(bytes, configPath);
     let raw;
     try {
         raw = JSON.parse(text);

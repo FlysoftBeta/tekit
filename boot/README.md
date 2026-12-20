@@ -80,7 +80,9 @@ phase, the error and a filtered logcat tail to stderr.
 | `appConfig` | Optional opaque JSON value passed unchanged to the managed Primary's `SettingsActivity` by the helper. The installer never decodes it. |
 | `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (300) and `daemonSec` (120). Unknown keys and non-positive values are rejected. The example config sets `bootstrapSec` to 300. |
 
-The loader reads `apk`, `serial`, `timeouts` and `appConfig`; other top-level members are ignored.
+The installer accepts UTF-8 with or without a byte order mark (BOM), and UTF-16LE or UTF-16BE
+with a BOM. Invalid byte sequences stop installation before device selection.
+The loader reads `apk`, `serial`, `timeouts` and `appConfig` and ignores other top-level members.
 Relative `apk` paths are tried against the config directory, the project root and the working
 directory, and the first existing file wins.
 

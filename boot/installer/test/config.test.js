@@ -107,6 +107,35 @@ test('tolerates a UTF-16LE BOM', (t) => {
     assert.equal(config.serial, 'S');
 });
 
+test('preserves the exact appConfig text from UTF-16BE with a BOM', (t) => {
+    const value = '{"logCollect": { "keywords": ["日志","🙂","\ufffd"] }}';
+    const { file } = writeConfig(t, Buffer.from(`\ufeff{"appConfig":${value}}`, 'utf16le').swap16());
+    assert.equal(loadConfig(file).appConfigRaw, value);
+});
+
+test('rejects malformed config bytes before JSON parsing or appConfig extraction', (t) => {
+    const utf8 = Buffer.concat([
+        Buffer.from('{"appConfig":{"logCollect":{"keywords":["sensitive-keyword'),
+        Buffer.from([0xff]),
+        Buffer.from('"]}}}'),
+    ]);
+    const utf16 = Buffer.from('\ufeff{"appConfig":"sensitive-keyword\ud800"}', 'utf16le');
+    const truncated = Buffer.concat([Buffer.from('\ufeff{}', 'utf16le'), Buffer.of(0)]);
+    for (const bytes of [
+        utf8, Buffer.concat([Buffer.from('\ufeff'), utf8]),
+        utf16, Buffer.from(utf16).swap16(), truncated,
+    ]) {
+        const { file } = writeConfig(t, bytes);
+        assert.throws(() => loadConfig(file), (error) => {
+            assert.ok(error instanceof ConfigError);
+            assert.ok(error.message.includes(file));
+            assert.match(error.message, /encoding/);
+            assert.doesNotMatch(error.message, /sensitive-keyword/);
+            return true;
+        });
+    }
+});
+
 test('defaults apk to <package root>/update/tekit.apk when the config omits it', (t) => {
     const { file } = writeConfig(t, '{"serial":null}');
     const config = loadConfig(file);
