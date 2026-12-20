@@ -679,9 +679,9 @@ async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }
     ], 45_000);
     const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
     const identity = `user=${profileUser} productVersion=${productVersion}`;
-    const expected = [`TEKIT_BRIDGE_VERSION_OK ${identity}`, `TEKIT_BRIDGE_HANDSHAKE_OK ${identity}`];
+    const expected = ['TARGET', 'VERSION', 'HANDSHAKE'].map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
     if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
-        throw new Error(`Expected version rejection and Primary handshake for ${identity}\n${output}`);
+        throw new Error(`Expected target validation, version rejection and Primary handshake for ${identity}\n${output}`);
     }
     console.log(markers.join('\n'));
 }

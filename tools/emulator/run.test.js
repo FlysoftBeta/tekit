@@ -310,13 +310,15 @@ test('requires a successful host installer result for the reserved serial with o
     assert.throws(() => verify(stdout.replace('assistance failed', 'assistance timed-out')), /optional Daemon assistance failure/);
 });
 
-test('requires version rejection then a successful handshake with the deployed Primary', async () => {
+test('requires target validation, version rejection and a handshake with the deployed Primary in order', async () => {
     const profileUser = '10';
     const productVersion = '3.0.0';
     const apk = '/data/app/app.tekit-a_b-c==/base.apk';
+    const target = 'TEKIT_BRIDGE_TARGET_OK user=10 productVersion=3.0.0';
     const rejection = 'TEKIT_BRIDGE_VERSION_OK user=10 productVersion=3.0.0';
     const handshake = 'TEKIT_BRIDGE_HANDSHAKE_OK user=10 productVersion=3.0.0';
-    const both = `${rejection}\r\r\n${handshake}`;
+    const steps = [target, rejection, handshake];
+    const complete = steps.join('\r\r\n');
     const verify = (reply, path = apk) => checkPrimaryHandshake(async (args) => {
         if (args[1] === 'pm') {
             assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
@@ -328,16 +330,18 @@ test('requires version rejection then a successful handshake with the deployed P
         ]);
         return reply;
     }, { profileUser, productVersion });
-    await verify(`diagnostic\r\r\n${both}\r\r\n`);
-    for (const reply of [
-        '', rejection, handshake, `${handshake}\n${rejection}`, `${both}\n${handshake}`,
-        both.replace('10', '11'), both.replace('3.0.0', '3.0.1'),
-        `${rejection}\n${handshake.replace('10', '11')}`, `${rejection}\n${handshake.replace('3.0.0', '3.0.1')}`,
-    ]) {
-        await assert.rejects(verify(reply), /version rejection and Primary handshake/);
+    await verify(`diagnostic\r\r\n${complete}\r\r\n`);
+    const invalid = /target validation, version rejection and Primary handshake/;
+    for (const step of steps) {
+        for (const replacement of ['', step.replace('10', '11'), step.replace('3.0.0', '3.0.1'), `${step}\n${step}`]) {
+            await assert.rejects(verify(complete.replace(step, replacement)), invalid);
+        }
+    }
+    for (const order of [[rejection, target, handshake], [target, handshake, rejection]]) {
+        await assert.rejects(verify(order.join('\n')), invalid);
     }
     for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
-        await assert.rejects(verify(both, other), /one installed Primary base APK/);
+        await assert.rejects(verify(complete, other), /one installed Primary base APK/);
     }
 });
 

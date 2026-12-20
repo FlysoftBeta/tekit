@@ -17,7 +17,6 @@ import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
-import app.tekit.daemon.profile.ProfileDevices
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.Packages
@@ -149,13 +148,9 @@ internal class DaemonRuntime {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
         system = SystemContext.create()
-        requireManagedTarget()
         providers = ProviderClient()
         val mainSettings = SettingsStore(providers, Endpoints.USER_ID)
-        DaemonTarget.requireConfiguredProfile(
-            targetUserId,
-            mainSettings.global(Endpoints.MANAGED_PROFILE_USER_KEY),
-        )
+        DaemonTarget.requireSelected(targetUserId, system, mainSettings)
         val acquired = DaemonLock.acquire()
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
@@ -241,9 +236,13 @@ internal class DaemonRuntime {
         // Announce the replacement before asking the holder to leave so the App can switch to it.
         val announcement = if (acquired == null) bridge.announce(ANNOUNCE_TIMEOUT_MS) else null
         if (announcement == Announcement.NO_ANSWER) {
-            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
+            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms")
         }
-        lock = acquired ?: DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS)
+        lock = acquired ?: run {
+            DaemonTarget.requireSelected(targetUserId, system, mainSettings)
+            DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS)
+        }
+        DaemonTarget.requireSelected(targetUserId, system, mainSettings)
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
         lifecycle.startServing()
@@ -257,14 +256,6 @@ internal class DaemonRuntime {
             "tekit-daemon ${DaemonVersion.productVersion} (versionCode ${DaemonVersion.code}) " +
                 "is serving as uid ${Process.myUid()} for user $targetUserId",
         )
-    }
-
-    /** Verifies that [targetUserId] is a managed profile of the main user. */
-    private fun requireManagedTarget() {
-        val profiles = ProfileDevices(system).profiles(Endpoints.USER_ID)
-        require(profiles.any { it.userId == targetUserId && it.managed }) {
-            "daemon target $targetUserId is not a managed profile of user ${Endpoints.USER_ID}"
-        }
     }
 
     /** Closes the exclusive gate now and gives the current RPC reply time to reach the App. */

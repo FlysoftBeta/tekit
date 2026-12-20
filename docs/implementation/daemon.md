@@ -13,7 +13,7 @@
 - Android lists the target as a Managed Profile of Main User.
 - The work profile pointer in `Settings.Global.tekit_managed_profile_user` is readable, contains a canonical ID in the same range, and exactly matches the target.
 
-A failed check exits with code 1 before the process can affect a lock holder. Bootstrap records the selected profile. Android owns profile membership. [Work profile pointer](protocol.md#工作资料指针) · [Bootstrap ownership](bootstrap-helper.md#work-profile-pointer-and-installation) · [System Context primitive](../primitives/09-system-context.md)
+Bootstrap records the selected profile. Android owns profile membership. [DaemonTarget](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonTarget.kt) reads both at startup, immediately before a takeover request and again under the lock before serving. If either check fails before the yield request, the current holder keeps serving. If the target changes while the successor waits for the lock, the successor exits with code 1 and releases the lock without serving. [Work profile pointer](protocol.md#工作资料指针) · [Bootstrap ownership](bootstrap-helper.md#work-profile-pointer-and-installation) · [System Context primitive](../primitives/09-system-context.md)
 
 The runtime creates its system service wrappers, RPC server, bridges, lifecycle, and exit hooks. Once it holds the lock, it enters `SERVING` and starts accepting lock connections. It handles any required Primary process recovery before starting the Primary connection loop. The first valid Primary attachment publishes the session and package services, completes `firstSession`, and starts the Companion connection loop. Opening either App's Provider can start that App's process. [Bridge primitive](../primitives/10-bridge.md)
 
@@ -23,7 +23,7 @@ The abstract local socket `app.tekit.daemon` is the shared instance lock. If bin
 
 Both entry modes use the same handoff, including when the holder serves the same Managed Profile. Handoff accepts a system UID peer regardless of product version. App attachment independently requires matching product versions and a valid reply for the expected user. [App attachment](bridge.md)
 
-Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. It proceeds with handoff for all three outcomes. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. A recovery failure is reported through `system.status.lastError` and the log.
+Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. All three outcomes allow handoff if the target checks pass. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. A recovery failure is reported through `system.status.lastError` and the log.
 
 The incoming process sets a 35-second deadline before sending the yield request, then polls for the socket name to become available. The request uses a single unbuffered write because Android 9's local socket flush waits for the peer to read. Binding the lock grants service ownership. If binding or handoff fails, the incoming instance exits with code 1.
 

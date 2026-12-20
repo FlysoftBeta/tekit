@@ -5,14 +5,17 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.os.Process
-import app.tekit.daemon.profile.ProfileDevices
 import app.tekit.daemon.system.ProviderClient
+import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
 import app.tekit.protocol.Endpoints
 import kotlin.system.exitProcess
 
-/** Checks Primary Bridge version rejection and readiness on a disposable emulator. */
+/** Checks daemon target selection, Primary Bridge version rejection and readiness on a disposable emulator. */
 object BridgeVersionSmokeMain {
+    /** Holds the production instance lock until the fixture process exits. */
+    private lateinit var lock: DaemonLock
+
     @JvmStatic
     @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
@@ -23,17 +26,19 @@ object BridgeVersionSmokeMain {
                     Build.HARDWARE == "ranchu" && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64",
             ) { "The bridge version smoke requires an Android 9 x86_64 emulator" }
             check(Process.myUid() == Endpoints.SYSTEM_UID) { "The bridge version smoke requires the system UID" }
-            val userId = checkNotNull(Endpoints.parseManagedProfileUserId(args.singleOrNull())) {
+            val userId = checkNotNull(DaemonMain.parseTargetUserId(arrayOf("boot", *args))) {
                 "Expected one managed profile user ID"
             }
             if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-            val profiles = ProfileDevices(SystemContext.create()).profiles(Endpoints.USER_ID)
-            check(profiles.any { it.userId == userId && it.managed }) {
-                "User $userId is not a managed profile of user ${Endpoints.USER_ID}"
-            }
+            val system = SystemContext.create()
             val client = ProviderClient()
+            val mainSettings = SettingsStore(client, Endpoints.USER_ID)
+            DaemonTarget.requireSelected(userId, system, mainSettings)
+            lock = checkNotNull(DaemonLock.acquire()) { "The instance lock is already held" }
+            println("TEKIT_BRIDGE_TARGET_OK user=$userId productVersion=${DaemonVersion.productVersion}")
             verifyRejectedVersions(client, userId)
             println("TEKIT_BRIDGE_VERSION_OK user=$userId productVersion=${DaemonVersion.productVersion}")
+            DaemonTarget.requireSelected(userId, system, mainSettings)
             PrimaryHandshakeSmoke.verify(client, userId)
             println("TEKIT_BRIDGE_HANDSHAKE_OK user=$userId productVersion=${DaemonVersion.productVersion}")
         } catch (failure: Throwable) {

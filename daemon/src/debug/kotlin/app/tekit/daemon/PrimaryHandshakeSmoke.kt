@@ -29,8 +29,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Serves the installed Primary's handshake on a disposable Android 9 emulator. */
 internal object PrimaryHandshakeSmoke {
     fun verify(client: ProviderClient, userId: Int) {
-        val session = AtomicReference<AppSession?>()
-        val firstSession = CompletableDeferred<AppSession>()
+        val target = daemonBridgeTargets(userId).primary
+        val primaryBinding = AtomicReference<PrimaryBinding?>()
+        val firstSession = CompletableDeferred<PrimaryBinding>()
+        fun session() = primaryBinding.get()?.session
         val setupObserved = CompletableDeferred<Unit>()
         val calls = CopyOnWriteArrayList<String>()
         val lifecycle = Lifecycle().apply { startServing() }
@@ -46,7 +48,7 @@ internal object PrimaryHandshakeSmoke {
                 },
                 session = {
                     calls += READ_STATUS_SESSION
-                    session.get()
+                    session()
                 },
                 cgroupDetached = { false },
                 lastError = { null },
@@ -87,7 +89,7 @@ internal object PrimaryHandshakeSmoke {
                     Log.w(TAG, "Could not deliver the log stream rejection", failure)
                 }
             },
-            session = session::get,
+            session = ::session,
             companionSession = { null },
             firstSession = firstSession,
             exclusive = { method -> lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS) },
@@ -97,19 +99,21 @@ internal object PrimaryHandshakeSmoke {
             providers = client,
             daemon = server.asBinder(),
             scope = bridgeScope,
-            providerUserId = userId,
-            expectedUserId = userId,
+            providerUserId = target.providerUserId,
+            expectedUserId = target.expectedUserId,
             onAttached = { attached ->
-                session.set(attached)
-                firstSession.complete(attached)
+                val binding = PrimaryBinding(attached)
+                primaryBinding.set(binding)
+                firstSession.complete(binding)
             },
-            onDetached = { session.set(null) },
+            onDetached = { primaryBinding.set(null) },
         )
         try {
             bridge.start()
             val completed = runBlocking {
                 withTimeoutOrNull(HANDSHAKE_TIMEOUT_MS) {
-                    val attached = firstSession.await()
+                    val binding = firstSession.await()
+                    val attached = binding.session
                     check(
                         attached.userId == userId && attached.appUid / Endpoints.USER_ID_RANGE == userId &&
                             attached.packageName == Endpoints.APP_PACKAGE && attached.versionCode == DaemonVersion.code &&
@@ -121,7 +125,7 @@ internal object PrimaryHandshakeSmoke {
                     serverJob.join()
                     check(!serverJob.isCancelled) { "The Primary handshake RPC scope failed" }
                     check(calls == expectedCalls) { "Unexpected Primary handshake order $calls" }
-                    check(session.get() === attached && lifecycle.state == DaemonState.SERVING) {
+                    check(primaryBinding.get() === binding && lifecycle.state == DaemonState.SERVING) {
                         "Primary attachment or lifecycle changed during the handshake"
                     }
                     true
@@ -133,6 +137,7 @@ internal object PrimaryHandshakeSmoke {
             bridgeScope.cancel()
             serverJob.cancel()
         }
+        check(primaryBinding.get() == null) { "Stopping the Primary bridge did not withdraw the binding" }
     }
 
     private const val TAG = "PrimaryHandshakeSmoke"

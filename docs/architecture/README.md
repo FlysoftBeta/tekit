@@ -256,8 +256,9 @@ during cleanup.
 
 Daemon startup checks system UID 1000, a valid target user ID, Android's Main User managed
 profile list and the matching work profile pointer before attempting the instance lock or
-handoff. An invalid startup cannot displace the serving instance. A replacement serves after
-claiming the lock. Each App session independently checks the compiled product version.
+handoff. A replacement rechecks the profile and pointer after announcing itself, before
+asking the holder to exit. Every instance checks both again under the lock before serving.
+Each App session independently checks the compiled product version.
 
 Daemon confirms Activation by connecting back to the App. Companion checks for an enabled
 Main User mirror, a valid selected Managed Profile, a connected accessibility service, an

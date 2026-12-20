@@ -1,5 +1,6 @@
 package app.tekit.daemon
 
+import app.tekit.daemon.profile.ProfileUser
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,18 +27,46 @@ class DaemonTargetTest {
     }
 
     @Test
-    fun `startup requires the configured managed profile`() {
-        DaemonTarget.requireConfiguredProfile(10, "10")
+    fun `selection rejects a changed or removed profile pointer`() {
+        val profiles = listOf(ProfileUser(10, managed = true), ProfileUser(11, managed = true))
+        var profileSetting: String? = "10"
+        val readProfileSetting = { profileSetting }
+
+        DaemonTarget.requireSelected(10, profiles, readProfileSetting)
+
+        profileSetting = "11"
         assertThrows(IllegalArgumentException::class.java) {
-            DaemonTarget.requireConfiguredProfile(11, "10")
+            DaemonTarget.requireSelected(10, profiles, readProfileSetting)
+        }
+
+        profileSetting = null
+        assertThrows(IllegalStateException::class.java) {
+            DaemonTarget.requireSelected(10, profiles, readProfileSetting)
         }
     }
 
     @Test
-    fun `startup rejects missing or malformed profile settings`() {
-        for (profileSetting in listOf(null, "", "0", "010", "garbage")) {
+    fun `selection rejects malformed profile settings`() {
+        val profiles = listOf(ProfileUser(10, managed = true))
+        for (profileSetting in listOf("", "0", "010", "garbage")) {
             assertThrows(IllegalStateException::class.java) {
-                DaemonTarget.requireConfiguredProfile(10, profileSetting)
+                DaemonTarget.requireSelected(10, profiles) { profileSetting }
+            }
+        }
+    }
+
+    @Test
+    fun `selection requires managed profile membership before reading the pointer`() {
+        val otherProfile = ProfileUser(11, managed = true)
+        val profileGroups = listOf(
+            listOf(otherProfile),
+            listOf(ProfileUser(10, managed = false), otherProfile),
+        )
+        for (profiles in profileGroups) {
+            assertThrows(IllegalArgumentException::class.java) {
+                DaemonTarget.requireSelected(10, profiles) {
+                    throw AssertionError("the pointer was read before checking profile membership")
+                }
             }
         }
     }
