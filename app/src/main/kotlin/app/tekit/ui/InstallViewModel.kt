@@ -14,6 +14,7 @@ import app.tekit.primary.apps.ConfirmUnknownOutsideVersion
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.InstallPackages
 import app.tekit.primary.apps.OutsideInstallObservation
+import app.tekit.primary.apps.OutsideInstallRecordException
 import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.ProfileApps
@@ -188,8 +189,12 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
                 } else {
                     val warning = withContext(Dispatchers.IO) {
                         if (outside) {
-                            runtime.installOutsidePackage(files, splits)
-                            null
+                            try {
+                                runtime.installOutsidePackage(files, splits)
+                                null
+                            } catch (failure: OutsideInstallRecordException) {
+                                failure.message
+                            }
                         } else {
                             ProfileApps.install(context, files, splits) { intent ->
                                 val confirmation = InstallConfirmation(intent)

@@ -29,9 +29,11 @@ Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请
 域外操作要求 Daemon 可用，含 OBB 的归档在检查阶段被拒绝。目录操作、域外软件包操作和应用清单提交通过 `PackageOperations.withLock` 串行。
 
 - **登记 MDM 目录**由 `ManagedApps.register` 读取 Main User 的包观测结果。已观察到不同版本时拒绝登记，无法观测时要求用户确认。确认后调用 `mdm.rowWrite`，以基准 APK 元数据构造目录行，名称采用 APK 标签，另设 `appId=0`、`iconUrl=null`、`downloadUrl=""`、`type=0`、`rating=0`。先保存 `mdmScope`，RPC 明确未执行时撤销本次新增的范围。登记成功后可返回安装包详情。
-- **安装**由 `ManagedApps.install` 处理，要求包已纳入 `mdmScope`，Daemon 还要求目录中的包名和版本匹配。发送安装请求前保存 `InstallClaim(packageName, versionCode, claimedAt)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置。RPC 截止时间为安装超时加 30 秒。成功后检查回执包名，写入 `managedApps`，清除该包的申请及进程内标记并刷新 VPN 配置。明确未执行时恢复请求前的申请与标记，可能已执行时保留待确认记录。
+- **安装**由 `ManagedApps.install` 处理，要求包已纳入 `mdmScope`，Daemon 还要求目录中的包名和版本匹配。发送安装请求前保存 `InstallClaim(packageName, versionCode, claimedAt)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置。RPC 截止时间为安装超时加 30 秒。成功后检查回执包名，写入 `managedApps`，清除本次申请。明确未执行时恢复请求前的申请与标记，可能已执行时保留待确认记录。读取目录时按包名与 Main User 实际安装版本匹配待确认记录。该包的所有申请均已结算时，移除进程内标记并刷新 VPN 配置。
 - **删除目录**调用 `mdm.rowDelete`，成功后清除 `mdmScope`。目录刷新后，OEM 管理服务可能根据目录校验结果移除应用。
 - **卸载**调用 `mdm.uninstall`，接受 `NOT_FOUND`。随后清除 `managedApps`、`installClaims` 与 `PendingInstalls`，并刷新 VPN 配置。目录项由删除目录操作管理。
+
+登记范围或安装申请保存失败时，Primary 终止请求。域外操作已完成但本地记录保存失败时，界面分别提示操作结果和保存错误。
 
 ## 域外安装 RPC
 
@@ -45,7 +47,7 @@ Daemon 为每批 APK 创建一个 Main User 软件包安装会话，以 `base.ap
 
 `mdm.uninstall` 要求 Primary 会话和 Main User 安装器，拒绝 `app.tekit` 以及当前 Main User 的始终开启 VPN 提供者。它清理该包的安装白名单条目，卸载后刷新 MDM，目录行归 `mdm.rowDelete` 管理。缺少已安装包视为成功。软件包删除最多等待 60 秒，要求用户操作映射为 `PERMISSION_DENIED`，内部错误且回读已不存在视为完成，其余失败映射为 `INTERNAL`。
 
-`SystemApps` 的系统应用目录排除 `app.tekit`、`managedApps`、`mdmScope` 和 `installClaims` 中的包。状态为 `INSTALLED`、`UPDATE_AVAILABLE`、`NOT_INSTALLED`、`VERSION_AHEAD` 或 `INVALID`。可用目录行要求正版本号、非负大小、32 位小写十六进制的文件及证书 MD5，以及带主机名的 HTTPS URL。安装接受 `NOT_INSTALLED` 和 `UPDATE_AVAILABLE`，写入目录后边下载边校验包名、版本、证书、摘要和大小，以可靠管道交给安装会话。校验错误作为管道错误终止会话。回读版本号与目标不同时回写目录版本号和版本名。安装和卸载仅作用于 Main User 的系统应用流程，归属保存在 OEM 目录。卸载调用 `mdm.uninstall` 后保留目录项。
+`SystemApps` 的系统应用目录排除 `app.tekit`、`managedApps`、`mdmScope` 和 `installClaims` 中的包。状态为 `INSTALLED`、`UPDATE_AVAILABLE`、`NOT_INSTALLED`、`VERSION_AHEAD` 或 `INVALID`。可用目录行要求正版本号、非负大小、32 位小写十六进制的文件及证书 MD5，以及带主机名的 HTTPS URL。安装接受 `NOT_INSTALLED` 和 `UPDATE_AVAILABLE`，使用现有目录行的下载地址，边下载边校验包名、版本、证书、摘要和大小，以可靠管道交给安装会话。校验错误作为管道错误终止会话。安装结果取自 Main User 软件包服务，目录版本由目录登记和清单同步管理。安装和卸载仅作用于 Main User 的系统应用流程，归属保存在 OEM 目录。卸载调用 `mdm.uninstall` 后保留目录项。
 
 ## tekit 安装更新
 

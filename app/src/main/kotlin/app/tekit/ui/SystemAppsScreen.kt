@@ -70,7 +70,7 @@ internal fun SystemAppsScreen(
     onUpdate: (SystemApp) -> Unit,
     onUninstall: (SystemApp) -> Unit,
 ) {
-    var confirmUninstall by remember { mutableStateOf<SystemApp?>(null) }
+    var confirmUninstall by remember(apps) { mutableStateOf<SystemApp?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = PageMaxWidth).fillMaxSize(),

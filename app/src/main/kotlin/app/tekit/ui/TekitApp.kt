@@ -219,8 +219,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 AppsScreen(
                     snapshot = snapshot,
                     tab = ui.appsTab,
-                    systemApps = ui.systemApps,
-                    outsideCatalogue = ui.outsideCatalogue,
+                    catalogue = ui.appsCatalogue,
                     systemLoading = ui.systemLoading,
                     systemError = ui.systemError,
                     systemBusy = ui.systemBusy,

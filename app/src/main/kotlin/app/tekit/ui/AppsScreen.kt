@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -43,6 +42,7 @@ import app.tekit.primary.apps.ProfileApp
 import app.tekit.primary.apps.ProfileApps
 import app.tekit.primary.ProductRuntime
 import app.tekit.primary.apps.outsideAppsOf
+import app.tekit.primary.apps.systemAppsOf
 import app.tekit.protocol.MdmApps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,8 +55,7 @@ import app.tekit.state.AppConfig
 internal fun AppsScreen(
     snapshot: ProductRuntime.Snapshot,
     tab: AppsTab,
-    systemApps: List<SystemApp>,
-    outsideCatalogue: MdmApps?,
+    catalogue: MdmApps?,
     systemLoading: Boolean,
     systemError: String?,
     systemBusy: Set<String>,
@@ -79,7 +78,7 @@ internal fun AppsScreen(
                 AppsTab.MINE -> ProfileAppsScreen()
                 AppsTab.OUTSIDE -> OutsideAppsScreen(
                     snapshot = snapshot,
-                    catalogue = outsideCatalogue,
+                    catalogue = catalogue,
                     loading = systemLoading,
                     error = systemError,
                     busy = busy || systemBusy.isNotEmpty(),
@@ -91,7 +90,9 @@ internal fun AppsScreen(
                 )
                 AppsTab.SYSTEM -> SystemAppsScreen(
                     connected = snapshot.daemonReady,
-                    apps = systemApps,
+                    apps = remember(catalogue, snapshot.state) {
+                        catalogue?.let { systemAppsOf(it, snapshot.state) }.orEmpty()
+                    },
                     loading = systemLoading,
                     error = systemError,
                     busyPackages = systemBusy,
@@ -230,9 +231,9 @@ private fun OutsideAppsScreen(
 ) {
     val packages = remember(catalogue, snapshot.state) { outsideAppsOf(catalogue, snapshot.state) }
     val alwaysRun = snapshot.state.config.alwaysRunApps
-    var confirmUninstall by remember { mutableStateOf<OutsideApp?>(null) }
-    var confirmDelete by remember { mutableStateOf<OutsideApp?>(null) }
-    val enabled = snapshot.daemonReady && !busy
+    var confirmUninstall by remember(catalogue) { mutableStateOf<OutsideApp?>(null) }
+    var confirmDelete by remember(catalogue) { mutableStateOf<OutsideApp?>(null) }
+    val enabled = snapshot.daemonReady && catalogue != null && !busy
     PageContent {
         DaemonNotice(snapshot.daemonReady, onOpenStatus)
         if (loading) Hint(stringResource(R.string.apps_reading))
@@ -261,9 +262,6 @@ private fun OutsideAppsScreen(
                 }
             }
             Hint(stringResource(R.string.apps_always_run_summary))
-        }
-        snapshot.lastInstallMessage?.let { message ->
-            SelectionContainer { Hint(message) }
         }
     }
     confirmUninstall?.let { app ->
@@ -331,7 +329,7 @@ private fun OutsideAppRow(
                 FilterChip(
                     selected = alwaysRun,
                     onClick = { onAlwaysRun(!alwaysRun) },
-                    enabled = alwaysRun || version != null,
+                    enabled = enabled && (alwaysRun || version != null),
                     label = { Text(stringResource(R.string.apps_always_run)) },
                 )
                 TextButton(

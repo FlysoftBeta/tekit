@@ -116,6 +116,23 @@ class AppDomainsTest {
         assertTrue(InstallClaimPolicy.survives(timeout))
     }
 
+    @Test
+    fun theCatalogueConfirmsOnlyTheObservedPackageAndInstalledVersion() {
+        val observed = InstallClaim("example", 6, 1)
+        val catalogueVersion = InstallClaim("example", 7, 2)
+        val uninstalled = InstallClaim("absent", 7, 1)
+        val unlisted = InstallClaim("unlisted", 6, 1)
+        val catalogue = MdmApps(
+            apps = listOf(MdmApp(row("example"), installedVersionCode = 6), MdmApp(row("absent"))),
+            truncated = true,
+        )
+
+        assertEquals(
+            setOf(observed),
+            catalogue.confirmedClaims(listOf(observed, catalogueVersion, uninstalled, unlisted)),
+        )
+    }
+
     private fun row(packageName: String): app.tekit.protocol.MdmRow =
         ManagedApps.toMdmRow(LocalApk(packageName, 7, "1.7", "signature", "digest", 1L, packageName))
 }

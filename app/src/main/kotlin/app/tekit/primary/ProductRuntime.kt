@@ -69,7 +69,6 @@ class ProductRuntime internal constructor(
         val permissions: PermissionSnapshot?,
         val statusText: String,
         val lastError: String?,
-        val lastInstallMessage: String? = null,
         val lastUpdateMessage: String? = null,
         val lastCompanionRemoveMessage: String? = null,
         val lastManagedProfileDeleteMessage: String? = null,
@@ -147,7 +146,6 @@ class ProductRuntime internal constructor(
     val daemonReady: Boolean get() = daemonSession.readyAttachment() != null
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
-    val lastInstallMessage: String? get() = snapshot.lastInstallMessage
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
     val lastCompanionRemoveMessage: String? get() = snapshot.lastCompanionRemoveMessage
     val lastManagedProfileDeleteMessage: String? get() = snapshot.lastManagedProfileDeleteMessage
@@ -507,25 +505,7 @@ class ProductRuntime internal constructor(
     internal suspend fun installOutsidePackage(
         prepared: PreparedInstall,
         selected: Set<String>,
-    ): MdmInstalled {
-        val daemon = readyDaemonClient()
-        setInstallMessage("正在域外安装 ${prepared.base.label}…")
-        return try {
-            val installed = ManagedApps.install(this, prepared, selected, daemon)
-            setInstallMessage("已在域外安装 ${prepared.base.label}（${installed.packageName}）")
-            installed
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            val prefix = if (failure is RpcException && failure.code.mayHaveExecuted) {
-                "域外安装结果待确认"
-            } else {
-                "域外安装未完成"
-            }
-            setInstallMessage("$prefix：${failure.describe()}")
-            throw failure
-        }
-    }
+    ): MdmInstalled = ManagedApps.install(this, prepared, selected, readyDaemonClient())
 
     internal suspend fun uninstallOutsidePackage(packageName: String) {
         ManagedApps.uninstall(this, packageName, readyDaemonClient())
@@ -723,10 +703,6 @@ class ProductRuntime internal constructor(
 
     private fun requireDaemon(): Attachment =
         daemonSession.readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-
-    private fun setInstallMessage(message: String) {
-        publish { it.copy(lastInstallMessage = message) }
-    }
 
     private fun setUpdateMessage(message: String) {
         publish { it.copy(lastUpdateMessage = message) }

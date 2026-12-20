@@ -10,6 +10,7 @@ import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstallParams
+import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
@@ -39,19 +40,17 @@ internal object SystemApps {
     /**
      * Downloads and installs one system app.
      *
-     * Under [PackageOperations] the row is written, the APK is installed and, when the installed
-     * version differs, the row is written again. The download streams through a pipe into the
-     * daemon's install session and is read on the way: its MD5, package name, version code, signing
-     * certificate and size must match the catalogue row, otherwise the pipe closes with an error and
-     * the daemon abandons the session. No file is written and no tekit state is written: the package
-     * stays out of `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` and [PendingInstalls].
+     * The existing catalogue row supplies the download and validation metadata. The APK streams
+     * into the daemon's install session through a pipe. A mismatch in MD5, package name, version,
+     * signing certificate or size closes the pipe with an error and the daemon abandons the session.
+     * The result describes the version observed by the daemon.
      */
     suspend fun install(
         runtime: ProductRuntime,
         app: SystemApp,
         timeoutMs: Long = ManagedApps.DEFAULT_INSTALL_TIMEOUT_MS,
         api: ApiClient = ApiClient(),
-    ): MdmRow {
+    ): MdmInstalled {
         val row = app.row
         if (row.packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
@@ -80,27 +79,26 @@ internal object SystemApps {
         val daemon = runtime.readyDaemonClient()
         return PackageOperations.withLock {
             requireNotManaged(runtime, row.packageName)
-            installCatalogueRow(
-                row = row,
-                writeRow = { written ->
-                    daemon.call(Methods.MdmRowWrite, written)
-                },
-                install = {
-                    DaemonStreams.stream(listOf { sink -> download(api, row, sink) }) { descriptors ->
-                        daemon.callWithFiles(
-                            Methods.MdmInstall,
-                            MdmInstallParams(
-                                packageName = row.packageName,
-                                versionCode = row.versionCode,
-                                files = listOf(InstallFile(row.size, row.md5)),
-                                timeoutMs = timeoutMs,
-                            ),
-                            descriptors,
-                            installRpcTimeout(timeoutMs),
-                        )
-                    }
-                },
-            )
+            val installed = DaemonStreams.stream(listOf { sink -> download(api, row, sink) }) { descriptors ->
+                daemon.callWithFiles(
+                    Methods.MdmInstall,
+                    MdmInstallParams(
+                        packageName = row.packageName,
+                        versionCode = row.versionCode,
+                        files = listOf(InstallFile(row.size, row.md5)),
+                        timeoutMs = timeoutMs,
+                    ),
+                    descriptors,
+                    installRpcTimeout(timeoutMs),
+                )
+            }
+            if (installed.packageName != row.packageName) {
+                throw RpcException(
+                    ErrorCode.PROTOCOL,
+                    "mdm.install installed ${installed.packageName} instead of ${row.packageName}",
+                )
+            }
+            installed
         }
     }
 

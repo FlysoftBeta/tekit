@@ -12,9 +12,10 @@ import androidx.compose.runtime.setValue
 import app.tekit.ipc.DaemonClient
 import app.tekit.primary.ProductRuntime
 import app.tekit.R
+import app.tekit.primary.apps.InstallPackageException
+import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.apps.SystemApp
 import app.tekit.primary.apps.SystemApps
-import app.tekit.primary.apps.systemAppsOf
 import app.tekit.primary.update.VolumeRequest
 import app.tekit.logs.LogContentProvider
 import app.tekit.logs.LogEvent
@@ -93,10 +94,7 @@ internal class TekitUiState(
     var appsTab by mutableStateOf(AppsTab.MINE)
         private set
 
-    var systemApps by mutableStateOf<List<SystemApp>>(emptyList())
-        private set
-
-    var outsideCatalogue by mutableStateOf<MdmApps?>(null)
+    var appsCatalogue by mutableStateOf<MdmApps?>(null)
         private set
 
     var systemLoading by mutableStateOf(false)
@@ -148,8 +146,7 @@ internal class TekitUiState(
         // owns its confirm or cancel record.
         trial = null
         systemLoadGeneration++
-        systemApps = emptyList()
-        outsideCatalogue = null
+        appsCatalogue = null
         systemLoading = false
         systemError = null
         systemBusy = emptySet()
@@ -426,7 +423,7 @@ internal class TekitUiState(
         @StringRes uncertain: Int,
         operation: suspend () -> Unit,
     ) {
-        if (busy || systemBusy.isNotEmpty()) return
+        if (appsCatalogue == null || busy || systemBusy.isNotEmpty()) return
         busy = true
         scope.launch {
             try {
@@ -434,6 +431,8 @@ internal class TekitUiState(
                 showMessage(context.getString(success, packageName))
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (failure: InstallPackageException) {
+                showMessage(failure.message ?: failure.describe())
             } catch (failure: Exception) {
                 val message = if (failure is RpcException && failure.code.mayHaveExecuted) {
                     uncertain
@@ -461,10 +460,9 @@ internal class TekitUiState(
      */
     fun loadSystemApps() {
         val generation = ++systemLoadGeneration
+        appsCatalogue = null
         val daemon = readyDaemonOrNull()
         if (daemon == null) {
-            systemApps = emptyList()
-            outsideCatalogue = null
             systemLoading = false
             systemError = null
             return
@@ -473,15 +471,13 @@ internal class TekitUiState(
         systemError = null
         scope.launch {
             try {
-                val catalogue = withContext(Dispatchers.IO) { daemon.call(Methods.MdmApps, Unit) }
+                val catalogue = withContext(Dispatchers.IO) { ManagedApps.readCatalogue(runtime, daemon) }
                 if (generation != systemLoadGeneration || !daemon.isAvailable()) return@launch
-                outsideCatalogue = catalogue
-                systemApps = systemAppsOf(catalogue, runtime.state)
+                appsCatalogue = catalogue
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 if (generation == systemLoadGeneration) {
-                    outsideCatalogue = null
                     systemError = failure.describe()
                 }
             } finally {
@@ -505,7 +501,7 @@ internal class TekitUiState(
             showMessage(ProductRuntime.NEEDS_DAEMON)
             return
         }
-        if (busy || packageName in systemBusy) return
+        if (appsCatalogue == null || busy || packageName in systemBusy) return
         busy = true
         systemBusy = systemBusy + packageName
         scope.launch {
@@ -537,7 +533,7 @@ internal class TekitUiState(
             showMessage(ProductRuntime.NEEDS_DAEMON)
             return
         }
-        if (busy || packageName in systemBusy) return
+        if (appsCatalogue == null || busy || packageName in systemBusy) return
         busy = true
         systemBusy = systemBusy + packageName
         scope.launch {

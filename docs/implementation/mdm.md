@@ -27,7 +27,7 @@ Daemon 通过 OEM provider 读写目录，Primary (Managed Profile) 获取应用
 - `mdm.apps` 折叠同包多行并保留最高 `versionCode`，排除空白包名及 `app.tekit`，最多返回 1024 个包。更多结果通过 `truncated` 标记。每项把目录 `row` 与 Main User 的 `installedVersionCode`、`installedVersionName` 配对。未安装的两项为 null，空白版本名回退到版本号文本。
 - `mdm.rowWrite` 写入目录并刷新。拒绝空白包名、`app.tekit`、非正版本、负大小和非有限评分。
 - `mdm.rowDelete` 按包删除目录行，拒绝 `app.tekit`，删除实际命中时刷新。
-- `mdm.install` 校验目录已有对应包名和版本，再安装到 Main User 并刷新。结果版本来自 Main User 的安装回读。系统应用安装流程按需要发起目录更正。
+- `mdm.install` 校验目录已有对应包名和版本，再安装到 Main User 并刷新。结果版本来自 Main User 的安装回读。系统应用安装和更新只读取已有目录行，目录变更由登记或清单同步发起。
 - `mdm.uninstall` 卸载 Main User 的包并刷新，目录行由 `mdm.rowDelete` 清理。两项包操作均拒绝 `app.tekit`，tekit 安装由 `companion.setup` 和 `update.install` 负责，Companion 卸载由 `companion.remove` 负责。
 
 ## 应用列表中的数据来源

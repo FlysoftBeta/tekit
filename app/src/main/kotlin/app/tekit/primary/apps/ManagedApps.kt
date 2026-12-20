@@ -11,6 +11,7 @@ import app.tekit.primary.ProductRuntime
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstallFile
+import app.tekit.protocol.MdmApps
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
@@ -18,6 +19,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 import java.io.File
 import java.io.IOException
@@ -38,6 +40,10 @@ data class LocalApk(
     val size: Long,
     val label: String,
 )
+
+/** The install succeeded, but its local result could not be saved. */
+internal class OutsideInstallRecordException(cause: RuntimeException) :
+    IOException("无法保存域外安装结果：${cause.describe()}", cause)
 
 /** Catalogue and package operations for the main user. */
 object ManagedApps {
@@ -103,14 +109,16 @@ object ManagedApps {
             acceptUnknownVersion,
         )
         val wasScoped = row.packageName in runtime.state.mdmScope
-        runtime.updateState { state ->
+        persist(runtime, "无法保存域外目录登记范围") { state ->
             state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
         }
         try {
             daemon.call(Methods.MdmRowWrite, row)
         } catch (failure: RpcException) {
             if (!wasScoped && !failure.code.mayHaveExecuted) {
-                runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - row.packageName) }
+                persist(runtime, "域外目录登记失败（${failure.describe()}），无法撤销本地登记范围") { state ->
+                    state.copy(mdmScope = state.mdmScope - row.packageName)
+                }
             }
             throw failure
         }
@@ -119,7 +127,9 @@ object ManagedApps {
     internal suspend fun deleteRegistration(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) =
         PackageOperations.withLock {
             daemon.call(Methods.MdmRowDelete, PackageParams(packageName))
-            runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - packageName) }
+            persist(runtime, "域外目录已删除，但无法清除本地登记范围") { state ->
+                state.copy(mdmScope = state.mdmScope - packageName)
+            }
         }
 
     internal suspend fun install(
@@ -135,12 +145,15 @@ object ManagedApps {
             throw InstallPackageException("请先登记此安装包的域外目录")
         }
         val apks = prepared.files(selected)
-        val previousClaim = runtime.state.installClaims.lastOrNull { it.packageName == base.packageName }
+        val claim = InstallClaim(base.packageName, base.versionCode, System.currentTimeMillis())
+        val previousClaims = runtime.state.installClaims.filter { it.matches(claim) }
         val wasPending = PendingInstalls.contains(base.packageName)
-        recordClaim(runtime, base)
+        persist(runtime, "无法保存域外安装记录") { state ->
+            state.copy(installClaims = state.installClaims - previousClaims.toSet() + claim)
+        }
         PendingInstalls.add(base.packageName)
         runtime.refreshVpnConfig()
-        try {
+        val installed = try {
             val result = DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
                 daemon.callWithFiles(
                     Methods.MdmInstall,
@@ -157,24 +170,35 @@ object ManagedApps {
             if (result.packageName != base.packageName) {
                 throw RpcException(ErrorCode.INTERNAL, "域外安装返回了其他包名：${result.packageName}")
             }
-            completeInstall(runtime, base.packageName)
-            PendingInstalls.remove(base.packageName)
-            runtime.refreshVpnConfig()
             result
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
             val unconfirmed = InstallClaimPolicy.survives(failure)
             if (!unconfirmed) {
-                restoreClaim(runtime, base.packageName, previousClaim)
                 if (!wasPending) PendingInstalls.remove(base.packageName)
                 runtime.refreshVpnConfig()
+                persist(runtime, "域外安装未执行（${failure.describe()}），无法恢复本地安装记录") { state ->
+                    state.copy(installClaims = state.installClaims - claim + previousClaims)
+                }
             }
             if (unconfirmed && failure !is RpcException) {
                 throw RpcException(ErrorCode.INTERNAL, "无法核对域外安装结果：${failure.describe()}", failure)
             }
             throw failure
         }
+        try {
+            runtime.persistState { state ->
+                state.copy(
+                    managedApps = state.managedApps.withPackage(base.packageName),
+                    installClaims = state.installClaims - claim,
+                )
+            }
+        } catch (failure: RuntimeException) {
+            throw OutsideInstallRecordException(failure)
+        }
+        clearPendingInstalls(runtime, listOf(base.packageName))
+        installed
     }
 
     internal suspend fun uninstall(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) {
@@ -185,15 +209,39 @@ object ManagedApps {
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
-            runtime.updateState { state ->
+            persist(runtime, "域外应用已卸载，但无法清除本地安装记录") { state ->
                 state.copy(
                     managedApps = state.managedApps - packageName,
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
-            PendingInstalls.remove(packageName)
-            runtime.refreshVpnConfig()
+            clearPendingInstalls(runtime, listOf(packageName))
         }
+    }
+
+    /** Reads the catalogue and settles claimed versions observed in Main User. */
+    internal suspend fun readCatalogue(runtime: ProductRuntime, daemon: DaemonClient): MdmApps =
+        PackageOperations.withLock {
+            val catalogue = daemon.call(Methods.MdmApps, Unit)
+            if (!daemon.isAvailable()) return@withLock catalogue
+            val confirmed = catalogue.confirmedClaims(runtime.state.installClaims)
+            if (confirmed.isNotEmpty()) {
+                val confirmedPackages = confirmed.map { it.packageName }
+                persist(runtime, "已读到域外安装版本，但无法保存本地安装结果") { state ->
+                    state.copy(
+                        managedApps = (state.managedApps + confirmedPackages).distinct(),
+                        installClaims = state.installClaims - confirmed,
+                    )
+                }
+                clearPendingInstalls(runtime, confirmedPackages)
+            }
+            catalogue
+        }
+
+    private fun clearPendingInstalls(runtime: ProductRuntime, packages: List<String>) {
+        val unresolved = runtime.state.installClaims.mapTo(mutableSetOf()) { it.packageName }
+        (packages - unresolved).forEach(PendingInstalls::remove)
+        runtime.refreshVpnConfig()
     }
 
     /** The checks of a managed install on facts read elsewhere; every refusal is a BAD_REQUEST. */
@@ -258,83 +306,25 @@ object ManagedApps {
         }
     }
 
-    private fun recordClaim(runtime: ProductRuntime, base: LocalApk) {
-        val claimedAt = System.currentTimeMillis()
-        runtime.updateState { state ->
-            state.copy(
-                installClaims =
-                    state.installClaims.filterNot { it.packageName == base.packageName } +
-                        InstallClaim(base.packageName, base.versionCode, claimedAt),
-            )
+    private fun persist(runtime: ProductRuntime, message: String, update: (AppState) -> AppState) {
+        try {
+            runtime.persistState(update)
+        } catch (failure: RuntimeException) {
+            throw InstallPackageException("$message：${failure.describe()}", failure)
         }
     }
 
-    private fun completeInstall(runtime: ProductRuntime, packageName: String) {
-        runtime.updateState { state ->
-            state.copy(
-                managedApps = state.managedApps.withPackage(packageName),
-                installClaims = state.installClaims.filterNot { it.packageName == packageName },
-            )
-        }
-    }
-
-    private fun restoreClaim(runtime: ProductRuntime, packageName: String, previousClaim: InstallClaim?) {
-        runtime.updateState { state ->
-            state.copy(
-                installClaims = state.installClaims.filterNot { it.packageName == packageName } +
-                    listOfNotNull(previousClaim),
-            )
-        }
-    }
+    private fun InstallClaim.matches(other: InstallClaim): Boolean =
+        packageName == other.packageName && versionCode == other.versionCode
 
     private fun List<String>.withPackage(packageName: String): List<String> =
         if (packageName in this) this else this + packageName
 }
 
-/** The step of [installCatalogueRow] that is running or failed. */
-internal enum class InstallStep {
-    WRITE_ROW,
-    INSTALL,
-    CORRECT_ROW,
+internal fun MdmApps.confirmedClaims(claims: List<InstallClaim>): Set<InstallClaim> {
+    val installed = apps.associate { it.row.packageName to it.installedVersionCode }
+    return claims.filterTo(mutableSetOf()) { installed[it.packageName] == it.versionCode }
 }
-
-/**
- * The catalogue sequence of one install: write the row, install, and write the row again when the
- * installed version differs from the requested one. [onStep] reports the step before its work starts,
- * so a caller can decide whether a failure definitely prevented the install.
- */
-internal suspend fun installCatalogueRow(
-    row: MdmRow,
-    writeRow: suspend (MdmRow) -> Unit,
-    install: suspend () -> MdmInstalled,
-    onStep: (InstallStep) -> Unit = {},
-): MdmRow {
-    onStep(InstallStep.WRITE_ROW)
-    writeRow(row)
-    onStep(InstallStep.INSTALL)
-    val installed = install()
-    if (installed.packageName != row.packageName) {
-        throw RpcException(
-            ErrorCode.PROTOCOL,
-            "mdm.install installed ${installed.packageName} instead of ${row.packageName}",
-        )
-    }
-    val corrected = correctedRow(row, installed) ?: return row
-    onStep(InstallStep.CORRECT_ROW)
-    writeRow(corrected)
-    return corrected
-}
-
-/** The row to write after the install, or null when the requested version is what was installed. */
-internal fun correctedRow(row: MdmRow, installed: MdmInstalled): MdmRow? =
-    if (installed.versionCode == row.versionCode) {
-        null
-    } else {
-        row.copy(
-            versionCode = installed.versionCode,
-            versionName = installed.versionName.ifBlank { row.versionName },
-        )
-    }
 
 /**
  * Process-local packages whose install the daemon may still be running. The hidden-app rewrite
