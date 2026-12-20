@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.util.Log
 import app.tekit.EngineerModeActivationService
 import app.tekit.ManagedProfilePointer
+import app.tekit.ManagementAuthority
 import app.tekit.UnlockState
 import app.tekit.ipc.DaemonPresence
 import app.tekit.ipc.DaemonRegistry
@@ -20,8 +21,8 @@ import kotlin.concurrent.thread
  * Entry point for starting tekit-daemon through automatic activation.
  *
  * Automatic activation requires an enabled Main User mirror and a fresh, authorized read
- * of Primary's enabled preference. The same work profile must remain selected through the
- * absence check. An unreadable preference or a changed profile cancels the attempt.
+ * of Primary's enabled preference. At dispatch, the same service and selected profile must
+ * still be current, Companion must have management authority, and the mirror must be enabled.
  *
  * [started] and [finished] record the activation service's progress and outcome.
  */
@@ -48,7 +49,7 @@ object ActivationController {
                 if (readMirror(service) != "1" || !confirmAbsent()) return@thread
                 val saved = readSharedPrimaryPreferences(service)?.autoActivation
                 if (automaticActivationAllowedByPreferences(readMirror(service), saved)) {
-                    main.post { startAutoActivation(profile) }
+                    main.post { startAutoActivation(service, profile) }
                 }
             } catch (failure: RuntimeException) {
                 Log.w(TAG, "the automatic activation failed: ${failure.describe()}", failure)
@@ -67,7 +68,7 @@ object ActivationController {
         USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::autoActivate, delayMs) }
     }
 
-    /** The conditions that can be read at once; they are checked before and after the probe. */
+    /** Local conditions checked before the probe and again at dispatch. */
     private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
         !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
@@ -104,9 +105,15 @@ object ActivationController {
         }
     }
 
-    private fun startAutoActivation(profile: Int) {
-        val service = EngineerModeActivationService.current() ?: return
-        if (!mayAutoActivate(service) || ManagedProfilePointer.read(service) != profile) return
+    private fun startAutoActivation(service: EngineerModeActivationService, profile: Int) {
+        if (EngineerModeActivationService.current() !== service || !mayAutoActivate(service)) return
+        val authorized = queuedActivationStillAuthorized(
+            companionAllowed = ManagementAuthority(service).companionAllowed(),
+            requestedProfile = profile,
+            selectedProfile = ManagedProfilePointer.read(service),
+            mirror = readMirror(service),
+        )
+        if (!authorized || DaemonRegistry.isAttaching()) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()
     }
@@ -137,3 +144,11 @@ object ActivationController {
 
 internal fun automaticActivationAllowedByPreferences(mirror: String?, saved: Boolean?): Boolean =
     mirror == "1" && saved == true
+
+internal fun queuedActivationStillAuthorized(
+    companionAllowed: Boolean,
+    requestedProfile: Int,
+    selectedProfile: Int?,
+    mirror: String?,
+): Boolean =
+    companionAllowed && selectedProfile == requestedProfile && mirror == "1"
