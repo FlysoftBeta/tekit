@@ -1,5 +1,6 @@
 package app.tekit.sharing
 
+import android.os.DeadObjectException
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
@@ -61,6 +62,27 @@ class CompanionStatusReaderTest {
         })
         assertNull(reader.uri)
         assertEquals(ready(true, true), reader.poll("first") { snapshot })
+    }
+
+    @Test
+    fun `a dead endpoint is reacquired once during the same authorized read`() {
+        val reader = CompanionStatusReader()
+        val dead = PrimaryStatusSnapshot(SharedPrimaryPreferences(true, false)) { throw DeadObjectException() }
+        assertEquals(ready(true, false), reader.poll("grant") { dead })
+        var queries = 0
+        assertEquals(ready(false, true), reader.poll("grant") {
+            queries++
+            PrimaryStatusSnapshot(SharedPrimaryPreferences(false, true)) { longArrayOf(0, 0) }
+        })
+        assertEquals(1, queries)
+        assertEquals(ready(false, false), reader.poll("grant") { throw AssertionError("Unexpected query") })
+        assertEquals(ready(true, false), reader.poll("another") { dead })
+        assertEquals(CompanionStatusView.Unavailable, reader.poll("another") {
+            queries++
+            null
+        })
+        assertEquals(2, queries)
+        assertNull(reader.uri)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package app.tekit.sharing
 
+import android.os.DeadObjectException
 import app.tekit.state.SharedPrimaryPreferences
 
 /** Retains the Binder for one grant and serializes refreshes of that connection. */
@@ -23,7 +24,14 @@ internal class CompanionStatusReader {
     /** Reads the authenticated URI during a refresh. */
     fun read(uri: String, query: () -> PrimaryStatusSnapshot?): SharedPrimaryPreferences? {
         val connected = connection?.takeIf { it.uri == uri }
-        if (connected != null) return connected.readPreferences()?.let(::decodeStatusValues)
+        if (connected != null) {
+            try {
+                return connected.readPreferences()?.let(::decodeStatusValues)
+            } catch (_: DeadObjectException) {
+                // Primary's process can restart between requests on the same persisted grant.
+                connection = null
+            }
+        }
 
         val snapshot = query() ?: return null
         val preferences = snapshot.preferences ?: return null
