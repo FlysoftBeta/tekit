@@ -12,10 +12,6 @@ class AccessibilityHealthTest {
         assertEquals(AccessibilityHealth.DISABLED, health(connected = false, enabledServices = ""))
         assertEquals(
             AccessibilityHealth.DISABLED,
-            health(connected = false, accessibilityEnabled = null, enabledServices = ""),
-        )
-        assertEquals(
-            AccessibilityHealth.DISABLED,
             health(connected = false, enabledServices = "other.app/.Reader:$shortComponent.Extra"),
         )
     }
@@ -31,39 +27,23 @@ class AccessibilityHealthTest {
     }
 
     @Test
-    fun `overall accessibility off reports disabled even when Tekit is listed`() {
-        assertEquals(
-            AccessibilityHealth.DISABLED,
-            health(connected = false, accessibilityEnabled = false, enabledServices = shortComponent),
-        )
-        assertEquals(
-            AccessibilityHealth.DISABLED,
-            health(connected = false, accessibilityEnabled = false, enabledServices = null),
-        )
+    fun `losing the binding preserves the configured status until the component is removed`() {
+        assertEquals(AccessibilityHealth.CONNECTED, health(true, shortComponent))
+        assertEquals(AccessibilityHealth.CONFIGURED_UNBOUND, health(false, shortComponent))
+        assertEquals(AccessibilityHealth.DISABLED, health(false, "other.app/.Reader"))
     }
 
     @Test
     fun `a local binding establishes connection even when configuration cannot be read`() {
         assertEquals(AccessibilityHealth.CONNECTED, health(connected = true, enabledServices = fullComponent))
-        assertEquals(
-            AccessibilityHealth.CONNECTED,
-            health(connected = true, accessibilityEnabled = null, enabledServices = null),
-        )
-        assertEquals(
-            AccessibilityHealth.CONNECTED,
-            health(connected = true, accessibilityEnabled = false, enabledServices = null),
-        )
+        assertEquals(AccessibilityHealth.CONNECTED, health(connected = true, enabledServices = null))
     }
 
     @Test
     fun `unreadable configuration without a binding reports unavailable`() {
         assertEquals(AccessibilityHealth.UNAVAILABLE, health(connected = false, enabledServices = null))
-        assertEquals(
-            AccessibilityHealth.UNAVAILABLE,
-            health(connected = false, accessibilityEnabled = null, enabledServices = fullComponent),
-        )
     }
 
-    private fun health(connected: Boolean, enabledServices: String?, accessibilityEnabled: Boolean? = true) =
-        accessibilityHealth(connected, accessibilityEnabled, enabledServices, fullComponent, shortComponent)
+    private fun health(connected: Boolean, enabledServices: String?) =
+        accessibilityHealth(connected, enabledServices, fullComponent, shortComponent)
 }
