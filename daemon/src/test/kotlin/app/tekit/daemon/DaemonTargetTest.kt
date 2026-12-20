@@ -24,4 +24,21 @@ class DaemonTargetTest {
         }
         assertEquals(10, DaemonTarget.requireValid(10))
     }
+
+    @Test
+    fun `startup requires the configured managed profile`() {
+        DaemonTarget.requireConfiguredProfile(10, "10")
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonTarget.requireConfiguredProfile(11, "10")
+        }
+    }
+
+    @Test
+    fun `startup rejects missing or malformed profile settings`() {
+        for (profileSetting in listOf(null, "", "0", "010", "garbage")) {
+            assertThrows(IllegalStateException::class.java) {
+                DaemonTarget.requireConfiguredProfile(10, profileSetting)
+            }
+        }
+    }
 }

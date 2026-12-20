@@ -1,6 +1,7 @@
 package app.tekit.daemon
 
 import android.os.Looper
+import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
@@ -17,6 +18,11 @@ object DaemonMain {
     @JvmStatic
     @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
+        val uid = Process.myUid()
+        if (uid != Endpoints.SYSTEM_UID) {
+            Log.e(TAG, "tekit-daemon requires system UID ${Endpoints.SYSTEM_UID}, got $uid")
+            exitProcess(1)
+        }
         val targetUserId = parseTargetUserId(args)
         if (targetUserId == null) {
             Log.e(TAG, "invalid tekit-daemon arguments: ${args.joinToString(" ")}")
@@ -48,7 +54,7 @@ object DaemonMain {
         if (args.size != 2 || (args[0] != "boot" && args[0] != "daemon")) {
             return null
         }
-        return args[1].toIntOrNull()?.takeIf(DaemonTarget::isValid)
+        return Endpoints.parseManagedProfileUserId(args[1])
     }
 
     private fun setProcessName(name: String) {

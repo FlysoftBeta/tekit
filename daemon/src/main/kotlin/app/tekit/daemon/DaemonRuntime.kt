@@ -153,14 +153,19 @@ internal class DaemonRuntime {
         }
         system = SystemContext.create()
         requireManagedTarget()
-        val acquired = DaemonLock.acquire()
         providers = ProviderClient()
+        val mainSettings = SettingsStore(providers, Endpoints.USER_ID)
+        DaemonTarget.requireConfiguredProfile(
+            targetUserId,
+            mainSettings.global(Endpoints.MANAGED_PROFILE_USER_KEY),
+        )
+        val acquired = DaemonLock.acquire()
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         mainScope = MainScope(
-            settings = SettingsStore(providers, Endpoints.USER_ID),
+            settings = mainSettings,
             display = DisplayDensity(
                 { (companionSession ?: session)?.windowManager },
                 Endpoints.USER_ID,
@@ -253,12 +258,7 @@ internal class DaemonRuntime {
         )
     }
 
-    /**
-     * Verifies that [targetUserId] is a managed profile of the main user before any service starts.
-     *
-     * The App/Companion launch path already selects the marker's managed user; this check keeps a
-     * manually supplied secondary user from starting a daemon outside the product target model.
-     */
+    /** Verifies that [targetUserId] is a managed profile of the main user. */
     private fun requireManagedTarget() {
         val profiles = ProfileDevices(system).profiles(Endpoints.USER_ID)
         require(profiles.any { it.userId == targetUserId && it.managed }) {

@@ -1,119 +1,114 @@
-# Daemon 实现
+# Daemon implementation
 
-`tekit-daemon` 以 UID 1000 运行，每个实例服务一个 Managed Profile。Primary (Managed Profile) 持有产品意图和状态，Companion (Main User) 位于用户 0。Daemon 通过 `MainScope` 管理用户 0 的设置和包操作。RPC 方法见 [protocol.md](protocol.md)，连接和描述符归属见 [bridge.md](bridge.md)。设备平台约束见 [架构](../architecture/README.md)。
+`tekit-daemon` runs as Android system UID 1000. Each instance serves one Managed Profile, which hosts Primary, and provides system operations in a fixed Main User scope. Primary owns product state and policy intent. Daemon owns the instance lock, App sessions, and the execution and cleanup of its operations. Companion runs in Main User (Android user 0). [Architecture](../architecture/README.md) · [RPC contracts](protocol.md) · [App sessions and Binder lifetimes](bridge.md)
 
-## 进程入口与启动
+<a id="进程入口与启动"></a>
 
-`DaemonMain.main` 仅接受 `boot <userId>` 或 `daemon <userId>`。参数不匹配或用户 ID 超出 `1..99999` 时退出码为 1。参数有效时调用 `Os.setsid()`，按需准备主 Looper，并设进程名为 `tekit-daemon`。
+## Process startup and target validation
 
-1. `DaemonRuntime` 尝试脱离启动者 cgroup，建立系统 Context，通过 `ProfileDevices.profiles(0)` 校验目标为 Main User 的 Managed Profile。
-2. Daemon 尝试绑定实例锁。已有实例持锁时，新进程在运行时初始化后请求交接。
-3. Daemon 建立用户作用域、服务封装、协程作用域、生命周期和 Binder 服务，注册 RPC 方法和退出钩子。
-4. Daemon 取得锁后进入 `SERVING`，开始监听锁套接字，按交接结果重建 Primary 进程，然后运行 Primary 连接循环。
-5. Daemon 建立并发布 Primary 会话，初始化包服务，完成 `firstSession`，再启动 Companion 连接循环。
+`DaemonMain` requires `Process.myUid()` to equal the exact Android system UID, 1000. It accepts two arguments, an entry mode of `boot` or `daemon` and a canonical ASCII decimal Managed Profile ID in `1..99999`. UID or argument validation failures exit with code 1. The entry point attempts to create a process session, prepares the main Looper if needed, and sets the process name to `tekit-daemon`.
 
-实例锁绑定或交接失败时，新进程退出码为 1。Daemon 的 Provider 连接可唤起停止的对应 App 进程。启动辅助进程的所有权见 [bootstrap-helper.md](bootstrap-helper.md)。
+`DaemonRuntime` attempts to detach from the launcher's cgroup and creates the system Context. Before attempting to bind the instance lock or request handoff, it checks both of the following conditions.
 
-## 实例锁与交接
+- Android lists the target as a Managed Profile of Main User.
+- The work profile pointer in `Settings.Global.tekit_managed_profile_user` is readable, contains a canonical ID in the same range, and exactly matches the target.
 
-实例锁使用抽象套接字 `app.tekit.daemon`。绑定失败时通过连接探测区分已有持有者和绑定错误。App 探测存活时仅连接并关闭。持有者根据 `LocalSocket.peerCredentials` 识别调用方，只接受 UID 1000 的让渡请求，并通过自己的生命周期退出。
+A failed check exits with code 1 before the process can affect a lock holder. Bootstrap records the selected profile. Android owns profile membership. [Work profile pointer](protocol.md#工作资料指针) · [Bootstrap ownership](bootstrap-helper.md#work-profile-pointer-and-installation) · [System Context primitive](../primitives/09-system-context.md)
 
-| 请求 | 字节 | 行为 |
-| --- | --- | --- |
-| `YIELD_REQUEST` | `0x59` | 请求让渡 |
-| EOF | `-1` | 不执行操作 |
+The runtime creates its system service wrappers, RPC server, bridges, lifecycle, and exit hooks. Once it holds the lock, it enters `SERVING` and starts accepting lock connections. It handles any required Primary process recovery before starting the Primary connection loop. The first valid Primary attachment publishes the session and package services, completes `firstSession`, and starts the Companion connection loop. Opening either App's Provider can start that App's process. [Bridge primitive](../primitives/10-bridge.md)
 
-`boot` 和 `daemon` 两种入口采用同一交接流程。任何版本的持有者都需让渡，目标资料相同时也遵循此规则。[App 会话](bridge.md)独立核对 `versionCode`。
+## Instance lock and handoff
 
-交接时，新 Daemon 先尝试向同版本 Primary 预告其 Binder。预告结果是 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`，其中 `PERSISTENT` 在取得锁后触发 Primary 进程重建。
+The abstract local socket `app.tekit.daemon` is the shared instance lock. If binding fails, the incoming instance checks whether a holder is reachable by connecting and closing, which is also the App's liveness probe. The holder checks the socket peer's exact UID before accepting a yield request. Only system UID 1000 can request yield. A connection that closes without a request has no effect. The lock is released when the holder exits.
 
-新 Daemon 在发送让渡请求前设定 35 秒的轮询期限，写入单个请求字节后关闭连接，随后尝试绑定实例锁。Android 9 的 `LocalSocket` 输出流调用 `flush()` 会等待对端读取，持有者无响应时会阻塞轮询。成功绑定实例锁才表示新进程获得服务权。
+Both entry modes use the same handoff, including when the holder serves the same Managed Profile. Handoff accepts a system UID peer regardless of build version. App attachment independently requires matching `versionCode` and a valid reply for the expected user. [App attachment](bridge.md)
 
-`Handoff` 同时只启动一个替换进程，并发请求共享结果。替换进程继承输出，使用已安装 APK 的 `sourceDir` 作为 `CLASSPATH`。参数由 `daemonProcessArguments(targetUserId)` 生成，对应 `/system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain daemon <userId>`。持有者收到替换进程的让渡请求才确认交接。等待期间持有者继续服务，替换进程退出或无应答时也继续服务。
+Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. It proceeds with handoff for all three outcomes. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. A recovery failure is reported through `system.status.lastError` and the log.
 
-- `restartFrom(sourceDir, targetUserId)` 最多等待 120 秒。空路径、正在停止、启动失败或等待超时会记录 `lastError` 并返回 false。
-- `system.restart` 要求 Primary 会话和非空 `sourceDir`，在独占作用域内重启。成功安排回复后退出，失败返回 `INTERNAL`。
-- `scheduleRestartFrom(sourceDir)` 延迟 500 毫秒开始重启，成功后安排退出，失败时当前实例继续服务。
-- `system.stop` 经 `MainScope` 将当前启动计数写到 `Settings.Global.tekit_auto_activation_suppressed_boot`。写入失败只记录日志。停止单独进入 `STOPPING`，等待 500 毫秒后关闭实例。
+The incoming process sets a 35-second deadline before sending the yield request, then polls for the socket name to become available. The request uses a single unbuffered write because Android 9's local socket flush waits for the peer to read. Binding the lock grants service ownership. If binding or handoff fails, the incoming instance exits with code 1.
 
-## 生命周期与会话资源
+For a restart that Daemon starts itself, `Handoff` coordinates one replacement process and concurrent callers share its result. The replacement uses the installed APK from `sourceDir`, takes the target Managed Profile ID, and inherits process output. The holder keeps serving during the wait. Receipt of a yield request completes the holder's wait. If startup fails, the replacement exits before requesting yield, or the 120-second wait expires, the holder records `lastError` and keeps serving. A blank APK path or a stopping instance also fails the restart.
 
-| 状态 | 进入条件与行为 |
+## Lifecycle and dispatch
+
+`Lifecycle` owns the instance state. `DaemonServer` authenticates App callers against the current sessions and takes the exclusive gate for methods listed in `MutatingMethods`. Generic and file calls dispatch through `Handlers` and `FileHandlers`. Typed calls are implemented by `DaemonServer`. Unexpected generic handler failures are reported through `lastError`. [Method catalogue](protocol.md)
+
+| State | Behavior |
 | --- | --- |
-| `STARTING` | 创建生命周期，独占调用返回 `UNAVAILABLE` |
-| `SERVING` | `startServing()` 后可接受独占调用，重复进入为无操作 |
-| `EXCLUSIVE` | 独占操作持有实例，后续独占请求最多等待 5 秒。释放时只结束同名操作的独占 |
-| `STOPPING` | 停止释放等待者，后续独占请求返回 `UNAVAILABLE` |
+| `STARTING` | Exclusive requests return `UNAVAILABLE`. |
+| `SERVING` | An exclusive request can acquire the instance. Re-entering this state through `startServing()` while serving has no effect. |
+| `EXCLUSIVE` | The current operation owns the gate. Other exclusive requests wait up to 5 seconds and return `UNAVAILABLE` on timeout. Release returns to `SERVING` if that operation still owns the gate. |
+| `STOPPING` | Waiting exclusive calls wake and return `UNAVAILABLE`. New exclusive calls return the same error. |
 
-`Lifecycle.stop()` 只运行一次退出钩子并以退出码 0 结束。每个钩子在线程中运行，最长等待 10 秒，超时则中断并记录。资源清理包括两条连接、Ensure 循环和显示密度所有者。交接成功时 `scheduleExitAfterReply()` 进入 `STOPPING`，延迟 500 毫秒执行退出。
+- `system.restart` runs exclusively and requires an attached Primary with a nonblank `sourceDir`. A missing APK returns `BAD_REQUEST` and a failed handoff returns `INTERNAL`. On success the holder enters `STOPPING` and allows 500 milliseconds for the reply before exiting.
+- `scheduleRestartFrom` begins the replacement after a 500-millisecond reply window. Success schedules the holder's exit. Failure keeps the current instance serving.
+- `system.stop` records the current boot count through `MainScope` in `Settings.Global.tekit_auto_activation_suppressed_boot`. A missing boot count or write failure is logged. The instance enters `STOPPING` and shuts down after 500 milliseconds. This operation owns the suppression write.
 
-Primary 会话创建目标用户的 `Packages` 和 `Installer`，也给 `MainScope` 提供用户 0 的包管理 Binder。Primary 断开时清除相应会话与包服务引用。Companion 连接单独发布 `companionSession`，断开时清除这一引用。`BootCoordinator` 在 Companion 连接时测量一次用户 0 的显示基线，失败只更新 `lastError` 和日志。
+`Lifecycle.stop()` runs exit hooks once and exits with code 0. Each hook runs in its own thread, with a wait of up to 10 seconds. A timed-out hook is interrupted and logged. Cleanup stops both App bridges and the Ensure loop, and closes the display density owner.
 
-`DaemonRuntime` 组合通用处理器与文件处理器，完整方法归属见 [protocol.md](protocol.md)。类型化调用由 `DaemonServer` 实现。意外处理器异常由 `Handlers` 封装，并记录 `lastError`。
+## App sessions and Main User scope
 
-## 用户 0 作用域与策略
+The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. Its session supplies package and installer services for the target and the fixed Main User scope. Primary detach withdraws the session and both sets of package service references. Companion attaches independently through the Provider in user 0, has its own published session, and loses that session on detach. Companion attach triggers display baseline measurement through `BootCoordinator`. Measurement failures set `lastError` and leave the session usable. [Bridge roles and authentication](bridge.md)
 
-| 资源 | 所有权与生命周期 |
+| `MainScope` resource | Lifetime and source |
 | --- | --- |
-| `settings` | 随实例创建的用户 0 `SettingsStore` |
-| `display` | 随实例创建，优先使用 Companion 会话的 window manager，缺失时使用 Primary 会话 |
-| `packages`、`installer` | Primary attach 时创建的用户 0 包服务，随 Primary detach 清除 |
-| `ensureEngine` | Primary 首次 attach 时创建，独占策略方法、安装配置或退出流程调度 |
-| `appUid` | 优先取 Companion 会话 UID，缺失时解析用户 0 的 `app.tekit` UID |
-| `mainCompanionInstalled` | 每次查询用户 0 的包服务，包缺失或状态不可读为 false |
-| `baseline` | 每个实例记录一次，由 Companion attach 或显式测量填充 |
+| `settings` | A user 0 `SettingsStore` for the life of the instance. |
+| `display` | A user 0 display owner for the life of the instance. It takes the window manager from Companion when attached and otherwise from Primary. |
+| `packages` and `installer` | User 0 wrappers built from the Primary session's package binders. Primary detach clears them. |
+| `ensureEngine` | Created on the first Primary attach and retained for the life of the instance. |
+| `appUid` | The connected Companion's UID, or the UID of `app.tekit` from the user 0 package service. |
+| `mainCompanionInstalled` | A live lookup in the user 0 package service. An absent package or unavailable lookup reads as false. |
+| `baseline` | The first successful measurement, triggered by Companion attach or an explicit request. |
 
-`EnsureEngine` 在内存保留最近一次 `DevicePolicy`。没有策略时不应用设置。循环启动后立即执行并每 10 秒重复，apply、repair 和 snapshot 与每轮 Ensure 共用 `passLock`。stop 等待正在执行的一轮完成并保留策略。每轮处理单项失败时记录并继续。
+## Main User policy reconciliation
 
-`system.policy` 更新策略，有 Companion 时应用并启动循环，缺失时只记录策略。`system.permissions` 返回当前快照。`system.repair` 在 Companion 存在时应用策略并返回快照，缺失时只返回快照。引擎尚未创建时以上方法返回 `UNAVAILABLE`。
+Primary sends `DevicePolicy` through `system.policy`. The Ensure engine stores the latest policy in memory. With a recorded policy and an installed Companion, the loop runs immediately and then every 10 seconds. Policy apply, repair, snapshots, and loop passes share `passLock`. Each policy item logs its own failure and the pass continues. Stopping the loop waits for an active pass to finish and retains the policy.
 
-快照包含 `accessibility`、`vpnAppOp`、`alwaysOnVpn` 和 `lockdown`，分别表示 tekit 无障碍服务是否启用、用户 0 App 的 VPN AppOp 是否获准、用户 0 的常驻 VPN 是否为 tekit，以及 lockdown 是否启用。VPN 字段用于报告读取结果。当前 App 的跨资料 VPN 数据路径由两侧 App 会话管理。策略还将 `autoActivation` 以 `1` 或 `0` 写到用户 0 的 `AUTO_ACTIVATION_ENABLED_KEY`，由 Companion 读取。`system.stop` 是启动抑制键的唯一写入者。
+With Companion installed, `system.policy` applies the policy and starts the loop, and `system.repair` applies the current policy and returns a snapshot. When Companion is absent, policy calls only record the policy and repair calls only return a snapshot. `system.permissions` reads the snapshot. All three methods return `UNAVAILABLE` before the engine exists.
 
-## Companion 安装配置
+The snapshot reports whether tekit accessibility is enabled (`accessibility`), the Main User App has the VPN AppOp (`vpnAppOp`), tekit is the Main User Always-on VPN (`alwaysOnVpn`), and lockdown is enabled (`lockdown`). The VPN fields report readback. The two Apps manage their own VPN configuration and cross-profile data path. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0` for Companion to read. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
 
-`companion.setup` 是由 Primary 发起的无参独占调用，Daemon 持有操作顺序和清理边界。处理器要求有效的目标 Profile、已连接的 Primary、用户 0 包服务、安装器与 Ensure。运行期间持有开始时取得的服务引用。缺少会话、服务或已记录策略时返回或记录 `UNAVAILABLE`。
+## Companion setup and recovery
 
-1. 暂停 Ensure，确认策略已记录，并尝试恢复 `Settings.Global.tekit_companion_setup_journal` 中的操作。恢复或清除日志失败时保留日志并结束本次配置。
-2. 捕获 Private DNS 和 `mdmservice` UID，写入并在 2 秒内读回日志。`mdmservice` 是 Main User 的 Always-on 提供者，或 UID 与日志不一致时，操作返回 `UNAVAILABLE`。
-3. 在临时 Private DNS 窗口中完成目录登记和安装。需要安装时使用 Primary APK，安装等待最长 120 秒。已安装时核验安装登记。
-4. 应用记录中的策略，读回包版本、无障碍、Assistant 和自动启动镜像，验证窗口为 5 秒，间隔 200 毫秒。最后核验 self row 的版本和摘要。
+`companion.setup` is a parameterless, exclusive Primary call. Daemon owns the operation and captures its Primary session, Main User package services, installer, and Ensure engine at the start. Missing services or policy return or record `UNAVAILABLE`. Setup pauses Ensure and recovers any pending journal before attempting a new installation or verifying the registration of an existing Companion. An installation uses Primary's installed APK and waits up to 120 seconds.
 
-任一阶段失败即停止后续阶段，记录 `CompanionSetupFailure(error: RpcError)`。收尾恢复本次尝试修改的 Private DNS 和 `mdmservice` 运行状态，恢复成功后清理日志，并在 Companion 已安装时恢复 Ensure。已写入的 self row 和已完成的安装保留。空失败列表表示安装配置成功。VPN 策略与授权由各侧 App 通过 Android 管理，见 [VPN 运行时](vpn-runtime.md)。
+Setup uses a journal to restore Main User Private DNS and `mdmservice` after temporary changes. When `mdmservice` is present, a recorded UID mismatch or an active Main User Always-on VPN using `mdmservice` blocks the operation with `UNAVAILABLE`. Journal writes and clears have a 2-second readback window. A recovery or clear failure ends the attempt before a new journal can be written.
 
-写入日志的格式头为 `tekit.companion.setup.journal/2`，字段为 `private_dns_mode`、`private_dns_specifier` 和 `mdmservice_uid`。每项写为一行 `key=value`，字符串用百分号编码，`~` 表示 null，整数用规范十进制。读入时严格校验格式与字段。兼容 `/1` 的 VPN 字段用于恢复保护检查：记录中的非空 Always-on 包必须与当前包一致，记录为 Lockdown 时当前也须具有非空 VPN 包及 Lockdown。检查失败时需通过 Android 恢复保护后重试。可恢复项为 Private DNS 与 `mdmservice` 状态，VPN 快照字段仅供检查。
+After installation or registration, Daemon applies the recorded policy and checks package version, accessibility, Assistant, and the automatic Activation mirror. It polls every 200 milliseconds for up to 5 seconds, then verifies the catalogue self row's version and digest. After a setup stage fails, Daemon skips the remaining stages and runs cleanup. Failures are returned as `CompanionSetupFailure(error: RpcError)`. Cleanup restores the resources changed during the attempt, clears the journal after successful restoration, and resumes Ensure if Companion is installed. Completed installs and recorded self rows are retained. An empty failure list indicates success.
 
-卸载和删除的接口见 [removal.md](removal.md)，更新路径和确认边界见 [installation.md](installation.md)。
+`Settings.Global.tekit_companion_setup_journal` uses the header `tekit.companion.setup.journal/2` and one `key=value` line per field. The fields are `private_dns_mode`, `private_dns_specifier`, and `mdmservice_uid`. Text uses canonical UTF-8 percent encoding, integers use canonical decimal, and `~` represents null. The reader validates the complete format before restoring any state. The version 1 reader uses its VPN snapshot as a restore guard. If an Always-on VPN package was recorded, the current package must match. If lockdown was recorded, the current state must have both an Always-on VPN package and lockdown. Failure of either check leaves the journal in place and returns `UNAVAILABLE`.
 
-## 窗口、任务与设备动作
+[App setup and handshake](app.md#daemon-握手与-companion-设置) · [Package installation and update](installation.md) · [Companion removal and Managed Profile deletion](removal.md)
 
-- `display.baseline` 返回用户 0 的显示基线。缺少基线时，仅在 `measure=true` 时测量，否则返回 `NOT_FOUND`。`display.try` 要求 Primary 会话和正数密度，应用试值并启动 10 秒恢复计时，重复试用保留首次恢复值。`display.confirm` 清除计时器并保留试值。`display.cancel` 和关闭时恢复开放试用。WindowManager 缺失、断开、拒绝分别对应 `UNAVAILABLE`、`DISCONNECTED`、`PERMISSION_DENIED`。
-- `dock.open` 仅供 Companion 调用，在目标 Profile 打开固定 Dock 组件。处理器要求 Companion 会话存在且目标仍是用户 0 的 Managed Profile。`system.startActivity` 由 Primary 独占调用，接受扁平的 `package/activity`。两者的启动等待为 30 秒，超时为 `TIMEOUT`，进程非零退出为 `INTERNAL`。
-- `system.reboot` 调用 `PowerManager.reboot(null)`，安全拒绝为 `PERMISSION_DENIED`，不支持为 `INTERNAL`。设备重启可能使回复中断。
-- `SystemTasks` 查询目标用户的最近任务，最多读取 32 条，Android 10 起通过 `IActivityTaskManager`，Android 9 通过 `IActivityManager`。任务列表在包服务可用时按安装状态过滤，并将活动时间换算为墙上时间。任务快照通过 JPEG 管道返回。
-- `ForegroundUsage` 读取从 `since` 到当前的目标用户 resume 事件，按 `package/class` 跳过 `ignoredActivities`，合并同包的连续恢复，保留至多 2000 条最新记录。读取依赖会话中的 `usageStatsManager`。
+## Display, tasks, and device operations
 
-## 安装与系统服务
+- `display.baseline` returns the Main User's recorded density. When the baseline is missing, `measure=true` requests a measurement. Otherwise the result is `NOT_FOUND`. `display.try` requires a Primary session and a positive density. A trial starts a 10-second restoration timer and repeated trials preserve the original restore value. `display.confirm` clears the timer and keeps the trial density. `display.cancel` and display owner shutdown restore an open trial. Display calls require an attached Primary. A missing window manager returns `UNAVAILABLE`, a disconnected one returns `DISCONNECTED`, and a security rejection returns `PERMISSION_DENIED`.
+- `dock.open` requires a Companion session and opens the fixed Dock component in the target Managed Profile. The handler rechecks profile membership in Main User. `system.startActivity` is an exclusive Primary call that takes a flattened `package/activity` component. Both start operations wait up to 30 seconds. A timeout returns `TIMEOUT` and a nonzero exit returns `INTERNAL`. [Activity start constraints](../primitives/09-system-context.md)
+- `system.reboot` delegates to Android's `PowerManager`. A security rejection returns `PERMISSION_DENIED` and an unsupported operation returns `INTERNAL`. A reboot can interrupt the reply.
+- `SystemTasks` reads up to 32 recent tasks in the target Managed Profile. It uses `IActivityTaskManager` on Android 10 and later, and `IActivityManager` on Android 9. It filters by installation state when the package service is available and converts task times to wall-clock time. Task snapshots are returned on a JPEG pipe.
+- `ForegroundUsage` reads resume events for the target user from `since` to the time of the request using the session's usage stats service. It skips `ignoredActivities` by `package/class`, collapses consecutive resumes from the same package, and returns at most the latest 2,000 switches in event order.
 
-`FrameworkInstall` 校验安装请求、管理安装白名单并在指定用户下运行一个 base 和 splits 的 `PackageInstaller` 会话。安装器负责各文件的大小、摘要、提交结果及安装后版本确认。卸载等待上限为 60 秒，包已不存在视为成功，需要用户确认时返回 `PERMISSION_DENIED`。
+## Package and Provider services
 
-`SelfRegistration` 负责目录中的 self row。`companion.setup`、有 Companion 的 `update.install`、有 Companion 的 `mdm.appListApply` 及满足恢复条件的 `companion.remove` 各自承担对应的目录写入。安装和目录刷新由调用操作编排，Companion 连接仅触发显示基线。见 [mdm.md](mdm.md)。
+`FrameworkInstall` validates install requests, coordinates registration, and uses one Android package installer session for a base APK and its splits in the specified user. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
 
-`ProviderClient` 用系统身份打开外部 Provider，对不可用状态重试 2 秒，并将失败映射为 `RpcException`。`SettingsStore` 经 settings Provider 访问 Secure 和 Global 设置，用户级操作传入 `_user`，并串行执行列表读改写。`IflyLogin` 读取 OEM 登录 Provider，响应上限为 1 MiB，缺少用户、学校或班级时返回登出，结构畸形为 `PROTOCOL`。
+`SelfRegistration` manages the tekit self row. Companion setup, updates with Companion installed, catalogue list application with Companion installed, and Companion removal each own their applicable catalogue changes. The operation that installs a package or changes the catalogue coordinates its own refresh. [MDM operation contracts](mdm.md)
 
-## 升级与代码入口
+`ProviderClient` opens external Providers under the Daemon's system identity, retries unavailable Providers for up to 2 seconds, and maps failures to `RpcException`. `SettingsStore` uses the settings Provider for Secure and Global reads and writes, supplies `_user` for user-scoped calls, and serializes list updates. Global settings are device-wide. `IflyLogin` reads the OEM login Provider with a 1 MiB response limit. Missing user, school, or class data reports a signed-out state, and malformed data returns `PROTOCOL`. [Provider primitive](../primitives/01-provider.md)
 
-- App 与 Daemon 共享实例锁名称。让渡请求字节由交接双方约定，启动参数由启动方和 `DaemonMain` 约定。调整时需要协调发布并验证实例交接。
-- 目标用户经范围和 Managed Profile 双重校验。用户 0 的操作通过 `MainScope` 归属。
-- 新通用方法注册到 `Handlers` 或 `FileHandlers`，需要独占的方法登记到 `MutatingMethods`。长生命周期的资源注册退出钩子。
-- Ensure 写入依赖已记录策略与 Companion 包的实时安装状态。保留安装配置日志的读写兼容，让下一次配置能够完成恢复。
-- 更新重启使用已安装的 Primary APK 和对应的目标用户。`firstSession` 完成与 Companion 连接的启动顺序属于调度契约。
+## Upgrade contracts and code entry points
 
-| 路径 | 职责 |
+The socket name is shared with App liveness checks. The handoff request is shared by incoming and outgoing Daemon builds, and the entry argument format is shared by launchers and `DaemonMain`. Changes to these contracts require coordinated release and handoff verification. An update restarts Daemon from the installed Primary APK for the same target. The setup journal readers preserve recovery across supported formats.
+
+Register generic and file methods with `Handlers` or `FileHandlers`, and methods that require exclusive access in `MutatingMethods`. Resources with the instance lifetime register exit hooks with `Lifecycle`.
+
+| Code | Responsibility |
 | --- | --- |
-| [DaemonMain.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt)、[DaemonTarget.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonTarget.kt)、[DaemonRuntime.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) | 入口、目标校验、资源组合 |
-| [DaemonLock.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)、[Handoff.kt](../../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)、[Lifecycle.kt](../../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt) | 实例锁、交接、生命周期 |
-| [MainScope.kt](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt)、[EnsureEngine.kt](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) | 用户 0 资源及策略 |
-| [CompanionSetupHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupHandlers.kt)、[CompanionSetupFlow.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupFlow.kt)、[CompanionSetupRecovery.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt) | 安装配置、验证、恢复 |
-| [FrameworkInstall.kt](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt)、[UpdateFlow.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt) | 包安装、跨位置更新 |
-| [DockHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/DockHandlers.kt)、[DisplayRouting.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DisplayRouting.kt)、[SystemHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SystemHandlers.kt)、[CoreHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt) | Dock、显示及系统动作 |
-| [BootCoordinator.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt)、[SelfRegistration.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) | 连接时的显示基线、目录 self row |
+| [DaemonMain](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt), [DaemonTarget](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonTarget.kt), [DaemonRuntime](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) | Startup, target checks, and resource initialization |
+| [DaemonLock](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt), [Handoff](../../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt), [Lifecycle](../../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt) | Instance ownership, handoff, and shutdown |
+| [AppBridgeTargets](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt), [DaemonServer](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) | App user routing, caller authorization, and RPC dispatch |
+| [MainScope](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt), [EnsureEngine](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) | Main User services and policy reconciliation |
+| [CompanionSetupHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupHandlers.kt), [CompanionSetupFlow](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupFlow.kt), [CompanionSetupRecovery](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt) | Setup, verification, and recovery |
+| [FrameworkInstall](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt), [UpdateFlow](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt) | Package installation and cross-user updates |
+| [DockHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/companion/DockHandlers.kt), [DisplayRouting](../../daemon/src/main/kotlin/app/tekit/daemon/DisplayRouting.kt), [SystemHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/SystemHandlers.kt), [CoreHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt) | Dock, display, and system operations |
+| [BootCoordinator](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt), [SelfRegistration](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) | Display baseline and catalogue self row |

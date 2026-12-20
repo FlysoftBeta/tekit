@@ -26,6 +26,15 @@ class DaemonMainArgumentsTest {
     }
 
     @Test
+    fun `both commands reject noncanonical user IDs`() {
+        for (command in listOf("boot", "daemon")) {
+            for (userId in listOf("+10", "010", "10 ", "１０")) {
+                assertNull(DaemonMain.parseTargetUserId(arrayOf(command, userId)))
+            }
+        }
+    }
+
+    @Test
     fun `malformed arguments are rejected`() {
         assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", "-1")))
         assertNull(DaemonMain.parseTargetUserId(arrayOf("boot", (Endpoints.MAX_USER_ID + 1).toString())))
