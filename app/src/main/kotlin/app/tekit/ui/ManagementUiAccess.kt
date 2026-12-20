@@ -10,6 +10,7 @@ internal enum class ManagementUiAccess {
 }
 
 internal enum class ProductUiEntry {
+    LAUNCHER,
     PRIMARY,
     DOCK,
     COMPANION_VPN,

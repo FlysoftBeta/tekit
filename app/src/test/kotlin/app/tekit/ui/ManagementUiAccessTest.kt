@@ -9,8 +9,8 @@ import org.junit.Test
 
 class ManagementUiAccessTest {
     @Test
-    fun `the console and Primary Dock move to reinstall status when authority is lost`() {
-        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
+    fun `the launcher, console and Primary Dock move to reinstall status when authority is lost`() {
+        for (entry in listOf(ProductUiEntry.LAUNCHER, ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
             var authorized = true
             fun access() = entry.access(RuntimeRole.PRIMARY, { authorized }, ::unexpectedQuery)
 
@@ -21,8 +21,8 @@ class ManagementUiAccessTest {
     }
 
     @Test
-    fun `the console and Primary Dock recheck the configured profile`() {
-        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
+    fun `the launcher, console and Primary Dock recheck the configured profile`() {
+        for (entry in listOf(ProductUiEntry.LAUNCHER, ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
             var managedProfileUser: Int? = 10
             fun access() = entry.access(
                 RuntimeRole.PRIMARY,
@@ -80,8 +80,8 @@ class ManagementUiAccessTest {
     }
 
     @Test
-    fun `Companion Dock and VPN move to reinstall status when local authority is lost`() {
-        for (entry in listOf(ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN)) {
+    fun `Companion launcher, Dock and VPN move to reinstall status when local authority is lost`() {
+        for (entry in listOf(ProductUiEntry.LAUNCHER, ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN)) {
             assertEquals(
                 ManagementUiAccess.REINSTALL_COMPANION,
                 entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { false }),
