@@ -39,8 +39,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 110
-        versionName = "3.0.0"
+        versionCode = libs.versions.tekitCode.get().toInt()
+        versionName = libs.versions.tekitName.get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField(

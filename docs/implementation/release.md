@@ -91,21 +91,18 @@ tekit/
 
 每次打包重建暂存目录、解包验证目录和 `volumes/`。输出目录中的匹配产物（`tekit*.zip`、`tekit*.apk`、`tekit*.tar.zst` 和数字后缀的同名分卷）会清理，外层 `SHA256SUMS` 会重新生成。要调整包内说明、模板或校验范围，请修改其生成逻辑或源文件。
 
-## 同步版本与准备发布
+<a id="同步版本与准备发布"></a>
 
-版本变更获得明确要求后，使用独立的 `version:` 提交同步更新两个版本来源。
+## Prepare a release
 
-- App 的 [app/build.gradle.kts](../../app/build.gradle.kts) 使用 `versionCode` 和 `versionName`。
-- Daemon 的 [daemon/build.gradle.kts](../../daemon/build.gradle.kts) 使用 `buildConfigField` 中的 `VERSION_CODE` 和 `VERSION_NAME`。
+For an authorized version change, update `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) together in a dedicated `version:` commit. The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) compile the same release identity into their own build constants. An already running Daemon reports the version of the APK it started from. The App requires a matching version code during the handshake.
 
-Daemon 在 `system.hello` 和 `system.status` 报告自己运行的 APK 所编译的版本。App 握手比较双方的版本代码，要求两处一致。版本更新后重新打包，提交并推送到 `origin v2`，然后执行获授权的分发步骤。
-
-在项目根目录读取发布命令所需变量。上传的归档应与这一版本的构建元数据一致。
+After [building and packaging](#build-and-package), run the following from the project root to derive release variables from the same APK metadata as the packager. Verify that the archive matches the build before an authorized upload.
 
 ```powershell
-$gradle = Get-Content app/build.gradle.kts -Raw
-$name = [regex]::Match($gradle, 'versionName = "([^"]+)"').Groups[1].Value
-$code = [regex]::Match($gradle, 'versionCode = (\d+)').Groups[1].Value
+$metadata = Get-Content -Raw app/build/outputs/apk/release/output-metadata.json | ConvertFrom-Json
+$name = $metadata.elements[0].versionName
+$code = $metadata.elements[0].versionCode
 $tag = "tekit-$name"
 $title = "tekit $name"
 $notes = "tekit $name (versionCode $code)"

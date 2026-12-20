@@ -117,9 +117,8 @@ When changing Go or the NDK, verify both `libmihomo.so` ABIs and the correspondi
 
 | Value | Source | Build or runtime use |
 | --- | --- | --- |
-| App version | `versionCode` and `versionName` in the [App build](../../app/build.gradle.kts) | APK metadata, App handshake, `UpdateInstallParams` and archive naming |
-| Daemon version | `VERSION_CODE` and `VERSION_NAME` in the [Daemon build](../../daemon/build.gradle.kts) | `DaemonVersion` reports the running build in `system.hello` and `system.status` |
+| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App build](../../app/build.gradle.kts) supplies APK metadata, handshake and update versions. The [Daemon build](../../daemon/build.gradle.kts) supplies its own compiled constants for attachment, `system.hello` and `system.status`. |
 | Rewriter PEM | `develop/release/cert/iflytek.pem` | `BuildConfig.DEFAULT_REWRITER_PEM`, host Rewriter TLS and Boot Network certificate checks |
 | OEM MDM SDK fields | `develop/release/mdm-sdk.properties` | `BuildConfig.MDM_SDK_*` fields used by `MdmApi` |
 
-Keep the App and Daemon version sources in sync for a release. A missing local Rewriter PEM produces an empty `DEFAULT_REWRITER_PEM`. The VPN core requires a valid PEM at startup. Missing MDM SDK properties produce empty fields. [Version synchronization](release.md#同步版本与准备发布) · [Signing and private build inputs](release.md#签名与私有构建输入)
+A missing local Rewriter PEM produces an empty `DEFAULT_REWRITER_PEM`. The VPN core requires a valid PEM at startup. Missing MDM SDK properties produce empty fields. [Release preparation](release.md#prepare-a-release) · [Signing and private build inputs](release.md#签名与私有构建输入)

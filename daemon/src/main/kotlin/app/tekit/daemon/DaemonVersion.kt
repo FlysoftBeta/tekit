@@ -6,7 +6,7 @@ package app.tekit.daemon
  * The daemon sends this version in the bridge attach request, reports it through `system.hello`
  * and `system.status`, and compares it with the App's version in the bridge reply.
  *
- * The values come from `daemon/build.gradle.kts`; a release bumps them with the App's version.
+ * The App and Daemon compile their own constants from the shared Gradle version catalog.
  */
 internal object DaemonVersion {
     val code: Int = BuildConfig.VERSION_CODE

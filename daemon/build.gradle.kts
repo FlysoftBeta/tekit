@@ -13,11 +13,9 @@ android {
     defaultConfig {
         minSdk = 28
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // The daemon runs from its own APK and reports this compiled identity, never the attached
-        // App's version. A release must bump both fields together with the App's versionCode and
-        // versionName in app/build.gradle.kts.
-        buildConfigField("int", "VERSION_CODE", "110")
-        buildConfigField("String", "VERSION_NAME", "\"3.0.0\"")
+        // An existing Daemon reports the version of the APK it started from.
+        buildConfigField("int", "VERSION_CODE", libs.versions.tekitCode.get())
+        buildConfigField("String", "VERSION_NAME", "\"${libs.versions.tekitName.get()}\"")
     }
 
     buildFeatures {

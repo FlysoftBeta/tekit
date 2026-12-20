@@ -210,8 +210,7 @@ Primary 可调用表中除 Companion 专属项外的全部方法。Companion 的
 
 | 版本或标识 | 来源 | 使用位置 |
 | --- | --- | --- |
-| App `versionCode`、`versionName` | [app/build.gradle.kts](../../app/build.gradle.kts) | App `BuildConfig`，版本码用于 Bridge attach 和启动握手 |
-| Daemon `VERSION_CODE`、`VERSION_NAME` | [daemon/build.gradle.kts](../../daemon/build.gradle.kts) | `DaemonVersion`，版本码用于 Bridge attach 并由 `system.hello` 和 `system.status` 返回 |
+| App and Daemon version | `tekitCode` and `tekitName` in the [Gradle version catalog](../../gradle/libs.versions.toml) | The [App](../../app/build.gradle.kts) and [Daemon](../../daemon/build.gradle.kts) read their own compiled version codes during attachment. `DaemonVersion` supplies the code for `system.hello` and `system.status`. |
 | Rewriter 证书 | `develop/release/cert/iflytek.pem` 编入 `:vpn` 的 `BuildConfig.DEFAULT_REWRITER_PEM` | 设备 Rewriter，打包见 [release.md](release.md) |
 
 App 与 Daemon 在 Bridge attach 发布绑定前分别校验对端的 `versionCode`。`system.hello` 和 `system.status` 报告 Daemon 启动 APK 的编译版本码，App 比较两者与自身 `BuildConfig.VERSION_CODE`，一致时才推送策略并读取权限。
