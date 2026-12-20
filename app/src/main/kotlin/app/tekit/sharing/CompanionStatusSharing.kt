@@ -118,15 +118,17 @@ internal class CompanionStatusSharing(private val context: Context) {
 
     fun savedGrantPresence(): Flow<Boolean> = incomingGrantPresence(settings)
 
-    fun primaryConnection(): PrimaryPreferenceSync.Connection? = companionStatusOperation(null) {
-        val (uri, grant) = activeGrant(clearRevoked = true) ?: return@companionStatusOperation null
-        val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
-        withActiveGrant(uri, grant) {
-            primaryPreferenceSync.open(uri.toString(), grant, bridge) {
-                withLocalStatusIdentity { isActive(uri, grant) }
+    fun primaryConnection(attempt: CompanionRefreshes.Attempt): PrimaryPreferenceSync.Connection? =
+        companionStatusOperation(null) {
+            val (uri, grant) = activeGrant(clearRevoked = true) ?: return@companionStatusOperation null
+            if (!attempt.isOpening()) return@companionStatusOperation null
+            val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
+            withActiveGrant(uri, grant) {
+                primaryPreferenceSync.open(uri.toString(), grant, bridge, attempt) {
+                    withLocalStatusIdentity { isActive(uri, grant) }
+                }
             }
         }
-    }
 
     private fun activeGrant(clearRevoked: Boolean = false): Pair<Uri, StatusGrant>? {
         val recorded = synchronized(grantLock) {

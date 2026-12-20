@@ -21,11 +21,19 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
     private var current: Connection? = null
 
     @Synchronized
-    fun open(uri: String, grant: StatusGrant, bridge: IPrimaryBridge, isGrantActive: () -> Boolean): Connection =
-        Connection(uri, grant, bridge, isGrantActive).also {
-            current = it
-            mutablePreferences.value = null
-        }
+    fun open(
+        uri: String,
+        grant: StatusGrant,
+        bridge: IPrimaryBridge,
+        attempt: CompanionRefreshes.Attempt,
+        isGrantActive: () -> Boolean,
+    ): Connection? {
+        val connection = Connection(uri, grant, bridge, isGrantActive)
+        if (!attempt.tryBind(connection)) return null
+        current = connection
+        mutablePreferences.value = null
+        return connection
+    }
 
     @Synchronized
     fun liveConnection(): Connection? = current?.takeIf { it.isLive() }
@@ -127,22 +135,40 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 
 internal data class PrimarySyncReply(val preferences: SharedPrimaryPreferences, val coreTun: String)
 
-/** Allows a replacement while a detached Binder call is still in flight. Used only by the monitor. */
-internal class CompanionRefreshes(private val scope: CoroutineScope) {
+/** Allows a replacement while an expired attempt is still in flight. Used only by the monitor. */
+internal class CompanionRefreshes(private val scope: CoroutineScope, private val now: () -> Long) {
     private val attempts = mutableListOf<Attempt>()
 
-    fun tick(refresh: suspend (bind: (PrimaryPreferenceSync.Connection) -> Unit) -> Unit) {
+    fun tick(refresh: suspend (Attempt) -> Unit) {
         attempts.removeAll { it.job.isCompleted }
-        // An attempt without a connection is still opening it and cannot be replaced.
-        if (attempts.size >= 2 || attempts.any { it.connection?.isOpen() != false }) return
+        if (attempts.size >= 2 || attempts.any { it.isActive() }) return
 
-        val attempt = Attempt()
-        attempt.job = scope.launch { refresh { attempt.connection = it } }
+        val attempt = Attempt(now)
+        attempt.job = scope.launch { refresh(attempt) }
         attempts += attempt
     }
 
-    private class Attempt {
+    class Attempt(private val now: () -> Long) {
         lateinit var job: Job
-        @Volatile var connection: PrimaryPreferenceSync.Connection? = null
+        private val startedAt = now()
+        private var connection: PrimaryPreferenceSync.Connection? = null
+
+        @Synchronized
+        fun isOpening(): Boolean = connection == null && profileResponseFresh(startedAt, now())
+
+        @Synchronized
+        fun tryBind(connection: PrimaryPreferenceSync.Connection): Boolean {
+            if (!isOpening()) return false
+            this.connection = connection
+            return true
+        }
+
+        fun isActive(): Boolean {
+            val bound = synchronized(this) {
+                connection ?: return isOpening()
+            }
+            // Publishing a connection takes the preference lock before binding the attempt.
+            return bound.isOpen()
+        }
     }
 }

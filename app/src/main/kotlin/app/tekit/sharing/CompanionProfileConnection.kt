@@ -41,12 +41,12 @@ internal class CompanionProfileConnection(
 
     fun monitor() {
         worker.launch {
-            val refreshes = CompanionRefreshes(worker)
+            val refreshes = CompanionRefreshes(worker, SystemClock::elapsedRealtime)
             sharing.savedGrantPresence().collectLatest { present ->
                 activePeer()
                 if (!present) return@collectLatest
                 while (true) {
-                    refreshes.tick { bind -> refreshPeer(bind) }
+                    refreshes.tick { refreshPeer(it) }
                     delay(PROFILE_REFRESH_INTERVAL_MS)
                     activePeer()
                 }
@@ -54,9 +54,18 @@ internal class CompanionProfileConnection(
         }
     }
 
-    private fun refreshPeer(bind: (PrimaryPreferenceSync.Connection) -> Unit) {
-        val peer = activePeer() ?: openPeer() ?: return
-        bind(peer.remote)
+    private fun refreshPeer(attempt: CompanionRefreshes.Attempt) {
+        val existing = synchronized(lock) { currentPeer }
+        val peer = if (existing == null) {
+            openPeer(attempt) ?: return
+        } else {
+            if (!attempt.tryBind(existing.remote)) return
+            if (!existing.isActive()) {
+                dropPeer(existing)
+                return
+            }
+            existing
+        }
         val reply = peer.remote.sync(peer)
         if (reply == null || !peer.isActive()) {
             dropPeer(peer)
@@ -68,8 +77,8 @@ internal class CompanionProfileConnection(
         if (!applied) dropPeer(peer)
     }
 
-    private fun openPeer(): CompanionEndpoint? {
-        val remote = sharing.primaryConnection() ?: return null
+    private fun openPeer(attempt: CompanionRefreshes.Attempt): CompanionEndpoint? {
+        val remote = sharing.primaryConnection(attempt) ?: return null
         val peer = CompanionEndpoint(remote)
         if (!runCatching { remote.binder.linkToDeath(peer, 0) }.isSuccess) {
             remote.close()

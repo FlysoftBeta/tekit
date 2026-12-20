@@ -117,7 +117,7 @@ A successful exchange establishes the live connection even with the saved VPN sw
 
 Dock, automatic Activation and forwarding share one connection. Each side starts a six-second deadline when it opens its endpoint and renews it on a successful sync. Primary checks the deadline, Binder and grant every two seconds without calling Companion from the monitor. Companion checks every two seconds while it holds the saved URI and retries when the profile becomes available.
 
-If a sync stalls past its deadline, Companion clears the snapshot and can open a replacement connection. Only the current, unexpired connection can publish a reply. Companion permits up to two outstanding refreshes so a blocked call can finish after its replacement starts. If both calls stall, further attempts wait for one to return. [Refresh scheduling](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt)
+Each attempt to open the Provider has a six-second deadline. Companion checks the grant and the deadline again before accepting the returned Binder. An expired query cannot replace the active connection. If a sync stalls past the connection deadline, Companion clears the snapshot. The monitor can retry either operation while the expired call finishes. Provider queries and syncs share a limit of two outstanding attempts. If both stall, further attempts wait for one to return. [Refresh scheduling](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt)
 
 | Endpoint and method | Result |
 | --- | --- |

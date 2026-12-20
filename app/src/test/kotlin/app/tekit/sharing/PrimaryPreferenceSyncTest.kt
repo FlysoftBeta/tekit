@@ -22,7 +22,7 @@ class PrimaryPreferenceSyncTest {
     fun `a response arriving at the deadline applies neither preferences nor TUN status`() = runBlocking {
         var now = 1_000L
         val live = PrimaryPreferenceSync { now }
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val first = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val late = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
         var coreTun = CORE_STOPPED
@@ -56,7 +56,7 @@ class PrimaryPreferenceSyncTest {
     fun `detecting a dead Binder clears the snapshot before the death callback`() {
         val live = PrimaryPreferenceSync { 0L }
         var alive = true
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge(isAlive = { alive })) { true }
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(isAlive = { alive })) { true }
         assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)))
         assertTrue(connection.isLive())
 
@@ -71,7 +71,7 @@ class PrimaryPreferenceSyncTest {
     fun `VPN intent checks expire the connection before the monitor runs`() {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)))
 
         now = 5_999L
@@ -87,7 +87,7 @@ class PrimaryPreferenceSyncTest {
         for (wanted in listOf(false, true)) {
             val live = PrimaryPreferenceSync { 0L }
             var allowed = true
-            val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) { allowed }
+            val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { allowed }
             assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)))
             assertTrue(connection.canApplyVpnIntent(wanted))
 
@@ -102,7 +102,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `an exception verifying the local grant closes the matching VPN intent connection`() {
         val live = PrimaryPreferenceSync { 0L }
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
             throw SecurityException("Grant unavailable")
         }
         assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)))
@@ -116,7 +116,7 @@ class PrimaryPreferenceSyncTest {
     fun `VPN intent verification rejects a session that expires during the grant check`() {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
             now = 6_000L
             true
         }
@@ -133,8 +133,8 @@ class PrimaryPreferenceSyncTest {
             val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
             val sharedBridge = bridge()
             lateinit var replacement: PrimaryPreferenceSync.Connection
-            val previous = live.open("grant", StatusGrant(10, "grant"), sharedBridge) {
-                replacement = live.open("grant", StatusGrant(10, "grant"), sharedBridge) { true }
+            val previous = live.connect("grant", StatusGrant(10, "grant"), sharedBridge) {
+                replacement = live.connect("grant", StatusGrant(10, "grant"), sharedBridge) { true }
                 assertTrue(replacement.accept(preferences))
                 allowed
             }
@@ -153,7 +153,7 @@ class PrimaryPreferenceSyncTest {
         val enabled = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         val disabled = enabled.copy(vpnWanted = false)
         lateinit var connection: PrimaryPreferenceSync.Connection
-        connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+        connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
             assertTrue(connection.accept(disabled))
             true
         }
@@ -168,7 +168,7 @@ class PrimaryPreferenceSyncTest {
     fun `a sync refreshes the deadline and an expired connection requires a replacement`() {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val previous = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val previous = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         assertTrue(previous.accept(preferences))
 
@@ -181,7 +181,7 @@ class PrimaryPreferenceSyncTest {
         assertNull(live.preferences.value)
         assertFalse(previous.accept(preferences))
 
-        val replacement = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val replacement = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         assertNull(live.liveConnection())
         assertTrue(replacement.accept(preferences))
         assertFalse(previous.isLive())
@@ -192,7 +192,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `connection loss clears preferences and rejects a late sync reply`() {
         val live = PrimaryPreferenceSync { 0L }
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
 
         assertNull(live.preferences.value)
@@ -208,12 +208,12 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a late reply and close from the previous connection leave the replacement intact`() {
         val live = PrimaryPreferenceSync { 0L }
-        val previous = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val previous = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val old = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
         assertTrue(previous.accept(old))
         assertTrue(previous.matchesVpnIntent(false))
 
-        val replacement = live.open("grant", StatusGrant(10, "grant"), bridge()) { true }
+        val replacement = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         assertNull(live.preferences.value)
         assertTrue(replacement.accept(current))
@@ -228,9 +228,9 @@ class PrimaryPreferenceSyncTest {
     fun `a blocked refresh allows a replacement once its connection expires`() = runBlocking {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
         val grant = StatusGrant(10, "grant")
-        val previous = live.open("grant", grant, bridge()) { true }
+        val previous = live.connect("grant", grant, bridge()) { true }
         val old = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
         val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         val blockedReply = CompletableDeferred<Unit>()
@@ -238,8 +238,8 @@ class PrimaryPreferenceSyncTest {
         assertTrue(previous.accept(old))
 
         try {
-            refreshes.tick { bind ->
-                bind(previous)
+            refreshes.tick { attempt ->
+                assertTrue(attempt.tryBind(previous))
                 blockedReply.await()
                 lateAccepted.complete(previous.accept(old))
                 previous.close()
@@ -249,10 +249,9 @@ class PrimaryPreferenceSyncTest {
             assertEquals(old, live.preferences.value)
 
             now = 6_000L
-            refreshes.tick { bind ->
+            refreshes.tick { attempt ->
                 assertNull(live.preferences.value)
-                val replacement = live.open("grant", grant, bridge()) { true }
-                bind(replacement)
+                val replacement = checkNotNull(live.open("grant", grant, bridge(), attempt) { true })
                 assertTrue(replacement.accept(current))
             }
             assertEquals(current, live.preferences.value)
@@ -267,53 +266,116 @@ class PrimaryPreferenceSyncTest {
     fun `only two stalled refreshes can remain in flight and releasing one allows recovery`() = runBlocking {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
         val grant = StatusGrant(10, "grant")
-        val opening = CompletableDeferred<Unit>()
         val firstReply = CompletableDeferred<Unit>()
         val secondReply = CompletableDeferred<Unit>()
 
         try {
-            refreshes.tick { bind ->
-                opening.await()
-                bind(live.open("grant", grant, bridge()) { true })
+            refreshes.tick { attempt ->
+                checkNotNull(live.open("grant", grant, bridge(), attempt) { true })
                 firstReply.await()
             }
-            now = 6_000L
-            refreshes.tick { error("A connection open must finish before another one starts") }
-            opening.complete(Unit)
 
-            now = 12_000L
+            now = 6_000L
             lateinit var second: PrimaryPreferenceSync.Connection
-            refreshes.tick { bind ->
-                second = live.open("grant", grant, bridge()) { true }
-                bind(second)
+            refreshes.tick { attempt ->
+                second = checkNotNull(live.open("grant", grant, bridge(), attempt) { true })
                 secondReply.await()
             }
             assertTrue(second.isOpen())
-            now = 18_000L
+            now = 12_000L
             assertNull(live.liveConnection())
             repeat(3) { refreshes.tick { error("Both refresh slots are occupied") } }
 
             firstReply.complete(Unit)
             val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
-            refreshes.tick { bind ->
-                val replacement = live.open("grant", grant, bridge()) { true }
-                bind(replacement)
+            refreshes.tick { attempt ->
+                val replacement = checkNotNull(live.open("grant", grant, bridge(), attempt) { true })
                 assertTrue(replacement.accept(current))
             }
             assertEquals(current, live.preferences.value)
         } finally {
-            opening.complete(Unit)
             firstReply.complete(Unit)
             secondReply.complete(Unit)
         }
     }
 
     @Test
+    fun `an open can finish before its deadline but expires at the deadline without a monitor tick`() = runBlocking {
+        for (finishedAt in listOf(5_999L, 6_000L)) {
+            var now = 0L
+            val live = PrimaryPreferenceSync { now }
+            val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+            val grant = StatusGrant(10, "grant")
+            val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+            val blockedQuery = CompletableDeferred<Unit>()
+
+            try {
+                refreshes.tick { attempt ->
+                    blockedQuery.await()
+                    live.open("grant", grant, bridge(), attempt) { true }?.let {
+                        assertTrue(it.accept(preferences))
+                    }
+                }
+                now = 5_999L
+                refreshes.tick { error("The first open is still within its deadline") }
+                assertNull(live.preferences.value)
+
+                now = finishedAt
+                blockedQuery.complete(Unit)
+                assertEquals(preferences.takeIf { finishedAt == 5_999L }, live.preferences.value)
+            } finally {
+                blockedQuery.complete(Unit)
+            }
+        }
+    }
+
+    @Test
+    fun `two stalled opens wait for a free slot and their late results leave the replacement intact`() = runBlocking {
+        var now = 0L
+        val live = PrimaryPreferenceSync { now }
+        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+        val grant = StatusGrant(10, "grant")
+        val firstQuery = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val secondQuery = CompletableDeferred<Unit>()
+
+        try {
+            refreshes.tick { attempt ->
+                firstQuery.await()
+                assertNull(live.open("grant", grant, bridge(), attempt) { true })
+            }
+            now = 6_000L
+            refreshes.tick { attempt ->
+                secondStarted.complete(Unit)
+                secondQuery.await()
+                assertNull(live.open("grant", grant, bridge(), attempt) { true })
+            }
+            assertTrue(secondStarted.isCompleted)
+            now = 12_000L
+            repeat(3) { refreshes.tick { error("Both query slots are occupied") } }
+
+            firstQuery.complete(Unit)
+            val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+            lateinit var replacement: PrimaryPreferenceSync.Connection
+            refreshes.tick { attempt ->
+                replacement = checkNotNull(live.open("grant", grant, bridge(), attempt) { true })
+                assertTrue(replacement.accept(current))
+            }
+            secondQuery.complete(Unit)
+            assertSame(replacement, live.liveConnection())
+            assertEquals(current, live.preferences.value)
+        } finally {
+            firstQuery.complete(Unit)
+            secondQuery.complete(Unit)
+        }
+    }
+
+    @Test
     fun `revocation clears the matching grant and prevents its in-flight sync from publishing`() {
         val live = PrimaryPreferenceSync { 0L }
-        val connection = live.open("current grant", StatusGrant(10, "current grant"), bridge()) { true }
+        val connection = live.connect("current grant", StatusGrant(10, "current grant"), bridge()) { true }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
         assertTrue(connection.accept(preferences))
 
@@ -332,7 +394,7 @@ class PrimaryPreferenceSyncTest {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
         var reads = 0
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge {
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
             reads++
             longArrayOf(0, 1)
         }) { true }
@@ -361,11 +423,11 @@ class PrimaryPreferenceSyncTest {
             lateinit var replacement: PrimaryPreferenceSync.Connection
             lateinit var sharedBridge: IPrimaryBridge
             sharedBridge = bridge {
-                replacement = live.open("grant", StatusGrant(10, "grant"), sharedBridge) { true }
+                replacement = live.connect("grant", StatusGrant(10, "grant"), sharedBridge) { true }
                 assertTrue(replacement.accept(current))
                 values
             }
-            val previous = live.open("grant", StatusGrant(10, "grant"), sharedBridge) { true }
+            val previous = live.connect("grant", StatusGrant(10, "grant"), sharedBridge) { true }
             assertTrue(previous.accept(SharedPrimaryPreferences(true, false)))
 
             assertNull(previous.readPreferences())
@@ -384,7 +446,7 @@ class PrimaryPreferenceSyncTest {
         for (read in reads) {
             val live = PrimaryPreferenceSync { 0L }
             val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
-            val connection = live.open("grant", StatusGrant(10, "grant"), bridge(read = read)) { true }
+            val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(read = read)) { true }
             assertTrue(connection.accept(preferences))
 
             assertNull(connection.readPreferences())
@@ -400,7 +462,7 @@ class PrimaryPreferenceSyncTest {
             val live = PrimaryPreferenceSync { 0L }
             var allowed = allowedBeforeRead
             var reads = 0
-            val connection = live.open("grant", StatusGrant(10, "grant"), bridge {
+            val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
                 reads++
                 allowed = false
                 longArrayOf(1, 1)
@@ -419,7 +481,7 @@ class PrimaryPreferenceSyncTest {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge {
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
             now = 6_000L
             longArrayOf(1, 0)
         }) { true }
@@ -434,7 +496,7 @@ class PrimaryPreferenceSyncTest {
     fun `Dock requires a synchronized connection and sends its nonce even with VPN off`() {
         val live = PrimaryPreferenceSync { 0L }
         val requests = mutableListOf<String?>()
-        val connection = live.open("grant", StatusGrant(10, "grant"), bridge(openDock = {
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(openDock = {
             requests += it
             true
         })) { true }
@@ -454,7 +516,7 @@ class PrimaryPreferenceSyncTest {
         for (grantRevoked in listOf(false, true)) {
             var now = 0L
             val live = PrimaryPreferenceSync { now }
-            val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+            val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
                 if (!grantRevoked) now = 6_000L
                 !grantRevoked
             }
@@ -476,8 +538,8 @@ class PrimaryPreferenceSyncTest {
             true
         })
         lateinit var replacement: PrimaryPreferenceSync.Connection
-        val previous = live.open("grant", grant, sharedBridge) {
-            replacement = live.open("grant", grant, sharedBridge) { true }
+        val previous = live.connect("grant", grant, sharedBridge) {
+            replacement = live.connect("grant", grant, sharedBridge) { true }
             assertTrue(replacement.accept(preferences))
             true
         }
@@ -490,6 +552,14 @@ class PrimaryPreferenceSyncTest {
         assertTrue(replacement.openDock())
         assertEquals(listOf(replacement.nonce), requests)
     }
+
+    private fun PrimaryPreferenceSync.connect(
+        uri: String,
+        grant: StatusGrant,
+        bridge: IPrimaryBridge,
+        isGrantActive: () -> Boolean,
+    ): PrimaryPreferenceSync.Connection =
+        checkNotNull(open(uri, grant, bridge, CompanionRefreshes.Attempt { 0L }, isGrantActive))
 
     private fun PrimaryPreferenceSync.Connection.accept(preferences: SharedPrimaryPreferences): Boolean =
         acceptSync(PrimarySyncReply(preferences, CORE_READY)) {}
