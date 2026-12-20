@@ -108,14 +108,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * The dock: a panel over the current app. Collapsed it is one to three rows of task tiles led by
  * the previous task, and an all-apps tile on the right; the tile expands it to the full-height app
- * grid. Tablets (the target device) get a floating panel, narrow screens an edge-to-edge bottom
- * sheet.
+ * grid. Without a ready Daemon the grid is the only panel. Tablets get a floating panel, narrow
+ * screens an edge-to-edge bottom sheet.
  */
 @Composable
 internal fun DockScreen(state: DockUiState, actions: DockActions) {
     var visible by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val offline = state.tasks == DockTasks.Offline
+    val showAll = offline || expanded
     val currentTasks by rememberUpdatedState(state.tasks)
     // The panel slides in at its final size; a slow daemon does not hold it back for long.
     LaunchedEffect(Unit) {
@@ -129,11 +131,11 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
             actions.dismiss()
         }
     }
-    BackHandler { if (expanded) expanded = false else leaving = true }
+    BackHandler { if (expanded && !offline) expanded = false else leaving = true }
 
     val scrim by animateFloatAsState(if (visible) 0.36f else 0f, tween(EXIT_MS), label = "scrim")
     val expansion by animateFloatAsState(
-        if (expanded) 1f else 0f,
+        if (showAll) 1f else 0f,
         spring(dampingRatio = 0.9f, stiffness = 500f),
         label = "sheet",
     )
@@ -188,31 +190,40 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
                 val shownHeight by animateDpAsState(collapsedHeight, label = "dock-height")
                 DockPanel(
                     floating = floating,
-                    expanded = expanded,
+                    expanded = showAll,
                     modifier = Modifier
                         .width(lerp(shownWidth, panelWidth, expansion))
                         .height(lerp(shownHeight, maxHeight, expansion)),
                 ) {
-                    AnimatedContent(
-                        targetState = expanded,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                        label = "dock-content",
-                    ) { showAll ->
-                        if (showAll) {
-                            AllAppsPanel(
-                                apps = state.apps,
-                                onBack = { expanded = false },
-                                canPin = state.canPin,
-                                actions = actions,
-                            )
-                        } else {
-                            RecentPanel(
-                                state = state,
-                                actions = actions,
-                                layout = layout,
-                                sideWidth = sideWidth,
-                                onAllApps = { expanded = true },
-                            )
+                    if (offline) {
+                        AllAppsPanel(
+                            apps = state.apps,
+                            onBack = { leaving = true },
+                            canPin = state.canPin,
+                            actions = actions,
+                        )
+                    } else {
+                        AnimatedContent(
+                            targetState = expanded,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            label = "dock-content",
+                        ) { showApps ->
+                            if (showApps) {
+                                AllAppsPanel(
+                                    apps = state.apps,
+                                    onBack = { expanded = false },
+                                    canPin = state.canPin,
+                                    actions = actions,
+                                )
+                            } else {
+                                RecentPanel(
+                                    state = state,
+                                    actions = actions,
+                                    layout = layout,
+                                    sideWidth = sideWidth,
+                                    onAllApps = { expanded = true },
+                                )
+                            }
                         }
                     }
                 }
@@ -313,10 +324,11 @@ private fun RecentPanel(
                 .fillMaxHeight(),
         ) {
             when (val tasks = state.tasks) {
+                DockTasks.Offline -> Unit
                 DockTasks.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
                 }
-                is DockTasks.Unavailable -> Placeholder(tasks.message)
+                is DockTasks.Failed -> Placeholder(tasks.message)
                 is DockTasks.Ready -> if (cards.isEmpty()) {
                     Placeholder(stringResource(R.string.dock_empty))
                 } else if (layout != null) {

@@ -16,22 +16,11 @@ import kotlinx.serialization.json.Json
 
 private const val TAG = "DockCache"
 
-/** A card screen read from the cache, with the tint it was saved with. */
-internal data class CachedThumbnail(val image: ImageBitmap, val tint: TileTint, val time: Long)
-
 /** A card icon read from the cache, with the seed and package fingerprint it was saved for. */
 internal data class CachedIcon(
     val image: ImageBitmap,
     val seed: Int,
     val fingerprint: Long,
-)
-
-@Serializable
-internal data class DockThumbnailRecord(
-    val version: Int = DockCache.VERSION,
-    val time: Long,
-    val seed: Int,
-    val dark: Boolean? = null,
 )
 
 @Serializable
@@ -50,18 +39,8 @@ internal object DockCacheCodec {
         isLenient = false
     }
 
-    fun encode(record: DockThumbnailRecord): String =
-        json.encodeToString(DockThumbnailRecord.serializer(), record) + "\n"
-
     fun encode(record: DockIconRecord): String =
         json.encodeToString(DockIconRecord.serializer(), record) + "\n"
-
-    fun decodeThumbnail(text: String): DockThumbnailRecord? = try {
-        json.decodeFromString(DockThumbnailRecord.serializer(), text)
-            .takeIf { it.version == DockCache.VERSION }
-    } catch (failure: IllegalArgumentException) {
-        null
-    }
 
     fun decodeIcon(text: String): DockIconRecord? = try {
         json.decodeFromString(DockIconRecord.serializer(), text)
@@ -72,58 +51,15 @@ internal object DockCacheCodec {
 }
 
 /**
- * The dock's disk cache: one reduced screen per card key and one bitmap per icon key, each with a
- * small JSON sidecar. It lives in credential-encrypted storage beside the dock history and is only
- * used after the first unlock.
+ * The dock's disk cache holds one bitmap and a small JSON sidecar per icon key. It lives in
+ * credential-encrypted storage beside the dock history and is only used after the first unlock.
  *
- * A hit is only a hint. The controller still reads the live snapshot and re-renders an icon whose
- * package changed; a missing, unreadable or newer-version record is simply a miss.
+ * The controller re-renders icons whose packages changed. A missing, unreadable or newer-version
+ * record is a cache miss.
  */
 internal class DockCache(private val root: File) {
-    private val thumbs = root.resolve(THUMBNAIL_DIRECTORY)
     private val icons = root.resolve(ICON_DIRECTORY)
     private val lock = Any()
-
-    fun thumbnail(key: String): CachedThumbnail? {
-        val stored = try {
-            synchronized(lock) {
-                val recordFile = thumbnailRecord(key)
-                val record = readRecord(recordFile, DockCacheCodec::decodeThumbnail) ?: return null
-                val file = thumbnailFile(key)
-                val bytes = try {
-                    file.readBytes()
-                } catch (failure: IOException) {
-                    Log.w(TAG, "could not read $file", failure)
-                    delete(recordFile, file)
-                    return null
-                }
-                record to bytes
-            }
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not read the thumbnail of $key", failure)
-            return null
-        }
-        val (record, bytes) = stored
-        val image = decodeBytes(bytes, THUMBNAIL_MAX_SIDE, Bitmap.Config.RGB_565)
-        if (image == null) {
-            synchronized(lock) { delete(thumbnailRecord(key), thumbnailFile(key)) }
-            return null
-        }
-        return CachedThumbnail(image, TileTint(record.seed, record.dark), record.time)
-    }
-
-    /** Encodes the reduced screen once; the card key and its recent-card mirror share the bytes. */
-    fun thumbnailBytes(image: ImageBitmap): ByteArray? =
-        compressed(image, Bitmap.CompressFormat.JPEG, THUMBNAIL_QUALITY)
-
-    fun keepThumbnail(key: String, jpeg: ByteArray, time: Long, tint: TileTint) {
-        if (jpeg.isEmpty()) return
-        synchronized(lock) {
-            writeAtomically(thumbnailFile(key), jpeg)
-            val record = DockThumbnailRecord(time = time, seed = tint.seed, dark = tint.dark)
-            writeAtomically(thumbnailRecord(key), DockCacheCodec.encode(record).toByteArray())
-        }
-    }
 
     fun icon(key: String): CachedIcon? {
         val stored = try {
@@ -145,7 +81,7 @@ internal class DockCache(private val root: File) {
             return null
         }
         val (record, bytes) = stored
-        val image = decodeBytes(bytes, ICON_MAX_SIDE, Bitmap.Config.ARGB_8888)
+        val image = decodeIcon(bytes)
         if (image == null) {
             synchronized(lock) { delete(iconRecord(key), iconFile(key)) }
             return null
@@ -162,17 +98,13 @@ internal class DockCache(private val root: File) {
         }
     }
 
-    /** Drops every screen whose card key is not in [keys]; a write in flight is serialized. */
-    fun pruneThumbnails(keys: Set<String>) = prune(thumbs, keys)
+    /** Clears the on-disk thumbnail directory because thumbnail storage is session-local. */
+    fun clearStoredThumbnails() = prune(root.resolve("thumbs"), emptySet())
 
     /** Drops every icon whose key is not in [keys]. */
     fun pruneIcons(keys: Set<String>) = prune(icons, keys)
 
-    internal fun thumbnailFile(key: String): File = thumbs.resolve("${dockCacheEntryName(key)}.jpg")
-
     internal fun iconFile(key: String): File = icons.resolve("${dockCacheEntryName(key)}.png")
-
-    private fun thumbnailRecord(key: String): File = thumbs.resolve("${dockCacheEntryName(key)}.json")
 
     private fun iconRecord(key: String): File = icons.resolve("${dockCacheEntryName(key)}.json")
 
@@ -181,7 +113,7 @@ internal class DockCache(private val root: File) {
             synchronized(lock) {
                 val keep = keys.mapTo(HashSet()) { dockCacheEntryName(it) }
                 directory.listFiles()?.forEach { file ->
-                    if (file.name.substringBeforeLast('.') !in keep) file.delete()
+                    if (file.name.substringBeforeLast('.') !in keep) delete(file)
                 }
             }
         } catch (failure: RuntimeException) {
@@ -189,7 +121,7 @@ internal class DockCache(private val root: File) {
         }
     }
 
-    private fun decodeBytes(bytes: ByteArray, maxSide: Int, config: Bitmap.Config): ImageBitmap? = try {
+    private fun decodeIcon(bytes: ByteArray): ImageBitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
@@ -197,8 +129,8 @@ internal class DockCache(private val root: File) {
         } else {
             val options = BitmapFactory.Options().apply {
                 inSampleSize = 1
-                inPreferredConfig = config
-                while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > maxSide) {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > ICON_MAX_SIDE) {
                     inSampleSize *= 2
                 }
             }
@@ -210,9 +142,6 @@ internal class DockCache(private val root: File) {
     }
 
     private fun pngBytes(image: ImageBitmap): ByteArray? =
-        compressed(image, Bitmap.CompressFormat.PNG, 100)
-
-    private fun compressed(image: ImageBitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray? =
         try {
             val bitmap = image.asAndroidBitmap()
             val readable = if (bitmap.config == Bitmap.Config.HARDWARE) {
@@ -221,7 +150,7 @@ internal class DockCache(private val root: File) {
                 bitmap
             }
             ByteArrayOutputStream().use { out ->
-                if (readable != null && readable.compress(format, quality, out)) {
+                if (readable != null && readable.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     out.toByteArray()
                 } else {
                     null
@@ -270,14 +199,7 @@ internal class DockCache(private val root: File) {
     companion object {
         const val VERSION = 1
 
-        private const val THUMBNAIL_DIRECTORY = "thumbs"
         private const val ICON_DIRECTORY = "icons"
-
-        /** A cached screen is decoded like a live one; the cache does not raise the cap. */
-        private const val THUMBNAIL_MAX_SIDE = 1200
-
-        /** Saved from the already reduced RGB_565 screen, so a hit needs no live-size decode. */
-        private const val THUMBNAIL_QUALITY = 90
 
         /** Icons are stored at their rendered size; this only guards a malformed file. */
         private const val ICON_MAX_SIDE = 512

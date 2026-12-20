@@ -189,7 +189,7 @@ internal object Frecency {
 /**
  * Owns `files/dock/history.json` in credential-encrypted storage: it records what the user did,
  * and the dock reads it only after unlock. [DockController] owns the history in memory and saves
- * each change. The card screens and icons live in [cacheRoot], owned by [DockCache].
+ * each change. The icon cache lives in [cacheRoot], owned by [DockCache].
  *
  * A file that cannot be decoded is moved to `files/dock/backup/history.json.corrupt-<time>` and
  * the dock starts from an empty history.

@@ -32,20 +32,22 @@ internal data class DockBoard(val previous: DockCard?, val others: List<DockCard
 }
 
 internal sealed interface DockCardState {
+    /** The ready Daemon attachment that supplied the board. */
+    val generation: Long
+
     /**
      * Recent tasks: tapping brings the first of [taskIds] to the front, closing removes all of
      * them. The default presentation has one task per card; app adaptations may fold several.
-     * [generation] identifies the daemon attachment that supplied the task IDs.
      */
     data class Task(
-        val generation: Long,
+        override val generation: Long,
         val taskIds: List<Int>,
         /** The task has a live process; false for tasks restored from disk. */
         val running: Boolean,
     ) : DockCardState
 
     /** An app launched from the app grid that has no task now; tapping launches it again. */
-    data object Recent : DockCardState
+    data class Recent(override val generation: Long) : DockCardState
 }
 
 /** Everything one presentation of the dock is built from. */
@@ -114,7 +116,7 @@ internal object DockPresenter {
                     subtitle = null,
                     lastActiveAt = use.lastUsedAt,
                     score = scores.getValue(use.packageName),
-                    state = DockCardState.Recent,
+                    state = DockCardState.Recent(input.generation),
                 )
             }
         val others = (shown.drop(1) + recent).sortedByDescending { it.lastActiveAt }

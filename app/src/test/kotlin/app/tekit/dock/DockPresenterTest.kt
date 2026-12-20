@@ -103,7 +103,7 @@ class DockPresenterTest {
         )
         assertEquals("task-2", board.previous?.key)
         assertEquals(listOf("app-com.c", "task-3"), board.others.keys)
-        assertEquals(DockCardState.Recent, board.others[0].state)
+        assertEquals(DockCardState.Recent(1L), board.others[0].state)
         assertEquals("Gamma", board.others[0].title)
     }
 

@@ -14,7 +14,7 @@ class TileLayoutTest {
         subtitle = null,
         lastActiveAt = 0,
         score = score,
-        state = DockCardState.Recent,
+        state = DockCardState.Recent(1),
     )
 
     private fun assertFilled(grid: TileGrid, cards: List<DockCard>) {

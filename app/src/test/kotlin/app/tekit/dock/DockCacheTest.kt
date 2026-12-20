@@ -21,12 +21,6 @@ class DockCacheTest {
     }
 
     @Test
-    fun `a thumbnail record round-trips`() {
-        val record = DockThumbnailRecord(time = 42, seed = 0x12345678, dark = true)
-        assertEquals(record, DockCacheCodec.decodeThumbnail(DockCacheCodec.encode(record)))
-    }
-
-    @Test
     fun `an icon record round-trips`() {
         val record = DockIconRecord(fingerprint = 7, seed = 3)
         assertEquals(record, DockCacheCodec.decodeIcon(DockCacheCodec.encode(record)))
@@ -34,28 +28,38 @@ class DockCacheTest {
 
     @Test
     fun `a record of another version is a miss`() {
-        assertNull(DockCacheCodec.decodeThumbnail("""{"version":2,"time":1,"seed":2,"dark":null}"""))
         assertNull(DockCacheCodec.decodeIcon("""{"version":2,"fingerprint":1,"seed":2}"""))
     }
 
     @Test
     fun `an unknown field is a miss`() {
-        assertNull(DockCacheCodec.decodeThumbnail("""{"version":1,"time":1,"seed":2,"dark":null,"extra":1}"""))
         assertNull(DockCacheCodec.decodeIcon("""{"version":1,"fingerprint":1,"seed":2,"extra":1}"""))
     }
 
     @Test
-    fun `pruning keeps only the given card keys`() {
+    fun `clearing old thumbnails preserves the icon cache`() {
         val root = Files.createTempDirectory("dock-cache").toFile()
         val cache = DockCache(root)
-        val kept = cache.thumbnailFile("task-1").apply {
+        val thumbs = root.resolve("thumbs").apply { mkdirs() }
+        val thumbnail = thumbs.resolve("thumbnail.jpg").apply { writeText("image") }
+        val sidecar = thumbs.resolve("thumbnail.json").apply { writeText("metadata") }
+        val icon = cache.iconFile("com.a").apply {
             parentFile?.mkdirs()
-            writeText("kept")
+            writeText("icon")
         }
-        val dropped = cache.thumbnailFile("task-2").apply {
-            parentFile?.mkdirs()
-            writeText("dropped")
-        }
+
+        cache.clearStoredThumbnails()
+
+        assertFalse(thumbnail.exists())
+        assertFalse(sidecar.exists())
+        assertTrue(icon.isFile)
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun `pruning keeps only the given icon keys`() {
+        val root = Files.createTempDirectory("dock-cache").toFile()
+        val cache = DockCache(root)
         val keptIcon = cache.iconFile("com.a").apply {
             parentFile?.mkdirs()
             writeText("kept")
@@ -65,11 +69,8 @@ class DockCacheTest {
             writeText("dropped")
         }
 
-        cache.pruneThumbnails(setOf("task-1"))
         cache.pruneIcons(setOf("com.a"))
 
-        assertTrue(kept.isFile)
-        assertFalse(dropped.exists())
         assertTrue(keptIcon.isFile)
         assertFalse(droppedIcon.exists())
         root.deleteRecursively()
