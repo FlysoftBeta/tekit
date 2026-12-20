@@ -56,15 +56,16 @@ internal class PrimaryVpn(
 
     /** Called under the runtime's publication lock. */
     fun onStatePublished(previous: AppState, next: AppState, initial: Boolean) {
-        if (initial || previous.vpnWanted != next.vpnWanted ||
+        if (initial || previous.installerConfigPending || previous.vpnWanted != next.vpnWanted ||
             previous.config != next.config || previous.managedApps != next.managedApps
         ) {
             refreshConfig(next)
         }
     }
 
-    /** Called under the same lock after a pending install changes outside the record. */
+    /** Publishes a settled VPN config under the runtime's publication lock. */
     fun refreshConfig(state: AppState) {
+        if (state.installerConfigPending) return
         VpnStateSource.publish(if (state.vpnWanted) vpnConfigOf(state, PendingInstalls.snapshot()) else null)
     }
 

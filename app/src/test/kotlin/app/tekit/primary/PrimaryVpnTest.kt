@@ -17,7 +17,7 @@ class PrimaryVpnTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test
-    fun unrelatedRecordWritesKeepThePublishedConfigAndPendingInstallsCanRefreshIt() {
+    fun firstSettledRecordPublishesVpnConfigAndLaterWritesRefreshItWhenNeeded() {
         runBlocking {
             val initial = AppState()
             var state = initial
@@ -33,7 +33,13 @@ class PrimaryVpnTest {
             val previousConfig = VpnStateSource.config.value
             val pendingPackage = "sample.pending.install"
             try {
-                vpn.onStatePublished(initial, initial, initial = true)
+                VpnStateSource.publish(null)
+                val installerPending = initial.copy(installerConfigPending = true)
+                vpn.onStatePublished(initial, installerPending, initial = true)
+                vpn.refreshConfig(installerPending)
+                assertNull(VpnStateSource.config.value)
+
+                vpn.onStatePublished(installerPending, initial, initial = false)
                 val initialConfig = checkNotNull(VpnStateSource.config.value)
 
                 PendingInstalls.add(pendingPackage)

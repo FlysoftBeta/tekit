@@ -28,10 +28,12 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,9 +115,9 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     val daemonReady: Boolean get() = daemonGeneration != null
     val lastError: String? get() = snapshot.lastError
 
-    /** Starts the Primary's product record, VPN and Dock. */
+    /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */
     override fun start() {
-        record.start {
+        record.startWhenConfigured(snapshotFlow.map { it.state }) {
             vpn.observeStops()
             selfUpdate.recover()
             observeDaemonSession()
@@ -268,8 +270,9 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     private fun publishState(state: AppState, initial: Boolean) {
         val changes = synchronized(publishLock) {
             val previous = snapshot.state
-            mutableSnapshot.value = snapshot.copy(state = state)
+            // Publishing the settled snapshot can release the VPN startup watcher.
             vpn.onStatePublished(previous, state, initial)
+            mutableSnapshot.value = snapshot.copy(state = state)
             primaryStateChanges(previous, state, initial)
         }
         if (changes.devicePolicy) scope.launch { pushCurrentPolicy() }
@@ -288,13 +291,21 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     }
 }
 
+/** Starts services once after loading and publishing a settled configuration. */
+internal fun PrimaryState.startWhenConfigured(states: Flow<AppState>, onReady: () -> Unit) {
+    start {
+        states.first { !it.installerConfigPending }
+        onReady()
+    }
+}
+
 internal data class PrimaryStateChanges(
     val devicePolicy: Boolean = false,
     val logCollection: Boolean = false,
 )
 
 internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Boolean): PrimaryStateChanges {
-    if (initial) return PrimaryStateChanges()
+    if (initial || previous.installerConfigPending || next.installerConfigPending) return PrimaryStateChanges()
     return PrimaryStateChanges(
         devicePolicy = previous.config.toDevicePolicy() != next.config.toDevicePolicy(),
         logCollection = previous.config.logCollect != next.config.logCollect,

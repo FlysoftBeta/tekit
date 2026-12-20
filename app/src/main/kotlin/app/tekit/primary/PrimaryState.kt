@@ -33,7 +33,7 @@ internal class PrimaryState(
     val state: AppState get() = readPublished()
 
     /** Starts one initial load and calls [onReady] after successful publication. */
-    fun start(onReady: () -> Unit) {
+    fun start(onReady: suspend () -> Unit) {
         synchronized(startupLock) {
             if (started) return
             started = true
