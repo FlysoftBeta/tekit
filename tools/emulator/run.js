@@ -385,7 +385,7 @@ function requireManagedProfileSuccess(output) {
 function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
     return [
         'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
-        ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : []),
+        ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
         '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
         appInstrumentationRunner,
     ];
@@ -393,8 +393,9 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
 
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     instrumentationCount(output);
-    if (vpnSmoke && !adbLines(output).includes('INSTRUMENTATION_STATUS: tekitVpnSmoke=passed')) {
-        throw new Error('VPN smoke instrumentation did not report tekitVpnSmoke=passed');
+    const report = vpnSmoke ? 'tekitVpnSmoke=passed' : 'tekitProfileAvailabilitySmoke=passed';
+    if (!adbLines(output).includes(`INSTRUMENTATION_STATUS: ${report}`)) {
+        throw new Error(`Cross-profile smoke instrumentation did not report ${report}`);
     }
 }
 

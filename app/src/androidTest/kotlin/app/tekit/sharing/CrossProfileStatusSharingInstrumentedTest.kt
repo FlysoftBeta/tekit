@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -19,6 +20,7 @@ import androidx.test.uiautomator.Until
 import app.tekit.MainUserVpnActivity
 import app.tekit.R
 import app.tekit.SettingsActivity
+import app.tekit.companion.activation.CompanionTarget
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
@@ -47,9 +49,11 @@ import org.junit.runner.Description
 
 class CrossProfileStatusSharingInstrumentedTest {
     private val vpnSmokeEnabled = InstrumentationRegistry.getArguments().getString("vpnSmoke") == "true"
+    private val profileAvailabilitySmokeEnabled =
+        InstrumentationRegistry.getArguments().getString("profileAvailabilitySmoke") == "true"
 
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(if (vpnSmokeEnabled) 150 else 120)
+    val timeout: Timeout = Timeout.seconds(150)
 
     @get:Rule
     val uiOnFailure: TestWatcher = object : TestWatcher() {
@@ -69,6 +73,7 @@ class CrossProfileStatusSharingInstrumentedTest {
                     R.string.status_sharing_incoming,
                     R.string.status_sharing_unpaired,
                     R.string.status_sharing_pair_instructions,
+                    R.string.status_sharing_unavailable,
                 ).associateBy(app::getString)
                 device.findObjects(By.pkg(app.packageName)).asSequence()
                     .mapNotNull { it.text?.let(labels::get) }
@@ -94,6 +99,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
+        assertFalse(vpnSmokeEnabled && profileAvailabilitySmokeEnabled)
 
         openPrimaryStatusSharing(profileUser)
         requestStatusSharing(profileUser)
@@ -125,6 +131,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
         assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
+
+        if (profileAvailabilitySmokeEnabled) {
+            verifyStatusSharingAcrossProfileRestart(profileUser, profile, firstPermission, firstUri)
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitProfileAvailabilitySmoke", "passed") })
+        }
 
         pairVpn(profileUser)
         assertTrue(hasVpnGrant(profileUser))
@@ -219,10 +230,72 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun assertStatusSharingCleared(profileUser: Int, vararg revokedUris: Uri) {
         findText(R.string.status_sharing_pair_instructions)
-        assertFalse(device.hasObject(exactText(R.string.status_sharing_auto_activation)))
-        assertFalse(device.hasObject(exactText(R.string.status_sharing_vpn_switch)))
+        assertPreferencesHidden()
         assertTrue(statusGrants(profileUser).isEmpty())
         revokedUris.forEach(::assertStatusReadDenied)
+    }
+
+    private fun assertPreferencesHidden() {
+        assertFalse(device.hasObject(exactText(R.string.status_sharing_auto_activation)))
+        assertFalse(device.hasObject(exactText(R.string.status_sharing_vpn_switch)))
+    }
+
+    private fun verifyStatusSharingAcrossProfileRestart(
+        profileUser: Int,
+        profile: UserHandle,
+        permission: UriPermission,
+        uri: Uri,
+    ) {
+        val users = checkNotNull(app.getSystemService(UserManager::class.java))
+        val mainUser = UserHandle.getUserHandleForUid(0)
+        assertTrue("Profile restart requires an Android 9 x86_64 emulator", Build.VERSION.SDK_INT == 28 &&
+            Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" && shell("getprop ro.kernel.qemu").trim() == "1")
+        assertEquals("Main User must be in the foreground", "0", shell("am get-current-user").trim())
+        assertEquals(profileUser, CompanionTarget.managedUserId(app))
+        assertEquals(setOf(mainUser, profile), users.userProfiles.toSet())
+        val listedUsers = shell("pm list users").trim().lineSequence().map(String::trim).toList()
+        assertEquals("Users:", listedUsers.firstOrNull())
+        assertEquals("Only the Main User and the test profile may be present", setOf(0, profileUser),
+            listedUsers.drop(1).map { USER_LIST_ENTRY.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.toSet())
+        assertTrue("The test profile must be unlocked before stopping it", users.isUserUnlocked(profile))
+
+        // Keep this Activity in a Main User task while Android stops the profile's tasks.
+        openCompanionStatusSharing()
+        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+
+        var failure: Throwable? = null
+        try {
+            // Main User remains active while the selected profile stops.
+            val stopped = shell("am stop-user -w -f $profileUser")
+            assertFalse(stopped, stopped.contains("Error:"))
+            assertFalse("The stopped profile must be locked", users.isUserUnlocked(profile))
+            findText(R.string.status_sharing_unavailable)
+            assertPreferencesHidden()
+            assertStatusReadGrantUnchanged(profileUser, permission)
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                val started = shell("am start-user $profileUser")
+                assertFalse(started, started.contains("Error:"))
+                val deadline = SystemClock.elapsedRealtime() + UI_TIMEOUT_MS
+                while (!users.isUserUnlocked(profile) && SystemClock.elapsedRealtime() < deadline) {
+                    Thread.sleep(100)
+                }
+                assertTrue("The restarted profile did not unlock", users.isUserUnlocked(profile))
+            } catch (cleanupFailure: Throwable) {
+                if (failure == null) throw cleanupFailure
+                failure.addSuppressed(cleanupFailure)
+            }
+        }
+
+        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+        assertStatusReadGrantUnchanged(profileUser, permission)
+        assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
+        assertVpnUnpairedAndOff(profileUser)
     }
 
     private fun assertStatusReadDenied(uri: Uri) {
@@ -346,6 +419,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun exactText(label: Int) = By.pkg(app.packageName).text(app.getString(label))
 
     private companion object {
+        val USER_LIST_ENTRY = Regex("""UserInfo\{(\d+):[^{}]+:[\da-fA-F]+\}(?: running)?""")
         const val UI_TIMEOUT_MS = 10_000L
     }
 }

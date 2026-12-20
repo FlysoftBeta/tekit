@@ -84,7 +84,7 @@ test('allows the blocked install fixture only on Android 9 with both managed pro
     ]), /requires tekit28_test/);
 });
 
-test('passes vpnSmoke to cross-profile instrumentation only when explicitly enabled', () => {
+test('passes only the selected smoke check to cross-profile instrumentation', () => {
     const sharingArgs = [...api28, ...managed, ...appTestApk];
     const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', '10'];
     const target = [
@@ -92,7 +92,7 @@ test('passes vpnSmoke to cross-profile instrumentation only when explicitly enab
         'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
     ];
     assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions(sharingArgs).vpnSmoke), [
-        ...start, ...target,
+        ...start, '-e', 'profileAvailabilitySmoke', 'true', ...target,
     ]);
     assert.deepEqual(crossProfileInstrumentationArguments('10', parseOptions([...sharingArgs, '--vpn-smoke']).vpnSmoke), [
         ...start, '-e', 'vpnSmoke', 'true', ...target,
@@ -171,12 +171,16 @@ function status(code, name = 'executes') {
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
 
-test('requires a VPN smoke completion report in addition to a passing test when enabled', () => {
+test('requires the selected smoke completion report in addition to a passing test', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
-    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false));
+    const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
+    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${profileReport}\r\r\n${ordinaryOutput}`, false));
     assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, true));
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
+        /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
 });
 
