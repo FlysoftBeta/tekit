@@ -5,8 +5,12 @@ import app.tekit.protocol.RpcException
 import app.tekit.state.DisplayState
 import app.tekit.state.DisplayTrialState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal class DisplayBaseline(val density: Int, val generation: Long)
 
@@ -51,6 +55,7 @@ internal class DisplayTrials(
 
     suspend fun start(baseline: DisplayBaseline, targetDensity: Int): AppliedDisplayTrial =
         commands.withLock {
+            currentCoroutineContext().ensureActive()
             val session = readySession()?.takeIf { it.generation == baseline.generation }
                 ?: throw disconnected()
             val trial = DisplayTrialState(density = targetDensity, startedAt = now())
@@ -59,7 +64,8 @@ internal class DisplayTrials(
             }
             openTrial = null
             val previousDensity = try {
-                session.tryDensity(targetDensity)
+                // Wait for the bounded RPC reply so a closed window can still roll back a known trial.
+                withContext(NonCancellable) { session.tryDensity(targetDensity) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

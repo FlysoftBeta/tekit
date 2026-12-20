@@ -27,12 +27,9 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
-import app.tekit.protocol.DisplayBaselineParams
-import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmApps
-import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
@@ -53,7 +50,6 @@ import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,11 +101,7 @@ internal class PrimaryRuntime(
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
     private val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
-    private val display = DisplayTrials(
-        readySession = ::readyDisplaySession,
-        readDisplay = { state.display },
-        updateDisplay = { update -> persistState { state -> state.copy(display = update(state.display)) } },
-    )
+    val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
     private val statusAccess = ProfileStatusAccess(appContext)
     private val logCapture = PrimaryLogs(
@@ -236,72 +228,6 @@ internal class PrimaryRuntime(
         } catch (failure: RpcException) {
             reportError("停止 daemon 失败：${failure.describe()}")
             throw failure
-        }
-    }
-
-    internal suspend fun displayBaseline(generation: Long): DisplayBaseline? =
-        withContext(Dispatchers.IO) { display.baseline(generation) }
-
-    internal suspend fun tryDisplayDensity(
-        baseline: DisplayBaseline,
-        targetDensity: Int,
-    ): AppliedDisplayTrial = withContext(Dispatchers.IO) { display.start(baseline, targetDensity) }
-
-    /** Settles the command even if its window closes while the daemon is replying. */
-    internal suspend fun confirmDisplayTrial(trial: AppliedDisplayTrial): Boolean =
-        withContext(NonCancellable + Dispatchers.IO) { display.confirm(trial) }
-
-    internal suspend fun cancelDisplayTrial(trial: AppliedDisplayTrial): Boolean =
-        withContext(NonCancellable + Dispatchers.IO) { display.cancel(trial) }
-
-    internal fun cancelDisplayTrialOnExit(trial: AppliedDisplayTrial) {
-        scope.launch {
-            try {
-                cancelDisplayTrial(trial)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
-            }
-        }
-    }
-
-    private fun readyDisplaySession(): DisplayTrialSession? {
-        val attachment = daemonSession.readyAttachment() ?: return null
-        val client = daemonSession.clientFor(attachment)
-        return object : DisplayTrialSession {
-            override val generation = attachment.generation
-            override fun isCurrent(): Boolean = client.isAvailable()
-
-            override suspend fun measureBaseline(): Int? {
-                val density = try {
-                    call(
-                        Methods.DisplayBaseline,
-                        DisplayBaselineParams(measure = true),
-                        "读取显示基准失败",
-                    ).density
-                } catch (_: RpcException) {
-                    return null
-                }
-                if (density > 0) return density
-                reportError("daemon 返回的显示基准无效：$density", attachment)
-                return null
-            }
-
-            override suspend fun tryDensity(targetDensity: Int): Int =
-                call(Methods.DisplayTry, DisplayDensityParams(targetDensity), "调整显示密度失败").previousDensity
-
-            override suspend fun confirm() = call(Methods.DisplayConfirm, Unit, "确认显示密度失败")
-
-            override suspend fun cancel() = call(Methods.DisplayCancel, Unit, "取消显示密度调整失败")
-
-            private suspend fun <P, R> call(method: Method<P, R>, params: P, error: String): R =
-                try {
-                    client.call(method, params)
-                } catch (failure: RpcException) {
-                    reportError("$error：${failure.describe()}", attachment)
-                    throw failure
-                }
         }
     }
 

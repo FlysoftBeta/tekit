@@ -66,6 +66,7 @@ internal class TekitUiState(
 
     private var densityBaseline: DisplayBaseline? = null
     private var densityGeneration: Long? = null
+    private var densityApplyJob: Job? = null
 
     var densityUnavailable by mutableStateOf(false)
         private set
@@ -200,9 +201,9 @@ internal class TekitUiState(
         if (busy || trial != null) return
         val generation = densityGeneration ?: return
         busy = true
-        scope.launch {
+        densityApplyJob = scope.launch {
             try {
-                val baseline = densityBaseline ?: runtime.displayBaseline(generation)
+                val baseline = densityBaseline ?: runtime.display.baseline(generation)
                 if (!isCurrentDensitySession(generation)) return@launch
                 showDensityBaseline(baseline)
                 if (baseline == null) {
@@ -211,8 +212,12 @@ internal class TekitUiState(
                 }
                 val percent = checkNotNull(densityPercent)
                 val target = DensityPercent.targetDensity(baseline.density, percent)
-                val applied = runtime.tryDisplayDensity(baseline, target)
-                if (isCurrentDensitySession(generation)) trial = DensityTrial(applied, percent)
+                val applied = runtime.display.start(baseline, target)
+                if (isCurrentDensitySession(generation)) {
+                    trial = DensityTrial(applied, percent)
+                } else {
+                    runtime.display.cancelAbandonedTrial(applied)
+                }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: DisplayTrialCleanupException) {
@@ -229,13 +234,13 @@ internal class TekitUiState(
     }
 
     fun confirmTrial(trial: DensityTrial) = finishTrial(trial, R.string.msg_density_confirm_failed) {
-        if (runtime.confirmDisplayTrial(trial.applied)) {
+        if (runtime.display.confirm(trial.applied)) {
             showMessage(context.getString(R.string.msg_density_confirmed))
         }
     }
 
     fun cancelTrial(trial: DensityTrial) = finishTrial(trial, R.string.msg_density_cancel_failed) {
-        if (runtime.cancelDisplayTrial(trial.applied)) restoreDensity(trial.applied)
+        if (runtime.display.cancel(trial.applied)) restoreDensity(trial.applied)
     }
 
     private fun finishTrial(
@@ -260,11 +265,13 @@ internal class TekitUiState(
         }
     }
 
-    /** Called when the activity is destroyed with a trial still open. */
+    /** Releases the window's pending or open trial when it closes. */
     fun cancelTrialOnExit() {
+        densityApplyJob?.cancel()
+        densityApplyJob = null
         val current = trial ?: return
         trial = null
-        runtime.cancelDisplayTrialOnExit(current.applied)
+        runtime.display.cancelAbandonedTrial(current.applied)
     }
 
     fun updateConfig(block: (AppConfig) -> AppConfig) {
@@ -490,7 +497,7 @@ internal class TekitUiState(
     private fun loadDensityBaseline(generation: Long) {
         scope.launch {
             val baseline = try {
-                runtime.displayBaseline(generation)
+                runtime.display.baseline(generation)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

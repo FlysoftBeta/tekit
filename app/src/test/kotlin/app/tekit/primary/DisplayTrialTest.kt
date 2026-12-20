@@ -6,8 +6,12 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.DisplayState
 import app.tekit.state.DisplayTrialState
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -153,6 +157,109 @@ class DisplayTrialTest {
         assertEquals(fixture.trialRecord(480), fixture.saved)
     }
 
+    @Test
+    fun cancelsAnAcknowledgedTrialWhenTheWindowClosedBeforeTheReply() = runBlocking {
+        val fixture = Fixture()
+        withTimeout(5_000) {
+            val display = fixture.display(this)
+            val baseline = fixture.baseline()
+            val reply = CompletableDeferred<Int>()
+            fixture.daemon.applyDensity = { reply.await() }
+            fixture.daemon.cancelDensity = { assertEquals(fixture.trialRecord(480), fixture.saved) }
+            val applying = async(start = CoroutineStart.UNDISPATCHED) { display.start(baseline, 480) }
+
+            applying.cancel()
+            assertEquals(fixture.trialRecord(480), fixture.saved)
+            reply.complete(420)
+        }
+        assertEquals(DisplayState(baseDensity = 420), fixture.saved)
+    }
+
+    @Test
+    fun cancelsAnAcknowledgedTrialWhenTheWindowClosesBeforeReceivingIt() = runBlocking {
+        val fixture = Fixture()
+        withTimeout(5_000) {
+            val display = fixture.display(this)
+            val baseline = fixture.baseline()
+            val reply = CompletableDeferred<Int>()
+            fixture.daemon.applyDensity = { reply.await() }
+            val window = WindowDispatcher()
+            val applying = async(window, start = CoroutineStart.UNDISPATCHED) { display.start(baseline, 480) }
+
+            reply.complete(420)
+            applying.cancel()
+            window.deliver()
+        }
+        assertEquals(DisplayState(baseDensity = 420), fixture.saved)
+    }
+
+    @Test
+    fun keepsAnUncertainApplyWhenTheWindowHasClosed() = runBlocking {
+        val fixture = Fixture()
+        withTimeout(5_000) {
+            val display = fixture.display(this)
+            val baseline = fixture.baseline()
+            val reply = CompletableDeferred<Int>()
+            fixture.daemon.applyDensity = { reply.await() }
+            fixture.daemon.cancelDensity = { error("cancel sent before apply was acknowledged") }
+            val applying = async(start = CoroutineStart.UNDISPATCHED) { runCatching { display.start(baseline, 480) } }
+
+            applying.cancel()
+            reply.completeExceptionally(RpcException(ErrorCode.TIMEOUT, "apply reply lost"))
+        }
+        assertEquals(fixture.trialRecord(480), fixture.saved)
+    }
+
+    @Test
+    fun keepsTheRecordIfAnAbandonedTrialCannotBeCancelled() = runBlocking {
+        val fixture = Fixture()
+        withTimeout(5_000) {
+            val failed = CompletableDeferred<Exception>()
+            val display = fixture.display(this) { failed.complete(it) }
+            val baseline = fixture.baseline()
+            val reply = CompletableDeferred<Int>()
+            val failure = RpcException(ErrorCode.DISCONNECTED, "cancel reply lost")
+            fixture.daemon.applyDensity = { reply.await() }
+            fixture.daemon.cancelDensity = { throw failure }
+            val applying = async(start = CoroutineStart.UNDISPATCHED) { display.start(baseline, 480) }
+
+            applying.cancel()
+            reply.complete(420)
+            assertSame(failure, failed.await())
+        }
+        assertEquals(fixture.trialRecord(480), fixture.saved)
+    }
+
+    @Test
+    fun lateWindowCleanupDoesNotCancelANewerTrial() = runBlocking {
+        val fixture = Fixture()
+        withTimeout(5_000) {
+            val display = fixture.display(this)
+            val baseline = fixture.baseline()
+            val reply = CompletableDeferred<Int>()
+            fixture.daemon.applyDensity = { reply.await() }
+            fixture.daemon.cancelDensity = { error("old window cancelled the newer trial") }
+            val window = WindowDispatcher()
+            val applying = async(window, start = CoroutineStart.UNDISPATCHED) { display.start(baseline, 480) }
+
+            reply.complete(420)
+            applying.cancel()
+            display.start(baseline, 500)
+            window.deliver()
+        }
+        assertEquals(fixture.trialRecord(500), fixture.saved)
+    }
+
+    private class WindowDispatcher : CoroutineDispatcher() {
+        private val pending = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            pending.addLast(block)
+        }
+
+        fun deliver() = pending.removeFirst().run()
+    }
+
     private inner class Fixture {
         private val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
         private val startTime = 1_000L
@@ -182,6 +289,11 @@ class DisplayTrialTest {
 
         fun trialRecord(density: Int): DisplayState =
             DisplayState(420, density, DisplayTrialState(density, startTime))
+
+        fun display(
+            scope: CoroutineScope,
+            reportCancelFailure: (Exception) -> Unit = { throw it },
+        ): PrimaryDisplay = PrimaryDisplay(scope, trials, Dispatchers.Unconfined, reportCancelFailure)
 
         inner class Session(override val generation: Long) : DisplayTrialSession {
             var readBaseline: suspend () -> Int = { 420 }
