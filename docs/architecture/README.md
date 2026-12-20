@@ -266,8 +266,8 @@ Primary derives device policy from the saved configuration. Daemon retains the p
 current process and reconciles it when Companion is installed in Main User. The loop maintains
 accessibility, the Assistant entry point, the automatic Activation mirror, USB debugging and
 Bluetooth helper policy rows, DocumentsUI and persistent app entries. Failures are logged per
-item, and the remaining checks continue. Daemon's permission snapshot can observe Main User
-VPN policy. Each App manages its own user's VPN policy.
+item, and the remaining checks continue. Daemon reports the Main User accessibility service state
+to Primary. Each app reads and manages its own user's VPN policy.
 [Daemon implementation](../implementation/daemon.md) · [VPN implementation](../implementation/vpn-runtime.md)
 
 <a id="permission-lifecycle"></a>

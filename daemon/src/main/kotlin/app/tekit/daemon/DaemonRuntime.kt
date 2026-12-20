@@ -19,7 +19,6 @@ import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
 import app.tekit.daemon.profile.ProfileDevices
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.Installer
@@ -106,9 +105,6 @@ internal class DaemonRuntime {
     lateinit var helperPolicy: HelperPolicyStore
         private set
 
-    lateinit var appOps: AppOps
-        private set
-
     lateinit var tasks: SystemTasks
         private set
 
@@ -162,16 +158,14 @@ internal class DaemonRuntime {
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
-        appOps = AppOps(system)
         mainScope = MainScope(
             settings = mainSettings,
             display = DisplayDensity(
                 { (companionSession ?: session)?.windowManager },
                 Endpoints.USER_ID,
             ),
-            appOps = appOps,
             helperPolicy = helperPolicy,
-            companionAppUid = { companionSession?.appUid },
+            companionAttached = { companionSession != null },
         )
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)

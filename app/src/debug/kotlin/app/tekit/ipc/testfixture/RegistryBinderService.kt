@@ -38,7 +38,7 @@ internal object RegistryHandshakeFixture {
         autoActivation = false,
         alwaysRunApps = emptyList(),
     )
-    val permissions = PermissionSnapshot(accessibility = true, vpnAppOp = false, alwaysOnVpn = false, lockdown = false)
+    val permissions = PermissionSnapshot(accessibility = false)
     // The trace read uses the same ordered oneway Binder channel as the handshake.
     val calls = Method("fixture.calls", Unit.serializer(), ListSerializer(String.serializer()))
     val mismatchedVersionCode = BuildConfig.VERSION_CODE + 1
@@ -84,6 +84,7 @@ abstract class RegistryBinderService(
                 }
             }
             on(Methods.SystemPermissions) { RegistryHandshakeFixture.permissions }
+            on(Methods.SystemRepair) { PermissionSnapshot(accessibility = true) }
             on(RegistryHandshakeFixture.calls) { synchronized(calls) { calls.toList() } }
         }
 

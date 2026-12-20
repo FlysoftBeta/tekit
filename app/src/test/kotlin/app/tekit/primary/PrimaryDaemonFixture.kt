@@ -103,7 +103,7 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
         suspend fun completeHandshake() {
             answerIdentity()
             next(Methods.SystemPolicy).success(Methods.SystemPolicy, Unit)
-            next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
+            next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
         }
 
         companion object {

@@ -265,7 +265,7 @@ class PrimaryDaemonSessionTest {
         assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
 
         val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null)
-        val permissions = PermissionSnapshot(false, true, false, true)
+        val permissions = PermissionSnapshot(accessibility = false)
         statusCall.success(Methods.SystemStatus, status)
         daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, permissions)
         refresh.join()
@@ -302,11 +302,11 @@ class PrimaryDaemonSessionTest {
         nextDaemon.completeHandshake()
         val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>()
             .first { it.session === next }
-        late.success(Methods.SystemPermissions, PermissionSnapshot(false, false, false, false))
+        late.success(Methods.SystemPermissions, PermissionSnapshot(accessibility = false))
         stale.join()
         assertSame(ready, fixture.session.current)
         assertEquals(123, ready.status.pid)
-        assertEquals(PermissionSnapshot(true, true, true, true), ready.permissions)
+        assertEquals(PermissionSnapshot(accessibility = true), ready.permissions)
     }
 
     @Test
@@ -327,7 +327,7 @@ class PrimaryDaemonSessionTest {
         yield()
         assertTrue(daemon.calls.tryReceive().isFailure)
 
-        val refreshed = PermissionSnapshot(false, false, false, false)
+        val refreshed = PermissionSnapshot(accessibility = false)
         refreshReply.success(Methods.SystemPermissions, refreshed)
         val repairReply = daemon.next(Methods.SystemRepair)
         refresh.join()
@@ -335,7 +335,7 @@ class PrimaryDaemonSessionTest {
         assertEquals(refreshed, afterRefresh.permissions)
         assertEquals("status error", afterRefresh.readback.error)
 
-        val repaired = PermissionSnapshot(true, true, false, false)
+        val repaired = PermissionSnapshot(accessibility = true)
         repairReply.success(Methods.SystemRepair, repaired)
         repair.join()
         val afterRepair = fixture.session.current as PrimaryDaemonSession.State.Ready
@@ -379,14 +379,14 @@ class PrimaryDaemonSessionTest {
         replacement.completeHandshake()
         fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
         val nextRepair = checkNotNull(fixture.session.repairPermissions())
-        val permissions = PermissionSnapshot(true, false, false, true)
+        val permissions = PermissionSnapshot(accessibility = true)
         replacement.next(Methods.SystemRepair).success(Methods.SystemRepair, permissions)
         nextRepair.join()
         val repaired = fixture.session.current as PrimaryDaemonSession.State.Ready
         assertEquals(permissions, repaired.permissions)
         assertNull(repaired.readback.error)
 
-        lateReply.success(Methods.SystemRepair, PermissionSnapshot(false, false, false, false))
+        lateReply.success(Methods.SystemRepair, PermissionSnapshot(accessibility = false))
         repair.join()
         assertSame(repaired, fixture.session.current)
     }
@@ -406,7 +406,7 @@ class PrimaryDaemonSessionTest {
         assertEquals(NEEDS_DAEMON, setup.retry())
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, record.state.companionSetupIntent)
         policy.success(Methods.SystemPolicy, Unit)
-        daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
+        daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
         fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
 
         coroutineScope {
@@ -495,7 +495,7 @@ class PrimaryDaemonSessionTest {
         daemon.next(Methods.SystemPolicy).success(Methods.SystemPolicy, Unit)
         val permissions = daemon.next(Methods.SystemPermissions)
         assertTrue(daemon.calls.tryReceive().isFailure)
-        permissions.success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
+        permissions.success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
         val setupCall = daemon.next(Methods.CompanionSetup)
 
         assertEquals("域外 Companion 设置正在进行", setup.retry())

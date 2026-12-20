@@ -66,12 +66,7 @@ data class DevicePolicy(
 )
 
 @Serializable
-data class PermissionSnapshot(
-    val accessibility: Boolean,
-    val vpnAppOp: Boolean,
-    val alwaysOnVpn: Boolean,
-    val lockdown: Boolean,
-)
+data class PermissionSnapshot(val accessibility: Boolean)
 
 @Serializable
 data class StartActivityParams(val component: String)

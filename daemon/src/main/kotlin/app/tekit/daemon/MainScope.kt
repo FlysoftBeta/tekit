@@ -2,10 +2,9 @@ package app.tekit.daemon
 
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.PolicyScope
+import app.tekit.daemon.ensure.mainCompanionPresent
 import app.tekit.daemon.ensure.mainPackageInstalled
-import app.tekit.daemon.ensure.mainScopeAppUid
 import app.tekit.daemon.mdm.HelperPolicyStore
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
@@ -19,8 +18,8 @@ import kotlinx.coroutines.CoroutineScope
  * The main user is a fixed secondary scope of every daemon, so one owner holds the settings, package
  * services, display density, ensure engine and measured display baseline that the main-scope
  * operations use. The managed target App session supplies the package and installer binders when it
- * attaches; the main Companion session supplies the App UID while it is attached, otherwise the main
- * package service is queried.
+ * attaches. The permission snapshot uses an attached Companion session or a main package lookup
+ * to determine whether Companion is present.
  *
  * The ensure engine includes the Assistant and is gated by the main Companion installation state:
  * its loop and passes run only while `app.tekit` is installed for the main user.
@@ -28,9 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 internal class MainScope(
     val settings: SettingsStore,
     val display: DisplayDensity,
-    private val appOps: AppOps,
     private val helperPolicy: HelperPolicyStore,
-    private val companionAppUid: () -> Int?,
+    private val companionAttached: () -> Boolean,
 ) {
     @Volatile
     var packages: Packages? = null
@@ -48,12 +46,6 @@ internal class MainScope(
     @Volatile
     var baseline: Int? = null
         private set
-
-    /** The main App UID: the attached Companion's UID, otherwise the main package lookup. */
-    val appUid: Int?
-        get() = mainScopeAppUid(companionAppUid()) {
-            packages?.getPackageUid(Endpoints.APP_PACKAGE)
-        }
 
     /** Whether the main-user `app.tekit` package is installed. */
     val mainCompanionInstalled: Boolean
@@ -97,8 +89,11 @@ internal class MainScope(
     private fun policyScope(): PolicyScope = PolicyScope(
         settings = settings,
         packages = { packages },
-        appUid = { appUid },
-        appOps = appOps,
+        companionPresent = {
+            mainCompanionPresent(companionAttached()) {
+                packages?.getPackageUid(Endpoints.APP_PACKAGE)
+            }
+        },
         helperPolicy = helperPolicy,
     )
 }

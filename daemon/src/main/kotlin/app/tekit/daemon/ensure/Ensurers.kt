@@ -21,7 +21,6 @@ internal object EnsureTargets {
     const val ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
     const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
     const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
-    const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
     const val ASSISTANT = "assistant"
     const val PERSISTENT_APPS = "persistent_app_white_list"
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"

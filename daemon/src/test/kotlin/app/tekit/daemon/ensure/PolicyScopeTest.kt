@@ -4,35 +4,28 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 class PolicyScopeTest {
     @Test
-    fun theCompanionUidWinsWithoutALookup() {
-        var lookupCalled = false
-
-        val uid = mainScopeAppUid(10123) {
-            lookupCalled = true
-            10124
-        }
-
-        assertEquals(10123, uid)
-        assertFalse(lookupCalled)
+    fun anAttachedCompanionIsPresentForPermissionReadback() {
+        assertTrue(
+            mainCompanionPresent(companionAttached = true) { error("unexpected package lookup") },
+        )
     }
 
     @Test
-    fun anAbsentCompanionFallsBackToTheAppLookup() {
-        assertEquals(10042, mainScopeAppUid(null) { 10042 })
+    fun aDetachedCompanionIsPresentWhenThePackageIsInstalled() {
+        assertTrue(mainCompanionPresent(companionAttached = false) { 10042 })
     }
 
     @Test
-    fun aMissingPackageResolvesToNull() {
-        assertNull(mainScopeAppUid(null) { null })
-        assertNull(
-            mainScopeAppUid(null) {
+    fun aMissingPackageWithoutASessionIsAbsentForPermissionReadback() {
+        assertFalse(mainCompanionPresent(companionAttached = false) { null })
+        assertFalse(
+            mainCompanionPresent(companionAttached = false) {
                 throw RpcException(ErrorCode.NOT_FOUND, "package app.tekit is not installed")
             },
         )
@@ -41,7 +34,7 @@ class PolicyScopeTest {
     @Test
     fun otherLookupFailuresAreNotHidden() {
         try {
-            mainScopeAppUid(null) {
+            mainCompanionPresent(companionAttached = false) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "could not read the package uid")
             }
             fail("expected the lookup failure")

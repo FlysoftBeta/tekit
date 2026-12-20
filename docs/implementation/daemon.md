@@ -58,7 +58,7 @@ The Primary bridge opens the Provider in the target Managed Profile and expects 
 | `display` | A user 0 display owner for the life of the instance. It takes the window manager from Companion when attached and otherwise from Primary. |
 | `packages` and `installer` | User 0 wrappers built from the Primary session's package binders. Primary detach clears them. |
 | `ensureEngine` | Created on the first Primary attach and retained for the life of the instance. |
-| `appUid` | The connected Companion's UID, or the UID of `app.tekit` from the user 0 package service. |
+| Companion presence for permission reads | An attached Companion session establishes presence. Otherwise Daemon checks the Main User package service. An absent package reports accessibility disabled. |
 | `mainCompanionInstalled` | A live lookup in the user 0 package service. An absent package or unavailable lookup reads as false. |
 | `baseline` | The first successful measurement, triggered by Companion attach or an explicit request. |
 
@@ -68,7 +68,7 @@ Primary sends `DevicePolicy` through `system.policy`. The Ensure engine stores t
 
 With Companion installed, `system.policy` applies the policy and starts the loop, and `system.repair` applies the current policy and returns a snapshot. When Companion is absent, policy calls only record the policy and repair calls only return a snapshot. `system.permissions` reads the snapshot. All three methods return `UNAVAILABLE` before the engine exists.
 
-The snapshot reports whether tekit accessibility is enabled (`accessibility`), the Main User App has the VPN AppOp (`vpnAppOp`), tekit is the Main User Always-on VPN (`alwaysOnVpn`), and lockdown is enabled (`lockdown`). The VPN fields report readback. The two Apps manage their own VPN configuration and cross-profile data path. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0` for Companion to read. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
+The permission snapshot reports whether Android has enabled accessibility and listed tekit's service in Main User (`accessibility`). Each app checks VPN authorization, Always-on VPN and Lockdown in its own Android user. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0` for Companion to read. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
 
 ## Companion setup and recovery
 

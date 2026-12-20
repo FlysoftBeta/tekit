@@ -1,9 +1,7 @@
 package app.tekit.daemon.ensure
 
 import android.util.Log
-import app.tekit.daemon.system.AppOps
 import app.tekit.protocol.DevicePolicy
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.describe
 import java.util.concurrent.locks.ReentrantLock
@@ -199,13 +197,6 @@ internal class EnsureEngine(
         private const val TAG = "tekit-daemon-ensure"
         private const val POLL_MS = 10_000L
 
-        private val NOTHING_SET = PermissionSnapshot(
-            accessibility = false,
-            vpnAppOp = false,
-            alwaysOnVpn = false,
-            lockdown = false,
-        )
-
         /**
          * The main-user engine: it runs the main ensure kinds (with the Assistant) and writes only
          * while the supplied installation gate reports the main Companion package as installed.
@@ -213,7 +204,12 @@ internal class EnsureEngine(
         fun forMainScope(policyScope: PolicyScope, installed: () -> Boolean): EnsureEngine =
             EnsureEngine(
                 ensurers = mainEnsureKinds().map { kind -> ensurer(kind, policyScope) },
-                readSnapshot = { readSnapshot(policyScope) },
+                readSnapshot = {
+                    readPermissionSnapshot(
+                        companionPresent = policyScope.companionPresent(),
+                        readSecure = policyScope.settings::secure,
+                    )
+                },
                 installed = installed,
             )
 
@@ -226,23 +222,6 @@ internal class EnsureEngine(
             EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(scope)
             EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(scope.settings)
             EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(scope.settings)
-        }
-
-        private fun readSnapshot(scope: PolicyScope): PermissionSnapshot {
-            val appUid = scope.appUid() ?: return NOTHING_SET
-            return permissionSnapshot(
-                accessibilityServices = scope.settings.secure(
-                    EnsureTargets.ACCESSIBILITY_SERVICES,
-                ),
-                accessibilityEnabled = scope.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
-                vpnAppOp = scope.appOps.checkOp(
-                    AppOps.ACTIVATE_VPN,
-                    appUid,
-                    Endpoints.APP_PACKAGE,
-                ),
-                alwaysOnVpnApp = scope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-                alwaysOnVpnLockdown = scope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
-            )
         }
     }
 }

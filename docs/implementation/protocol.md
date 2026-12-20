@@ -209,7 +209,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `DaemonStatus` | `pid: Int`, `uid: Int`, `state: DaemonState`, `daemonVersionCode: Int`, `appUid: Int`, `appConnected: Boolean`, `cgroupDetached: Boolean`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
 | `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi`, `allowBluetooth` and `autoActivation`, plus `alwaysRunApps: List<String>` |
-| `PermissionSnapshot` | Boolean fields `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown` |
+| `PermissionSnapshot` | Required Boolean `accessibility` for tekit’s Main User accessibility service |
 | `IflyLoginState` | String fields `userId`, `schoolId`, `classId` and `grantType`. The derived `loggedIn` is true for a nonempty `userId` other than `"0"`. |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
 | `UpdateStatus` | `phase: UpdatePhase`, `targetVersionCode: Int`, `detail: String? = null` |

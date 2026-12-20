@@ -64,22 +64,30 @@ class ModelsTest {
     }
 
     @Test
-    fun permissionSnapshotRequiresEveryField() {
-        val result = runCatching { decodePermissionSnapshot("""{"accessibility":true}""") }
+    fun permissionSnapshotReportsOnlyAccessibility() {
+        for (enabled in listOf(false, true)) {
+            val snapshot = PermissionSnapshot(accessibility = enabled)
+            val text = WireJson.json.encodeToString(PermissionSnapshot.serializer(), snapshot)
+            assertEquals("""{"accessibility":$enabled}""", text)
+            assertEquals(snapshot, decodePermissionSnapshot(text))
+        }
+    }
+
+    @Test
+    fun permissionSnapshotRequiresAccessibility() {
+        val result = runCatching { decodePermissionSnapshot("{}") }
 
         assertTrue("missing fields were accepted", result.exceptionOrNull() is SerializationException)
     }
 
     @Test
-    fun permissionSnapshotRejectsUnknownField() {
-        val result = runCatching {
-            decodePermissionSnapshot(
-                """{"accessibility":false,"vpnAppOp":false,"alwaysOnVpn":false,"lockdown":false,""" +
-                    """"extra":true}""",
-            )
+    fun permissionSnapshotRejectsUnrelatedFields() {
+        for (field in listOf("vpnAppOp", "alwaysOnVpn", "lockdown", "extra")) {
+            val result = runCatching {
+                decodePermissionSnapshot("""{"accessibility":false,"$field":true}""")
+            }
+            assertTrue("accepted $field", result.exceptionOrNull() is SerializationException)
         }
-
-        assertTrue("unknown field was accepted", result.exceptionOrNull() is SerializationException)
     }
 
     @Test

@@ -22,7 +22,7 @@ class EnsureGateTest {
 
         assertTrue(ensurer.policies.isEmpty())
         assertEquals(policy, engine.currentPolicy())
-        assertEquals(NOTHING_SET, snapshot)
+        assertEquals(ACCESSIBILITY_DISABLED, snapshot)
     }
 
     @Test
@@ -45,7 +45,7 @@ class EnsureGateTest {
         val snapshot = engine.repair()
 
         assertTrue(ensurer.policies.isEmpty())
-        assertEquals(NOTHING_SET, snapshot)
+        assertEquals(ACCESSIBILITY_DISABLED, snapshot)
     }
 
     @Test
@@ -118,7 +118,7 @@ class EnsureGateTest {
     private fun engine(ensurer: Ensurer, installed: () -> Boolean): EnsureEngine =
         EnsureEngine(
             ensurers = listOf(ensurer),
-            readSnapshot = { NOTHING_SET },
+            readSnapshot = { ACCESSIBILITY_DISABLED },
             installed = installed,
         )
 
@@ -140,11 +140,6 @@ class EnsureGateTest {
     }
 
     private companion object {
-        val NOTHING_SET = PermissionSnapshot(
-            accessibility = false,
-            vpnAppOp = false,
-            alwaysOnVpn = false,
-            lockdown = false,
-        )
+        val ACCESSIBILITY_DISABLED = PermissionSnapshot(accessibility = false)
     }
 }
