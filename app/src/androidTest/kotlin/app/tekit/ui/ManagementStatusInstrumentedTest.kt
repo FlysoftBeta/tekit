@@ -20,7 +20,8 @@ import app.tekit.dock.files.DockDocument
 import app.tekit.dock.files.DockDocumentActivity
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
-import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.sharing.CompanionConnectionActivity
+import app.tekit.sharing.PrimaryConnectionActivity
 import app.tekit.vpn.VpnProcessMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,13 +169,25 @@ class ManagementStatusInstrumentedTest {
     }
 
     @Test
-    fun statusSharingShowsOnlyReinstallStatus() {
+    fun primaryConnectionShowsOnlyReinstallStatus() {
         assertReinstallStatus(
-            ProfileStatusSharingActivity.intent(app),
+            PrimaryConnectionActivity.connectCompanionIntent(app),
+            R.string.status_sharing_title,
+            R.string.status_sharing_outgoing,
+            R.string.status_sharing_pair_action,
+            R.string.status_sharing_revoke,
+        )
+    }
+
+    @Test
+    fun companionConnectionShowsOnlyReinstallStatus() {
+        assertReinstallStatus(
+            CompanionConnectionActivity.intent(app),
             R.string.status_sharing_title,
             R.string.status_sharing_incoming,
             R.string.status_sharing_pair_instructions,
             R.string.status_sharing_revoke,
+            R.string.accessibility_health_section,
         )
     }
 

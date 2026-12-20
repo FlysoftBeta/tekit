@@ -32,7 +32,7 @@ internal class CompanionStatusSharing(
     private val resolver get() = context.contentResolver
 
     private fun incomingGrant(intent: Intent, caller: ComponentName?): StatusGrant? {
-        if (caller != ComponentName(context, ProfileStatusSharingActivity::class.java) || !access.companionAllowed() ||
+        if (caller != ComponentName(context, PrimaryConnectionActivity::class.java) || !access.companionAllowed() ||
             intent.action != STATUS_AUTHORIZATION_ACTION || intent.flags and STATUS_GRANT_FLAGS != STATUS_GRANT_FLAGS ||
             intent.flags and FORBIDDEN_FLAGS != 0 || intent.clipData != null || intent.selector != null
         ) return null

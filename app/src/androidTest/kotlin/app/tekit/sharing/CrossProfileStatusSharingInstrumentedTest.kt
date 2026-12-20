@@ -289,7 +289,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnDisconnected()
 
         assertNull(companion.liveConnection())
-        val companionForeground = resumedActivity(Endpoints.USER_ID, ProfileStatusSharingActivity::class.java)
+        val companionForeground = resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
         assertDockOpenDenied(secondBridge, dockNonce)
         assertDockIdle(companionForeground)
 
@@ -360,7 +360,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     }
 
     private fun verifyForwardedDock(profileUser: Int, useHomeGesture: Boolean) {
-        val primaryForeground = resumedActivity(profileUser, ProfileStatusSharingActivity::class.java)
+        val primaryForeground = resumedActivity(profileUser, PrimaryConnectionActivity::class.java)
         val entry = if (useHomeGesture) {
             longPressHome()
         } else {
@@ -381,7 +381,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertTrue("Primary Dock did not close", device.wait(Until.gone(appGrid), UI_TIMEOUT_MS) == true)
         findText(R.string.status_sharing_shared)
         device.waitForIdle()
-        assertEquals(primaryForeground, resumedActivity(profileUser, ProfileStatusSharingActivity::class.java))
+        assertEquals(primaryForeground, resumedActivity(profileUser, PrimaryConnectionActivity::class.java))
     }
 
     private fun homeGestureDiagnostics(): String {
@@ -431,7 +431,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun assertDockIdle(originalForeground: String) {
         findText(R.string.status_sharing_pair_instructions)
         device.waitForIdle()
-        assertEquals(originalForeground, resumedActivity(Endpoints.USER_ID, ProfileStatusSharingActivity::class.java))
+        assertEquals(originalForeground, resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java))
         assertFalse("Primary Dock opened after revocation", device.hasObject(exactText(R.string.dock_all_apps)))
     }
 

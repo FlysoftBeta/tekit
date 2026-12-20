@@ -246,7 +246,9 @@ node tools/emulator/run.js --avd tekit28_aosp `
   --runner app.tekit.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-The management tests verify that Main User reports `UNSUPPORTED`, has no Companion runtime and keeps VPN mode `DISABLED`. The launcher, Assistant, VPN and connection entries must each show read-only Companion reinstall guidance. The startup receipt tests check shell access, denial to ordinary callers and absence of a receipt for a different user. The receipt is kept in memory for the matching user. A [separate Provider test](../../app/src/androidTest/kotlin/app/tekit/ipc/BridgeProviderInstrumentedTest.kt) verifies that an ordinary app UID cannot register a Daemon Binder by claiming system identity in the request.
+The [management tests](../../app/src/androidTest/kotlin/app/tekit/ui/ManagementStatusInstrumentedTest.kt) verify that Main User reports `UNSUPPORTED`, has no Companion runtime and keeps VPN mode `DISABLED`. The launcher, Assistant, VPN page, Primary connection request and Companion preference page must each show only read-only Companion reinstall guidance.
+
+The startup receipt tests check shell access, denial to ordinary callers and absence of a receipt for a different user. The receipt is kept in memory for the matching user. A [separate Provider test](../../app/src/androidTest/kotlin/app/tekit/ipc/BridgeProviderInstrumentedTest.kt) verifies that an ordinary app UID cannot register a Daemon Binder by claiming system identity in the request.
 
 A separate test Activity runs under a different UID in the same Android user. The production status Provider denies that caller even with an Android URI read grant. The Debug Provider returns an empty cursor so the test can verify grant scope, persistence and revocation. The [Binder handoff tests](../../app/src/androidTest/kotlin/app/tekit/sharing/StatusSnapshotTest.kt) verify that Companion accepts the Primary bridge from an empty cursor and rejects missing or incorrect Binders and cursors containing data.
 

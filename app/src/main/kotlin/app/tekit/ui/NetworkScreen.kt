@@ -12,9 +12,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.R
 import app.tekit.primary.CompanionOperation
+import app.tekit.sharing.PrimaryConnectionActivity
 import app.tekit.sharing.PrimarySharingView
 import app.tekit.sharing.PrimaryStatusSharing
-import app.tekit.sharing.ProfileStatusSharingActivity
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.KernelReloadState
@@ -169,7 +169,7 @@ private fun CompanionConnectionSection(
                 title = stringResource(R.string.status_sharing_outgoing),
                 summary = stringResource(sharing.connectionStatusLabel),
                 enabled = !connecting,
-                onClick = { context.startActivity(ProfileStatusSharingActivity.intent(context)) },
+                onClick = { context.startActivity(PrimaryConnectionActivity.intent(context)) },
             )
         }
         if (!companionConnected) {

@@ -21,7 +21,7 @@ import app.tekit.currentUserId
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.sharing.PrimaryConnectionActivity
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
@@ -76,7 +76,7 @@ internal fun StatusScreen(
             SettingsSection(stringResource(R.string.status_sharing_title)) {
                 LinkItem(
                     title = stringResource(R.string.status_sharing_outgoing),
-                    onClick = { context.startActivity(ProfileStatusSharingActivity.intent(context)) },
+                    onClick = { context.startActivity(PrimaryConnectionActivity.intent(context)) },
                 )
             }
             SessionSection(snapshot)

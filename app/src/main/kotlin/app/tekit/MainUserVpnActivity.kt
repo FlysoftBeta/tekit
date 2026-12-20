@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.sharing.CompanionConnectionActivity
 import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
@@ -102,7 +102,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     title = stringResource(R.string.status_sharing_receive),
                                     onClick = {
                                         if (checkManagementAccess()) {
-                                            startActivity(ProfileStatusSharingActivity.intent(this@MainUserVpnActivity))
+                                            startActivity(CompanionConnectionActivity.intent(this@MainUserVpnActivity))
                                         }
                                     },
                                 )
