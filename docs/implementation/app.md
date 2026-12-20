@@ -10,7 +10,7 @@ Primary owns the product record and the main UX in the selected Managed Profile.
 
 | Placement | Runtime | Startup |
 | --- | --- | --- |
-| Managed Profile selected by the [work profile pointer](protocol.md#工作资料指针), in Main User's profile group, with Primary management authority | [`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) (`PRIMARY`) | Starts the product record, cache cleanup, Dock and the cross-profile VPN session in `CORE` mode. |
+| Managed Profile selected by the [work profile pointer](protocol.md#工作资料指针), in Main User's profile group, with Primary management authority | [`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) (`PRIMARY`) | Starts the product record, Dock and the cross-profile VPN session in `CORE` mode. |
 | Main User (Android user 0) with Companion management authority | [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) (`COMPANION`) | Starts automatic Activation checks, the cross-profile VPN session in `FORWARDER` mode and the Main User VPN startup watcher. |
 | Missing management authority or invalid profile selection | `UNSUPPORTED` | The main process starts no product runtime. The launcher shows Companion reinstall guidance in Main User and work profile reinstall guidance elsewhere. |
 

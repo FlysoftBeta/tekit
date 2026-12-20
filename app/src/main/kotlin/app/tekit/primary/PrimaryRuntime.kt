@@ -119,7 +119,6 @@ internal class PrimaryRuntime(
 
     /** Starts the Primary's product record, VPN and Dock. */
     override fun start() {
-        StaleCaches.start(application, appContext)
         CrossProfileVpnSession.install(
             application,
             VpnProcessMode.CORE,

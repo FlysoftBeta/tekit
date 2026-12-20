@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
-import android.os.UserManager
 import android.provider.Settings
 import android.system.ErrnoException
 import android.system.Os
@@ -21,6 +20,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import app.tekit.R
 import app.tekit.SettingsActivity
+import app.tekit.UnlockState
 import app.tekit.primary.PrimaryDockTasks
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -189,7 +189,7 @@ internal object DockController {
             ContextCompat.registerReceiver(app, changes, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
         reloadPackages()
-        runWhenUnlocked(app) { scope.launch { openHistory() } }
+        UnlockState.runWhenUnlocked(app) { scope.launch { openHistory() } }
         scope.launch {
             taskSessions.collect { session ->
                 refreshJob?.cancel()
@@ -696,49 +696,6 @@ internal object DockController {
 }
 
 internal fun iconKey(card: DockCard): String = card.component ?: card.packageName
-
-/**
- * Runs [action] once credential-encrypted storage is readable. tekit is direct-boot aware, so a
- * component may run before the first unlock; the dock then shows tasks only.
- */
-private fun runWhenUnlocked(application: Application, action: () -> Unit) {
-    val userManager = application.getSystemService(UserManager::class.java)
-    if (userManager == null || userManager.isUserUnlocked) {
-        action()
-        return
-    }
-    val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_USER_UNLOCKED) return
-            unregister(application, this)
-            action()
-        }
-    }
-    try {
-        ContextCompat.registerReceiver(
-            application,
-            receiver,
-            IntentFilter(Intent.ACTION_USER_UNLOCKED),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-    } catch (failure: RuntimeException) {
-        Log.e(TAG, "could not wait for the unlock broadcast", failure)
-        return
-    }
-    // The broadcast may have arrived between the check and the registration.
-    if (userManager.isUserUnlocked) {
-        unregister(application, receiver)
-        action()
-    }
-}
-
-private fun unregister(application: Application, receiver: BroadcastReceiver) {
-    try {
-        application.unregisterReceiver(receiver)
-    } catch (failure: IllegalArgumentException) {
-        Log.w(TAG, "the unlock receiver was not registered", failure)
-    }
-}
 
 /**
  * Opens an app's launcher entry in a new task; tekit's own entry is its console and
