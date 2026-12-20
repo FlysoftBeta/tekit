@@ -92,7 +92,7 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 
 ### Work profile pointer
 
-Bootstrap records the selected Managed Profile's user ID in `Settings.Global.tekit_managed_profile_user`. The value is an ASCII decimal string in `1..99999`. The first digit must be `1..9`. Signs and whitespace are invalid. Android callers use `Endpoints.parseManagedProfileUserId`, and host verification uses the same format. [Host deployment verification](../../boot/README.md)
+Bootstrap records the selected Managed Profile's user ID in `Settings.Global.tekit_managed_profile_user`. The value is an ASCII decimal string in `1..99999`. The first digit must be `1..9`. Signs and whitespace are invalid. Android callers use `Endpoints.parseManagedProfileUserId`. The deployment receipt uses the same ID format. [Host deployment verification](../../boot/README.md)
 
 | Reader | Behavior when the pointer is unavailable or invalid |
 | --- | --- |
@@ -117,7 +117,15 @@ Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin
 
 In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup` with the original request string as the argument. The Provider is available after user unlock, requires `android.permission.DUMP` and checks that the Binder caller is `SHELL_UID`. It returns a Bundle with the original string under `receipt` when Primary has management authority and the in-memory receipt matches the request. A receipt expires 30 seconds after publication. The Provider returns `null` when there is no valid matching receipt. Bootstrap shares a 30-second deadline between submitting the launch and receiving the complete matching reply. [PrimaryStartupProvider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
 
-After receiving the receipt, Bootstrap emits `tekit-adb: primary-ready user=<userId> versionCode=<versionCode>` for host verification. It reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
+After verifying the selected profile and installed package, Bootstrap writes one deployment receipt to standard output.
+
+```text
+tekit-adb: primary-ready user=<userId> versionCode=<versionCode> sha256=<digest> [versionName=<name>]
+```
+
+The user ID and version code follow the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. Bootstrap includes the optional display name only when it matches `[A-Za-z0-9._+-]{1,128}`. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
+
+Bootstrap reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
 
 <a id="帧与错误"></a>
 

@@ -78,10 +78,11 @@ test('prints the success summary without a diagnostics path', () => {
     assert.doesNotMatch(text, /summary|diagnostics/);
 });
 
-test('prints daemon assistance failure alongside deployed Primary', () => {
+test('prints the version code and daemon assistance failure when the version name is absent', () => {
     const run = {
         serial: 'SER1',
         versionName: null,
+        versionCode: 55,
         profileUserId: 10,
         daemonPid: null,
         daemonAssist: 'failed',
@@ -90,5 +91,6 @@ test('prints daemon assistance failure alongside deployed Primary', () => {
     const text = capture('log', () => printSuccess(run));
 
     assert.match(text, /installer: Primary deployed on SER1/);
+    assert.match(text, /app\.tekit \(versionCode 55\)/);
     assert.match(text, /daemon assistance failed; daemon session status unknown/);
 });

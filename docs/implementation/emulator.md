@@ -79,7 +79,7 @@ The deployment-only and in-profile install scenarios check three launches in the
 2. Relaunch Settings while it is in the foreground and wait for the new request's receipt.
 3. Read back the profile pointer, reinstall the same APK with config `{}`, verify the version and deployment grants, and wait for the new readiness receipt.
 
-The runner checks the order of the initial `primary-ready` receipt, `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. It matches user IDs and receipt versions to `MANAGED_PROFILE_SMOKE_OK`. The cross-profile scenarios instead deploy once, then check the original profile's pointer, authority and availability. Deployment checks that the tekit package is absent from Main User before any instrumentation setup.
+The runner checks the order of the initial `primary-ready` receipt, `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. It matches user IDs and receipt versions to `MANAGED_PROFILE_SMOKE_OK` and checks every deployment receipt's SHA-256 against the target APK. The cross-profile scenarios instead deploy once, then check the original profile's pointer, authority and availability. Deployment checks that the tekit package is absent from Main User before any instrumentation setup.
 
 ## Android 9 locked-screen deployment check
 

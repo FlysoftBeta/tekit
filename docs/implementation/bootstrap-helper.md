@@ -1,6 +1,6 @@
 # Bootstrap implementation
 
-Bootstrap deploys Primary into the Managed Profile selected by the work profile pointer. A matching Settings receipt confirms that Primary is ready. The host then verifies the pointer and installation. [Host installer](../../boot/README.md) · [Release package](release.md)
+Bootstrap deploys Primary into the Managed Profile selected by the work profile pointer. A matching Settings receipt confirms that Primary is ready. Bootstrap verifies the pointer and installed package. The host checks the installed APK digest against its local file. [Host installer](../../boot/README.md) · [Release package](release.md)
 
 ## Preflight
 
@@ -49,13 +49,15 @@ Bootstrap treats `--app-config` as an optional raw file of at most 64 KiB. A mis
 
 Primary considers the payload only if `app-state.json` was absent at process start and no installer configuration or user configuration edit has been saved in that process. The decoder checks standard Base64, valid UTF-8, and strict `AppConfig` JSON. An absent or empty extra leaves the current record in use. Invalid input is logged and ignored as a whole. A valid config must be saved and published before the page can acknowledge startup. If the record cannot be loaded or the config cannot be saved, Primary reports the preparation error and withholds the receipt for that request. A missing receipt causes the host-visible startup timeout. [Decoder](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) · [Primary state](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) · [Settings Activity](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt)
 
-Settings publishes the receipt in memory after the product record is loaded, the Activity is resumed with window focus, and the profile is unlocked. It also verifies the pointer and Primary management authority. A new request cancels the previous wait. Activity recreation preserves the request deadline, and republishing the same request preserves its receipt expiration. The receipt provider checks for the ADB shell UID, then rechecks the pointer and authority under Primary's own identity. Bootstrap outputs `primary-ready` after receiving an exact match and rechecking the WakeLock. A mismatch or timeout fails deployment. [Receipt provider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
+Settings publishes the receipt in memory after the product record is loaded, the Activity is resumed with window focus, and the profile is unlocked. It also verifies the pointer and Primary management authority. A new request cancels the previous wait. Activity recreation preserves the request deadline, and republishing the same request preserves its receipt expiration. The receipt provider checks for the ADB shell UID, then rechecks the pointer and authority under Primary's own identity. A mismatch or timeout fails deployment. [Receipt provider](../../app/src/main/kotlin/app/tekit/primary/bootstrap/PrimaryStartupProvider.kt)
 
 ## Management entry points
 
 Primary's Settings, installation, and Dock entry points require the current user to match the pointer, the tekit Profile Owner and admin component to be active in that Managed Profile, and the component to have access to the profile's Always-on VPN policy. Companion's Assistant and VPN entry points independently check Main User's Device Owner or Profile Owner, active admin, and local VPN policy access. If access fails, the corresponding read-only status page gives the reinstall or Main User management guidance. [Management authority](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) · [UX entry points](ui.md#界面入口与角色)
 
 ## Deployment and Daemon assistance results
+
+After Settings confirms startup, Bootstrap reads the work profile pointer and package information through Android while holding the deployment lock and WakeLock. It verifies the selected user, enabled package, version code and base APK path. The installed APK must have no splits and the same SHA-256 as the staged APK. Only then does Bootstrap emit `primary-ready`. The host verifies the digest against its local APK before reporting deployment success.
 
 The device entry point exits `1` for deployment failure and `0` for success. The host reports the failing phase, available device output, and a filtered `logcat` tail. The [host installer](../../boot/installer/pipeline.js) cleans up the APK and configuration it staged on success or failure. A direct caller of `BootstrapMain` retains ownership of its input files. [Installer diagnostics](../../boot/README.md#installer-diagnostics)
 

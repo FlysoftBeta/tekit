@@ -21,6 +21,8 @@ const runner = 'app.tekit.daemon.test/androidx.test.runner.AndroidJUnitRunner';
 const instrumentation = ['--test-apk', 'daemon-debug-androidTest.apk', '--runner', runner];
 const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
 const appTestApk = ['--test-apk', 'app-debug-androidTest.apk'];
+const targetSha256 = 'a'.repeat(64);
+const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256}`;
 
 test('requires an explicitly selected test AVD and mode', () => {
     assert.throws(() => parseOptions(['--smoke']), /--avd/);
@@ -213,7 +215,7 @@ test('requires one exact locked rejection marker and no deployment success repor
         marker,
         ` ${marker}`,
         `${marker} extra`,
-        'tekit-adb: primary-ready user=10 versionCode=110',
+        primaryReady,
         'MANAGED_PROFILE_RELAUNCH_OK user=10',
         'MANAGED_PROFILE_REINSTALL_OK user=10',
         'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110',
@@ -234,15 +236,18 @@ test('checks the Main User inventory for exact Primary and fixture package names
     assert.throws(() => requireNoMainUserTestPackages('Error: unable to list packages'), /Could not read/);
 });
 
-test('requires the same Primary user for the warm launch and the reinstall before completion', () => {
-    const ready = 'tekit-adb: primary-ready user=10 versionCode=110';
+test('requires ordered Primary deployment receipts and the same APK on reinstall', () => {
+    const ready = primaryReady;
     const launch = 'MANAGED_PROFILE_RELAUNCH_OK user=10';
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
-    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), true);
-    assert.equal(verify(ready, launch, ready, reinstall, report), '10');
+    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
+    assert.equal(verify(ready, launch, `${ready} versionName=1.1.0`, reinstall, report), '10');
     assert.throws(() => verify(ready, launch, reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, ready.replace('=110', '=111'), reinstall, report), /deployment receipts/);
+    const wrongApk = ready.replace(targetSha256, 'b'.repeat(64));
+    assert.throws(() => verify(wrongApk, launch, ready, reinstall, report), /Primary APK SHA-256/);
+    assert.throws(() => verify(ready, launch, wrongApk, reinstall, report), /Primary APK SHA-256/);
     assert.throws(() => verify(ready, ready, reinstall, report), /relaunch and reinstall/);
     assert.throws(() => verify(ready, launch, ready, report), /relaunch and reinstall/);
     assert.throws(() => verify(ready, launch.replace('=10', '=11'), ready, reinstall, report), /relaunch and reinstall/);
@@ -250,20 +255,31 @@ test('requires the same Primary user for the warm launch and the reinstall befor
     assert.throws(() => verify(ready, launch, ready, report, reinstall), /relaunch and reinstall/);
 });
 
-test('requires one verified managed profile and Primary version from the device', () => {
+test('requires one verified managed profile, Primary version and APK digest from the device', () => {
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
-    const ready = 'tekit-adb: primary-ready user=10 versionCode=110';
-    assert.equal(requireManagedProfileSuccess(`${ready}\r\r\n${report}\r\r\n`), '10');
-    assert.throws(() => requireManagedProfileSuccess(report), /deployment receipts/);
-    assert.throws(() => requireManagedProfileSuccess(`${report}\n${ready}`), /deployment receipts/);
-    assert.throws(() => requireManagedProfileSuccess(`${ready.replace('user=10', 'user=11')}\n${report}`), /deployment receipts/);
-    assert.throws(() => requireManagedProfileSuccess(''), /verified profile/);
-    assert.throws(() => requireManagedProfileSuccess(`${report}\n${report}\n`), /verified profile/);
-    assert.throws(() => requireManagedProfileSuccess(report.replace('user=10', 'user=0')), /verified profile/);
-    assert.throws(() => requireManagedProfileSuccess(report.replace('retained=11', 'retained=15')), /verified profile/);
-    assert.throws(() => requireManagedProfileSuccess(report.replace(' primaryVersionCode=110', '')), /ready Primary/);
-    assert.throws(() => requireManagedProfileSuccess(report.replace('=110', '=0')), /ready Primary/);
-    assert.throws(() => requireManagedProfileSuccess(report.replace('=110', '=2147483648')), /ready Primary/);
+    const ready = primaryReady;
+    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256);
+    assert.equal(verify(ready, report, ''), '10');
+    assert.throws(() => verify(report), /deployment receipts/);
+    assert.throws(() => verify(report, ready), /deployment receipts/);
+    assert.throws(() => verify(ready.replace('user=10', 'user=11'), report), /deployment receipts/);
+    assert.throws(() => verify(ready.replace(targetSha256, 'b'.repeat(64)), report), /Primary APK SHA-256/);
+    for (const malformed of [
+        ready.replace(` sha256=${targetSha256}`, ''),
+        ready.replace(targetSha256, targetSha256.slice(1)),
+        ready.replace(targetSha256, targetSha256.toUpperCase()),
+        ` ${ready}`,
+    ]) {
+        assert.throws(() => verify(malformed, report), /deployment receipts/);
+        assert.throws(() => verify(ready, malformed, report), /deployment receipts/);
+    }
+    assert.throws(() => verify(), /verified profile/);
+    assert.throws(() => verify(report, report, ''), /verified profile/);
+    assert.throws(() => verify(report.replace('user=10', 'user=0')), /verified profile/);
+    assert.throws(() => verify(report.replace('retained=11', 'retained=15')), /verified profile/);
+    assert.throws(() => verify(report.replace(' primaryVersionCode=110', '')), /ready Primary/);
+    assert.throws(() => verify(report.replace('=110', '=0')), /ready Primary/);
+    assert.throws(() => verify(report.replace('=110', '=2147483648')), /ready Primary/);
 });
 
 test('accepts only bounded positive integer deadlines', () => {

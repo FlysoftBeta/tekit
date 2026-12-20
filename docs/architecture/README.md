@@ -13,7 +13,7 @@ and VPN forwarding. Daemon performs device operations for one fixed Managed Prof
 
 | Entry point | Location | Responsibility |
 | --- | --- | --- |
-| Host installer | Node.js in `boot/` | Starts Bootstrap over an authorized ADB connection, verifies Primary deployment and reports Daemon assistance separately. [Host installer](../../boot/README.md) |
+| Host installer | Node.js in `boot/` | Starts Bootstrap over an authorized ADB connection, matches the installed APK digest to the host file and reports Daemon assistance separately. [Host installer](../../boot/README.md) |
 | `BootstrapMain` | `:bootstrap`, Android ADB shell | Selects or creates the Managed Profile, deploys Primary and confirms readiness through the Primary Settings receipt. [Bootstrap implementation](../implementation/bootstrap-helper.md) |
 | `DaemonMain` | `:daemon`, Android system UID 1000 | Serves the fixed Managed Profile and applies device policy and package operations in Main User. Establishes a separate session for each app instance. [Daemon implementation](../implementation/daemon.md) |
 | `PrimaryRuntime` | `app.tekit.primary` in `:app`, Managed Profile | Hosts Settings, status, app management and Dock. Manages the profile's apps locally and requests device operations through its Daemon session. |
@@ -164,7 +164,8 @@ saved pointer. Android refusal or failure on the saved target fails deployment.
 Bootstrap opens the real Primary `SettingsActivity` in the target profile and waits for that
 launch's matching receipt. Primary prepares the product record, including eligible installer
 configuration, and acknowledges when Settings is resumed and focused in the unlocked profile
-with management access. The host verifies deployment separately from Daemon assistance.
+with management access. Bootstrap confirms the pointer and installed package before reporting the
+base APK's SHA-256 to the host. The host verifies the digest independently of Daemon assistance.
 Companion setup uses the ready Primary session when the saved intent calls for it.
 [First install idea](../idea/first-install.md) · [Bootstrap implementation](../implementation/bootstrap-helper.md)
 

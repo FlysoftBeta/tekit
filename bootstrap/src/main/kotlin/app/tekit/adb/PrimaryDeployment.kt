@@ -12,7 +12,7 @@ import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 
-/** Deploys the tekit APK to Primary and reports its startup receipt. */
+/** Deploys the tekit APK to Primary and reports the verified deployment. */
 internal class PrimaryDeployment(
     private val apk: File,
     systemContext: Context,
@@ -21,6 +21,7 @@ internal class PrimaryDeployment(
     private val applyPrimaryPermissions: (Context, InstalledPrimary) -> Unit = ShellPermissions::applyToPrimary,
 ) {
     val versionCode: Int
+    private val stagedApkSha256: String
 
     init {
         val metadata = ApkMetadata.read(systemContext.packageManager, apk.path)
@@ -28,29 +29,36 @@ internal class PrimaryDeployment(
             throw BootstrapFailure("Expected an ${Endpoints.APP_PACKAGE} APK, got ${metadata.packageName}")
         }
         versionCode = metadata.versionCode
+        stagedApkSha256 = metadata.sha256
         Log.i(
             TAG,
             "APK ${metadata.packageName} versionCode=$versionCode " +
-                "versionName=${metadata.versionName} size=${metadata.size} md5=${metadata.md5} " +
-                "signature=${metadata.signature}",
+                "versionName=${metadata.versionName} size=${metadata.size}",
         )
     }
 
-    fun deploy(appConfigBase64: String? = null): InstalledPrimary {
-        val installed = deploymentLock().use {
-            holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
+    fun deploy(appConfigBase64: String? = null): InstalledPrimary =
+        deploymentLock().use {
+            val (installed, receipt) = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
                 val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
                 val primary = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
                     if (freshProfile) {
                         ShellInstaller.installForNewProfile(
                             apk, Endpoints.APP_PACKAGE, userId, shellContext.packageName,
+                            expectedSha256 = stagedApkSha256,
                         )
                     } else {
                         ensureOemReinstallWhitelist()
                         ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
                     }
-                    verifyInstalledPrimary(userId)
+                    val installedApk = verifyInstalledPrimary(userId)
+                    Log.i(
+                        TAG,
+                        "installed ${Endpoints.APP_PACKAGE} in user $userId versionCode=$versionCode at " +
+                            installedApk.sourceDir,
+                    )
+                    installedApk.sourceDir
                 }
                 requireWakeLock()
                 applyPrimaryPermissions(shellContext, primary)
@@ -60,13 +68,15 @@ internal class PrimaryDeployment(
                     Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
                 }
                 PrimaryStartup(primary.userId, versionCode).open(appConfigBase64)
-                primary
+                requireWakeLock()
+                profiles.requirePointerMatches(primary.userId)
+                val installedApk = verifyInstalledPrimary(primary.userId)
+                primary to installedApk.deploymentReceipt(primary, versionCode, stagedApkSha256)
             }
+            System.out.println(receipt)
+            System.out.flush()
+            installed
         }
-        System.out.println("$TAG: primary-ready user=${installed.userId} versionCode=$versionCode")
-        System.out.flush()
-        return installed
-    }
 
     private fun deploymentLock(): LocalServerSocket = try {
         LocalServerSocket("${Endpoints.APP_PACKAGE}.primary-deployment")
@@ -113,7 +123,7 @@ internal class PrimaryDeployment(
         )
     }
 
-    private fun verifyInstalledPrimary(userId: Int): String {
+    private fun verifyInstalledPrimary(userId: Int): InstalledPrimaryApk {
         val info = installedPackageInfo(userId)
         if (info.longVersionCode != versionCode.toLong()) {
             throw BootstrapFailure(
@@ -129,11 +139,7 @@ internal class PrimaryDeployment(
         if (sourceDir.isNullOrBlank()) {
             throw BootstrapFailure("${Endpoints.APP_PACKAGE} in user $userId has no APK source directory")
         }
-        Log.i(
-            TAG,
-            "installed ${Endpoints.APP_PACKAGE} in user $userId versionCode=${info.longVersionCode} at $sourceDir",
-        )
-        return sourceDir
+        return InstalledPrimaryApk(sourceDir, info.versionName, info.hasSplitApks)
     }
 
     private companion object {

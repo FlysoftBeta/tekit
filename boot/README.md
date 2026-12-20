@@ -92,7 +92,7 @@ directory, and the first existing file wins.
 | `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
 | `bootstrap` | Runs the pushed APK's `BootstrapMain` as uid 2000: `CLASSPATH=/data/local/tmp/tekit-install.apk app_process /system/bin --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config /data/local/tmp/tekit-installer-app-config.json]` | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
-| `install` | Reads `settings get global tekit_managed_profile_user`, then `pm list packages --user <id> app.tekit`, then `dumpsys package app.tekit` | The marker matches the reported Primary user and the package is installed there. The package dump succeeds and any parsed version code matches the reported version. |
+| `install` | Compares the SHA-256 in Bootstrap's deployment receipt with the APK selected in the device phase. | The digests match. The installer can now report the profile user and installed version. |
 | `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
@@ -109,8 +109,9 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
    user ID. The 14-package retention list applies to new profiles.
 3. Installs Primary, checks Profile Owner registration and applies the deployment permissions.
    Calls Android 9's Activity Manager to open the Primary settings page with a startup request
-   and any installer appConfig. The launch and receipt check share a 30-second deadline. A matching
-   receipt produces `tekit-adb: primary-ready user=<id> versionCode=<code>`.
+   and any installer appConfig. The launch and receipt check share a 30-second deadline.
+   After Settings confirms startup, Bootstrap reads the work profile pointer and installed package again. It checks the installed
+   base APK against the staged input and emits a [deployment receipt](../docs/implementation/protocol.md#bootstrap-回执).
 4. Attempts Daemon startup on the engineering-mode page and reports the independent `daemon-assist`
    result.
 

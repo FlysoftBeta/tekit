@@ -2,21 +2,19 @@
 
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
-// Primary in a new or verified tekit work profile. The installer verifies the managed App
-// package and target marker, and reports the optional daemon process observation.
+// Primary in a new or verified tekit work profile. The installer checks the receipt's APK digest
+// against the local APK and reports the optional daemon process observation.
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = require('./adb');
 const { DEFAULT_TIMEOUTS } = require('./config');
+const { apkSha256, isPrimaryReceiptLine, parsePrimaryReceipt } = require('./primary-receipt');
 
 const APP_PACKAGE = 'app.tekit';
 const MAIN_USER_ID = 0;
-const MAX_PROFILE_USER_ID = 99_999;
-const MANAGED_PROFILE_USER_KEY = 'tekit_managed_profile_user';
 const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
@@ -126,7 +124,6 @@ function createRun(options) {
         versionName: null,
         versionCode: null,
         profileUserId: null,
-        readyPrimary: null,
         daemonAssist: null,
         daemonPid: null,
         phases: [],
@@ -216,10 +213,6 @@ function skipUnfinished(run) {
             detail: 'not reached',
         });
     }
-}
-
-function sha256File(file) {
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
 function statFile(file) {
@@ -322,7 +315,7 @@ async function devicePhase(run, options) {
         );
     }
     run.apkSize = stat.size;
-    run.apkSha256 = sha256File(run.apk);
+    run.apkSha256 = await apkSha256(run.apk);
     if (options.adb !== undefined && options.adb !== null) {
         run.rootAdb = options.adb;
     } else {
@@ -485,14 +478,10 @@ async function bootstrapPhase(run, options) {
     const args = bootstrapArgs(REMOTE_APK, remoteAppConfig);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
     run.bootstrapLog = bootstrapLogText(run, result);
-    const lines = result.stdout.split(/\r?\n/);
-    const receipts = lines.filter((line) => /^tekit-adb: primary-ready(?:\s|$)/.test(line));
-    const receipt = receipts.length === 1
-        ? /^tekit-adb: primary-ready user=([1-9]\d{0,4}) versionCode=([1-9]\d{0,9})$/.exec(receipts[0])
-        : null;
-    const versionCode = Number(receipt?.[2]);
-    const ready = receipt !== null && versionCode <= 0x7fffffff;
-    if (result.timedOut && !ready) {
+    const lines = result.stdout.split(/\r*\n/);
+    const receipts = lines.filter(isPrimaryReceiptLine);
+    const receipt = receipts.length === 1 ? parsePrimaryReceipt(receipts[0]) : null;
+    if (result.timedOut && receipt === null) {
         throw new InstallerFailure(
             `the bootstrap helper did not report verified Primary readiness within ` +
             `${timeoutOf(run.config, 'bootstrapSec')}s.`,
@@ -505,10 +494,9 @@ async function bootstrapPhase(run, options) {
             helperOutput(result),
         );
     }
-    if (!ready) {
+    if (receipt === null) {
         throw new InstallerFailure('the bootstrap helper returned no valid managed Primary readiness result');
     }
-    run.readyPrimary = { userId: Number(receipt[1]), versionCode };
     const outcomes = lines.filter((line) => line.startsWith('tekit-adb: daemon-assist '));
     const outcome = outcomes.length === 1 ? /^tekit-adb: daemon-assist (process-observed|failed)$/.exec(outcomes[0]) : null;
     run.daemonAssist = result.timedOut ? 'timed-out' : outcome?.[1] ?? 'unreported';
@@ -517,99 +505,29 @@ async function bootstrapPhase(run, options) {
             options.log(`[installer] warning: ${oneLine(line)}`);
         }
     }
-    endPhase(run, 'passed', `Primary is ready in managed profile user ${run.readyPrimary.userId} (versionCode=${versionCode})`, options.log);
+    endPhase(run, 'passed', 'received the Primary readiness receipt', options.log);
+    return receipt;
 }
 
-/**
- * Reads the managed profile user id the device helper writes to Settings.Global, or throws when the
- * marker is absent, malformed or unreadable. A missing marker means the helper did not complete the
- * profile setup.
- */
-function readProfileUserId(run) {
-    const result = run.adb.shell(
-        ['settings', 'get', 'global', MANAGED_PROFILE_USER_KEY],
-        QUICK_TIMEOUT_MS,
-    );
-    if (!result.ok) {
-        throw new InstallerFailure(
-            `reading the bootstrap marker ${MANAGED_PROFILE_USER_KEY} failed:\n` +
-            describeResult(result),
-        );
-    }
-    const text = result.stdout.replace(/\r?\n$/, '');
-    const profileUserId = Number(text);
-    if (!/^[1-9]\d*$/.test(text) ||
-        !Number.isSafeInteger(profileUserId) || profileUserId > MAX_PROFILE_USER_ID) {
-        const shown = text === '' ? 'empty' : JSON.stringify(text);
-        throw new InstallerFailure(
-            `the bootstrap marker ${MANAGED_PROFILE_USER_KEY} was not written or is invalid ` +
-            `(${shown}); the helper did not write the managed profile user. Check the bootstrap ` +
-            `log, then rerun.\nadb shell settings get global ${MANAGED_PROFILE_USER_KEY}:\n` +
-            describeResult(result),
-        );
-    }
-    return profileUserId;
-}
-
-function profileUserIdText(run) {
-    return String(run.profileUserId);
-}
-
-/** The managed profile must hold the App package installed by the bootstrap. */
-function verifyManagedPackage(run) {
-    const user = profileUserIdText(run);
-    const result = run.adb.shell(
-        ['pm', 'list', 'packages', '--user', user, APP_PACKAGE],
-        QUICK_TIMEOUT_MS,
-    );
-    const installed = result.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .includes(`package:${APP_PACKAGE}`);
-    if (!result.ok || !installed) {
-        throw new InstallerFailure(
-            `${APP_PACKAGE} is not installed for managed profile user ${user} after the ` +
-            `bootstrap. adb shell pm list packages --user ${user} ${APP_PACKAGE} output:\n` +
-            describeResult(result),
-        );
-    }
-}
-
-async function installPhase(run, options) {
+function installPhase(run, options, receipt) {
     startPhase(run, 'install', options.log);
-    const profileUserId = readProfileUserId(run);
-    if (profileUserId !== run.readyPrimary.userId) {
+    const { userId, versionCode, versionName, sha256 } = receipt;
+    if (sha256 !== run.apkSha256) {
         throw new InstallerFailure(
-            `the bootstrap marker points to managed profile user ${profileUserId}, but the helper ` +
-            `verified Primary readiness in user ${run.readyPrimary.userId}. Ask the administrator to reconcile the target.`,
+            `the installed APK SHA-256 differs from the local APK. ` +
+            `Bootstrap reported ${sha256}. Expected ${run.apkSha256}.`,
         );
     }
-    run.profileUserId = profileUserId;
-    verifyManagedPackage(run);
-    const dumpResult = run.adb.shell(['dumpsys', 'package', APP_PACKAGE], DUMPSYS_TIMEOUT_MS);
-    if (!dumpResult.ok) {
-        throw new InstallerFailure(
-            `adb shell dumpsys package ${APP_PACKAGE} failed:\n${describeResult(dumpResult)}`,
-        );
-    }
-    const versionCodeText = /versionCode=(\d+)/.exec(dumpResult.stdout)?.[1];
-    const versionName = /versionName=(\S+)/.exec(dumpResult.stdout)?.[1] ?? null;
-    const installedVersion = Number(versionCodeText);
-    if (Number.isSafeInteger(installedVersion) && installedVersion !== run.readyPrimary.versionCode) {
-        throw new InstallerFailure(
-            `the installed APK has versionCode=${installedVersion}, but Primary reported readiness with ` +
-            `versionCode=${run.readyPrimary.versionCode}.`,
-        );
-    }
-    run.versionCode = run.readyPrimary.versionCode;
+    run.profileUserId = userId;
+    run.versionCode = versionCode;
     run.versionName = versionName;
-    const versionDetail = run.versionCode !== null && run.versionName !== null
-        ? `versionName=${run.versionName} versionCode=${run.versionCode}`
-        : `versionCode=${run.versionCode}`;
+    const versionDetail = versionName === null
+        ? `versionCode=${versionCode}`
+        : `versionName=${versionName} versionCode=${versionCode}`;
     endPhase(
         run,
         'passed',
-        `${versionDetail}; managed profile user ${run.profileUserId}`,
+        `${versionDetail}; managed profile user ${userId}`,
         options.log,
     );
 }
@@ -719,13 +637,14 @@ function cleanupPushed(run, options) {
 async function execute(run, options) {
     await devicePhase(run, options);
     await unlockPhase(run, options);
+    let receipt;
     try {
         await pushPhase(run, options);
-        await bootstrapPhase(run, options);
+        receipt = await bootstrapPhase(run, options);
     } finally {
         cleanupPushed(run, options);
     }
-    await installPhase(run, options);
+    installPhase(run, options, receipt);
     await daemonPhase(run, options);
     donePhase(run, options);
 }
@@ -834,7 +753,6 @@ module.exports = {
     APP_PACKAGE,
     BOOTSTRAP_CLASS,
     DAEMON_NAME,
-    MANAGED_PROFILE_USER_KEY,
     PHASE_NAMES,
     SETTINGS_ACTIVITY,
     REMOTE_APP_CONFIG,

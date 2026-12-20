@@ -18,7 +18,8 @@ const USAGE = `Usage: node boot/installer/index.js [options]
 Unlock Main User and authorize this host over ADB. The installer pushes the App APK and any
 optional appConfig. Bootstrap creates a managed profile when Android permits it, or verifies
 an existing unlocked tekit-managed profile. It checks the Primary page's readiness and reports
-optional daemon assistance separately. Existing profiles are never pruned.
+optional daemon assistance separately. The installer checks the reported APK digest against the
+local file. Existing profiles are never pruned.
 
 Options:
   --config <path>   Installer config. Default: boot/config/installer.json.
@@ -74,9 +75,10 @@ function parseArgs(argv) {
 }
 
 function printSuccess(run) {
+    const versionCodeText = `(versionCode ${run.versionCode})`;
     const version = run.versionName === null
-        ? '(version unknown)'
-        : `${run.versionName}${run.versionCode === null ? '' : ` (versionCode ${run.versionCode})`}`;
+        ? versionCodeText
+        : `${run.versionName} ${versionCodeText}`;
     console.log('');
     console.log(`installer: Primary deployed on ${run.serial}`);
     console.log(`  ${APP_PACKAGE} ${version}`);

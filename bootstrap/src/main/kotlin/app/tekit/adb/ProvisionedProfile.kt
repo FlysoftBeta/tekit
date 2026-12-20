@@ -77,6 +77,14 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         return InstalledPrimary(userId, sourceDir)
     }
 
+    fun requirePointerMatches(userId: Int) {
+        if (readPointer() != userId.toString()) {
+            throw BootstrapFailure(
+                "The ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer does not match work profile user $userId",
+            )
+        }
+    }
+
     fun requireExistingProfile(): Int {
         val pointer = readPointer()
             ?: throw BootstrapFailure("Missing ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")

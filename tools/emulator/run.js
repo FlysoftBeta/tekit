@@ -9,6 +9,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
+const { apkSha256, isPrimaryReceiptLine, parsePrimaryReceipt } = require('../../boot/installer/primary-receipt');
 
 const avds = new Map([
     ['tekit28_test', { api: '28', systemInstaller: 'com.google.android.packageinstaller', restoreInstaller: true }],
@@ -430,7 +431,7 @@ function requireLockedPreflightSuccess(stdout, stderr) {
     }
 }
 
-function requireManagedProfileSuccess(output, verifyRelaunch = false) {
+function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = false) {
     const lines = adbLines(output);
     const reports = lines.filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
     const report = reports.length === 1 &&
@@ -439,17 +440,27 @@ function requireManagedProfileSuccess(output, verifyRelaunch = false) {
         throw new Error('The managed profile test did not report a verified profile and a ready Primary version');
     }
     const user = report[1];
-    const receipt = `tekit-adb: primary-ready user=${user} versionCode=${report[2]}`;
-    const ready = lines.filter((line) => line.startsWith('tekit-adb: primary-ready'));
-    if (ready.length !== (verifyRelaunch ? 2 : 1) || ready.some((line) => line !== receipt) ||
-        lines.lastIndexOf(receipt) >= lines.indexOf(reports[0])) {
+    const userId = Number(user);
+    const versionCode = Number(report[2]);
+    const completion = lines.indexOf(reports[0]);
+    const ready = lines.flatMap((line, index) => isPrimaryReceiptLine(line)
+        ? [{ index, receipt: parsePrimaryReceipt(line) }]
+        : []);
+    if (ready.length !== (verifyRelaunch ? 2 : 1) || ready.at(-1).index >= completion ||
+        ready.some(({ receipt }) => receipt?.userId !== userId || receipt.versionCode !== versionCode)) {
         throw new Error(`Expected matching Primary deployment receipts for work profile user ${user}`);
+    }
+    for (const { receipt } of ready) {
+        if (receipt.sha256 !== targetSha256) {
+            throw new Error(`Expected Primary APK SHA-256 ${targetSha256} for work profile user ${user}, ` +
+                `received ${receipt.sha256}`);
+        }
     }
     if (verifyRelaunch) {
         const relaunch = lines.indexOf(`MANAGED_PROFILE_RELAUNCH_OK user=${user}`);
         const reinstall = lines.indexOf(`MANAGED_PROFILE_REINSTALL_OK user=${user}`);
-        if (lines.indexOf(receipt) >= relaunch || relaunch >= lines.lastIndexOf(receipt) ||
-            lines.lastIndexOf(receipt) >= reinstall || reinstall >= lines.indexOf(reports[0])) {
+        if (ready[0].index >= relaunch || relaunch >= ready[1].index ||
+            ready[1].index >= reinstall || reinstall >= completion) {
             throw new Error(`Expected a Primary relaunch and reinstall for work profile user ${user}`);
         }
     }
@@ -547,6 +558,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     };
     const listUsers = ['shell', 'pm', 'list', 'users'];
     requireOnlyMainUser(await requireAdb(listUsers));
+    const targetSha256 = await apkSha256(target);
     await requireAdb(['push', target, managedProfileFixture], installTimeout);
     if (lockedPreflight) {
         await requireAdb(['shell', 'locksettings', 'set-disabled', 'false']);
@@ -559,7 +571,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
     const statusSharing = Boolean(testApk && !installFixture);
     const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
-    const profileUser = requireManagedProfileSuccess(result.stdout, !statusSharing);
+    const profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing);
     if (!testApk) return;
 
     if (installFixture) {

@@ -19,7 +19,6 @@ import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
-import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -48,7 +47,13 @@ internal object ShellInstaller {
     }
 
     /** Installs only for a newly created profile, using the shell package as the installer. */
-    fun installForNewProfile(apk: File, packageName: String, userId: Int, shellPackage: String) {
+    fun installForNewProfile(
+        apk: File,
+        packageName: String,
+        userId: Int,
+        shellPackage: String,
+        expectedSha256: String,
+    ) {
         requireValidUserId(userId)
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")
@@ -63,7 +68,7 @@ internal object ShellInstaller {
             installSession(apk, packageName, userId, shellPackage, replace = false)
             return
         }
-        requireMatchingApk(apk, existing, packageName)
+        requireMatchingApk(existing, packageName, expectedSha256)
         val status = mapped("install the existing $packageName for work profile user $userId") {
             packageManager.installExistingPackageAsUser(packageName, userId, 0, PackageManager.INSTALL_REASON_USER)
         }
@@ -73,7 +78,7 @@ internal object ShellInstaller {
         val installed = mapped("read the installed $packageName for work profile user $userId") {
             packageManager.getPackageInfo(packageName, 0, userId)
         } ?: throw BootstrapFailure("Android did not report $packageName installed in work profile user $userId")
-        requireMatchingApk(apk, installed, packageName)
+        requireMatchingApk(installed, packageName, expectedSha256)
     }
 
     private fun installSession(apk: File, packageName: String, userId: Int, installerPackage: String, replace: Boolean) {
@@ -125,29 +130,13 @@ internal object ShellInstaller {
         )
     }
 
-    private fun requireMatchingApk(apk: File, info: PackageInfo, packageName: String) {
-        val sourceDir = info.applicationInfo?.sourceDir
+    private fun requireMatchingApk(info: PackageInfo, packageName: String, expectedSha256: String) {
+        val sourceDir = info.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }
             ?: throw BootstrapFailure("the device's existing $packageName has no readable base APK")
-        val matches = mapped("compare the requested and existing APKs for $packageName") {
-            info.splitNames.isNullOrEmpty() && apk.sha256().contentEquals(File(sourceDir).sha256())
-        }
-        if (!matches) {
+        if (info.hasSplitApks || apkSha256(File(sourceDir)) != expectedSha256) {
             throw BootstrapFailure("The device already has a different APK for $packageName. Use a deployment " +
                 "package that matches the installed APK.")
         }
-    }
-
-    private fun File.sha256(): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
-        inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val bytes = input.read(buffer)
-                if (bytes < 0) break
-                digest.update(buffer, 0, bytes)
-            }
-        }
-        return digest.digest()
     }
 
     /** Wraps the raw session binder in the public type, whose byte protocol matches the release. */

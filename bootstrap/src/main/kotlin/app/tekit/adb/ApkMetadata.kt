@@ -8,17 +8,13 @@ import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import java.security.NoSuchAlgorithmException
 
 /** The subset of APK metadata the bootstrap reads from the pushed APK for validation and logging. */
 internal data class ApkMetadata(
     val packageName: String,
     val versionCode: Int,
     val versionName: String,
-    /** Lower-case hex MD5 of the signer's DER certificate. */
-    val signature: String,
-    /** Lower-case hex MD5 of the APK file. */
-    val md5: String,
+    val sha256: String,
     val size: Long,
 ) {
     companion object {
@@ -61,16 +57,15 @@ internal data class ApkMetadata(
             val versionCode = requireApkVersionCode(apkPath, info.longVersionCode)
             val versionName = info.versionName?.takeIf { it.isNotBlank() }
                 ?: versionCode.toString()
-            val signature = signerOf(info)
-                ?: throw BootstrapFailure("the APK $apkPath has no signature")
-            val (md5, size) = digestOf(apk)
+            if (signerOf(info) == null) {
+                throw BootstrapFailure("the APK $apkPath has no signature")
+            }
             return ApkMetadata(
                 packageName = packageName,
                 versionCode = versionCode,
                 versionName = versionName,
-                signature = md5Hex(signature.toByteArray()),
-                md5 = md5,
-                size = size,
+                sha256 = apkSha256(apk),
+                size = apk.length(),
             )
         }
 
@@ -83,43 +78,41 @@ internal data class ApkMetadata(
             @Suppress("DEPRECATION")
             return info.signatures?.firstOrNull()
         }
-
-        /** Streams the APK once, returning both the file MD5 and the number of bytes read. */
-        private fun digestOf(apk: File): Pair<String, Long> {
-            val digest = try {
-                MessageDigest.getInstance("MD5")
-            } catch (missing: NoSuchAlgorithmException) {
-                throw BootstrapFailure("MD5 is unavailable: ${missing.describe()}", missing)
-            }
-            var size = 0L
-            try {
-                apk.inputStream().use { input ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        digest.update(buffer, 0, read)
-                        size += read
-                    }
-                }
-            } catch (failure: IOException) {
-                throw BootstrapFailure("could not read $apk: ${failure.describe()}", failure)
-            }
-            return md5Hex(digest.digest()) to size
-        }
-
-        private fun md5Hex(bytes: ByteArray): String = buildString(bytes.size * 2) {
-            for (byte in bytes) {
-                val value = byte.toInt() and 0xff
-                append(HEX[value ushr 4])
-                append(HEX[value and 0x0f])
-            }
-        }
-
-        private const val BUFFER_SIZE = 64 * 1024
-        private const val HEX = "0123456789abcdef"
     }
 }
+
+internal val PackageInfo.hasSplitApks: Boolean
+    get() = !splitNames.isNullOrEmpty() || !applicationInfo?.splitSourceDirs.isNullOrEmpty()
+
+internal fun apkSha256(apk: File): String {
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    try {
+        apk.inputStream().use { input ->
+            val buffer = ByteArray(BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                sha256.update(buffer, 0, read)
+            }
+        }
+    } catch (failure: IOException) {
+        throw BootstrapFailure("could not read $apk: ${failure.describe()}", failure)
+    } catch (failure: SecurityException) {
+        throw BootstrapFailure("the shell uid is not allowed to read $apk: ${failure.describe()}", failure)
+    }
+    return sha256.digest().lowercaseHex()
+}
+
+private fun ByteArray.lowercaseHex(): String = buildString(size * 2) {
+    for (byte in this@lowercaseHex) {
+        val value = byte.toInt() and 0xff
+        append(HEX[value ushr 4])
+        append(HEX[value and 0x0f])
+    }
+}
+
+private const val BUFFER_SIZE = 64 * 1024
+private const val HEX = "0123456789abcdef"
 
 internal fun requireApkVersionCode(apkPath: String, versionCode: Long): Int {
     if (versionCode !in 1L..Int.MAX_VALUE.toLong()) {

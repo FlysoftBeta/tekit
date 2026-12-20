@@ -75,6 +75,21 @@ class ProvisionedProfileTest {
     }
 
     @Test
+    fun requiresTheSavedPointerToStillMatchTheSelectedProfile() {
+        val android = readyAndroid()
+        val profiles = ProvisionedProfile(android)
+        val primary = install(android)
+        profiles.requirePointerMatches(primary.userId)
+
+        for (pointer in listOf("11", "010", null)) {
+            android.pointer = pointer
+            assertThrows(BootstrapFailure::class.java) { profiles.requirePointerMatches(primary.userId) }
+            assertEquals(pointer, android.pointer)
+        }
+        assertEquals(listOf("install:10:false"), android.operations)
+    }
+
+    @Test
     fun creationPolicyDenialAndInaccessibleServicesDoNotWriteAnything() {
         listOf<FakeAndroid.() -> Unit>(
             { allowCreation = false },
