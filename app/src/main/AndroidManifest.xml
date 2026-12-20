@@ -93,6 +93,26 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".dock.files.DockDocumentActivity"
+            android:directBootAware="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/dock_files_open"
+            android:noHistory="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:scheme="content"
+                    android:host="${applicationId}.dock-documents"
+                    android:path="/document/open-dock"
+                    android:mimeType="application/vnd.app.tekit.dock" />
+            </intent-filter>
+        </activity>
+
         <receiver android:name=".InstallStatusReceiver" android:exported="false" />
 
         <activity
@@ -250,6 +270,18 @@
             android:authorities="app.tekit.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".dock.files.DockDocumentsProvider"
+            android:authorities="${applicationId}.dock-documents"
+            android:directBootAware="false"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
         <provider
             android:name=".sharing.ProfileStatusProvider"

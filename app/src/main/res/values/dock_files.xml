@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dock_files_root">Tekit</string>
+    <string name="dock_files_open">打开 Dock</string>
+</resources>
