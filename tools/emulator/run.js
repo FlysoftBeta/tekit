@@ -3,7 +3,7 @@
 
 const { spawn } = require('node:child_process');
 const { randomInt } = require('node:crypto');
-const { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -17,15 +17,18 @@ const adbTimeout = 10_000;
 const installTimeout = 120_000;
 const cleanupTimeout = 5_000;
 const outputLimit = 8 * 1024 * 1024;
+const managedProfileFixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
+const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
+  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk>
 
 Options:
   --sdk <dir>              Android SDK directory
   --boot-timeout <seconds>  Emulator startup deadline (default 240)
-  --test-timeout <seconds>  Instrumentation deadline (default 180)`;
+  --test-timeout <seconds>  Device test deadline (default 180)`;
 
 function seconds(value, option) {
     const number = Number(value);
@@ -42,6 +45,7 @@ function parseOptions(args) {
             help: { type: 'boolean', short: 'h' },
             avd: { type: 'string' },
             smoke: { type: 'boolean' },
+            'managed-profile-smoke': { type: 'boolean' },
             'test-apk': { type: 'string' },
             'target-apk': { type: 'string' },
             runner: { type: 'string' },
@@ -58,8 +62,13 @@ function parseOptions(args) {
         }
     }
     if (values.smoke) {
-        if (values['test-apk'] || values['target-apk'] || values.runner) {
-            throw new Error('--smoke cannot be combined with APK or runner options');
+        if (values['managed-profile-smoke'] || values['test-apk'] || values['target-apk'] || values.runner) {
+            throw new Error('--smoke cannot be combined with device test options');
+        }
+    } else if (values['managed-profile-smoke']) {
+        if (values.avd !== 'tekit28_test') throw new Error('--managed-profile-smoke requires tekit28_test');
+        if (!values['target-apk'] || values['test-apk'] || values.runner) {
+            throw new Error('--managed-profile-smoke requires --target-apk and cannot use instrumentation options');
         }
     } else if (!values['test-apk'] || !values.runner) {
         throw new Error('instrumentation requires --test-apk and --runner');
@@ -71,6 +80,7 @@ function parseOptions(args) {
     return {
         avd: values.avd,
         api: avds.get(values.avd),
+        managedProfileSmoke: Boolean(values['managed-profile-smoke']),
         sdk: values.sdk,
         testApk: values['test-apk'],
         targetApk: values['target-apk'],
@@ -335,6 +345,42 @@ function emulatorArguments(avd, port, reportPort, userdataImage) {
     ];
 }
 
+function requireOnlyMainUser(output) {
+    const lines = adbLines(output.trim()).map((line) => line.trim());
+    if (lines.length !== 2 || lines[0] !== 'Users:' || !/^UserInfo\{0:[^{}]+:[\da-f]+\}(?: running)?$/i.test(lines[1])) {
+        throw new Error(`Expected only Android user 0, received ${output.trim()}`);
+    }
+}
+
+function requireManagedProfileSuccess(output) {
+    const reports = adbLines(output).filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
+    const report = reports.length === 1 &&
+        /^MANAGED_PROFILE_SMOKE_OK user=[1-9]\d{0,4} retained=(?:[1-9]|1[0-4]) primaryVersionCode=([1-9]\d{0,9})$/.exec(reports[0]);
+    if (!report || Number(report[1]) > 2_147_483_647) {
+        throw new Error('The managed profile test did not report a verified profile and a ready Primary version');
+    }
+}
+
+async function runManagedProfileSmoke(adb, target, timeout) {
+    const requireAdb = async (args, deadline) => {
+        const result = await adb(args, deadline);
+        if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
+        return result.stdout.trim();
+    };
+    requireOnlyMainUser(await requireAdb(['shell', 'pm', 'list', 'users']));
+    await requireAdb(['push', target, managedProfileFixture], installTimeout);
+    await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
+    await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
+    const result = await adb([
+        'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
+        managedProfileEntry, managedProfileFixture,
+    ], timeout);
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
+    requireManagedProfileSuccess(result.stdout);
+}
+
 async function run(options, controller) {
     const sdk = options.sdk ?? process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? localSdk();
     if (!sdk) throw new Error('Set --sdk, ANDROID_HOME, ANDROID_SDK_ROOT or local.properties sdk.dir');
@@ -370,13 +416,19 @@ async function run(options, controller) {
             userdataDirectory = mkdtempSync(path.join(temporary, 'emulator-userdata-'));
         }
         const userdataImage = userdataDirectory && path.join(userdataDirectory, 'userdata-qemu.img');
+        if (options.managedProfileSmoke && (!userdataImage || existsSync(userdataImage))) {
+            throw new Error('The managed profile test requires a fresh temporary userdata image');
+        }
         controller.signal.throwIfAborted();
         reservation.release();
         emulator = launchEmulator(emulatorFile,
             emulatorArguments(options.avd, reservation.port, report.port, userdataImage), controller, env);
         console.log(`Starting ${options.avd} on ${serial}`);
         await waitForBoot(adb, report, options, controller.signal);
-        if (testApk) {
+        if (options.managedProfileSmoke) {
+            await runManagedProfileSmoke(adb, target, options.testTimeout);
+            outcome = `Managed profile smoke passed on ${serial}`;
+        } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
                 if (!apk) continue;
                 const result = await adb(['install', '-r', ...flags, apk], installTimeout);
@@ -434,6 +486,8 @@ async function main() {
     }
 }
 
-module.exports = { adbLines, emulatorArguments, instrumentationCount, parseOptions };
+module.exports = {
+    adbLines, emulatorArguments, instrumentationCount, parseOptions, requireManagedProfileSuccess, requireOnlyMainUser,
+};
 
 if (require.main === module) void main();

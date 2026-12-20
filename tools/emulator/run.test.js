@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { adbLines, emulatorArguments, instrumentationCount, parseOptions } = require('./run');
+const {
+    adbLines, emulatorArguments, instrumentationCount, parseOptions, requireManagedProfileSuccess, requireOnlyMainUser,
+} = require('./run');
 
 test('parses Windows emulator console replies without changing the AVD name', () => {
     for (const newline of ['\n', '\r\n', '\r\r\n']) {
@@ -31,6 +33,38 @@ test('accepts self-targeting instrumentation and an optional separate target', (
     assert.equal(options.runner, runner);
     assert.throws(() => parseOptions([...api28, '--test-apk', 'test.apk', '--runner', 'x/y;id']), /component/);
     assert.throws(() => parseOptions([...api28, ...instrumentation, '--target-apk=']), /nonempty/);
+});
+
+test('requires the Android 9 test AVD and a dedicated APK for the managed profile test', () => {
+    const managed = ['--managed-profile-smoke', '--target-apk', 'app-debug.apk'];
+    const options = parseOptions([...api28, ...managed]);
+    assert.equal(options.managedProfileSmoke, true);
+    assert.equal(options.targetApk, 'app-debug.apk');
+    assert.equal(parseOptions([...api28, '--smoke']).managedProfileSmoke, false);
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed]), /requires tekit28_test/);
+    assert.throws(() => parseOptions([...api28, '--managed-profile-smoke']), /requires --target-apk/);
+    assert.throws(() => parseOptions([...api28, ...managed, '--smoke']), /cannot be combined/);
+    assert.throws(() => parseOptions([...api28, ...managed, ...instrumentation]), /instrumentation options/);
+});
+
+test('requires the fresh emulator user inventory to contain only user 0', () => {
+    const main = 'Users:\r\r\n\tUserInfo{0:Owner:13} running';
+    assert.doesNotThrow(() => requireOnlyMainUser(main));
+    assert.throws(() => requireOnlyMainUser(`${main}\r\n\tUserInfo{10:Work:30}`), /only Android user 0/);
+    assert.throws(() => requireOnlyMainUser(main.replace('{0:', '{10:')), /only Android user 0/);
+    assert.throws(() => requireOnlyMainUser('Error: unable to get users'), /only Android user 0/);
+});
+
+test('requires one verified managed profile and Primary version from the device', () => {
+    const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
+    assert.doesNotThrow(() => requireManagedProfileSuccess(`${report}\r\r\n`));
+    assert.throws(() => requireManagedProfileSuccess(''), /verified profile/);
+    assert.throws(() => requireManagedProfileSuccess(`${report}\n${report}\n`), /verified profile/);
+    assert.throws(() => requireManagedProfileSuccess(report.replace('user=10', 'user=0')), /verified profile/);
+    assert.throws(() => requireManagedProfileSuccess(report.replace('retained=11', 'retained=15')), /verified profile/);
+    assert.throws(() => requireManagedProfileSuccess(report.replace(' primaryVersionCode=110', '')), /ready Primary/);
+    assert.throws(() => requireManagedProfileSuccess(report.replace('=110', '=0')), /ready Primary/);
+    assert.throws(() => requireManagedProfileSuccess(report.replace('=110', '=2147483648')), /ready Primary/);
 });
 
 test('accepts only bounded positive integer deadlines', () => {
