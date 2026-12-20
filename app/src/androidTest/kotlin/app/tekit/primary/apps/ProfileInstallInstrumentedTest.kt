@@ -198,16 +198,7 @@ class ProfileInstallInstrumentedTest {
             }
         }
         assertEquals(R.string.install_source_restricted, blocked.messageId)
-        assertThrows(
-            "PackageManager found the fixture after its install was blocked",
-            PackageManager.NameNotFoundException::class.java,
-        ) {
-            app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
-        }
-        assertTrue(
-            "ProfileApps listed the fixture after its install was blocked",
-            ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
-        )
+        assertFixtureAbsent(app, "the blocked install")
     }
 
     private fun assertOfflineUi(app: TekitApplication, device: UiDevice) {
@@ -338,6 +329,24 @@ class ProfileInstallInstrumentedTest {
         fun shown(text: String, description: String): UiObject2 =
             requireObject(device, By.pkg(app.packageName).text(text), description)
 
+        fun assertInstallActivityFocused() {
+            var focused = false
+            instrumentation.runOnMainSync {
+                focused = activity.lifecycle.currentState == Lifecycle.State.RESUMED && activity.hasWindowFocus()
+            }
+            assertTrue("The original InstallActivity must be resumed and focused", focused)
+        }
+
+        fun tapAction(id: Int, description: String) {
+            val label = shown(app.getString(id), description)
+            val control = checkNotNull(generateSequence(label) { it.parent }.take(6).firstOrNull { it.isClickable }) {
+                "$description must have a clickable control"
+            }
+            assertTrue("$description must be enabled", control.isEnabled)
+            assertInstallActivityFocused()
+            control.click()
+        }
+
         try {
             shown(FIXTURE_LABEL, "Tekit install fixture label")
             shown(app.getString(R.string.install_package_name, FIXTURE_PACKAGE), "Tekit install fixture package")
@@ -345,32 +354,44 @@ class ProfileInstallInstrumentedTest {
                 app.getString(R.string.install_version, FIXTURE_VERSION_NAME, FIXTURE_VERSION_CODE),
                 "Tekit install fixture version",
             )
-            val label = shown(app.getString(R.string.install_action_install), "Tekit Install action")
-            val install = checkNotNull(generateSequence(label) { it.parent }.take(6).firstOrNull { it.isClickable }) {
-                "Tekit Install action must have a clickable control"
-            }
-            assertTrue("Tekit Install action must be enabled", install.isEnabled)
-            assertEquals("Tekit must be in the foreground", app.packageName, device.currentPackageName)
-            install.click()
+            tapAction(R.string.install_action_install, "Tekit Install action")
+            tapFixtureInstallerButton(device, installerPackage, "Cancel", "Initial install")
 
-            confirmFixtureInstall(device, installerPackage, "Install")
-            shown(app.getString(R.string.install_done), "Tekit successful installation result")
-            assertEquals("Tekit must display the result in the foreground", app.packageName, device.currentPackageName)
+            // Tekit can append the system installer's reason on a new line.
+            val cancelled = Pattern.quote(app.getString(R.string.install_cancelled))
+            requireObject(
+                device,
+                By.pkg(app.packageName).text(Pattern.compile("$cancelled(?:\n.*)?", Pattern.DOTALL)),
+                "Tekit cancelled installation result",
+            )
+            val done = app.getString(R.string.install_done)
+            assertFalse("Tekit showed success after cancellation", device.hasObject(By.pkg(app.packageName).text(done)))
+            assertFixtureAbsent(app, "installation cancellation")
+
+            tapAction(R.string.install_retry, "Tekit Retry action")
+            tapFixtureInstallerButton(device, installerPackage, "Install", "Install retry")
+            shown(done, "Tekit successful installation result after retry")
+            assertInstallActivityFocused()
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
     }
 
-    private fun confirmFixtureInstall(device: UiDevice, installerPackage: String, operation: String) {
+    private fun tapFixtureInstallerButton(
+        device: UiDevice,
+        installerPackage: String,
+        buttonText: String,
+        operation: String,
+    ) {
         requireObject(device, By.pkg(installerPackage).text(FIXTURE_LABEL), "$operation fixture label")
-        val install = requireObject(
+        val button = requireObject(
             device,
             By.pkg(installerPackage).clazz(Button::class.java)
-                .text(Pattern.compile("Install", Pattern.CASE_INSENSITIVE)).clickable(true).enabled(true),
-            "$operation confirmation button",
+                .text(Pattern.compile(Pattern.quote(buttonText), Pattern.CASE_INSENSITIVE)).clickable(true).enabled(true),
+            "$operation $buttonText button",
         )
         assertEquals("The system installer must be in the foreground", installerPackage, device.currentPackageName)
-        install.click()
+        button.click()
     }
 
     private fun installFixtureWithConfirmation(
@@ -387,7 +408,7 @@ class ProfileInstallInstrumentedTest {
                     ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
                         assertFalse("$operation requested confirmation twice", confirmationShown)
                         app.startActivity(systemActivityIntent(app, intent, installerPackage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        confirmFixtureInstall(device, installerPackage, operation)
+                        tapFixtureInstallerButton(device, installerPackage, "Install", operation)
                         confirmationShown = true
                     }
                 }
@@ -399,6 +420,19 @@ class ProfileInstallInstrumentedTest {
         }
         assertTrue("$operation must request system confirmation", confirmationShown)
         assertNull("$operation returned a warning", warning)
+    }
+
+    private fun assertFixtureAbsent(app: TekitApplication, operation: String) {
+        assertThrows(
+            "PackageManager found $FIXTURE_PACKAGE after $operation",
+            PackageManager.NameNotFoundException::class.java,
+        ) {
+            app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
+        }
+        assertTrue(
+            "ProfileApps listed $FIXTURE_PACKAGE after $operation",
+            ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
+        )
     }
 
     private fun assertFixtureInstalled(app: TekitApplication) {
@@ -473,16 +507,7 @@ class ProfileInstallInstrumentedTest {
                 "My Apps still displays $FIXTURE_PACKAGE after uninstall",
                 device.wait(Until.gone(fixturePackage), 8_000) == true,
             )
-            assertThrows(
-                "PackageManager still finds $FIXTURE_PACKAGE after uninstall",
-                PackageManager.NameNotFoundException::class.java,
-            ) {
-                app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
-            }
-            assertTrue(
-                "ProfileApps still lists $FIXTURE_PACKAGE after uninstall",
-                ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
-            )
+            assertFixtureAbsent(app, "uninstall")
 
             val tasks = checkNotNull(app.getSystemService(ActivityManager::class.java))
             val settingsTask = checkNotNull(tasks.appTasks.singleOrNull { it.taskInfo?.id == settings.taskId }) {
