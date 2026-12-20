@@ -18,18 +18,6 @@ internal data class CompanionSetupState(
     val mdmserviceUid: Int?,
 )
 
-internal data class CompanionSetupJournal(
-    val state: CompanionSetupState,
-    val vpnBeforeSetup: LegacySetupVpn? = null,
-)
-
-/** A read-only recovery guard for version 1 setup journals. */
-internal data class LegacySetupVpn(val alwaysOnPackage: String?, val lockdown: Boolean) {
-    fun canRestoreDns(currentPackage: String?, currentLockdown: Boolean): Boolean =
-        (alwaysOnPackage.isNullOrEmpty() || alwaysOnPackage == currentPackage) &&
-            (!lockdown || (!currentPackage.isNullOrEmpty() && currentLockdown))
-}
-
 /**
  * The side effects of one `companion.setup`, bound by the handler to the main-user settings,
  * package service, installer, ensure engine and MDM providers.
@@ -40,13 +28,10 @@ internal interface CompanionSetupSteps {
     /** Whether the Primary has recorded the policy the post-install ensure is to apply. */
     fun hasRecordedPolicy(): Boolean
 
-    /**
-     * Reads the operation journal captured by an interrupted setup, or returns null when no journal
-     * is stored. A malformed journal is an error, not an absent journal.
-     */
-    fun readPreviousJournal(): CompanionSetupJournal?
+    /** Reads the stored operation journal as text, or returns null when no journal is stored. */
+    fun readPreviousJournal(): String?
 
-    fun checkRecoverySafety(journal: CompanionSetupJournal)
+    fun checkRecoverySafety(state: CompanionSetupState)
 
     /** Clears the operation journal; the stored value must be gone after this returns. */
     fun clearJournal()
@@ -133,7 +118,16 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             }
         }
         stage("recover the previous setup journal") {
-            val previous = steps.readPreviousJournal() ?: return@stage
+            val stored = steps.readPreviousJournal() ?: return@stage
+            val previous = try {
+                CompanionSetupJournalCodec.decode(stored)
+            } catch (failure: IllegalArgumentException) {
+                throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "the setup journal is not valid: ${failure.describe()}",
+                    failure,
+                )
+            }
             steps.checkRecoverySafety(previous)
             var recoveryFailed = false
             fun recover(what: String, block: () -> Unit) {
@@ -143,10 +137,10 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             }
 
             recover("restore the main Private DNS of the previous setup") {
-                steps.restorePrivateDns(previous.state.privateDns)
+                steps.restorePrivateDns(previous.privateDns)
             }
             recover("restore mdmservice for the previous setup") {
-                steps.restoreMdmservice(previous.state.mdmserviceUid)
+                steps.restoreMdmservice(previous.mdmserviceUid)
             }
             if (!recoveryFailed) {
                 recover("clear the previous setup journal") { steps.clearJournal() }

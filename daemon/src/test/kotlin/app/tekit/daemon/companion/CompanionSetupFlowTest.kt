@@ -83,7 +83,7 @@ class CompanionSetupFlowTest {
 
     @Test
     fun aMissingPolicyFailsBeforeAnyDeviceWriteOrJournalRecovery() {
-        val steps = FakeSteps(recordedPolicy = false, initialJournal = PREVIOUS_STATE)
+        val steps = FakeSteps(recordedPolicy = false, initialJournal = PREVIOUS_JOURNAL)
 
         val result = CompanionSetupFlow(steps).run()
 
@@ -96,7 +96,7 @@ class CompanionSetupFlowTest {
         )
         assertEquals(listOf("stop-ensure", "check-policy", "restart-ensure"), steps.events)
         assertFalse("read-journal" in steps.events)
-        assertEquals(PREVIOUS_STATE, steps.journal)
+        assertEquals(PREVIOUS_JOURNAL, steps.journal)
     }
 
     @Test
@@ -167,7 +167,7 @@ class CompanionSetupFlowTest {
 
     @Test
     fun recoversThePreviousJournalBeforeCapturingANewState() {
-        val steps = FakeSteps(initialJournal = PREVIOUS_STATE)
+        val steps = FakeSteps(initialJournal = PREVIOUS_JOURNAL)
 
         val result = CompanionSetupFlow(steps).run()
 
@@ -198,11 +198,11 @@ class CompanionSetupFlowTest {
             steps.events,
         )
         assertEquals(
-            listOf(PREVIOUS_STATE.state.privateDns, STATE.privateDns),
+            listOf(PREVIOUS_STATE.privateDns, STATE.privateDns),
             steps.restoredDns,
         )
         assertEquals(
-            listOf(PREVIOUS_STATE.state.mdmserviceUid, STATE.mdmserviceUid),
+            listOf(PREVIOUS_STATE.mdmserviceUid, STATE.mdmserviceUid),
             steps.restoredMdmservice,
         )
         assertEquals(listOf(STATE), steps.journalWrites)
@@ -210,8 +210,47 @@ class CompanionSetupFlowTest {
     }
 
     @Test
+    fun anUnsupportedOrMalformedJournalBlocksSetupAndRemainsStored() {
+        val versionOne = """
+            tekit.companion.setup.journal/1
+            private_dns_mode=hostname
+            private_dns_specifier=dns.example.test
+            always_on_vpn_app=com.example.vpn
+            always_on_vpn_lockdown=1
+            confirm_dialog_state=0
+            mdmservice_uid=10050
+            mdmservice_app_op_mode=0
+        """.trimIndent()
+        val malformedVersionTwo = """
+            tekit.companion.setup.journal/2
+            private_dns_mode=hostname
+            private_dns_specifier=dns.example.test
+            mdmservice_uid=010050
+        """.trimIndent()
+        val invalidJournals = listOf(
+            versionOne to "unsupported setup journal header",
+            malformedVersionTwo to "mdmservice_uid is not canonically encoded",
+        )
+
+        for ((journal, expectedMessage) in invalidJournals) {
+            val steps = FakeSteps(initialJournal = journal)
+
+            val result = CompanionSetupFlow(steps).run()
+
+            val failure = result.failures.single().error
+            assertEquals(ErrorCode.INTERNAL, failure.code)
+            assertTrue(failure.message, failure.message.contains(expectedMessage))
+            assertEquals(
+                listOf("stop-ensure", "check-policy", "read-journal", "restart-ensure"),
+                steps.events,
+            )
+            assertEquals(journal, steps.journal)
+        }
+    }
+
+    @Test
     fun aFailedPreviousJournalRecoveryStopsBeforeACaptureAndKeepsTheJournal() {
-        val steps = FakeSteps(initialJournal = PREVIOUS_STATE).apply {
+        val steps = FakeSteps(initialJournal = PREVIOUS_JOURNAL).apply {
             restoreDnsFailure = RpcException(ErrorCode.TIMEOUT, "dns restore timed out")
         }
 
@@ -239,13 +278,13 @@ class CompanionSetupFlowTest {
         assertFalse("write-journal" in steps.events)
         assertFalse("offline-dns" in steps.events)
         assertTrue(steps.journalWrites.isEmpty())
-        assertEquals(PREVIOUS_STATE, steps.journal)
+        assertEquals(PREVIOUS_JOURNAL, steps.journal)
     }
 
     @Test
     fun aRecoverySafetyConflictKeepsTheJournalAndSkipsRecoveryWrites() {
-        val steps = FakeSteps(initialJournal = PREVIOUS_STATE).apply {
-            recoverySafetyFailure = RpcException(ErrorCode.UNAVAILABLE, "VPN protection was changed")
+        val steps = FakeSteps(initialJournal = PREVIOUS_JOURNAL).apply {
+            recoverySafetyFailure = RpcException(ErrorCode.UNAVAILABLE, "the main mdmservice UID has changed")
         }
 
         val result = CompanionSetupFlow(steps).run()
@@ -255,12 +294,12 @@ class CompanionSetupFlowTest {
             listOf("stop-ensure", "check-policy", "read-journal", "check-recovery", "restart-ensure"),
             steps.events,
         )
-        assertEquals(PREVIOUS_STATE, steps.journal)
+        assertEquals(PREVIOUS_JOURNAL, steps.journal)
     }
 
     @Test
     fun aFailedPreviousJournalClearStopsBeforeACaptureAndKeepsTheJournal() {
-        val steps = FakeSteps(initialJournal = PREVIOUS_STATE).apply {
+        val steps = FakeSteps(initialJournal = PREVIOUS_JOURNAL).apply {
             clearJournalFailure = RpcException(ErrorCode.INTERNAL, "journal clear failed")
         }
 
@@ -288,7 +327,7 @@ class CompanionSetupFlowTest {
         assertFalse("write-journal" in steps.events)
         assertFalse("offline-dns" in steps.events)
         assertTrue(steps.journalWrites.isEmpty())
-        assertEquals(PREVIOUS_STATE, steps.journal)
+        assertEquals(PREVIOUS_JOURNAL, steps.journal)
     }
 
     @Test
@@ -392,13 +431,13 @@ class CompanionSetupFlowTest {
     private class FakeSteps(
         initialInstalled: Boolean = false,
         private val recordedPolicy: Boolean = true,
-        initialJournal: CompanionSetupJournal? = null,
+        initialJournal: String? = null,
     ) : CompanionSetupSteps {
         val events = mutableListOf<String>()
         val restoredDns = mutableListOf<PrivateDnsState>()
         val restoredMdmservice = mutableListOf<Int?>()
         val journalWrites = mutableListOf<CompanionSetupState>()
-        var journal: CompanionSetupJournal? = initialJournal
+        var journal: String? = initialJournal
         private var installed = initialInstalled
         var recoverySafetyFailure: Exception? = null
         var captureFailure: Exception? = null
@@ -421,12 +460,12 @@ class CompanionSetupFlowTest {
             return recordedPolicy
         }
 
-        override fun readPreviousJournal(): CompanionSetupJournal? {
+        override fun readPreviousJournal(): String? {
             events += "read-journal"
             return journal
         }
 
-        override fun checkRecoverySafety(journal: CompanionSetupJournal) {
+        override fun checkRecoverySafety(state: CompanionSetupState) {
             events += "check-recovery"
             recoverySafetyFailure?.let { throw it }
         }
@@ -441,7 +480,7 @@ class CompanionSetupFlowTest {
             events += "write-journal"
             writeJournalFailure?.let { throw it }
             check(journal == null) { "a surviving setup journal was overwritten" }
-            journal = CompanionSetupJournal(state)
+            journal = CompanionSetupJournalCodec.encode(state)
             journalWrites += state
         }
 
@@ -513,12 +552,10 @@ class CompanionSetupFlowTest {
             privateDns = PrivateDnsState(mode = "hostname", specifier = "dns.example.test"),
             mdmserviceUid = 10_050,
         )
-        val PREVIOUS_STATE = CompanionSetupJournal(
-            state = CompanionSetupState(
-                privateDns = PrivateDnsState(mode = "off", specifier = null),
-                mdmserviceUid = 20_100,
-            ),
-            vpnBeforeSetup = LegacySetupVpn("com.example.previous", lockdown = true),
+        val PREVIOUS_STATE = CompanionSetupState(
+            privateDns = PrivateDnsState(mode = "off", specifier = null),
+            mdmserviceUid = 20_100,
         )
+        val PREVIOUS_JOURNAL = CompanionSetupJournalCodec.encode(PREVIOUS_STATE)
     }
 }

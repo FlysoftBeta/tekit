@@ -16,11 +16,15 @@ class CompanionSetupRecoveryTest {
         val encoded = CompanionSetupJournalCodec.encode(state)
 
         assertEquals(
-            "tekit.companion.setup.journal/2",
-            encoded.lineSequence().first(),
+            """
+                tekit.companion.setup.journal/2
+                private_dns_mode=hostname
+                private_dns_specifier=dns.example.test
+                mdmservice_uid=10050
+            """.trimIndent(),
+            encoded,
         )
-        assertEquals(4, encoded.lines().size)
-        assertEquals(CompanionSetupJournal(state), CompanionSetupJournalCodec.decode(encoded))
+        assertEquals(state, CompanionSetupJournalCodec.decode(encoded))
     }
 
     @Test
@@ -38,8 +42,8 @@ class CompanionSetupRecoveryTest {
         val encodedNulls = CompanionSetupJournalCodec.encode(nulls)
         val encodedEmpty = CompanionSetupJournalCodec.encode(empty)
 
-        assertEquals(CompanionSetupJournal(nulls), CompanionSetupJournalCodec.decode(encodedNulls))
-        assertEquals(CompanionSetupJournal(empty), CompanionSetupJournalCodec.decode(encodedEmpty))
+        assertEquals(nulls, CompanionSetupJournalCodec.decode(encodedNulls))
+        assertEquals(empty, CompanionSetupJournalCodec.decode(encodedEmpty))
         assertTrue(encodedNulls.contains("private_dns_mode=~\n"))
         assertTrue(encodedEmpty.contains("private_dns_mode=\n"))
         assertFalse(encodedNulls == encodedEmpty)
@@ -61,7 +65,7 @@ class CompanionSetupRecoveryTest {
         assertTrue(encoded.contains("%3D"))
         assertTrue(encoded.contains("%25"))
         assertTrue(encoded.contains("%7E"))
-        assertEquals(CompanionSetupJournal(state), CompanionSetupJournalCodec.decode(encoded))
+        assertEquals(state, CompanionSetupJournalCodec.decode(encoded))
     }
 
     @Test
@@ -73,10 +77,11 @@ class CompanionSetupRecoveryTest {
         val lines = CompanionSetupJournalCodec.encode(state).lines()
         val reordered = listOf(lines.first()) + lines.drop(1).reversed()
 
-        assertEquals(CompanionSetupJournal(state), CompanionSetupJournalCodec.decode(reordered.joinToString("\n")))
+        assertEquals(state, CompanionSetupJournalCodec.decode(reordered.joinToString("\n")))
 
         assertRejected(lines.dropLast(1).joinToString("\n"))
         assertRejected((lines + "unknown_key=1").joinToString("\n"))
+        assertRejected((lines + "always_on_vpn_app=com.example.vpn").joinToString("\n"))
         assertRejected((lines + lines.last()).joinToString("\n"))
     }
 
@@ -100,33 +105,6 @@ class CompanionSetupRecoveryTest {
         assertRejected(valid.replace("private_dns_mode=hostname", "private_dns_mode=host%ZG"))
         assertRejected(valid.replace("private_dns_mode=hostname", "private_dns_mode=host%6e"))
         assertRejected(valid.replace("mdmservice_uid=10050", "mdmservice_uid=-0"))
-    }
-
-    @Test
-    fun decodesVersionOneAndChecksProtectionWithoutRestoringVpnSettings() {
-        val encoded = """
-            tekit.companion.setup.journal/1
-            private_dns_mode=hostname
-            private_dns_specifier=dns.example.test
-            always_on_vpn_app=com.example.vpn
-            always_on_vpn_lockdown=1
-            confirm_dialog_state=0
-            mdmservice_uid=10050
-            mdmservice_app_op_mode=0
-        """.trimIndent()
-
-        val journal = CompanionSetupJournalCodec.decode(encoded)
-
-        assertEquals(
-            CompanionSetupState(PrivateDnsState("hostname", "dns.example.test"), 10_050),
-            journal.state,
-        )
-        val protection = checkNotNull(journal.vpnBeforeSetup)
-        assertTrue(protection.canRestoreDns("com.example.vpn", currentLockdown = true))
-        assertFalse(protection.canRestoreDns("com.example.vpn", currentLockdown = false))
-        assertFalse(protection.canRestoreDns("com.example.other", currentLockdown = true))
-        assertFalse(protection.canRestoreDns(null, currentLockdown = false))
-        assertRejected(encoded.replace("confirm_dialog_state=0", "confirm_dialog_state=00"))
     }
 
     private fun assertRejected(text: String) {

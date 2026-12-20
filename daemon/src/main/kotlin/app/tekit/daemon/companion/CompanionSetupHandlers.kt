@@ -157,18 +157,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
 
         override fun hasRecordedPolicy(): Boolean = engine.currentPolicy() != null
 
-        override fun readPreviousJournal(): CompanionSetupJournal? {
-            val stored = settings.global(COMPANION_SETUP_JOURNAL_KEY) ?: return null
-            return try {
-                CompanionSetupJournalCodec.decode(stored)
-            } catch (failure: IllegalArgumentException) {
-                throw RpcException(
-                    ErrorCode.INTERNAL,
-                    "the setup journal is not valid: ${failure.describe()}",
-                    failure,
-                )
-            }
-        }
+        override fun readPreviousJournal(): String? = settings.global(COMPANION_SETUP_JOURNAL_KEY)
 
         override fun clearJournal() {
             if (settings.global(COMPANION_SETUP_JOURNAL_KEY) == null) {
@@ -187,19 +176,8 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             putJournal(CompanionSetupJournalCodec.encode(state), "written")
         }
 
-        override fun checkRecoverySafety(journal: CompanionSetupJournal) {
-            val vpn = journal.vpnBeforeSetup
-            if (vpn != null && !vpn.canRestoreDns(
-                    currentPackage = settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-                    currentLockdown = settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN) == "1",
-                )
-            ) {
-                throw RpcException(
-                    ErrorCode.UNAVAILABLE,
-                    "restore the main profile's VPN protection through Android before retrying setup",
-                )
-            }
-            restartableMdmserviceUid(journal.state.mdmserviceUid)
+        override fun checkRecoverySafety(state: CompanionSetupState) {
+            restartableMdmserviceUid(state.mdmserviceUid)
         }
 
         override fun captureState(): CompanionSetupState {
