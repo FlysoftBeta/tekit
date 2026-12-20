@@ -46,10 +46,13 @@ internal class PrimaryDaemonSession(
         data class Ready(
             val session: Attachment,
             val status: DaemonStatus,
-            val permissions: PermissionSnapshot,
+            val readback: Readback,
             val dockTasks: PrimaryDockTasks,
-            val refreshError: String? = null,
-        ) : State(session)
+            // Shared by snapshots of this ready session. A new handshake has its own lock.
+            val readbackLock: Mutex = Mutex(),
+        ) : State(session) {
+            val permissions: PermissionSnapshot get() = readback.permissions
+        }
 
         val statusText: String
             get() = when (this) {
@@ -60,6 +63,9 @@ internal class PrimaryDaemonSession(
                 is Ready -> "daemon 已就绪（${status.state}，pid ${status.pid}）"
             }
     }
+
+    /** Each completed readback can update the displayed error even when permissions match. */
+    class Readback(val permissions: PermissionSnapshot, val error: String?)
 
     private val lock = Any()
     private val policyLock = Mutex()
@@ -117,9 +123,9 @@ internal class PrimaryDaemonSession(
 
     /** Reads status and permissions on a ready attachment, or waits for its handshake. */
     fun refresh(): Job? = synchronized(lock) {
-        val attachment = readyAttachment() ?: return@synchronized retry()
+        val ready = current as? State.Ready ?: return@synchronized retry()
         refreshJob?.takeUnless { it.isCompleted }?.let { return@synchronized it }
-        val job = scope.launch(start = CoroutineStart.LAZY) { refreshReady(attachment) }
+        val job = scope.launch(start = CoroutineStart.LAZY) { refreshReady(ready) }
         refreshJob = job
         job.start()
         job
@@ -144,25 +150,47 @@ internal class PrimaryDaemonSession(
         }
     }
 
-    fun updatePermissions(attachment: Attachment, permissions: PermissionSnapshot) =
-        updateReady(attachment) { it.copy(permissions = permissions) }
+    /** Repairs permissions and publishes the readback on the ready session that requested it. */
+    fun repairPermissions(): Job? {
+        val ready = current as? State.Ready ?: return null
+        return scope.launch {
+            ready.readbackLock.withLock {
+                try {
+                    val permissions = readbackClient(ready).call(Methods.SystemRepair, Unit)
+                    updateReady(ready) { it.copy(readback = Readback(permissions, null)) }
+                } catch (failure: RpcException) {
+                    updateReady(ready) {
+                        it.copy(readback = Readback(it.permissions, "修复权限失败：${failure.describe()}"))
+                    }
+                }
+            }
+        }
+    }
 
-    private suspend fun refreshReady(attachment: Attachment) {
-        val rpc = clientFor(attachment)
+    private suspend fun refreshReady(ready: State.Ready) = ready.readbackLock.withLock {
+        val rpc = readbackClient(ready)
         try {
             val status = rpc.call(Methods.SystemStatus, Unit)
             requireVersion(status.daemonVersionCode)
             val permissions = rpc.call(Methods.SystemPermissions, Unit)
-            updateReady(attachment) { it.copy(status = status, permissions = permissions, refreshError = null) }
+            updateReady(ready) { it.copy(status = status, readback = Readback(permissions, status.lastError)) }
         } catch (failure: RpcException) {
-            updateReady(attachment) { it.copy(refreshError = "刷新 daemon 状态失败：${failure.describe()}") }
+            updateReady(ready) {
+                it.copy(readback = Readback(it.permissions, "刷新 daemon 状态失败：${failure.describe()}"))
+            }
         }
     }
 
-    private fun updateReady(attachment: Attachment, transform: (State.Ready) -> State.Ready) {
+    private fun readbackClient(ready: State.Ready): DaemonClient =
+        DaemonClient({ ready.session }, { currentReadbackSession(ready)?.session }, createCallback)
+
+    private fun currentReadbackSession(ready: State.Ready): State.Ready? =
+        (current as? State.Ready)?.takeIf { it.readbackLock === ready.readbackLock }
+
+    private fun updateReady(session: State.Ready, transform: (State.Ready) -> State.Ready) {
         synchronized(lock) {
-            val ready = current as? State.Ready ?: return
-            if (ready.session === attachment) mutableState.value = transform(ready)
+            val ready = currentReadbackSession(session) ?: return
+            mutableState.value = transform(ready)
         }
     }
 
@@ -210,7 +238,8 @@ internal class PrimaryDaemonSession(
                 stage = "读取权限状态失败"
                 val permissions = rpc.call(Methods.SystemPermissions, Unit)
                 val dockTasks = PrimaryDockTasks(attachment.generation, clientFor(attachment), client)
-                if (finish(attempt, State.Ready(attachment, status, permissions, dockTasks))) onReady(attachment)
+                val ready = State.Ready(attachment, status, Readback(permissions, status.lastError), dockTasks)
+                if (finish(attempt, ready)) onReady(attachment)
             }
         } catch (failure: RpcException) {
             finish(attempt, State.Failed(attachment, "$stage：${failure.describe()}"))

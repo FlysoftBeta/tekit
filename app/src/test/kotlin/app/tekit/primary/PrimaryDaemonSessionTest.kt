@@ -298,7 +298,7 @@ class PrimaryDaemonSessionTest {
         failed.join()
         val readyAfterFailure = fixture.session.current as PrimaryDaemonSession.State.Ready
         assertSame(first, readyAfterFailure.session)
-        assertTrue(readyAfterFailure.refreshError?.contains("INTERNAL") == true)
+        assertTrue(readyAfterFailure.readback.error?.contains("INTERNAL") == true)
 
         val stale = checkNotNull(fixture.session.refresh())
         val staleStatus = DaemonStatus(
@@ -316,6 +316,88 @@ class PrimaryDaemonSessionTest {
         assertSame(ready, fixture.session.current)
         assertEquals(123, ready.status.pid)
         assertEquals(PermissionSnapshot(true, true, true, true), ready.permissions)
+    }
+
+    @Test
+    fun refreshAndRepairWaitForEachOthersReadbackOnTheSameAttachment() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        assertNull(fixture.session.repairPermissions())
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        val refresh = checkNotNull(fixture.session.refresh())
+        val status = DaemonStatus(
+            321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, "status error",
+        )
+        daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, status)
+        val refreshReply = daemon.next(Methods.SystemPermissions)
+        val repair = checkNotNull(fixture.session.repairPermissions())
+        yield()
+        assertTrue(daemon.calls.tryReceive().isFailure)
+
+        val refreshed = PermissionSnapshot(false, false, false, false)
+        refreshReply.success(Methods.SystemPermissions, refreshed)
+        val repairReply = daemon.next(Methods.SystemRepair)
+        refresh.join()
+        val afterRefresh = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertEquals(refreshed, afterRefresh.permissions)
+        assertEquals("status error", afterRefresh.readback.error)
+
+        val repaired = PermissionSnapshot(true, true, false, false)
+        repairReply.success(Methods.SystemRepair, repaired)
+        repair.join()
+        val afterRepair = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertSame(attachment, afterRepair.session)
+        assertEquals(status, afterRepair.status)
+        assertEquals(repaired, afterRepair.permissions)
+        assertNull(afterRepair.readback.error)
+
+        val failedRepair = checkNotNull(fixture.session.repairPermissions())
+        val failedReply = daemon.next(Methods.SystemRepair)
+        val nextRefresh = checkNotNull(fixture.session.refresh())
+        yield()
+        assertTrue(daemon.calls.tryReceive().isFailure)
+
+        failedReply.fail(ErrorCode.INTERNAL)
+        val statusReply = daemon.next(Methods.SystemStatus)
+        failedRepair.join()
+        val afterFailure = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertEquals(repaired, afterFailure.permissions)
+        assertTrue(afterFailure.readback.error?.contains("INTERNAL") == true)
+
+        statusReply.success(Methods.SystemStatus, status.copy(lastError = null))
+        daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, refreshed)
+        nextRefresh.join()
+        val afterNextRefresh = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertEquals(refreshed, afterNextRefresh.permissions)
+        assertNull(afterNextRefresh.readback.error)
+    }
+
+    @Test
+    fun replacementCanRepairBeforeAnEarlierAttachmentReplies() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        val repair = checkNotNull(fixture.session.repairPermissions())
+        val lateReply = daemon.next(Methods.SystemRepair)
+
+        val replacement = FakeDaemon()
+        val attachment = fixture.attach(replacement, 2)
+        replacement.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
+        val nextRepair = checkNotNull(fixture.session.repairPermissions())
+        val permissions = PermissionSnapshot(true, false, false, true)
+        replacement.next(Methods.SystemRepair).success(Methods.SystemRepair, permissions)
+        nextRepair.join()
+        val repaired = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertEquals(permissions, repaired.permissions)
+        assertNull(repaired.readback.error)
+
+        lateReply.success(Methods.SystemRepair, PermissionSnapshot(false, false, false, false))
+        repair.join()
+        assertSame(repaired, fixture.session.current)
     }
 
     @Test

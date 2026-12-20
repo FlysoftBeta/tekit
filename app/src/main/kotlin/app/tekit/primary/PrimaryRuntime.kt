@@ -207,22 +207,9 @@ internal class PrimaryRuntime(
 
     /** Runs `system.repair`; returns false without starting when no daemon session exists. */
     fun repairPermissions(): Boolean {
-        val attachment = daemonSession.readyAttachment() ?: run {
-            reportError("daemon 未就绪，无法修复权限")
-            return false
-        }
-        scope.launch {
-            try {
-                val repaired = daemonSession.clientFor(attachment).call(Methods.SystemRepair, Unit)
-                daemonSession.updatePermissions(attachment, repaired)
-                publish {
-                    if (daemonSession.readyAttachment() === attachment) it.copy(lastError = null) else it
-                }
-            } catch (failure: RpcException) {
-                reportError("修复权限失败：${failure.describe()}", attachment)
-            }
-        }
-        return true
+        if (daemonSession.repairPermissions() != null) return true
+        reportError("daemon 未就绪，无法修复权限")
+        return false
     }
 
     /**
@@ -258,10 +245,7 @@ internal class PrimaryRuntime(
                     val lastError = when {
                         current is PrimaryDaemonSession.State.Failed ->
                             if (record.loaded) current.error else snapshot.lastError ?: current.error
-                        ready != null && (
-                            generation != snapshot.daemonGeneration || ready.status != snapshot.daemonStatus ||
-                                ready.refreshError != previousReady?.refreshError
-                            ) -> ready.refreshError ?: ready.status.lastError
+                        ready != null && ready.readback !== previousReady?.readback -> ready.readback.error
                         else -> snapshot.lastError
                     }
                     mutableSnapshot.value = snapshot.copy(
