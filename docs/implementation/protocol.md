@@ -225,7 +225,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
 | `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |
 
-Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Cross-profile VPN session](bridge.md#cross-profile-vpn-session)
+Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Preference sync and VPN forwarding](bridge.md#preference-sync-and-vpn-forwarding)
 
 `MdmRow` has `appId: Long`, `name`, `iconUrl: String? = null`, `packageName`, `downloadUrl`, `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5` and `rating: Float`. Fields without an explicit type in this list are strings. [Catalogue and application list](mdm.md) · [Main User install result](installation.md#main-user-install-result)
 

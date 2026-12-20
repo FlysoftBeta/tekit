@@ -130,7 +130,9 @@ class ConnectionOwners(private val context: Context) : ConnectionOwnerResolver {
  */
 internal class ConnectionOwnerRouting(
     private val local: (Int, InetSocketAddress, InetSocketAddress) -> String?,
-    private val companionBridge: () -> CompanionOwnerBridge? = { CrossProfileVpnSession.companionOwnerBridge },
+    private val companionBridge: () -> CompanionOwnerBridge? = {
+        if (VpnProcessMode.current == VpnProcessMode.CORE) VpnProcessMode.backhaul else null
+    },
 ) : ConnectionOwnerResolver {
     override fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String? =
         local(protocol, source, target)

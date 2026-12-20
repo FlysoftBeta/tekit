@@ -27,7 +27,6 @@ import app.tekit.ui.TekitIcons
 import app.tekit.ui.TekitTheme
 import app.tekit.ui.localVpnReadiness
 import app.tekit.ui.vpnStateLabel
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnStartupPolicy
@@ -36,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Shows Main User VPN state and the cross-profile session. */
+/** Shows Main User VPN state and the Companion connection. */
 class MainUserVpnActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.COMPANION_VPN
 
@@ -47,7 +46,6 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                 Scaffold { insets ->
                     Box(Modifier.padding(insets)) {
                         val state by VpnController.state.collectAsStateWithLifecycle()
-                        val session by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
                         val preferences by livePrimaryPreferences.collectAsStateWithLifecycle()
                         val wanted = preferences?.vpnWanted
                         val readiness = if (wanted == null) {
@@ -66,7 +64,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     title = stringResource(R.string.network_vpn_state),
                                     summary = vpnStateLabel(this@MainUserVpnActivity, state),
                                 )
-                                CompanionConnectionStatus(session)
+                                CompanionConnectionStatus(connected = preferences != null)
                                 SettingsItem(
                                     title = stringResource(R.string.vpn_intent_title),
                                     summary = stringResource(

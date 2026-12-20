@@ -1,4 +1,4 @@
-package app.tekit.vpn;
+package app.tekit.sharing;
 
 import android.os.ParcelFileDescriptor;
 

@@ -40,7 +40,7 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | --- | --- |
 | Cross-profile bridge | Direct same-package communication between Primary and Companion. Android forwards a URI with read access, which Companion persists to open the bridge Binder. The connection uses the work profile pointer and operates independently of Daemon. [Cross-profile handoff](implementation/bridge.md#cross-profile-handoff) |
 | Connect Companion (连接 Companion) | The action on Primary's Network page that opens the connection Companion needs for product operation. Disconnecting from either side invalidates that connection. [Network UI](implementation/ui.md#network-ui) |
-| Cross-profile VPN session | The VPN exchange over the Companion connection. Primary sends the live preferences and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN session](implementation/bridge.md#cross-profile-vpn-session) |
+| VPN forwarding | Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners over the Companion connection. Primary runs the core and reports the token of the mounted TUN. [Preference sync and VPN forwarding](implementation/bridge.md#preference-sync-and-vpn-forwarding) |
 | Live Primary preferences | Companion's current snapshot of Primary's saved automatic Activation and VPN switch values. Companion clears the snapshot when it cannot read from Primary and stays idle while the snapshot is absent. [Preference reads](implementation/bridge.md#profile-status-sharing) |
 
 ## State and operations

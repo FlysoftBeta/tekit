@@ -82,7 +82,7 @@ The Gradle root project is `tekit`. The table shows direct project dependencies.
 
 | Module | Build role | Direct project dependencies |
 | --- | --- | --- |
-| [`:app`](../../app/build.gradle.kts) | Android application containing Primary, Companion and the Compose UX | `:protocol`, `:bridge`, `:activation`, `:vpn`, `:mihomo`, plus `:bootstrap` and `:daemon` (`runtimeOnly`) |
+| [`:app`](../../app/build.gradle.kts) | Android application containing Primary, Companion, their cross-profile Binder connection and the Compose UX | `:protocol`, `:bridge`, `:activation`, `:vpn`, `:mihomo`, plus `:bootstrap` and `:daemon` (`runtimeOnly`) |
 | [`:protocol`](../../protocol/build.gradle.kts) | Kotlin/JVM library for endpoints, methods, DTOs, framing, errors, dispatch and `DaemonLaunch` | None |
 | [`:bridge`](../../bridge/build.gradle.kts) | Android library for `IDaemonService` and `IDaemonCallback` AIDL | None |
 | [`:hidden-api`](../../hidden-api/build.gradle.kts) | Android library of compile-time Android framework stubs | None |

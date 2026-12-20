@@ -7,8 +7,20 @@ enum class VpnProcessMode {
     FORWARDER;
 
     companion object {
-        val current: VpnProcessMode get() = CrossProfileVpnSession.processMode
+        @Volatile
+        private var installation: Installation? = null
 
-        internal val forwarder: Boolean get() = current == FORWARDER
+        val current: VpnProcessMode get() = installation?.mode ?: DISABLED
+        internal val backhaul: VpnBackhaul get() = checkNotNull(installation).backhaul
+
+        /** Installs the VPN capability once after the App verifies the local process role. */
+        @Synchronized
+        fun install(mode: VpnProcessMode, backhaul: VpnBackhaul) {
+            require(mode != DISABLED)
+            check(installation == null)
+            installation = Installation(mode, backhaul)
+        }
+
+        private class Installation(val mode: VpnProcessMode, val backhaul: VpnBackhaul)
     }
 }

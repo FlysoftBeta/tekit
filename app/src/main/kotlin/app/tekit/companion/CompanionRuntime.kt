@@ -14,10 +14,9 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import app.tekit.sharing.CompanionProfileBridge
+import app.tekit.sharing.ProfileConnection
 import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnProcessMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -34,12 +33,11 @@ internal class CompanionRuntime(
 
     override fun start() {
         ActivationController.start(application)
-        CrossProfileVpnSession.install(
+        ProfileConnection.install(
             application,
             VpnProcessMode.FORWARDER,
             managedProfileUser = { ManagedProfilePointer.read(application) },
             hasLocalAuthority = authority::companionAllowed,
-            bridge = CompanionProfileBridge(application),
         )
         CompanionVpnStartup.start(application)
     }

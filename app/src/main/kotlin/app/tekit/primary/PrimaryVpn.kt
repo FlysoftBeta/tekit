@@ -4,7 +4,6 @@ import app.tekit.primary.apps.PendingInstalls
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
@@ -27,7 +26,6 @@ internal class PrimaryVpn(
 
     val state get() = VpnController.state
     val kernelReload get() = VpnController.kernelReload
-    val session get() = CrossProfileVpnSession.state
 
     fun setWanted(wanted: Boolean) {
         scope.launch {

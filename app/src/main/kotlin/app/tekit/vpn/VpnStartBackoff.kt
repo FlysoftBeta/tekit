@@ -31,10 +31,15 @@ internal class VpnStartBackoff {
     }
 }
 
-internal fun applyDisabledVpnPolicy(context: Context, policy: ProfileVpnPolicy, live: Boolean) {
+internal fun applyDisabledVpnPolicy(
+    context: Context,
+    policy: ProfileVpnPolicy,
+    live: Boolean,
+    stillCurrent: () -> Boolean = { true },
+) {
     try {
-        policy.disable()
+        policy.disable(stillCurrent)
     } finally {
-        if (live) VpnController.stop(context)
+        if (live && stillCurrent()) VpnController.stop(context)
     }
 }

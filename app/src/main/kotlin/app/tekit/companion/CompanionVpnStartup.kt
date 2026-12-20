@@ -5,8 +5,7 @@ import android.util.Log
 import app.tekit.UnlockState
 import app.tekit.protocol.describe
 import app.tekit.sharing.livePrimaryPreferences
-import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.vpn.ForwarderAction
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
@@ -21,9 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,10 +43,7 @@ internal object CompanionVpnStartup {
 
     private suspend fun watchForwarder(context: Context) {
         val policy = ProfileVpnPolicy(context)
-        combine(livePrimaryPreferences, CrossProfileVpnSession.state) { preferences, session ->
-            val wanted = preferences?.vpnWanted
-            wanted to (wanted == true && session == CrossProfileVpnState.Connected)
-        }.distinctUntilChanged().collectLatest { (wanted, _) ->
+        livePrimaryPreferences.map { it?.vpnWanted }.distinctUntilChanged().collectLatest { wanted ->
             if (wanted == null) {
                 stopDisconnectedForwarder(context)
                 return@collectLatest
@@ -87,45 +83,39 @@ internal object CompanionVpnStartup {
     /** Retries the same Companion policy and service operation from the foreground UI. */
     suspend fun retryForwarder(context: Context) {
         forwarderLock.withLock {
-            if (!confirmedCompanionIntent(true)) return
+            if (livePrimaryPreferences.value?.vpnWanted != true) return
             backoff.reset()
             reconcileForwarder(context, ProfileVpnPolicy(context), wanted = true)
         }
     }
 
     private fun reconcileForwarder(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
-        if (!confirmedCompanionIntent(wanted)) return
+        val connection = primaryPreferenceSync.liveConnection() ?: return
+        val stillCurrent = { connection.matchesVpnIntent(wanted) }
+        if (!stillCurrent()) return
         val state = VpnController.state.value
+        val ready = wanted && policy.readiness() == ProfileVpnReadiness.READY
+        if (!stillCurrent()) return
+        val action = VpnStartupPolicy.followForwarder(wanted, ready, state)
         if (!wanted) {
-            applyDisabledVpnPolicy(context, policy, VpnStartupPolicy.isLive(state))
+            applyDisabledVpnPolicy(context, policy, action == ForwarderAction.STOP, stillCurrent)
             backoff.reset()
             return
         }
-        val readiness = policy.readiness()
-        if (!confirmedCompanionIntent(true)) return
-        if (readiness != ProfileVpnReadiness.READY && VpnStartupPolicy.isLive(state)) {
+        if (action == ForwarderAction.STOP) {
             backoff.reset()
             VpnController.stop(context)
             return
         }
-        val ready = readiness == ProfileVpnReadiness.READY || policy.enable() == ProfileVpnReadiness.READY
+        val enabled = ready || policy.enable(stillCurrent) == ProfileVpnReadiness.READY
         val afterPolicy = VpnController.state.value
-        val action = VpnStartupPolicy.followForwarder(
-            wanted = true,
-            androidAllowsVpn = ready,
-            sessionConnected = CrossProfileVpnSession.state.value == CrossProfileVpnState.Connected,
-            state = afterPolicy,
-        )
         if (VpnStartupPolicy.isLive(afterPolicy)) {
             backoff.reset()
-        } else if (action == ForwarderAction.START &&
-            !backoff.waiting() && confirmedCompanionIntent(true)
+        } else if (VpnStartupPolicy.followForwarder(wanted, enabled, afterPolicy) == ForwarderAction.START &&
+            !backoff.waiting() && stillCurrent()
         ) {
             backoff.arm()
             VpnController.start(context)
         }
     }
-
-    private fun confirmedCompanionIntent(wanted: Boolean): Boolean =
-        livePrimaryPreferences.value?.vpnWanted == wanted
 }

@@ -41,7 +41,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.encodeJson
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
@@ -134,7 +133,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             null
         }
 
-        openCompanionStatusSharing()
+        openCompanionStatusSharing(connected = false)
         assertStatusSharingCleared(profileUser)
         assertVpnDisconnected()
         profileSmoke?.disableBeforeConnecting()
@@ -144,7 +143,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
         val firstBridge = assertProviderPreferences(firstUri, initialPreferences)
         assertBridgePreferences(firstBridge, initialPreferences)
-        openCompanionStatusSharing()
+        openCompanionStatusSharing(connected = true)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
 
@@ -162,7 +161,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
         val savedPreferences = SharedPrimaryPreferences(false, false)
         awaitStoppedWithPreferences(savedPreferences)
-        if (vpnSmokeEnabled) openCompanionStatusSharing()
+        if (vpnSmokeEnabled) openCompanionStatusSharing(connected = true)
         assertTrue("Companion did not refresh the visible preferences", device.wait(
             Until.gone(exactText(R.string.status_sharing_preference_on)),
             UI_TIMEOUT_MS,
@@ -185,7 +184,7 @@ class CrossProfileStatusSharingInstrumentedTest {
                 putString("tekitProfileAvailabilitySmoke", "passed")
                 putString("tekitPrimaryPointer", "passed")
             })
-            openCompanionStatusSharing()
+            openCompanionStatusSharing(connected = true)
             restartedBridge
         } else {
             firstBridge
@@ -252,7 +251,7 @@ class CrossProfileStatusSharingInstrumentedTest {
 
             click(R.string.status_sharing_revoke)
             findText(R.string.status_sharing_unpaired)
-            openCompanionStatusSharing()
+            openCompanionStatusSharing(connected = false)
             assertStatusSharingCleared(profileUser, firstUri, secondUri)
             assertBridgeDenied(secondBridge)
             assertVpnDisconnected()
@@ -300,10 +299,12 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.activation_title)
     }
 
-    private fun openCompanionStatusSharing() {
+    private fun openCompanionStatusSharing(connected: Boolean) {
         app.startActivity(Intent(app, MainUserVpnActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
         findText(R.string.vpn_main_title)
+        findText(if (connected) R.string.companion_connection_connected else R.string.companion_connection_disconnected)
+        findText(if (connected) R.string.vpn_intent_off else R.string.vpn_intent_unknown)
         clickPageLink(R.string.status_sharing_receive)
     }
 
@@ -670,7 +671,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
         assertTrue(
             "Companion expected preferences=$expected and a stopped VPN service. " +
-                "Reported session=${CrossProfileVpnSession.state.value}, " +
                 "preferences=${livePrimaryPreferences.value} and service=${VpnController.state.value}.",
             reached == true,
         )

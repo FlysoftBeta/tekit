@@ -18,7 +18,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
-import app.tekit.sharing.PrimaryProfileBridge
+import app.tekit.sharing.ProfileConnection
 import app.tekit.sharing.ProfileStatusAccess
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -26,7 +26,6 @@ import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.state.toSharedPrimaryPreferences
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
@@ -125,12 +124,11 @@ internal class PrimaryRuntime(
 
     /** Starts the Primary's product record, VPN and Dock. */
     override fun start() {
-        CrossProfileVpnSession.install(
+        ProfileConnection.install(
             application,
             VpnProcessMode.CORE,
             managedProfileUser = { ManagedProfilePointer.read(application) },
             hasLocalAuthority = authority::primaryAllowed,
-            bridge = PrimaryProfileBridge(application),
         )
         record.start {
             vpn.observeStops()

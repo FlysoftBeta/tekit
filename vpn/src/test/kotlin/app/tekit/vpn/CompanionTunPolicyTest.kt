@@ -96,12 +96,6 @@ class CompanionTunPolicyTest {
     }
 
     @Test
-    fun vpnDefaultsToDisabledUntilTheProcessChoosesItsMode() {
-        assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
-        assertFalse(VpnProcessMode.forwarder)
-    }
-
-    @Test
     fun backoffGrowsAndStopsAtTheCap() {
         assertEquals(10_000L, nextBackoff(5_000L, 60_000L))
         assertEquals(60_000L, nextBackoff(40_000L, 60_000L))

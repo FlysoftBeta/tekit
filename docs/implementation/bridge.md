@@ -98,13 +98,13 @@ The same persisted URI can open a fresh Binder after process death, or restore t
 
 <a id="跨资料-vpn-会话"></a>
 
-## Cross-profile VPN session
+## Preference sync and VPN forwarding
 
 <a id="grant-and-endpoint-exchange"></a>
 
 ### Endpoint exchange
 
-Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The session checks or refreshes the endpoint every two seconds, and Companion expires it six seconds after its last valid response. [Session implementation](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) · [Reverse endpoint](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl)
+Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The App checks or refreshes the endpoint every two seconds. Companion expires it six seconds after its last valid response. Only a reply for the current, unexpired connection can publish preferences. [Profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [Reverse endpoint](../../app/src/main/aidl/app/tekit/sharing/ICompanionVpnEndpoint.aidl)
 
 | Endpoint and method | Result |
 | --- | --- |

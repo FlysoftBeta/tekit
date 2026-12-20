@@ -9,8 +9,7 @@ import android.os.Build
 import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.sharing.ProfileConnection
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
@@ -103,7 +102,11 @@ internal fun readVpnPolicySmokeState(context: Context, wanted: Boolean?): VpnPol
             is VpnState.Running -> "Running"
             is VpnState.Failed -> "Failed"
         },
-        session = CrossProfileVpnSession.state.value,
+        connected = if (VpnProcessMode.current == VpnProcessMode.CORE) {
+            ProfileConnection.companionConnected.value
+        } else {
+            wanted != null
+        },
     )
 }
 
@@ -111,16 +114,16 @@ internal data class VpnPolicySmokeState(
     val wanted: Boolean?,
     val readiness: ProfileVpnReadiness,
     val service: String,
-    val session: CrossProfileVpnState,
+    val connected: Boolean,
 ) {
-    fun report(): String = "wanted=$wanted readiness=$readiness service=$service session=$session"
+    fun report(): String = "wanted=$wanted readiness=$readiness service=$service connected=$connected"
 
     companion object {
         fun expected(wanted: Boolean) = VpnPolicySmokeState(
             wanted = wanted,
             readiness = if (wanted) ProfileVpnReadiness.READY else ProfileVpnReadiness.INACTIVE,
             service = if (wanted) "Running" else "Stopped",
-            session = CrossProfileVpnState.Connected,
+            connected = true,
         )
     }
 }

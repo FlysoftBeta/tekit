@@ -9,7 +9,6 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.IBinder
-import app.tekit.vpn.CrossProfileVpnSession
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
@@ -68,7 +67,7 @@ class ProfileStatusProvider : ContentProvider() {
                 }
             }
             if (preferences == null || nonce == null || companion == null) return null
-            val coreTun = CrossProfileVpnSession.coreTunStatus(connectionId, nonce, companion) ?: return null
+            val coreTun = ProfileConnection.coreTunStatus(connectionId, nonce, companion) ?: return null
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())
                 putString(SYNC_CORE_TUN, coreTun)

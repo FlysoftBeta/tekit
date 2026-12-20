@@ -1,19 +1,19 @@
 # VPN runtime
 
-Primary owns the saved VPN switch and runs mihomo and the [Rewriter](rewriter-runtime.md) in the Managed Profile. Companion establishes a separate TUN in Main User and offers a descriptor copy through the cross-profile VPN session. One mihomo instance in Primary processes traffic from both TUNs. Per-user VPN policy, the Binder handoff and packet handling operate independently of Daemon. [VPN session contract](bridge.md#cross-profile-vpn-session)
+Primary owns the saved VPN switch and runs mihomo and the [Rewriter](rewriter-runtime.md) in the Managed Profile. Companion establishes a separate TUN in Main User and offers a descriptor copy over the Companion connection. One mihomo instance in Primary processes traffic from both TUNs. Per-user VPN policy, the Binder handoff and packet handling operate independently of Daemon. [VPN forwarding contract](bridge.md#preference-sync-and-vpn-forwarding)
 
 <a id="每用户策略与关闭流程"></a>
 
 ## Switch and per-user policy
 
-Primary loads `AppState.vpnWanted` from the product record. A switch change saves the value before waking `PrimaryVpnStartup`. Primary can start its core with only the Managed Profile TUN. **Connect Companion** (连接 Companion) on the Network page authorizes one connection for reading the saved preferences and exchanging TUN status and descriptors. [Product record](state.md) · [Cross-profile handoff](bridge.md#cross-profile-handoff)
+Primary loads `AppState.vpnWanted` from the product record. A switch change saves the value before waking `PrimaryVpnStartup`. Primary can start its core with only the Managed Profile TUN. **Connect Companion** (连接 Companion) on the Network page opens one connection for reading the saved preferences and exchanging TUN status and descriptors. [Product record](state.md) · [Cross-profile handoff](bridge.md#cross-profile-handoff)
 
 `ProfileVpnPolicy` uses the local management identity and `DevicePolicyManager` to select tekit as the Always-on VPN provider and enable Lockdown within that Android user. Android grants VPN service authorization. Readiness requires tekit as the selected provider, Lockdown enabled, local owner authority and `VpnService.prepare(context)` returning `null`. The readiness result distinguishes another provider, missing authority, missing configuration or authorization, and failed policy reads. tekit changes only its own Always-on selection or an empty selection. [Management checks](app.md#management-checks) · [Android policy primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)
 
 - **Primary.** After unlock and record load, `PrimaryVpnStartup` uses the saved switch. When the switch is on, the watcher enables local policy when needed and requests Core startup after policy readback and mihomo profile validation.
-- **Companion.** After unlock, `CompanionVpnStartup` follows `vpnWanted` in `livePrimaryPreferences`. Confirmed on reconciles Main User policy and requests forwarder startup when local policy is ready. The service also requires a ready Core before retaining a TUN.
+- **Companion.** After unlock, `CompanionVpnStartup` follows `vpnWanted` in `livePrimaryPreferences`. The Main User page reads both connection status and the switch from this snapshot. Companion checks the same live connection and switch value immediately before changing Android policy or starting the forwarder. The service requires a ready Core before retaining a TUN.
 - **Switch off.** Primary uses its saved off value and Companion uses the off value in the live preference snapshot. Each attempts to clear tekit's policy in its own user and stops its live service even if policy clearing fails.
-- **Connection loss.** Companion clears the live preference snapshot, stops forwarding and keeps its Android policy. Lockdown can block Main User network access while forwarding is unavailable. The session becomes unavailable if either side loses management authority, the work profile pauses, the pointer changes or the grant is revoked. When the selected profile returns, Companion can reconnect with a valid grant and resume forwarding once its start checks pass. [VPN session recovery](bridge.md#cross-profile-vpn-session)
+- **Connection loss.** Companion clears the live preference snapshot, stops forwarding and keeps its Android policy. Lockdown can block Main User network access while forwarding is unavailable. The session becomes unavailable if either side loses management authority, the work profile pauses, the pointer changes or the grant is revoked. When the selected profile returns, Companion can reconnect with a valid grant and resume forwarding once its start checks pass. [Connection recovery](bridge.md#preference-sync-and-vpn-forwarding)
 
 The startup watchers normally check every five seconds, with earlier wakeups for Primary switch changes or Companion preference updates. They use a start backoff from five seconds to one minute. The saved intent, local Android policy, local service state and mounted Companion token are independent readings. [Network UI](ui.md#network-ui)
 
@@ -21,7 +21,7 @@ The startup watchers normally check every five seconds, with earlier wakeups for
 
 ## Service entry and state
 
-Primary installs VPN mode `CORE`. Companion installs `FORWARDER` when its Main User management and VPN policy access checks pass. Processes without VPN assembly use `DISABLED`. The service and session share this mode. Session installation verifies the local Android user and app identity. Each runtime supplies its own management check for the session to repeat during peer authorization. [Runtime selection and authority](app.md#runtime-selection-and-authority)
+The App owns [ProfileConnection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) in each user. It checks the local user and app identity and installs the VPN service mode and [VpnBackhaul](../../vpn/src/main/kotlin/app/tekit/vpn/VpnBackhaul.kt) together. Primary uses `CORE`, Companion uses `FORWARDER`, and processes without a valid role stay `DISABLED`. The service uses this interface to exchange TUN descriptors, report core readiness and resolve Main User connection owners. The App manages Binder lifetimes and checks each peer's identity and authority. [Runtime selection and authority](app.md#runtime-selection-and-authority)
 
 `VpnController` reads VPN authorization and sends `ACTION_START`, `ACTION_STOP` and `ACTION_RELOAD` to `TekitVpnService`. The service declines starts in `DISABLED` mode or before user unlock. A null Intent, `ACTION_START` or the system VPN action enters the foreground and schedules startup with `START_STICKY`. Stop, reload and unrecognized actions return `START_NOT_STICKY`. Lifecycle and kernel operations run on the single-threaded `tekit-vpn` dispatcher. The foreground notification uses channel `vpn` and ID `9097`, with service type `specialUse` on Android 14 and later.
 
@@ -78,7 +78,7 @@ Android VPN revocation, stop requests and service destruction all release runtim
 
 ## Upgrade checks
 
-- Keep descriptor ownership explicit at the service, session, native entry and listener boundaries. Every new Main User TUN needs a new token. [VPN session contract](bridge.md#cross-profile-vpn-session)
+- Keep descriptor ownership explicit at the service, session, native entry and listener boundaries. Every new Main User TUN needs a new token. [VPN forwarding contract](bridge.md#preference-sync-and-vpn-forwarding)
 - Verify policy set and clear, grant acceptance and revocation, recovery after reboot and work profile pause, traffic and owner lookup on both TUNs, and Lockdown while the session is unavailable on the target Android system.
 
 <a id="代码路径"></a>
@@ -89,5 +89,5 @@ Android VPN revocation, stop requests and service destruction all release runtim
 | --- | --- |
 | Switch and per-user policy | [PrimaryVpn.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt) · [PrimaryVpnStartup.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt) · [CompanionVpnStartup.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt) · [ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) |
 | Service and app control | [TekitVpnService.kt](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt) · [VpnController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt) |
-| Lease, attachment and owner routing | [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) · [CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt) · [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt) |
+| Lease, attachment and owner routing | [ProfileConnection.kt](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt) · [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt) |
 | Profile, settings and native kernel | [ProfileStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProfileStore.kt) · [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/primary/VpnConfigMapping.kt) · [MihomoCore.kt](../../mihomo/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt) · [kernel.go](../../mihomo/src/main/go/kernel.go) |

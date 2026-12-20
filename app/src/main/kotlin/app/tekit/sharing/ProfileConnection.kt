@@ -1,14 +1,18 @@
-package app.tekit.vpn
+package app.tekit.sharing
 
 import android.content.Context
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import app.tekit.protocol.Endpoints
+import app.tekit.vpn.CompanionTunLease
+import app.tekit.vpn.ConnectionOwners
+import app.tekit.vpn.VpnBackhaul
+import app.tekit.vpn.VpnProcessMode
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -19,81 +23,53 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-enum class CrossProfileVpnState { Disconnected, Connecting, Connected }
-
-/** Process-local entry points for the Primary core and the Main User VPN. */
-object CrossProfileVpnSession {
+/** Process-local entry point for the live Primary and Companion connection. */
+internal object ProfileConnection {
     @Volatile
-    private var installation: Installation? = null
-    internal val processMode: VpnProcessMode
-        get() = installation?.mode ?: VpnProcessMode.DISABLED
-    private val session: VpnProfileSession?
-        get() = installation?.session
-    private val coreSession: VpnProfileSession?
-        get() = installation?.takeIf { it.mode == VpnProcessMode.CORE }?.session
-    private val forwarderSession: VpnProfileSession?
-        get() = installation?.takeIf { it.mode == VpnProcessMode.FORWARDER }?.session
-    internal val companionTunChannel: CompanionTunChannel?
-        get() = session
-    internal val companionOwnerBridge: CompanionOwnerBridge?
-        get() = coreSession
-    private val mutableState = MutableStateFlow(CrossProfileVpnState.Disconnected)
-    /** Technical availability of the cross-profile TUN endpoint. */
-    val state = mutableState.asStateFlow()
+    private var session: ProfileSession? = null
+    private val connected = MutableStateFlow(false)
+    /** Primary observes its peer. Companion gets connection status from its live preferences. */
+    val companionConnected: StateFlow<Boolean> = connected.asStateFlow()
 
-    /** Installs the process mode, local authority check and common profile connection. */
     @Synchronized
     fun install(
         context: Context,
         mode: VpnProcessMode,
         managedProfileUser: () -> Int?,
         hasLocalAuthority: () -> Boolean,
-        bridge: ProfileBridge,
     ) {
         require(mode != VpnProcessMode.DISABLED)
-        check(installation == null)
-
-        val current = VpnProfileSession(
-            context.applicationContext, mutableState, managedProfileUser, hasLocalAuthority, bridge,
-        ).takeIf { it.validLocalProfile(mode) }
-        installation = Installation(mode, current)
-        current?.monitor(mode)
+        check(session == null)
+        val current = ProfileSession(
+            context.applicationContext, mode, connected, managedProfileUser, hasLocalAuthority,
+        )
+        if (!current.validLocalProfile()) return
+        VpnProcessMode.install(mode, current)
+        session = current
+        current.monitor()
     }
 
     /** Serves an authorized Primary bridge call under the Companion's original Binder identity. */
     fun coreTunStatus(connectionId: String, nonce: String, companion: IBinder): String? =
-        coreSession?.coreTunStatus(connectionId, nonce, companion)
-
-    internal fun reportCoreTun(ready: Boolean, token: String? = null) {
-        coreSession?.reportCoreTun(ready, token)
-    }
-
-    internal fun isForwarderBackhaulAvailable(): Boolean = forwarderSession?.hasBackhaul() == true
-
-    internal fun handlesForwarderAcknowledgment(): Boolean = forwarderSession != null
-
-    internal fun forwarderAttached(): Boolean = forwarderSession?.forwarderAttached() == true
-
-    internal fun forwarderAttachFailed() {
-        forwarderSession?.forwarderAttachFailed()
-    }
-
-    private class Installation(val mode: VpnProcessMode, val session: VpnProfileSession?)
+        session?.takeIf { it.mode == VpnProcessMode.CORE }?.coreTunStatus(connectionId, nonce, companion)
 }
 
-private class VpnProfileSession(
+private class ProfileSession(
     private val context: Context,
-    private val state: MutableStateFlow<CrossProfileVpnState>,
+    val mode: VpnProcessMode,
+    private val companionConnected: MutableStateFlow<Boolean>,
     private val managedProfileUser: () -> Int?,
     private val hasLocalAuthority: () -> Boolean,
-    private val bridge: ProfileBridge,
-) : CompanionTunChannel, CompanionOwnerBridge {
+) : VpnBackhaul {
     private val userManager = context.getSystemService(UserManager::class.java)
-    private val ownUid = Process.myUid()
-    private val userId = ownUid / UID_RANGE
+    private val access = ProfileStatusAccess(context)
+    private val primarySharing by lazy { PrimaryStatusSharing(context) }
+    private val companionSharing by lazy { CompanionStatusSharing(context) }
+
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val lease = PublishedTun<ParcelFileDescriptor>()
@@ -106,24 +82,24 @@ private class VpnProfileSession(
     @Volatile
     private var coreTun = CORE_STOPPED
 
-    fun reportCoreTun(ready: Boolean, token: String?) {
+    override fun reportCoreTun(ready: Boolean, token: String?) {
         coreTun = if (ready) token ?: CORE_READY else CORE_STOPPED
     }
 
-    fun validLocalProfile(mode: VpnProcessMode): Boolean = runCatching {
+    fun validLocalProfile(): Boolean = runCatching {
         val manager = userManager ?: return false
-        val ownPackage = context.packageManager.getPackagesForUid(ownUid)?.singleOrNull()
-        if (ownPackage != context.packageName) return false
+        if (!access.ownsAppUid()) return false
         when (mode) {
-            VpnProcessMode.CORE -> userId != MAIN_USER && profileHandle(MAIN_USER) in manager.userProfiles &&
+            VpnProcessMode.CORE -> access.userId != Endpoints.USER_ID &&
+                UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE) in manager.userProfiles &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || manager.isManagedProfile)
             VpnProcessMode.FORWARDER ->
-                userId == MAIN_USER && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !manager.isManagedProfile)
+                access.userId == Endpoints.USER_ID && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !manager.isManagedProfile)
             VpnProcessMode.DISABLED -> false
         }
     }.getOrDefault(false)
 
-    fun monitor(mode: VpnProcessMode) {
+    fun monitor() {
         worker.launch {
             var refresh: Job? = null
             while (true) {
@@ -143,48 +119,53 @@ private class VpnProfileSession(
 
     private fun refreshCompanion() {
         val peer = currentCompanionPeer() ?: openCompanionPeer() ?: return
-        val status = peer.sync()
-        if (status == null || !peer.isActive()) {
+        val reply = peer.remote.sync(peer.nonce, peer)
+        if (reply == null || !peer.isActive()) {
             dropCompanionPeer(peer)
             return
         }
         val applied = synchronized(lock) {
-            if (companionPeer !== peer || !peer.fresh(SystemClock.elapsedRealtime())) return@synchronized false
-            peer.updateStatus(status)
-            if (status.coreTun == CORE_STOPPED || !status.vpnWanted) lease.clear()
-            state.value = CrossProfileVpnState.Connected
-            true
+            companionPeer === peer && peer.accept(reply)
         }
         if (!applied) dropCompanionPeer(peer)
     }
 
     private fun openCompanionPeer(): CompanionEndpoint? {
-        val connectionId = runCatching { bridge.connectionId() }.getOrNull() ?: return null
         val user = runCatching { managedProfileUser() }.getOrNull() ?: return null
-        if (user !in 1..(Int.MAX_VALUE / UID_RANGE)) return null
-        val remote = runCatching { bridge.primary() }.getOrNull() ?: return null
-        val peer = CompanionEndpoint(user, connectionId, remote)
+        if (user == Endpoints.USER_ID || !validStatusUser(user)) return null
+        val remote = companionSharing.primaryConnection() ?: return null
+        if (remote.grant.userId != user) {
+            remote.close()
+            return null
+        }
+        val peer = CompanionEndpoint(remote)
         if (!runCatching { remote.binder.linkToDeath(peer, 0) }.isSuccess) {
             remote.close()
             return null
         }
         val active = peer.isActive()
         val installed = synchronized(lock) {
-            if (!active || !remote.binder.isBinderAlive) return@synchronized false
+            if (!active || !remote.isOpen() || !remote.binder.isBinderAlive || !peer.fresh(SystemClock.elapsedRealtime())) {
+                return@synchronized false
+            }
             companionPeer = peer
-            state.value = CrossProfileVpnState.Connecting
             true
         }
-        if (!installed) peer.close()
+        if (!installed) {
+            remote.close()
+            peer.unlink()
+        }
         return peer.takeIf { installed }
     }
 
-    private fun isConnectionActive(connectionId: String): Boolean = localIdentity {
-        vpnConnectionActive(connectionId, hasLocalAuthority, bridge::connectionId)
+    private fun isConnectionActive(connectionId: String): Boolean = withLocalStatusIdentity {
+        profileConnectionActive(connectionId, hasLocalAuthority) {
+            if (mode == VpnProcessMode.CORE) primarySharing.connectionId() else companionSharing.connectionId()
+        }
     }
 
     fun coreTunStatus(connectionId: String, nonce: String, remote: IBinder): String? {
-        if (!matchesVpnProfilePeer(ownUid, Binder.getCallingUid(), MAIN_USER) ||
+        if (!matchesStatusPeer(access.uid, Binder.getCallingUid(), Endpoints.USER_ID) ||
             !validNonce(nonce) || !isConnectionActive(connectionId)
         ) return null
 
@@ -213,11 +194,11 @@ private class VpnProfileSession(
         var previous: PrimaryPeer? = null
         val installed = synchronized(lock) {
             if (!active || attempt != primaryAttempt || !remote.isBinderAlive ||
-                SystemClock.elapsedRealtime() - started >= SESSION_TIMEOUT_MS
+                !profileResponseFresh(started, SystemClock.elapsedRealtime())
             ) return@synchronized false
             previous = primaryPeer
             primaryPeer = peer
-            state.value = CrossProfileVpnState.Connected
+            companionConnected.value = true
             true
         }
         if (!installed) {
@@ -270,7 +251,7 @@ private class VpnProfileSession(
         return answer?.takeIf { currentPrimaryPeer() === peer }
     }
 
-    fun hasBackhaul(): Boolean = availableCompanionPeer() != null
+    override fun isReady(): Boolean = availableCompanionPeer() != null
 
     private fun availableCompanionPeer(): CompanionEndpoint? {
         val peer = currentCompanionPeer() ?: return null
@@ -279,24 +260,24 @@ private class VpnProfileSession(
         }
     }
 
-    private fun CompanionEndpoint.hasBackhaul(now: Long): Boolean {
-        val primary = status ?: return false
-        return primary.coreTun != CORE_STOPPED && primary.vpnWanted && fresh(now) &&
+    private fun CompanionEndpoint.hasBackhaul(now: Long): Boolean =
+        remoteCoreTun != CORE_STOPPED && remote.matchesVpnIntent(true) && fresh(now) &&
             backhaulRetry?.let { it.connectionId == connectionId && now < it.deadline } != true
-    }
 
-    fun forwarderAttached(): Boolean {
+    override fun forwarderAttached(): Boolean {
         val peer = availableCompanionPeer() ?: return false
         return synchronized(lock) {
             val offered = lease.token ?: return@synchronized false
-            companionPeer === peer && peer.hasBackhaul(SystemClock.elapsedRealtime()) && peer.status?.coreTun == offered
+            companionPeer === peer && peer.hasBackhaul(SystemClock.elapsedRealtime()) && peer.remoteCoreTun == offered
         }
     }
 
-    fun forwarderAttachFailed() = synchronized(lock) {
-        lease.clear()
-        companionPeer?.let {
-            backhaulRetry = BackhaulRetry(it.connectionId, SystemClock.elapsedRealtime() + FORWARDER_RETRY_MS)
+    override fun forwarderAttachFailed() {
+        synchronized(lock) {
+            lease.clear()
+            companionPeer?.let {
+                backhaulRetry = BackhaulRetry(it.connectionId, SystemClock.elapsedRealtime() + FORWARDER_RETRY_MS)
+            }
         }
     }
 
@@ -322,7 +303,7 @@ private class VpnProfileSession(
         synchronized(lock) {
             if (primaryPeer !== peer) return
             primaryPeer = null
-            state.value = CrossProfileVpnState.Disconnected
+            companionConnected.value = false
         }
         peer.unlink()
     }
@@ -332,9 +313,9 @@ private class VpnProfileSession(
             if (companionPeer !== peer) return
             companionPeer = null
             lease.clear()
-            state.value = CrossProfileVpnState.Disconnected
+            peer.remote.close()
         }
-        peer.close()
+        peer.unlink()
     }
 
     private inner class PrimaryPeer(
@@ -347,41 +328,35 @@ private class VpnProfileSession(
         fun unlink() { binder.unlinkToDeath(this, 0) }
 
         fun companionIsActive(): Boolean =
-            runCatching { localIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)
+            runCatching { withLocalStatusIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)
     }
 
     private inner class CompanionEndpoint(
-        val user: Int,
-        val connectionId: String,
-        private val remote: PrimaryConnection,
+        val remote: PrimaryPreferenceSync.Connection,
     ) : ICompanionVpnEndpoint.Stub(), IBinder.DeathRecipient {
+        val connectionId: String get() = remote.grant.token
         val nonce: String = UUID.randomUUID().toString()
 
-        var status: PrimaryStatus? = null
+        var remoteCoreTun = CORE_STOPPED
             private set
         @Volatile
         private var lastResponseAt = SystemClock.elapsedRealtime()
 
         override fun binderDied() = dropCompanionPeer(this)
-        fun close() {
-            try {
-                remote.binder.unlinkToDeath(this, 0)
-            } finally {
-                remote.close()
-            }
-        }
+        fun unlink() { remote.binder.unlinkToDeath(this, 0) }
 
-        fun sync(): PrimaryStatus? = runCatching { remote.sync(nonce, this) }.getOrNull()
-
-        fun fresh(now: Long): Boolean = now - lastResponseAt < SESSION_TIMEOUT_MS
+        fun fresh(now: Long): Boolean = profileResponseFresh(lastResponseAt, now)
 
         fun isActive(): Boolean =
-            remote.binder.isBinderAlive && fresh(SystemClock.elapsedRealtime()) && isConnectionActive(connectionId)
+            remote.isOpen() && remote.binder.isBinderAlive && fresh(SystemClock.elapsedRealtime()) &&
+                isConnectionActive(connectionId)
 
-        fun updateStatus(status: PrimaryStatus) {
-            this.status = status
-            lastResponseAt = SystemClock.elapsedRealtime()
-        }
+        fun accept(reply: PrimarySyncReply): Boolean =
+            remote.acceptSync(reply, lastResponseAt, SystemClock::elapsedRealtime) { acceptedAt ->
+                remoteCoreTun = reply.coreTun
+                lastResponseAt = acceptedAt
+                if (reply.coreTun == CORE_STOPPED || !reply.preferences.vpnWanted) lease.clear()
+            }
 
         override fun isActive(challenge: String): Boolean =
             challenge == nonce && authorizedCaller() && synchronized(lock) { companionPeer === this }
@@ -411,7 +386,7 @@ private class VpnProfileSession(
                 companionPeer === this && hasBackhaul(SystemClock.elapsedRealtime()) && lease.isPublished
             }
             if (!published) return null
-            val answer = localIdentity {
+            val answer = withLocalStatusIdentity {
                 runCatching {
                     owners.resolve(
                         protocol,
@@ -424,7 +399,7 @@ private class VpnProfileSession(
         }
 
         private fun authorizedCaller(): Boolean {
-            if (!matchesVpnProfilePeer(ownUid, Binder.getCallingUid(), user)) return false
+            if (!matchesStatusPeer(access.uid, Binder.getCallingUid(), remote.grant.userId)) return false
             if (isActive()) return true
             dropCompanionPeer(this)
             return false
@@ -434,25 +409,10 @@ private class VpnProfileSession(
     private data class BackhaulRetry(val connectionId: String, val deadline: Long)
 }
 
-private inline fun <T> localIdentity(block: () -> T): T {
-    val identity = Binder.clearCallingIdentity()
-    return try {
-        block()
-    } finally {
-        Binder.restoreCallingIdentity(identity)
-    }
-}
-
 private fun validNonce(value: String): Boolean =
     value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
-private fun profileHandle(userId: Int): UserHandle = UserHandle.getUserHandleForUid(userId * UID_RANGE)
-
-internal fun matchesVpnProfilePeer(localUid: Int, callerUid: Int, expectedUser: Int): Boolean =
-    callerUid >= 0 && localUid >= 0 && localUid / UID_RANGE != expectedUser &&
-        callerUid / UID_RANGE == expectedUser && callerUid % UID_RANGE == localUid % UID_RANGE
-
-internal inline fun vpnConnectionActive(
+internal inline fun profileConnectionActive(
     connectionId: String,
     hasLocalAuthority: () -> Boolean,
     activeConnectionId: () -> String?,
@@ -486,10 +446,11 @@ private fun closeTunDescriptor(descriptor: Closeable) {
     runCatching { descriptor.close() }
 }
 
-private const val MAIN_USER = 0
-private const val UID_RANGE = 100_000
-private const val CORE_STOPPED = "stopped"
-private const val CORE_READY = "ready"
+internal fun profileResponseFresh(lastResponseAt: Long, now: Long): Boolean =
+    now - lastResponseAt < SESSION_TIMEOUT_MS
+
+internal const val CORE_STOPPED = "stopped"
+internal const val CORE_READY = "ready"
 private const val REFRESH_INTERVAL_MS = 2_000L
 private const val SESSION_TIMEOUT_MS = 6_000L
 private const val FORWARDER_RETRY_MS = 15_000L

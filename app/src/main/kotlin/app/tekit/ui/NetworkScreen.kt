@@ -29,7 +29,6 @@ import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
-import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +42,7 @@ internal fun NetworkScreen(
     vpnEnabled: Boolean,
     vpnState: VpnState,
     kernelReload: KernelReloadState,
-    vpnSession: CrossProfileVpnState,
+    companionConnected: Boolean,
     onEnableVpn: () -> Unit,
     onDisableVpn: () -> Unit,
     connectingCompanion: Boolean,
@@ -98,7 +97,7 @@ internal fun NetworkScreen(
             onEnableVpn = onEnableVpn,
             onRequestDisable = { showDisable = true },
         )
-        CompanionConnectionSection(vpnSession, connectingCompanion, onConnectCompanion)
+        CompanionConnectionSection(companionConnected, connectingCompanion, onConnectCompanion)
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
                 title = stringResource(R.string.proxy_panel),
@@ -149,23 +148,23 @@ internal fun NetworkScreen(
 
 @Composable
 private fun CompanionConnectionSection(
-    vpnSession: CrossProfileVpnState,
+    companionConnected: Boolean,
     connecting: Boolean,
     onConnect: (PrimarySharingView) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sharing by produceState(PrimarySharingView.Unavailable, context, lifecycle) {
-        val connection = PrimaryStatusSharing(context.applicationContext)
+        val statusSharing = PrimaryStatusSharing(context.applicationContext)
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                value = withContext(Dispatchers.IO) { connection.view() }
+                value = withContext(Dispatchers.IO) { statusSharing.view() }
                 delay(1_000L)
             }
         }
     }
     SettingsSection(stringResource(R.string.status_sharing_title)) {
-        CompanionConnectionStatus(vpnSession)
+        CompanionConnectionStatus(companionConnected)
         if (sharing == PrimarySharingView.Inactive) {
             LinkItem(
                 title = stringResource(R.string.connect_companion_action),
@@ -251,15 +250,11 @@ internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
 }
 
 @Composable
-internal fun CompanionConnectionStatus(session: CrossProfileVpnState) {
+internal fun CompanionConnectionStatus(connected: Boolean) {
     SettingsItem(
         title = stringResource(R.string.companion_connection_status),
         summary = stringResource(
-            when (session) {
-                CrossProfileVpnState.Disconnected -> R.string.companion_connection_disconnected
-                CrossProfileVpnState.Connecting -> R.string.companion_connection_connecting
-                CrossProfileVpnState.Connected -> R.string.companion_connection_connected
-            },
+            if (connected) R.string.companion_connection_connected else R.string.companion_connection_disconnected,
         ),
     )
 }

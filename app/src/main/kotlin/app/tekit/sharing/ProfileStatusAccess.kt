@@ -31,7 +31,7 @@ internal class ProfileStatusAccess(private val context: Context) {
 
     fun companionAllowed(): Boolean = management.companionAllowed() && ownsAppUid()
 
-    private fun ownsAppUid(): Boolean = context.packageManager.getPackagesForUid(uid)
+    fun ownsAppUid(): Boolean = context.packageManager.getPackagesForUid(uid)
         ?.singleOrNull() == context.packageName
 
     fun recordedUri(key: String): Uri? = settings.getString(key, null)?.let(Uri::parse)

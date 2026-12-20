@@ -25,7 +25,8 @@ The `:app` APK includes `:bootstrap` and `:daemon` through `runtimeOnly` depende
 their entry points in separate processes. The App compiles against shared `:protocol` message
 types and `:bridge` Binder interfaces. `:activation` supplies automation used by Bootstrap and
 the App. `:hidden-api` supplies compile-time Android framework stubs for Bootstrap and Daemon.
-`:vpn` supplies the service and TUN session code, `:mihomo` supplies the native core, and
+`:app` owns the cross-profile connection and gives `:vpn` access to TUN descriptors and owner lookups.
+`:vpn` supplies the VPN service, `:mihomo` supplies the native core, and
 `:rewriter` uses the `:okhttp` fork for device-side network rewriting.
 [Build module dependencies](../implementation/build.md) · [UX implementation](../implementation/ui.md)
 
@@ -124,12 +125,12 @@ Catalogue refresh can settle a claim against Android's installed version.
 | State | Authority and write boundary |
 | --- | --- |
 | Product State | Primary is the only writer. It saves configuration, Companion setup and VPN intent, managed apps and outstanding install claims, catalogue scope, the app list blocklist, display trials, update records and log filters. |
-| Companion connection | Primary owns the outgoing connection and supplies saved preferences and core TUN status. Companion holds the accepted URI, opens the Binder using Android's persisted read access, and owns the nullable live preference snapshot derived from Primary's replies. Either app can disconnect. |
-| Main User device policy outputs | Primary derives policy from saved intent. Daemon writes outputs in the fixed Main User scope. Companion reads the automatic Activation mirror and follows Android's VPN selection in Main User. |
+| Companion connection | Primary owns the outgoing connection and supplies saved preferences and core TUN status. Companion uses Android's persisted URI permission to open the Binder. Its in-memory preference snapshot exists only while connected. Either app can disconnect. |
+| Main User device policy outputs | Primary derives policy from saved intent. Daemon applies Main User device settings, including the automatic Activation mirror. Companion manages Main User VPN policy from Primary's live switch. |
 | Android users, owner authority and package installation | Android user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon handles profile deletion and clears the matching pointer. |
 | MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary chooses the scope and approves changes. Daemon performs reads and writes. |
 | Display | Daemon owns the Main User density baseline, trial timer and rollback. Primary saves the product's trial record. |
-| VPN | Primary owns the switch, core and rule configuration. Android owns VPN policy and permission in each user. Companion creates the Main User TUN, and the cross-profile VPN session manages leases and file descriptor delivery. |
+| VPN | Primary owns the switch, core and rule configuration. Android owns VPN policy and permission in each user. Companion creates the Main User TUN and passes a file descriptor copy to Primary over the Companion connection. |
 | Activation bookkeeping | Companion records automatic attempts in device-protected storage for the current boot and app installation period. On explicit stop, Daemon attempts to write suppression for the current boot. Companion reads that marker. |
 | Companion setup recovery journal | Daemon owns the journal in Main User system settings and uses it to recover interrupted setup writes on the next setup request. |
 | Primary's Daemon readiness | The app's Binder registry tracks attachments and deaths. Primary's session owns handshake progress and readiness for the current attachment. |

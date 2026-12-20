@@ -6,21 +6,20 @@ internal enum class ForwarderAction {
     NONE,
 }
 
-/** Converges the local Companion service against local Android policy and the profile session. */
+/** Converges the local VPN service against Primary's live preference and local Android policy. */
 internal object VpnStartupPolicy {
     fun isLive(state: VpnState): Boolean = state is VpnState.Running || state is VpnState.Starting
 
     fun followForwarder(
         wanted: Boolean?,
         androidAllowsVpn: Boolean,
-        sessionConnected: Boolean,
         state: VpnState,
     ): ForwarderAction {
-        val shouldStop = !sessionConnected || wanted == false || (wanted == true && !androidAllowsVpn)
+        val shouldRun = wanted == true && androidAllowsVpn
         val live = isLive(state)
         return when {
-            shouldStop && live -> ForwarderAction.STOP
-            wanted == true && !shouldStop && !live -> ForwarderAction.START
+            !shouldRun && live -> ForwarderAction.STOP
+            shouldRun && !live -> ForwarderAction.START
             else -> ForwarderAction.NONE
         }
     }

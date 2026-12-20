@@ -10,7 +10,6 @@ import android.os.RemoteException
 import android.os.UserHandle
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.PrimaryConnection
 import kotlinx.coroutines.CancellationException
 
 internal class CompanionStatusSharing(private val context: Context) {
@@ -108,11 +107,11 @@ internal class CompanionStatusSharing(private val context: Context) {
     /** Checks the local grant records and Android permission without contacting Primary. */
     fun connectionId(): String? = companionStatusOperation(null) { activeGrant()?.second?.token }
 
-    fun primaryConnection(): PrimaryConnection? = companionStatusOperation(null) {
+    fun primaryConnection(): PrimaryPreferenceSync.Connection? = companionStatusOperation(null) {
         val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
         val snapshot = queryPrimary(uri) ?: return@companionStatusOperation null
         withActiveGrant(uri, grant) {
-            primaryPreferenceSync.open(uri.toString(), snapshot.bridge) {
+            primaryPreferenceSync.open(uri.toString(), grant, snapshot.bridge) {
                 withLocalStatusIdentity { isActive(uri, grant) }
             }
         }

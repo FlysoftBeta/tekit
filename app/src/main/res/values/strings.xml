@@ -314,7 +314,6 @@
     <string name="connect_companion_summary">连接后，Companion 可以读取域内偏好并为域内 VPN 转发流量。</string>
     <string name="companion_connection_status">Companion 连接状态</string>
     <string name="companion_connection_disconnected">未连接</string>
-    <string name="companion_connection_connecting">正在连接</string>
     <string name="companion_connection_connected">已连接</string>
     <string name="vpn_intent_title">域内的 VPN 设置</string>
     <string name="vpn_intent_on">已设为开启。在域内的 Tekit 网络页调整。</string>

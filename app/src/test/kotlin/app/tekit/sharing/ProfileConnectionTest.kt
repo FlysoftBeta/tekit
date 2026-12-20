@@ -1,5 +1,6 @@
-package app.tekit.vpn
+package app.tekit.sharing
 
+import app.tekit.vpn.VpnProcessMode
 import java.io.Closeable
 import java.io.IOException
 import org.junit.Assert.assertEquals
@@ -10,31 +11,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-class CrossProfileVpnSessionTest {
+class ProfileConnectionTest {
     @Test
-    fun uninstalledSessionHasNoCompanionTunChannelOrBackhaul() {
-        assertEquals(CrossProfileVpnState.Disconnected, CrossProfileVpnSession.state.value)
-        assertNull(CrossProfileVpnSession.companionTunChannel)
-        assertFalse(CrossProfileVpnSession.isForwarderBackhaulAvailable())
+    fun uninstalledConnectionIsDisconnectedWithVpnDisabled() {
+        assertFalse(ProfileConnection.companionConnected.value)
+        assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
     }
 
     @Test
     fun requiresTheExpectedProfileAndAppIdInBothDirections() {
         val main = 10_245
         val work = 1_010_245
-        assertTrue(matchesVpnProfilePeer(main, work, 10))
-        assertTrue(matchesVpnProfilePeer(work, main, 0))
-        assertFalse(matchesVpnProfilePeer(main, 1_110_245, 10))
-        assertFalse(matchesVpnProfilePeer(main, 1_010_246, 10))
-        assertFalse(matchesVpnProfilePeer(work, work, 10))
-        assertFalse(matchesVpnProfilePeer(work, -1, 0))
-        assertFalse(matchesVpnProfilePeer(work, 1_000, 0))
+        assertTrue(matchesStatusPeer(main, work, 10))
+        assertTrue(matchesStatusPeer(work, main, 0))
+        assertFalse(matchesStatusPeer(main, 1_110_245, 10))
+        assertFalse(matchesStatusPeer(main, 1_010_246, 10))
+        assertFalse(matchesStatusPeer(work, work, 10))
+        assertFalse(matchesStatusPeer(work, -1, 0))
+        assertFalse(matchesStatusPeer(work, 1_000, 0))
     }
 
     @Test
     fun disconnectAndReconnectRequireTheCurrentBridgeConnectionForAnExistingPeer() {
         var activeConnection: String? = "first"
-        fun canUsePeer(connectionId: String) = vpnConnectionActive(connectionId, { true }) { activeConnection }
+        fun canUsePeer(connectionId: String) = profileConnectionActive(connectionId, { true }) { activeConnection }
 
         assertTrue(canUsePeer("first"))
         activeConnection = null
@@ -47,7 +47,7 @@ class CrossProfileVpnSessionTest {
     @Test
     fun reevaluatesLocalAuthorityForAnExistingPeer() {
         var allowed = true
-        fun canUsePeer() = vpnConnectionActive("connection", { allowed }) { "connection" }
+        fun canUsePeer() = profileConnectionActive("connection", { allowed }) { "connection" }
 
         assertTrue(canUsePeer())
         allowed = false
@@ -58,10 +58,10 @@ class CrossProfileVpnSessionTest {
 
     @Test
     fun failureCheckingAuthorityOrBridgeAccessDeniesThePeer() {
-        assertFalse(vpnConnectionActive("connection", { throw SecurityException("Authority unavailable") }) {
+        assertFalse(profileConnectionActive("connection", { throw SecurityException("Authority unavailable") }) {
             "connection"
         })
-        assertFalse(vpnConnectionActive("connection", { true }) { throw SecurityException("Bridge unavailable") })
+        assertFalse(profileConnectionActive("connection", { true }) { throw SecurityException("Bridge unavailable") })
     }
 
     @Test

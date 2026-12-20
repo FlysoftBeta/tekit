@@ -12,7 +12,6 @@ import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
 import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
 import org.junit.Assert.assertNotEquals
@@ -36,7 +35,7 @@ internal class VpnPolicySmoke(
         )
         requestPrimary(VpnPolicySmokeReceiver.DISABLE)
 
-        val expected = VpnPolicySmokeState.expected(false).copy(session = CrossProfileVpnState.Disconnected).report()
+        val expected = VpnPolicySmokeState.expected(false).copy(connected = false).report()
         val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
         var actual: String
         do {
@@ -80,7 +79,7 @@ internal class VpnPolicySmoke(
             wanted = null,
             readiness = ProfileVpnReadiness.READY,
             service = "Stopped",
-            session = CrossProfileVpnState.Disconnected,
+            connected = false,
         )
         awaitState(phase, expected, expectedAttached = false)
     }

@@ -44,15 +44,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * The device-side VPN. In the core role it establishes the main TUN and runs the mihomo kernel and
  * the rewriter that terminates the OEM TLS connections. In the forwarder role it establishes the
- * Main User TUN when [CrossProfileVpnSession] reports an authenticated backhaul. The forwarder
- * offers its descriptor and per-TUN token through [CompanionTunChannel]. Session loss stops the
- * forwarder and releases its TUN. Start, stop, reload and kernel changes run on
- * [VpnController.worker]; the blocking companion TUN calls and
- * the forwarder offer wait run off it. The App only sends start/stop/reload intents and observes
- * [VpnController].
+ * Main User TUN when [VpnBackhaul] is available. The forwarder offers its descriptor and per-TUN
+ * token through the backhaul, and losing it stops the forwarder and releases its TUN. Start,
+ * stop, reload and kernel changes run on [VpnController.worker]. Blocking TUN calls and the
+ * forwarder offer wait use the IO dispatcher.
  */
 class TekitVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + VpnController.worker)
+    private val backhaul get() = VpnProcessMode.backhaul
     private var rewriter: RewriterServer? = null
     private var coreOverrides: CoreOverrides? = null
     private var coreProfile: String? = null
@@ -127,8 +126,8 @@ class TekitVpnService : VpnService() {
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
             if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
-                if (!CrossProfileVpnSession.isForwarderBackhaulAvailable()) {
-                    Log.i(TAG, "not starting the forwarder without a Companion VPN session")
+                if (!backhaul.isReady()) {
+                    Log.i(TAG, "not starting the forwarder without Companion backhaul")
                     declineForwarderStart()
                     return
                 }
@@ -190,7 +189,7 @@ class TekitVpnService : VpnService() {
             }
 
             VpnController.running(VpnState.Running(CONTROLLER, secret, rewriterPort))
-            CrossProfileVpnSession.reportCoreTun(ready = true)
+            backhaul.reportCoreTun(ready = true, token = null)
             startCompanionTunWatcher()
         } catch (error: Exception) {
             fail("Could not start VPN", error)
@@ -201,13 +200,13 @@ class TekitVpnService : VpnService() {
 
     /**
      * Establishes the main user TUN, assigns it a token and offers the descriptor with that token
-     * to the session. The service keeps the descriptor and the VPN alive. The session duplicates the
+     * to the backhaul. The service keeps the descriptor and the VPN alive. The App duplicates the
      * descriptor for the core role.
      */
     private fun bringUpForwarder() {
         val tun = establishTun()
-        if (!CrossProfileVpnSession.isForwarderBackhaulAvailable()) {
-            Log.i(TAG, "not keeping the forwarder TUN without a Companion VPN session")
+        if (!backhaul.isReady()) {
+            Log.i(TAG, "not keeping the forwarder TUN without Companion backhaul")
             closeCompanionDescriptor(tun)
             declineForwarderStart()
             return
@@ -219,7 +218,7 @@ class TekitVpnService : VpnService() {
         startForwarderOfferLoop(tun)
     }
 
-    /** Ends a forwarder start that must not keep a TUN without a Companion VPN session. */
+    /** Ends a forwarder start that has no Companion backhaul. */
     private fun declineForwarderStart() {
         VpnController.ended(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -284,8 +283,7 @@ class TekitVpnService : VpnService() {
             var backoff = COMPANION_POLL_MS
             while (isActive) {
                 delay(backoff)
-                val channel = CrossProfileVpnSession.companionTunChannel
-                val sample = if (channel == null) CompanionTunRead.Unavailable else sampleCompanionTun(channel)
+                val sample = sampleCompanionTun()
                 if (sample is CompanionTunRead.Unavailable && forwardTunToken == null) {
                     backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
                     continue
@@ -309,7 +307,7 @@ class TekitVpnService : VpnService() {
     }
 
     /** Bounds the wait on Binder and closes a descriptor returned after the caller's deadline. */
-    private suspend fun sampleCompanionTun(channel: CompanionTunChannel): CompanionTunRead {
+    private suspend fun sampleCompanionTun(): CompanionTunRead {
         val pending = AtomicReference<ParcelFileDescriptor?>()
         fun closePending() {
             pending.getAndSet(null)?.let(::closeCompanionDescriptor)
@@ -320,7 +318,7 @@ class TekitVpnService : VpnService() {
                 suspendCancellableCoroutine<CompanionTunRead> { caller ->
                     scope.launch(Dispatchers.IO) {
                         val sample = try {
-                            val lease = channel.take()
+                            val lease = backhaul.take()
                             if (lease != null) {
                                 pending.set(lease.fd)
                                 CompanionTunRead.Present(lease)
@@ -368,7 +366,7 @@ class TekitVpnService : VpnService() {
             MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
             coreOverrides = overrides
             forwardTunToken = token
-            CrossProfileVpnSession.reportCoreTun(ready = true, token = token)
+            backhaul.reportCoreTun(ready = true, token = token)
         } catch (error: MihomoException) {
             // The native start owns the descriptor even when it reports a config error.
             fail("Could not apply the companion TUN to the VPN kernel", error)
@@ -383,9 +381,8 @@ class TekitVpnService : VpnService() {
 
     /**
      * Offers the forwarder TUN with [forwarderToken] at a fixed interval after each success, so a
-     * session that reconnects receives the descriptor and its token again. A missing channel and a
-     * failed offer back off. A missing Companion VPN session stops the service, so the TUN is withdrawn
-     * instead of staying up without a handler.
+     * reconnected backhaul receives the descriptor and its token again. A failed offer backs off
+     * while the backhaul is available. Losing the backhaul stops the service and withdraws the TUN.
      */
     private fun startForwarderOfferLoop(tun: ParcelFileDescriptor) {
         val token = forwarderToken ?: return
@@ -394,35 +391,27 @@ class TekitVpnService : VpnService() {
             var backoff = OFFER_INTERVAL_MS
             val attachment = ForwarderAttachmentWindow(SystemClock.elapsedRealtime(), FORWARDER_ATTACH_TIMEOUT_MS)
             while (isActive) {
-                if (!CrossProfileVpnSession.isForwarderBackhaulAvailable()) {
-                    Log.i(TAG, "stopping the forwarder without a Companion VPN session")
+                if (!backhaul.isReady()) {
+                    Log.i(TAG, "stopping the forwarder without Companion backhaul")
                     stopSelf()
                     return@launch
                 }
-                if (CrossProfileVpnSession.handlesForwarderAcknowledgment() &&
-                    attachment.expired(SystemClock.elapsedRealtime(), CrossProfileVpnSession.forwarderAttached())
-                ) {
+                if (attachment.expired(SystemClock.elapsedRealtime(), backhaul.forwarderAttached())) {
                     Log.w(TAG, "The Managed core did not attach the Main User TUN")
-                    CrossProfileVpnSession.forwarderAttachFailed()
+                    backhaul.forwarderAttachFailed()
                     stopSelf()
                     return@launch
-                }
-                val channel = CrossProfileVpnSession.companionTunChannel
-                if (channel == null) {
-                    delay(backoff)
-                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
-                    continue
                 }
                 try {
-                    channel.offer(tun, token)
+                    backhaul.offer(tun, token)
                     backoff = OFFER_INTERVAL_MS
                     delay(minOf(OFFER_INTERVAL_MS, FORWARDER_ATTACH_POLL_MS))
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    Log.w(TAG, "Could not offer the forwarder TUN to the session", error)
-                    if (!CrossProfileVpnSession.isForwarderBackhaulAvailable()) {
-                        Log.i(TAG, "stopping the forwarder without a Companion VPN session")
+                    Log.w(TAG, "Could not offer the forwarder TUN to Companion backhaul", error)
+                    if (!backhaul.isReady()) {
+                        Log.i(TAG, "stopping the forwarder without Companion backhaul")
                         stopSelf()
                         return@launch
                     }
@@ -527,7 +516,7 @@ class TekitVpnService : VpnService() {
             return
         }
         LocalAdminController.onCheckServed()
-        CrossProfileVpnSession.reportCoreTun(ready = false)
+        backhaul.reportCoreTun(ready = false, token = null)
         companionPollJob?.cancel()
         companionPollJob = null
         forwardTunToken = null
@@ -573,10 +562,9 @@ class TekitVpnService : VpnService() {
                     cancelled = error
                 }
             }
-            val channel = CrossProfileVpnSession.companionTunChannel
-            if (tun != null && channel != null) {
+            if (tun != null) {
                 try {
-                    channel.withdraw()
+                    backhaul.withdraw()
                 } catch (error: CancellationException) {
                     cancelled = error
                 } catch (error: Exception) {

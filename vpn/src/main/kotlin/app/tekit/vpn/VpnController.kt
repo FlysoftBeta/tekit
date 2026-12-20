@@ -49,7 +49,7 @@ object VpnController {
      * The forwarder role has no kernel, so it ignores reload.
      */
     fun reload(context: Context) {
-        if (VpnProcessMode.forwarder) return
+        if (VpnProcessMode.current == VpnProcessMode.FORWARDER) return
         if (mutableState.value !is VpnState.Running) {
             mutableKernelReload.value = KernelReloadState.Failed("VPN is not running")
             return

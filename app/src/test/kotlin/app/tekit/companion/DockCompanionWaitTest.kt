@@ -5,6 +5,9 @@ import android.os.IBinder
 import app.tekit.protocol.ErrorCode
 import app.tekit.sharing.IPrimaryBridge
 import app.tekit.sharing.PrimaryPreferenceSync
+import app.tekit.sharing.PrimarySyncReply
+import app.tekit.sharing.StatusGrant
+import app.tekit.sharing.CORE_READY
 import app.tekit.state.SharedPrimaryPreferences
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
@@ -43,15 +46,17 @@ class DockCompanionWaitTest {
     fun replacementWithIdenticalPreferencesCannotDispatchThePreviousGesture() = runBlocking {
         val sync = PrimaryPreferenceSync()
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
-        val connection = sync.open("grant", bridge()) { true }
-        assertTrue(connection.publish(preferences))
+        fun connect() = sync.open("grant", StatusGrant(10, "grant"), bridge()) { true }.also {
+            assertTrue(it.acceptSync(PrimarySyncReply(preferences, CORE_READY), 0, { 1 }) {})
+        }
+        val connection = connect()
         var dispatched = false
 
         dispatchDockIfPrimaryLive(
             readPreferences = {
                 connection.readPreferences().also { fresh ->
                     assertEquals(preferences, fresh)
-                    assertTrue(sync.open("grant", bridge()) { true }.publish(preferences))
+                    connect()
                 }
             },
             primaryIsLive = connection::isLive,

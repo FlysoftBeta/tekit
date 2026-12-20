@@ -50,31 +50,41 @@ internal class ProfileVpnPolicy(private val context: Context) {
         )
     }.getOrDefault(ProfileVpnReadiness.UNAVAILABLE)
 
-    fun enable(): ProfileVpnReadiness {
+    fun enable(stillCurrent: () -> Boolean = { true }): ProfileVpnReadiness {
         val current = readiness()
         if (current != ProfileVpnReadiness.NEEDS_CONFIGURATION &&
             current != ProfileVpnReadiness.NEEDS_AUTHORIZATION
         ) return current
         val owner = manager?.takeIf(::ownsPolicy) ?: return current
-        val managedPackage = owner.getAlwaysOnVpnPackage(admin)
-        if (!canChangeVpnPackage(packageName, managedPackage)) return ProfileVpnReadiness.OTHER_PACKAGE
-        owner.setAlwaysOnVpnPackage(admin, packageName, true)
+        val applied = writeVpnPolicyIfCurrent(
+            verifySelection = {
+                val managedPackage = owner.getAlwaysOnVpnPackage(admin)
+                if (!canChangeVpnPackage(packageName, managedPackage)) return ProfileVpnReadiness.OTHER_PACKAGE
+            },
+            stillCurrent = stillCurrent,
+        ) { owner.setAlwaysOnVpnPackage(admin, packageName, true) }
+        if (!applied) return current
         check(owner.getAlwaysOnVpnPackage(admin) == packageName && isLockdownEnabled(owner)) {
             context.getString(R.string.vpn_policy_unverified)
         }
         return readiness()
     }
 
-    fun disable() {
+    fun disable(stillCurrent: () -> Boolean = { true }) {
         val owner = manager?.takeIf(::ownsPolicy)
         if (selectedPackage(owner) != packageName) return
         checkNotNull(owner) {
             context.getString(R.string.vpn_policy_needs_admin)
         }
-        check(canChangeVpnPackage(packageName, owner.getAlwaysOnVpnPackage(admin))) {
-            context.getString(R.string.vpn_policy_other_package)
-        }
-        owner.setAlwaysOnVpnPackage(admin, null, false)
+        val applied = writeVpnPolicyIfCurrent(
+            verifySelection = {
+                check(canChangeVpnPackage(packageName, owner.getAlwaysOnVpnPackage(admin))) {
+                    context.getString(R.string.vpn_policy_other_package)
+                }
+            },
+            stillCurrent = stillCurrent,
+        ) { owner.setAlwaysOnVpnPackage(admin, null, false) }
+        if (!applied) return
         val selectedAfter = selectedPackage(owner)
         check(selectedAfter != packageName && (!selectedAfter.isNullOrEmpty() || !isLockdownEnabled(owner))) {
             context.getString(R.string.vpn_policy_unverified)
@@ -100,6 +110,18 @@ internal class ProfileVpnPolicy(private val context: Context) {
         const val ALWAYS_ON_PACKAGE = "always_on_vpn_app"
         const val LOCKDOWN = "always_on_vpn_lockdown"
     }
+}
+
+/** Rechecks the requested setting after reading Android's selected VPN package. */
+internal inline fun writeVpnPolicyIfCurrent(
+    verifySelection: () -> Unit,
+    stillCurrent: () -> Boolean,
+    writePolicy: () -> Unit,
+): Boolean {
+    verifySelection()
+    if (!stillCurrent()) return false
+    writePolicy()
+    return true
 }
 
 internal fun canChangeVpnPackage(ownPackage: String, selectedPackage: String?): Boolean =
