@@ -5,12 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
 import app.tekit.currentUserId
+import app.tekit.ManagementAuthority
 import app.tekit.sharing.testfixture.VpnPolicySmokeReceiver
 import app.tekit.sharing.testfixture.VpnPolicySmokeState
 import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
 import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
-import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
 import org.junit.Assert.assertTrue
@@ -28,7 +28,7 @@ internal class VpnPolicySmoke(
     fun verify() {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
         assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
-            ManagementUiAuthority(app).mainUserVpnAllowed())
+            ManagementAuthority(app).mainUserVpnAllowed())
         awaitBoth(wanted = false, phase = "before start")
 
         var failure: Throwable? = null

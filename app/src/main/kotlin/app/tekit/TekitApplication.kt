@@ -12,7 +12,6 @@ import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.primary.ProductRuntime
 import app.tekit.primary.StaleCaches
 import app.tekit.state.AppStateStore
-import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
@@ -33,7 +32,7 @@ class TekitApplication : Application() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
 
-        val authority = ManagementUiAuthority(this)
+        val authority = ManagementAuthority(this)
         role = RoleResolver.resolve(this, authority::primaryAllowed)
         updateMainUserVpnEntry()
         when (role) {

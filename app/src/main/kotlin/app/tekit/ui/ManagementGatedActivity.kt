@@ -9,13 +9,14 @@ import android.os.Bundle
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import app.tekit.ManagementAuthority
 import app.tekit.ManagementStatusActivity
 import app.tekit.TekitApplication
 
 /** Applies the same management check before opening or returning to a product window. */
 abstract class ManagementGatedActivity : ComponentActivity() {
     internal open val productEntry: ProductUiEntry get() = ProductUiEntry.PRIMARY
-    private val authority by lazy { ManagementUiAuthority(this) }
+    private val authority by lazy { ManagementAuthority(this) }
     private var observingOwner = false
     private val ownerChanged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -75,13 +76,13 @@ abstract class ManagementGatedActivity : ComponentActivity() {
 
     protected fun checkManagementAccess(): Boolean {
         if (isFinishing) return false
-        val app = application as TekitApplication
-        val sharing = productEntry.checksSharingAuthority
-        val access = productEntry.access(
-            role = if (sharing) authority.sharingRole() else app.role,
-            primaryAllowed = if (sharing) authority::primarySharingAllowed else authority::primaryAllowed,
-            mainUserVpnAllowed = if (sharing) authority::mainUserSharingAllowed else authority::mainUserVpnAllowed,
-        )
+        val entry = productEntry
+        val access = if (entry.checksSharingAuthority) {
+            entry.sharingAccess(authority.sharingRole(), authority::mainUserSharingAllowed)
+        } else {
+            val app = application as TekitApplication
+            entry.access(app.role, authority::primaryAllowed, authority::mainUserVpnAllowed)
+        }
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)
         return false

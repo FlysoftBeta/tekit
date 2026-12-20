@@ -13,12 +13,12 @@ import android.os.PatternMatcher
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.ui.ManagementUiAuthority
 import java.io.File
 import java.util.UUID
 
@@ -31,7 +31,7 @@ internal class ProfileStatusSharing(private val context: Context) {
     private val resolver get() = context.contentResolver
     private val storage get() = context.createDeviceProtectedStorageContext()
     private val settings get() = storage.getSharedPreferences("status-sharing", Context.MODE_PRIVATE)
-    private val management = ManagementUiAuthority(context)
+    private val management = ManagementAuthority(context)
 
     private fun primaryAllowed(): Boolean = management.sharingRole() == RuntimeRole.PRIMARY && ownsAppUid()
 

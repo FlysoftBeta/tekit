@@ -2,9 +2,9 @@ package app.tekit.sharing.testfixture
 
 import android.app.Activity
 import android.os.Bundle
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
@@ -15,7 +15,7 @@ class PrimaryVpnPairingLauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val tekit = application as TekitApplication
-        check(tekit.role == RuntimeRole.PRIMARY && ManagementUiAuthority(this).primaryAllowed())
+        check(tekit.role == RuntimeRole.PRIMARY && ManagementAuthority(this).primaryAllowed())
         check(VpnProcessMode.current == VpnProcessMode.CORE)
         check(tekit.primaryRuntime.configLoaded && !tekit.primaryRuntime.state.vpnWanted &&
             VpnController.state.value == VpnState.Stopped

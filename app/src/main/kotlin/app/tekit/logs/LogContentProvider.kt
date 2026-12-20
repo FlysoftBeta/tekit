@@ -13,7 +13,7 @@ import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.OsConstants
-import app.tekit.ui.ManagementUiAuthority
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import java.io.FileNotFoundException
@@ -105,7 +105,7 @@ class LogContentProvider : ContentProvider() {
 
     private fun document(uri: Uri): LogDocument {
         val app = requireNotNull(context).applicationContext as TekitApplication
-        if (app.role != RuntimeRole.PRIMARY || !ManagementUiAuthority(app).primaryAllowed()) {
+        if (app.role != RuntimeRole.PRIMARY || !ManagementAuthority(app).primaryAllowed()) {
             throw FileNotFoundException("product logs are unavailable")
         }
         val runtime = app.primaryRuntime

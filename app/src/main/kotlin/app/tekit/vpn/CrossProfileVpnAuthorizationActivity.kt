@@ -5,9 +5,9 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
+import app.tekit.ManagementAuthority
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.ManagementUiAccess
-import app.tekit.ui.ManagementUiAuthority
 import app.tekit.ui.ProductUiEntry
 import app.tekit.R
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,7 +36,7 @@ class CrossProfileVpnAuthorizationActivity : ManagementGatedActivity() {
             .setMessage(R.string.vpn_grant_message)
             .setPositiveButton(R.string.vpn_grant_continue) { _, _ ->
                 if (!checkManagementAccess()) return@setPositiveButton
-                val authority = ManagementUiAuthority(applicationContext)
+                val authority = ManagementAuthority(applicationContext)
                 val denied = AtomicBoolean()
                 grantAttempt = lifecycleScope.launch {
                     val connected = CrossProfileVpnSession.acceptGrant(grant) {

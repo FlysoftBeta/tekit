@@ -6,9 +6,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.ProfileVpnPolicy
@@ -45,7 +45,7 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
     private suspend fun runAction(app: TekitApplication, action: String, result: PendingResult) {
         if (!isVpnPolicySmokeEmulator()) return result.reject("unsupported-emulator")
         if (app.role != RuntimeRole.PRIMARY || VpnProcessMode.current != VpnProcessMode.CORE ||
-            !hasVpnSmokeProfileOwner(app) || !ManagementUiAuthority(app).primaryAllowed()
+            !hasVpnSmokeProfileOwner(app) || !ManagementAuthority(app).primaryAllowed()
         ) return result.reject("primary-authority")
         val runtime = app.primaryRuntime
         if (!runtime.configLoaded) return result.reject("primary-config-unavailable")

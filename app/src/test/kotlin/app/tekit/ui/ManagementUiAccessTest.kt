@@ -8,8 +8,8 @@ import org.junit.Test
 
 class ManagementUiAccessTest {
     @Test
-    fun `every Primary product entry moves to reinstall status when authority is lost`() {
-        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK, ProductUiEntry.STATUS_SHARING)) {
+    fun `the console and Primary Dock move to reinstall status when authority is lost`() {
+        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
             var authorized = true
             fun access() = entry.access(RuntimeRole.PRIMARY, { authorized }, ::unexpectedQuery)
 
@@ -20,21 +20,39 @@ class ManagementUiAccessTest {
     }
 
     @Test
+    fun `Primary sharing uses one fresh work profile authority check per entry check`() {
+        var authorized = true
+        var ownerQueries = 0
+        fun access(entry: ProductUiEntry): ManagementUiAccess {
+            val sharingRole = RoleResolver.resolve(10, { true }) {
+                ownerQueries++
+                authorized
+            }
+            return entry.sharingAccess(sharingRole, ::unexpectedQuery)
+        }
+
+        assertEquals(ManagementUiAccess.ALLOWED, access(ProductUiEntry.STATUS_SHARING))
+        assertEquals(1, ownerQueries)
+        assertEquals(ManagementUiAccess.CLOSE, access(ProductUiEntry.STATUS_SHARING_CONSENT))
+        assertEquals(2, ownerQueries)
+        authorized = false
+        assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access(ProductUiEntry.STATUS_SHARING))
+        assertEquals(3, ownerQueries)
+    }
+
+    @Test
     fun `a failed Android authority query only allows reinstall status`() {
         val access = ProductUiEntry.PRIMARY.access(
             RuntimeRole.PRIMARY,
             primaryAllowed = { verifyManagementAuthority { throw SecurityException("owner rejected") } },
-            mainUserVpnAllowed = ::unexpectedQuery,
+            mainUserAllowed = ::unexpectedQuery,
         )
         assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access)
     }
 
     @Test
-    fun `Companion product entry moves to reinstall status when local authority is lost`() {
-        for (entry in listOf(
-            ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN, ProductUiEntry.STATUS_SHARING,
-            ProductUiEntry.STATUS_SHARING_CONSENT,
-        )) {
+    fun `Companion Dock and VPN move to reinstall status when local authority is lost`() {
+        for (entry in listOf(ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN)) {
             assertEquals(
                 ManagementUiAccess.REINSTALL_COMPANION,
                 entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { false }),
@@ -43,6 +61,15 @@ class ManagementUiAccessTest {
                 ManagementUiAccess.ALLOWED,
                 entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { true }),
             )
+        }
+    }
+
+    @Test
+    fun `Companion sharing checks Main User management authority`() {
+        val sharingRole = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
+        for (entry in listOf(ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_CONSENT)) {
+            assertEquals(ManagementUiAccess.REINSTALL_COMPANION, entry.sharingAccess(sharingRole) { false })
+            assertEquals(ManagementUiAccess.ALLOWED, entry.sharingAccess(sharingRole) { true })
         }
     }
 
@@ -74,10 +101,6 @@ class ManagementUiAccessTest {
             ManagementUiAccess.CLOSE,
             ProductUiEntry.COMPANION_VPN.access(RuntimeRole.PRIMARY, { true }, ::unexpectedQuery),
         )
-        assertEquals(
-            ManagementUiAccess.CLOSE,
-            ProductUiEntry.STATUS_SHARING_CONSENT.access(RuntimeRole.PRIMARY, { true }, ::unexpectedQuery),
-        )
         for (entry in ProductUiEntry.entries) {
             assertEquals(
                 ManagementUiAccess.REINSTALL_PRIMARY,
@@ -86,5 +109,5 @@ class ManagementUiAccessTest {
         }
     }
 
-    private fun unexpectedQuery(): Boolean = error("This entry must not query that authority")
+    private fun unexpectedQuery(): Boolean = throw AssertionError("This entry must not query that authority")
 }
