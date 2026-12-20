@@ -125,15 +125,16 @@ class ManagedProfileDeleteTest {
     }
 
     @Test
-    fun aDeletedManagedProfileKeepsAnotherProfilesMarker() {
-        val harness = Harness(listOf(mainUser, managed()), marker = "11")
-
-        harness.operation.run()
-
-        assertEquals(1, harness.devices.deleteCalls)
-        assertEquals("11", harness.markerValue)
-        assertTrue(harness.markerWrites.isEmpty())
-        assertEquals(1, harness.shutdowns)
+    fun refusesToDeleteAProfileWithoutItsOwnPointer() {
+        for (pointer in listOf("11", null)) {
+            val harness = Harness(listOf(mainUser, managed()), marker = pointer)
+            val result = harness.operation.run()
+            assertEquals(ErrorCode.BAD_REQUEST, result.failures.single().error.code)
+            assertEquals(0, harness.devices.deleteCalls)
+            assertTrue(harness.markerWrites.isEmpty())
+            assertTrue(harness.autoActivationWrites.isEmpty())
+            assertEquals(0, harness.shutdowns)
+        }
     }
 
     @Test
@@ -155,10 +156,11 @@ class ManagedProfileDeleteTest {
 
         val result = harness.operation.run()
 
-        assertTrue(result.failures.isEmpty())
+        assertEquals(ErrorCode.BAD_REQUEST, result.failures.single().error.code)
         assertTrue(harness.markerWrites.isEmpty())
+        assertTrue(harness.autoActivationWrites.isEmpty())
         assertEquals("11", harness.markerValue)
-        assertEquals(1, harness.shutdowns)
+        assertEquals(0, harness.shutdowns)
     }
 
     @Test

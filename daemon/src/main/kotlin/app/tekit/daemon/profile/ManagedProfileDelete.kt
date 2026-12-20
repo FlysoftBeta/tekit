@@ -50,12 +50,20 @@ internal class ManagedProfileDelete(
         } catch (failure: Exception) {
             return failureResult("read the profiles of user ${Endpoints.USER_ID}", failure)
         }
-        try {
+        val pointer = try {
             readMarker()
         } catch (failure: Exception) {
             return failureResult("read ${Endpoints.MANAGED_PROFILE_USER_KEY}", failure)
         }
         val plan = ManagedProfileDeleteRules.decide(targetUserId, profiles)
+        if ((pointer != null || plan.action == ManagedProfileDeleteAction.DELETE) &&
+            !ManagedProfileDeleteRules.markerNames(pointer, targetUserId)
+        ) {
+            return failureResult(
+                "delete managed profile",
+                RpcException(ErrorCode.BAD_REQUEST, "The tekit profile pointer does not identify user $targetUserId"),
+            )
+        }
         return when (plan.action) {
             ManagedProfileDeleteAction.REFUSE -> ManagedProfileDeleteResult(
                 listOf(

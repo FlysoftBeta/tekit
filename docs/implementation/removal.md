@@ -34,6 +34,8 @@ Daemon 先读取 Main User 的资料列表和 `Settings.Global.tekit_managed_pro
 | 该 ID 对应普通用户 | `REFUSE`，返回 `BAD_REQUEST` |
 | 该 ID 对应 Managed Profile | `DELETE` |
 
+删除目标必须与 `tekit_managed_profile_user` 指针一致。指针指向其他资料时，Daemon 拒绝请求并保留主用户设置。指针缺失时仅允许确认资料已不存在。
+
 `DELETE` 按 ID 确认用户存在并探测平台删除能力，随后在原独占调用内请求 Android 删除目标。Android 的用户删除限制参与该操作。平台接受删除请求后，目标仍可能处于删除过程中。
 
 两个分支按 ID 查询用户。资料列表可能省略删除中的用户，按 ID 查询能区分该状态和缺位。目标存在或者读失败时，以 500 毫秒为间隔最多追加 40 次确认。无法确认时返回错误并写入 `system.status.lastError`，Daemon 继续服务并保留资料标记与激活镜像。
