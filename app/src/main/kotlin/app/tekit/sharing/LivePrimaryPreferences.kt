@@ -73,17 +73,20 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
             PrimarySyncReply(preferences, coreTun)
         }
 
+        /** Rechecks the selected profile and persisted URI before acting on a live snapshot. */
+        fun hasCurrentGrant(): Boolean = checkWithGrant(::isLive)
+
         fun readPreferences(): SharedPrimaryPreferences? {
-            if (!checkWithGrant(::isLive)) return null
+            if (!hasCurrentGrant()) return null
             val preferences = companionStatusOperation(null) {
                 bridge.readPreferences()?.let(::decodeStatusValues)
             }
             if (preferences == null) close()
-            return preferences?.takeIf { checkWithGrant(::isLive) }
+            return preferences?.takeIf { hasCurrentGrant() }
         }
 
         fun openDock(): Boolean {
-            if (!checkWithGrant(::isLive)) return false
+            if (!hasCurrentGrant()) return false
             return companionStatusOperation(false) { bridge.openDock(nonce) }
         }
 

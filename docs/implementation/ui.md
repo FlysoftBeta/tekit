@@ -67,6 +67,8 @@ Primary opens 管理 Companion 连接 from 网络 or 运行状态 to inspect or 
 
 With a live connection to Primary, Companion shows 域外无障碍. The resumed page checks the local service binding once a second. A live binding shows 已连接. With no binding, Companion checks Main User's accessibility switch and enabled service list. An off switch or an absent tekit entry shows 未启用. An enabled switch and a listed tekit service show 已配置，服务未连接. If the available readings leave the state unknown, Companion shows 暂时无法读取状态. The page offers 打开 Android 无障碍设置 whenever the service is disconnected. [AccessibilityHealth.kt](../../app/src/main/kotlin/app/tekit/ui/AccessibilityHealth.kt)
 
+Before opening Android accessibility settings, Companion checks that the selected profile and its persisted URI still authorize the same connection. The request expires if the page leaves the foreground or the connection changes during the check.
+
 断开连接 on either side invalidates the grant, clears the live preferences and ends VPN forwarding. A grant release error shows a toast. The main process keeps the live connection available with the page closed. [Companion bridge](bridge.md#profile-status-sharing)
 
 <a id="应用页"></a>

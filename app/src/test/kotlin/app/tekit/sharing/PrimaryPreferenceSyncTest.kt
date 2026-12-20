@@ -512,6 +512,22 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
+    fun `a live snapshot cannot authorize a settings link after local profile access is lost`() {
+        val live = PrimaryPreferenceSync { 0L }
+        var selected = true
+        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { selected }
+        assertFalse(connection.hasCurrentGrant())
+        assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)))
+        assertTrue(connection.hasCurrentGrant())
+
+        selected = false
+        assertTrue(connection.isLive())
+        assertFalse(connection.hasCurrentGrant())
+        assertNull(live.preferences.value)
+        assertNull(live.liveConnection())
+    }
+
+    @Test
     fun `Dock rejects a revoked grant or a connection that expires during grant verification`() {
         for (grantRevoked in listOf(false, true)) {
             var now = 0L

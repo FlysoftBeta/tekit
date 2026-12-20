@@ -142,14 +142,19 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
     }
 
     private fun openAccessibilitySettings() {
-        if (!foreground || status !is CompanionStatusView.Ready ||
-            runtime.liveConnection() == null || !checkManagementAccess()
-        ) return
-        try {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        } catch (failure: RuntimeException) {
-            Log.w("CompanionConnection", "Could not open Android Accessibility settings", failure)
-            Toast.makeText(this, R.string.accessibility_health_open_failed, Toast.LENGTH_LONG).show()
+        val visible = status as? CompanionStatusView.Ready ?: return
+        val connection = runtime.liveConnection() ?: return
+        lifecycleScope.launch {
+            if (!withContext(Dispatchers.IO) { connection.hasCurrentGrant() }) return@launch
+            if (!foreground || status !== visible || !connection.isLive() || !checkManagementAccess()) return@launch
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (failure: RuntimeException) {
+                Log.w("CompanionConnection", "Could not open Android Accessibility settings", failure)
+                Toast.makeText(
+                    this@CompanionConnectionActivity, R.string.accessibility_health_open_failed, Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 
