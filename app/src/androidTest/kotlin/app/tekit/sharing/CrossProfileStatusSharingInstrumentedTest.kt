@@ -390,6 +390,8 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun assertPreferencesHidden() {
         assertFalse(device.hasObject(exactText(R.string.status_sharing_auto_activation)))
         assertFalse(device.hasObject(exactText(R.string.status_sharing_vpn_switch)))
+        assertFalse(device.hasObject(exactText(R.string.accessibility_health_service)))
+        assertFalse(device.hasObject(exactText(R.string.accessibility_health_open_settings)))
     }
 
     private fun assertIsolatedProfileSmoke(profileUser: Int, profile: UserHandle) {
@@ -438,6 +440,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         afterUnlock()
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, vpnPreference)
+        assertShownPreference(R.string.accessibility_health_service, R.string.accessibility_health_disabled)
         assertStatusReadGrantUnchanged(profileUser, permission)
         val restoredBridge = assertProviderBridge(uri)
         assertNotEquals(bridge.asBinder(), restoredBridge.asBinder())

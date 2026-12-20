@@ -60,7 +60,7 @@ The 自动激活 switch shows Primary's saved preference. An idle page allows tu
 
 Primary opens 管理 Companion 连接 from 网络 or 运行状态 to inspect or disconnect its grant. Companion opens 管理域内连接 from 域外 VPN. Under 域内保存的偏好, the page shows 自动激活偏好 and VPN 开关偏好 from the live snapshot as 设为开启 or 设为关闭. The page shows connection instructions when the grant is missing and 暂时无法读取域内偏好 when the saved values are unavailable.
 
-With a live connection, Companion also shows 域外无障碍. It distinguishes a connected service, a configured component whose service has yet to bind, a disabled component and a failed status read. If the service is disconnected, the page offers 打开 Android 无障碍设置. The check reads Main User's enabled component list and the local service connection. [AccessibilityHealth.kt](../../app/src/main/kotlin/app/tekit/ui/AccessibilityHealth.kt)
+With a live connection, Companion also shows 域外无障碍. While the page is resumed, it checks Main User's enabled component list and the local service binding once a second, independently of Primary preference changes. It distinguishes a connected service, a configured but unbound service, a disabled component and a failed status read. If the service is disconnected, the page offers 打开 Android 无障碍设置. [AccessibilityHealth.kt](../../app/src/main/kotlin/app/tekit/ui/AccessibilityHealth.kt)
 
 断开连接 on either side invalidates the grant, clears the live preferences and ends VPN forwarding. A grant release error shows a toast. The main process keeps the live connection available with the page closed. [Companion bridge](bridge.md#profile-status-sharing)
 
