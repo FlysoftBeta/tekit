@@ -41,6 +41,7 @@ android {
         targetSdk = 37
         versionCode = 110
         versionName = "3.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField(
             "String",
@@ -164,6 +165,8 @@ dependencies {
     debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
     releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
     // The JVM tests build and unpack the fixture with the JAR variant; the App uses the AAR.
     testImplementation("com.github.luben:zstd-jni:1.6.0-1")
 }

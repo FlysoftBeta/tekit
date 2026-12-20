@@ -34,3 +34,19 @@ node tools/emulator/run.js --avd tekit28_test `
 ```
 
 需要单独安装被测应用时，加上 `--target-apk <file>`。`--test-timeout` 设置 instrumentation 期限，默认为 180 秒。运行器输出 instrumentation 结果，测试运行成功且至少一项通过时返回成功。
+
+## Primary 就绪回执与状态共享
+
+App 测试需要同时安装 Debug APK 和测试 APK。将 `--avd` 设为 `tekit28_test` 或 `tekit36`，逐台运行。
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+node tools/emulator/run.js --avd tekit28_test `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk `
+  --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk `
+  --runner app.tekit.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+启动回执测试在 Main User 验证普通应用调用被拒绝、shell 可查询、资料用户不匹配时读不到回执。匹配的资料用户由内存记录模拟。
+
+状态共享测试启动独立 UID 的测试 Activity。它向正式 Provider 查询，验证拿到 Android URI 读授权的异包调用方也会被拒绝。Debug 专用 Provider 提供固定的偏好数据，用于验证读授权的精确路径、持久化、游标内容和撤销。两个 APK 位于同一 Android 用户。实际跨资料转发、两侧管理员身份以及读取真实产品记录需要在配置了对应角色的两个用户间验证。

@@ -1,0 +1,51 @@
+package app.tekit.primary.bootstrap
+
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+import app.tekit.BuildConfig
+import app.tekit.currentUserId
+import app.tekit.protocol.Endpoints
+import java.util.UUID
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+class PrimaryStartupProviderInstrumentedTest {
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(30)
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val provider = Uri.parse("content://${Endpoints.PRIMARY_STARTUP_AUTHORITY}")
+
+    @Test
+    fun appCallerIsRejectedByTheStartupProvider() {
+        val denied = assertThrows(SecurityException::class.java) {
+            instrumentation.targetContext.contentResolver.call(provider, Endpoints.PRIMARY_STARTUP_METHOD, null, null)
+        }
+        assertEquals("Primary startup receipts require the shell UID", denied.message)
+    }
+
+    @Test
+    fun shellCanReadProviderAndWrongUserGetsNoReceipt() {
+        // This AVD runs the app in user 0. The receipt models a separate Primary user.
+        assertEquals(0, currentUserId())
+        val primaryUser = 10
+        val version = BuildConfig.VERSION_CODE
+        val request = "${UUID.randomUUID()}:$primaryUser:$version"
+        val command = "content call --uri $provider --method ${Endpoints.PRIMARY_STARTUP_METHOD} --arg $request"
+
+        assertEquals("Result: null", shell(command))
+
+        PrimaryStartupReceipt.publish(request, SystemClock.elapsedRealtime())
+        assertEquals(request, PrimaryStartupReceipt.read(request, primaryUser, version, SystemClock.elapsedRealtime()))
+        assertEquals("Result: null", shell(command))
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText().trim() }
+}
