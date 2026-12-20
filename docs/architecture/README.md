@@ -464,8 +464,8 @@ Both product operations require a ready Daemon session.
 - **Android 9 AOSP (API 28) is the first smoke matrix.** It covers deployment and the real
   Settings receipt, management gates, local install outcomes, the Companion connection,
   VPN policy and TUN handoff. The deployment fixture leaves OEM reinstall preparation as a no-op.
-  The isolated Daemon lock test runs as UID 1000 and checks the production lock without starting
-  Daemon services. [Emulator implementation](../implementation/emulator.md)
+  The isolated Daemon test runs as UID 1000. It checks lock handoff and local setup dispatch
+  with synthetic sessions and in-memory device operations. [Emulator implementation](../implementation/emulator.md)
 - **OEM services define the boundary for platform-specific operations.** Catalogue calls,
   engineering-mode Activation and OEM policy outputs depend on the target services.
   An unavailable required service fails the operation. Device scenarios for the fixed user scopes

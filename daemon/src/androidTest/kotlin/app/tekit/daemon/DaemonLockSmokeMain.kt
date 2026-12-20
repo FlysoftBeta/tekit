@@ -121,6 +121,10 @@ object DaemonLockSmokeMain {
             "The holder did not publish a session"
         }
         check(lifecycle.state == DaemonState.SERVING) { "The holder is not serving" }
+        if (!update) {
+            DaemonSetupSmoke.verify(lifecycle)
+            println("DAEMON_LOCK_SETUP_VERIFIED")
+        }
         val exclusive = lifecycle.exclusive("lock smoke", 0)
         check(lifecycle.state == DaemonState.EXCLUSIVE) { "The holder did not enter EXCLUSIVE" }
         val handoff = Handoff()

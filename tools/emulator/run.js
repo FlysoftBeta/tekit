@@ -911,7 +911,7 @@ async function run(options, controller) {
             if (image?.abi !== 'x86_64') throw new Error('Daemon lock smoke requires x86_64');
             const { runDaemonLockSmoke } = require('./daemon-lock');
             await runDaemonLockSmoke(adb, testApk);
-            outcome = `Daemon lock handoff passed on ${serial} (UID 1000)`;
+            outcome = `Daemon setup dispatch with simulated device state and lock handoff passed on ${serial} (UID 1000)`;
         } else if (update) {
             if (image?.abi !== 'x86_64') throw new Error('Primary update smoke requires x86_64');
             const { runUpdateLockSmoke } = require('./daemon-lock');

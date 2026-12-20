@@ -8,6 +8,7 @@ const holderLog = '/data/local/tmp/tekit-daemon-lock-holder.stdout';
 const installedApkPath = /^\/data\/app\/app\.tekit-[A-Za-z0-9_-]+={0,2}\/base\.apk$/;
 const productVersionPattern = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const baselineProductVersion = '0.0.1';
+const setupVerified = 'DAEMON_LOCK_SETUP_VERIFIED';
 const ready = 'DAEMON_LOCK_READY';
 const cleanup = 'DAEMON_LOCK_CLEANUP';
 const yielded = 'DAEMON_LOCK_YIELDED';
@@ -43,7 +44,7 @@ function requireMarkers(label, result, expected) {
     }
 }
 
-async function waitForHolder(adb, holderExited, holderVersion) {
+async function waitForHolder(adb, holderExited, holderCheck) {
     const deadline = performance.now() + 10_000;
     while (true) {
         const remaining = Math.ceil(deadline - performance.now());
@@ -54,7 +55,7 @@ async function waitForHolder(adb, holderExited, holderVersion) {
         const result = await Promise.race([holderExited, probe()]);
         requireSuccess('Daemon lock holder readiness check', result);
         if (result.stdout.split(/\r*\n/).includes(ready)) {
-            if (holderVersion) requireMarkers('Daemon lock holder readiness check', result, [holderVersion, ready]);
+            requireMarkers('Daemon lock holder readiness check', result, [holderCheck, ready]);
             return;
         }
         await Promise.race([holderExited, delay(Math.max(0, Math.min(100, deadline - performance.now())))]);
@@ -77,10 +78,10 @@ async function runLockSmoke(adb, testApk, update) {
         requireSuccess('Daemon lock holder', result);
         throw new Error(`Daemon lock holder exited before the successor could start\n${result.stdout}${result.stderr}`.trimEnd());
     });
-    const holderVersion = update && versionMarker(baselineProductVersion);
-    await waitForHolder(adb, holderExited, holderVersion);
+    const holderCheck = update ? versionMarker(baselineProductVersion) : setupVerified;
+    await waitForHolder(adb, holderExited, holderCheck);
 
-    const holderMarkers = [ready, cleanup, yielded];
+    const holderMarkers = [holderCheck, ready, cleanup, yielded];
     const successorMarkers = [acquired];
     let successorCommand = fixtureCommand('successor');
     if (update) {
@@ -88,7 +89,6 @@ async function runLockSmoke(adb, testApk, update) {
         requireInstalledApk(afterPath, 'Replacement APK path');
         if (afterPath === update.beforePath) throw new Error('APK replacement did not change the installed path');
         successorCommand = fixtureCommand('update-successor', afterPath);
-        holderMarkers.unshift(holderVersion);
         successorMarkers.unshift(versionMarker(update.expectedProductVersion));
     }
 

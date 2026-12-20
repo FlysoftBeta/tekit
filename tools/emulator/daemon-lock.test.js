@@ -12,6 +12,7 @@ const fixtureCommand = 'su 1000 /system/bin/env' +
 const holderCommand = `${fixtureCommand} holder > ${holderLog}\nstatus=$?\ncat ${holderLog}\nexit "$status"`;
 const probeCommand = `if [ -f ${holderLog} ]; then cat ${holderLog}; fi`;
 const successorCommand = `${fixtureCommand} successor`;
+const setupVerified = 'DAEMON_LOCK_SETUP_VERIFIED';
 const ready = 'DAEMON_LOCK_READY';
 const cleanup = 'DAEMON_LOCK_CLEANUP';
 const yielded = 'DAEMON_LOCK_YIELDED';
@@ -31,7 +32,7 @@ function result(stdout = '', code = 0, stderr = '') {
 
 function lockFixture({
     update = false,
-    probes = [update ? `${versionBefore}\r\r\n${ready}\r\r\n` : `${ready}\r\r\n`],
+    probes = [`${update ? versionBefore : setupVerified}\r\r\n${ready}\r\r\n`],
     holderResult = result(`${probes.at(-1)}${cleanup}\r\r\n${yielded}\r\r\n`),
     successorResult = result(update ? `${versionAfter}\n${acquired}\n` : `${acquired}\n`),
     prematureExit = false,
@@ -76,14 +77,22 @@ function lockFixture({
 
 test('starts the system-UID successor only after observing an exact holder readiness marker', async () => {
     const { adb, calls } = lockFixture({
-        probes: [`${ready}_unexpected\n`, `diagnostic\r\r\n${ready}\r\r\n`],
+        probes: [`${ready}_unexpected\n`, `diagnostic\r\r\n${setupVerified}\r\r\n${ready}\r\r\n`],
     });
     await runDaemonLockSmoke(adb, testApk);
     assert.deepEqual(calls, ['push', 'holder', 'probe', 'probe', 'successor']);
 });
 
+test('requires the setup dispatch check before starting the lock successor', async () => {
+    for (const probe of [`${ready}\n`, `${ready}\n${setupVerified}\n`, `${setupVerified}\n${setupVerified}\n${ready}\n`]) {
+        const { adb, calls } = lockFixture({ probes: [probe] });
+        await assert.rejects(runDaemonLockSmoke(adb, testApk), /readiness check did not report DAEMON_LOCK_SETUP_VERIFIED/);
+        assert.ok(!calls.includes('successor'));
+    }
+});
+
 test('requires both app_process invocations to exit successfully even if their markers appear', async () => {
-    const holder = lockFixture({ holderResult: result(`${ready}\n${cleanup}\n${yielded}\n`, 1, 'holder failed') });
+    const holder = lockFixture({ holderResult: result(`${setupVerified}\n${ready}\n${cleanup}\n${yielded}\n`, 1, 'holder failed') });
     await assert.rejects(runDaemonLockSmoke(holder.adb, testApk), /holder exited with 1[\s\S]*holder failed/);
     const successor = lockFixture({ successorResult: result(`${acquired}\n`, 1, 'successor failed') });
     await assert.rejects(runDaemonLockSmoke(successor.adb, testApk), /successor exited with 1[\s\S]*successor failed/);
@@ -107,9 +116,11 @@ test('requires one cleanup between readiness and yield, and exact successor acqu
         `${ready}\n${yielded}\n${cleanup}\n`,
         `${ready}\n${cleanup}\n${cleanup}\n${yielded}\n`,
     ]) {
-        const holder = lockFixture({ holderResult: result(holderOutput) });
+        const holder = lockFixture({ holderResult: result(`${setupVerified}\n${holderOutput}`) });
         await assert.rejects(runDaemonLockSmoke(holder.adb, testApk), /holder did not report .*DAEMON_LOCK_YIELDED/);
     }
+    const missingSetup = lockFixture({ holderResult: result(`${ready}\n${cleanup}\n${yielded}\n`) });
+    await assert.rejects(runDaemonLockSmoke(missingSetup.adb, testApk), /holder did not report DAEMON_LOCK_SETUP_VERIFIED/);
     const successor = lockFixture({ successorResult: result(`${acquired}_unexpected\n`) });
     await assert.rejects(runDaemonLockSmoke(successor.adb, testApk), /successor did not report DAEMON_LOCK_ACQUIRED/);
 });
