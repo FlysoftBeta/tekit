@@ -668,18 +668,19 @@ async function installedPrimaryPath(requireAdb, profileUser) {
     return match[1];
 }
 
-async function checkBridgeVersion(requireAdb, { profileUser, productVersion }) {
+async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }) {
     const base = await installedPrimaryPath(requireAdb, profileUser);
     const output = await requireAdb([
         'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
         '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
-    ], 30_000);
+    ], 45_000);
     const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
-    const expected = `TEKIT_BRIDGE_VERSION_OK user=${profileUser} productVersion=${productVersion}`;
-    if (markers.length !== 1 || markers[0] !== expected) {
-        throw new Error(`Expected one version-only reply check for the deployed Primary: ${expected}\n${output}`);
+    const identity = `user=${profileUser} productVersion=${productVersion}`;
+    const expected = [`TEKIT_BRIDGE_VERSION_OK ${identity}`, `TEKIT_BRIDGE_HANDSHAKE_OK ${identity}`];
+    if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
+        throw new Error(`Expected version rejection and Primary handshake for ${identity}\n${output}`);
     }
-    console.log(expected);
+    console.log(markers.join('\n'));
 }
 
 async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }) {
@@ -765,7 +766,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         const deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext);
         profileUser = deployment.profileUser;
         if (vpnSmoke) {
-            await checkBridgeVersion(requireAdb, deployment);
+            await checkPrimaryHandshake(requireAdb, deployment);
             requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']),
                 ['app.tekit.test']);
         }
@@ -1016,7 +1017,7 @@ module.exports = {
     pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, checkBridgeVersion, requireDeploymentRejection, requireManagedProfileSuccess,
+    requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 };
 

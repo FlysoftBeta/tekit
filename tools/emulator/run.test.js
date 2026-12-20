@@ -10,7 +10,7 @@ const {
     pinPrimaryUpdateApks, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
-    requireHostInstallSuccess, checkBridgeVersion, requireDeploymentRejection, requireManagedProfileSuccess,
+    requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 } = require('./run');
 
@@ -310,12 +310,14 @@ test('requires a successful host installer result for the reserved serial with o
     assert.throws(() => verify(stdout.replace('assistance failed', 'assistance timed-out')), /optional Daemon assistance failure/);
 });
 
-test('checks the bridge against the installed Primary and requires its exact profile and version', async () => {
+test('requires version rejection then a successful handshake with the deployed Primary', async () => {
     const profileUser = '10';
     const productVersion = '3.0.0';
     const apk = '/data/app/app.tekit-a_b-c==/base.apk';
-    const marker = 'TEKIT_BRIDGE_VERSION_OK user=10 productVersion=3.0.0';
-    const verify = (reply, path = apk) => checkBridgeVersion(async (args) => {
+    const rejection = 'TEKIT_BRIDGE_VERSION_OK user=10 productVersion=3.0.0';
+    const handshake = 'TEKIT_BRIDGE_HANDSHAKE_OK user=10 productVersion=3.0.0';
+    const both = `${rejection}\r\r\n${handshake}`;
+    const verify = (reply, path = apk) => checkPrimaryHandshake(async (args) => {
         if (args[1] === 'pm') {
             assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
             return `package:${path}`;
@@ -326,12 +328,16 @@ test('checks the bridge against the installed Primary and requires its exact pro
         ]);
         return reply;
     }, { profileUser, productVersion });
-    await verify(`diagnostic\r\r\n${marker}\r\r\n`);
-    for (const reply of ['', marker.replace('10', '11'), marker.replace('3.0.0', '3.0.1'), `${marker}\n${marker}`]) {
-        await assert.rejects(verify(reply), /version-only reply/);
+    await verify(`diagnostic\r\r\n${both}\r\r\n`);
+    for (const reply of [
+        '', rejection, handshake, `${handshake}\n${rejection}`, `${both}\n${handshake}`,
+        both.replace('10', '11'), both.replace('3.0.0', '3.0.1'),
+        `${rejection}\n${handshake.replace('10', '11')}`, `${rejection}\n${handshake.replace('3.0.0', '3.0.1')}`,
+    ]) {
+        await assert.rejects(verify(reply), /version rejection and Primary handshake/);
     }
     for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
-        await assert.rejects(verify(marker, other), /one installed Primary base APK/);
+        await assert.rejects(verify(both, other), /one installed Primary base APK/);
     }
 });
 

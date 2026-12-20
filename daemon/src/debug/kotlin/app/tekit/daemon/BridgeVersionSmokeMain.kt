@@ -11,7 +11,7 @@ import app.tekit.daemon.system.SystemContext
 import app.tekit.protocol.Endpoints
 import kotlin.system.exitProcess
 
-/** Checks the Primary Bridge reply to incompatible callers on a disposable emulator. */
+/** Checks Primary Bridge version rejection and readiness on a disposable emulator. */
 object BridgeVersionSmokeMain {
     @JvmStatic
     @Suppress("DEPRECATION")
@@ -31,8 +31,11 @@ object BridgeVersionSmokeMain {
             check(profiles.any { it.userId == userId && it.managed }) {
                 "User $userId is not a managed profile of user ${Endpoints.USER_ID}"
             }
-            verifyRejectedVersions(userId)
+            val client = ProviderClient()
+            verifyRejectedVersions(client, userId)
             println("TEKIT_BRIDGE_VERSION_OK user=$userId productVersion=${DaemonVersion.productVersion}")
+            PrimaryHandshakeSmoke.verify(client, userId)
+            println("TEKIT_BRIDGE_HANDSHAKE_OK user=$userId productVersion=${DaemonVersion.productVersion}")
         } catch (failure: Throwable) {
             failure.printStackTrace(System.err)
             exitProcess(1)
@@ -40,12 +43,11 @@ object BridgeVersionSmokeMain {
         exitProcess(0)
     }
 
-    private fun verifyRejectedVersions(userId: Int) {
+    private fun verifyRejectedVersions(client: ProviderClient, userId: Int) {
         val productVersion = DaemonVersion.productVersion
         check(productVersion.isNotBlank() && productVersion != INVALID_PRODUCT_VERSION) {
             "The compiled product version must differ from the invalid test value"
         }
-        val client = ProviderClient()
         val caller = Bundle().apply {
             putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, Binder())
             putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
