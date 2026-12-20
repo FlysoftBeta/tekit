@@ -83,17 +83,29 @@ object ManagedProfileSmokeMain {
             checkStoragePermissions(packages, created.userId)
             awaitPrimaryStartup(created.userId, versionCode, statusSharing)
 
-            val reused = profiles.installPrimary(requireWakeLock) { _, freshProfile ->
+            val reused = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
                 check(!freshProfile) { "The deployment pointer did not select the existing profile" }
-                created.sourceDir
+                check(userId == created.userId) { "The deployment pointer selected a different profile" }
+                if (statusSharing) {
+                    created.sourceDir
+                } else {
+                    ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
+                    installedSourceDir(packages, fixture, userId)
+                }
             }
-            check(reused.userId == created.userId) { "The deployment pointer selected a different profile" }
+            if (!statusSharing) {
+                requireWakeLock()
+                ShellPermissions.grantStorage(reused.userId)
+                checkStoragePermissions(packages, reused.userId)
+                awaitPrimaryStartup(reused.userId, versionCode, statusSharing)
+            }
             checkInstalledSystemPackages(packages, reused.userId, retained, expected)
             check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
                 "tekit is unexpectedly installed for Main User"
             }
             reused
         }
+        if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=${target.userId}")
         println(
             "MANAGED_PROFILE_SMOKE_OK user=${target.userId} retained=${expected.size} primaryVersionCode=$versionCode",
         )

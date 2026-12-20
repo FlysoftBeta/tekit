@@ -45,7 +45,9 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --target-apk app/build/outputs/apk/debug/app-debug.apk
 ```
 
-测试从空指针创建工作资料、写入指针、安装 Primary 并注册 Profile Owner。Bootstrap 在资料内授予 `READ_EXTERNAL_STORAGE` 和 `WRITE_EXTERNAL_STORAGE`，测试从该用户的 `PackageInfo` 逐项核对授权，再由 ADB shell 启动设置页并等待就绪回执。第二次选择目标时检查是否复用了指针指向的资料。系统包集合按镜像提供的包和 14 项保留清单核对。测试范围不含重装 APK、VPN 系统授权、OEM 接口或 Daemon 辅助启动。
+测试从空指针创建工作资料、写入指针、安装 Primary 并注册 Profile Owner。Bootstrap 在资料内授予 `READ_EXTERNAL_STORAGE` 和 `WRITE_EXTERNAL_STORAGE`，测试从该用户的 `PackageInfo` 逐项核对授权，再由 ADB shell 启动设置页并等待就绪回执。系统包集合按镜像提供的包和 14 项保留清单核对。建置用例不涉及 VPN 系统授权、OEM 接口或 Daemon 辅助启动。
+
+只提供 Debug APK 时，测试再次读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。它会重新核对已安装版本和两项存储权限，等待新的 Primary 就绪回执，输出 `MANAGED_PROFILE_REINSTALL_OK`。提供测试 APK 时，第二次选择目标只核对资料复用，随后进入双用户用例。
 
 ## Android 9 双用户状态共享与 VPN 配对
 
