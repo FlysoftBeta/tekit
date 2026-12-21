@@ -1,11 +1,9 @@
 package android.content.pm;
 
 import android.os.IInterface;
+import android.os.RemoteException;
 
-/**
- * Compile-time subset of the device's IPackageInstallerSession. Only the type is needed: the raw
- * binder is wrapped in the public {@link PackageInstaller.Session}, which speaks the version's write
- * protocol.
- */
+/** The client can close the raw Binder if constructing {@link PackageInstaller.Session} fails. */
 public interface IPackageInstallerSession extends IInterface {
+    void close() throws RemoteException;
 }

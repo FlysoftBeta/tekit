@@ -15,6 +15,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import java.io.Closeable
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.security.MessageDigest
@@ -106,36 +107,44 @@ internal class Installer(
         params.setAppPackageName(metadata.packageName)
         params.setSize(expected.sumOf { it.size })
         allowReplaceAndDowngrade(params)
+        val receiver = LocalIntentReceiver()
         val sessionId = step("create an install session for ${metadata.packageName}") {
             installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, userId)
         }
-        val raw = step("open install session $sessionId") {
-            installer.openSession(sessionId)
-        } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
-        val session = step("wrap install session $sessionId") { wrapSession(raw) }
-        val receiver = LocalIntentReceiver()
-        try {
-            fds.forEachIndexed { index, fd ->
-                val name = if (index == 0) BASE_APK else "split$index.apk"
-                step("write $name into the install session") {
-                    writeSession(session, name, fd, expected[index])
+        val commitAction = "commit the install of ${metadata.packageName}"
+        submitInstallSession(
+            open = { openSession(sessionId) },
+            abandon = { installer.abandonSession(sessionId) },
+            prepare = { session ->
+                fds.forEachIndexed { index, fd ->
+                    val name = if (index == 0) BASE_APK else "split$index.apk"
+                    step("write $name into the install session") {
+                        writeSession(session, name, fd, expected[index])
+                    }
                 }
-            }
-            step("commit the install of ${metadata.packageName}") {
-                session.commit(receiver.intentSender())
-            }
-        } catch (failure: RpcException) {
-            abandon(session)
-            throw failure
-        } catch (failure: RuntimeException) {
-            abandon(session)
-            throw failure
-        }
+                step(commitAction) { receiver.intentSender() }
+            },
+            commit = { session, sender ->
+                step(commitAction) { session.commit(sender) }
+            },
+        )
         receiver.awaitSuccess(metadata.packageName, timeoutMs)
         confirmInstalled(metadata.packageName, metadata.versionCode)
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
+
+    private fun openSession(sessionId: Int): PackageInstaller.Session {
+        val raw = step("open install session $sessionId") {
+            installer.openSession(sessionId)
+        } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
+        return try {
+            step("wrap install session $sessionId") { wrapSession(raw) }
+        } catch (failure: Throwable) {
+            runCatching { raw.close() }.exceptionOrNull()?.let { failure.addSuppressed(it) }
+            throw failure
+        }
+    }
 
     private fun writeSession(
         session: PackageInstaller.Session,
@@ -227,14 +236,6 @@ internal class Installer(
                 Thread.currentThread().interrupt()
                 throw RpcException(ErrorCode.TIMEOUT, "interrupted while confirming $packageName")
             }
-        }
-    }
-
-    private fun abandon(session: PackageInstaller.Session) {
-        try {
-            session.abandon()
-        } catch (failure: RuntimeException) {
-            // The session service may already be gone; there is no local resource to release.
         }
     }
 
@@ -338,5 +339,37 @@ internal class Installer(
         const val CONFIRM_POLL_MS = 500L
         const val INSTALL_REPLACE_EXISTING = 0x00000002
         const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
+    }
+}
+
+/** Releases the client handle and abandons only sessions that have not been submitted. */
+internal inline fun <Session : Closeable, Prepared> submitInstallSession(
+    open: () -> Session,
+    abandon: () -> Unit,
+    prepare: (Session) -> Prepared,
+    commit: (Session, Prepared) -> Unit,
+): Prepared {
+    var session: Session? = null
+    var commitAttempted = false
+    var primaryFailure: Throwable? = null
+    try {
+        val opened = open()
+        session = opened
+        val prepared = prepare(opened)
+        commitAttempted = true
+        commit(opened, prepared)
+        return prepared
+    } catch (failure: Throwable) {
+        primaryFailure = failure
+        val cause = if (failure is RpcException) failure.cause else failure
+        // Permission and argument rejections are synchronous. A transport failure can follow dispatch.
+        if (!commitAttempted || cause is SecurityException || cause is IllegalArgumentException) {
+            runCatching(abandon).exceptionOrNull()?.let { failure.addSuppressed(it) }
+        }
+        throw failure
+    } finally {
+        // Closing a client handle does not change the commit result.
+        val closeFailure = runCatching { session?.close() }.exceptionOrNull()
+        if (closeFailure != null) primaryFailure?.addSuppressed(closeFailure)
     }
 }

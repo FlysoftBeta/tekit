@@ -51,6 +51,33 @@ internal fun copyVerifiedApk(
     }
 }
 
+internal fun <Raw : Any, Session : Any> openCreatedInstallSession(
+    sessionId: Int,
+    open: (Int) -> Raw?,
+    wrap: (Raw) -> Session,
+    close: (Raw) -> Unit,
+    abandon: (Int) -> Unit,
+): Session = try {
+    val raw = open(sessionId) ?: throw BootstrapFailure("install session $sessionId is unavailable")
+    try {
+        wrap(raw)
+    } catch (failure: Throwable) {
+        cleanupAfterFailure(failure) { close(raw) }
+        throw failure
+    }
+} catch (failure: Throwable) {
+    cleanupAfterFailure(failure) { abandon(sessionId) }
+    throw failure
+}
+
+private inline fun cleanupAfterFailure(failure: Throwable, cleanup: () -> Unit) {
+    try {
+        cleanup()
+    } catch (cleanupFailure: Throwable) {
+        if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
+    }
+}
+
 /**
  * Installs the pushed APK through the Android [PackageInstaller] API as shell (uid 2000).
  *
@@ -123,15 +150,19 @@ internal object ShellInstaller {
         params.setSize(apkSize)
         if (replace) allowReplaceAndDowngrade(params)
 
+        val receiver = LocalIntentReceiver()
         val sessionId = mapped(
             "create the install session for user $userId as installer $installerPackage",
         ) {
             installer.createSession(params, installerPackage, userId)
         }
-        val raw = mapped("open the install session") { installer.openSession(sessionId) }
-            ?: throw BootstrapFailure("install session $sessionId is unavailable")
-        wrap(raw).use { session ->
-            val receiver = LocalIntentReceiver()
+        openCreatedInstallSession(
+            sessionId,
+            open = { mapped("open the install session") { installer.openSession(it) } },
+            wrap = ::wrap,
+            close = { it.close() },
+            abandon = installer::abandonSession,
+        ).use { session ->
             try {
                 session.openWrite(BASE_APK, 0, apkSize).use { output ->
                     apk.inputStream().use { input -> copyVerifiedApk(input, output, apkSize, expectedSha256) }
@@ -139,7 +170,7 @@ internal object ShellInstaller {
                 }
                 session.commit(receiver.intentSender())
             } catch (failure: Throwable) {
-                abandon(session, failure)
+                cleanupAfterFailure(failure) { session.abandon() }
                 if (failure is BootstrapFailure || failure !is Exception) throw failure
                 throw BootstrapFailure(
                     "could not write install session $sessionId: ${failure.describe()}",
@@ -149,7 +180,7 @@ internal object ShellInstaller {
             try {
                 receiver.await(packageName, userId)
             } catch (failure: Exception) {
-                if (!replace) abandon(session, failure)
+                if (!replace) cleanupAfterFailure(failure) { session.abandon() }
                 throw failure
             }
         }
@@ -228,14 +259,6 @@ internal object ShellInstaller {
             Log.w(TAG, "could not set the install flags: ${failure.describe()}")
         } catch (failure: RuntimeException) {
             Log.w(TAG, "could not set the install flags: ${failure.describe()}")
-        }
-    }
-
-    private fun abandon(session: PackageInstaller.Session, failure: Throwable) {
-        try {
-            session.abandon()
-        } catch (cleanupFailure: Throwable) {
-            if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
         }
     }
 

@@ -184,6 +184,8 @@ fun allowReplaceAndDowngrade(params: PackageInstaller.SessionParams) {
 }
 ```
 
+On Android 9, `IPackageInstaller.createSession` returns a session ID before the caller opens the session. The owner can call `IPackageInstaller.abandonSession(sessionId)` with that ID even when opening the session failed. Android rejects an unknown session ID or a caller that lacks access. [`PackageInstaller.getSessionInfo(sessionId)`](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/services/core/java/com/android/server/pm/PackageInstallerService.java#L605-L612) returns `null` once the session disappears. [Android 9 PackageInstallerService](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/services/core/java/com/android/server/pm/PackageInstallerService.java#L537-L561)
+
 `openSession` 返回的是 `IPackageInstallerSession` binder。必须套进公开的 `PackageInstaller.Session`
 （隐藏构造），这样 `openWrite` 才按当前系统版本的写协议走（API 28 是 FileBridge）。
 

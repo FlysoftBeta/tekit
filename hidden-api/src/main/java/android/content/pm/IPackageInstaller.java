@@ -10,6 +10,8 @@ public interface IPackageInstaller extends IInterface {
     int createSession(PackageInstaller.SessionParams params, String installerPackageName, int userId)
             throws RemoteException;
 
+    void abandonSession(int sessionId) throws RemoteException;
+
     IPackageInstallerSession openSession(int sessionId) throws RemoteException;
 
     abstract class Stub extends Binder implements IPackageInstaller {

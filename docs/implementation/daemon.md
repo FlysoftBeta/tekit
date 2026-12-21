@@ -110,7 +110,7 @@ Cleanup uses the captured services to restore the resources changed during the a
 
 ## Package and Provider services
 
-`FrameworkInstall` validates install requests, coordinates registration, and uses one Android package installer session for a base APK and its splits in the specified user. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
+`FrameworkInstall` validates install requests, coordinates registration, and uses one Android package installer session for a base APK and its splits in the specified user. Daemon closes the session handle after submission. If opening or preparing the session fails, or Android rejects the commit synchronously for invalid arguments or insufficient permission, Daemon abandons its session by ID. A transport failure during commit leaves submission uncertain. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
 
 Companion setup uses `SelfRegistration` to write the `app.tekit` row. Companion removal deletes the row. Catalogue review and Apply exclude `app.tekit`. [MDM operation contracts](mdm.md)
 
