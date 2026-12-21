@@ -40,6 +40,7 @@ internal class PrimaryProfileConnection(
     private val peerLock = Any()
     private var currentPeer: CompanionPeer? = null
     private var bindAttempt = 0L
+    private var invalidatedThroughAttempt = 0L
     private var lastBoundAttempt = 0L
 
     /** Retains the last accepted ID even if a short-lived peer disconnects between observations. */
@@ -58,6 +59,14 @@ internal class PrimaryProfileConnection(
                 withContext(Dispatchers.IO) { validatePeer(peer) }
             }
         }
+    }
+
+    fun onManagementLost() {
+        val detached = synchronized(peerLock) {
+            invalidatedThroughAttempt = bindAttempt
+            clearPeer()
+        }
+        if (detached != null) worker.launch { detached.unlink() }
     }
 
     /** Binds or refreshes the Companion endpoint and returns its preferences and core TUN status. */
@@ -90,7 +99,11 @@ internal class PrimaryProfileConnection(
         try {
             reply = sharing.finishSync(connectionId) { preferences ->
                 synchronized(peerLock) {
-                    val ownsAttempt = if (isNewPeer) peer.sessionId > lastBoundAttempt else currentPeer === peer
+                    val ownsAttempt = if (isNewPeer) {
+                        peer.sessionId > maxOf(lastBoundAttempt, invalidatedThroughAttempt)
+                    } else {
+                        currentPeer === peer
+                    }
                     if (!ownsAttempt) return@synchronized null
                     if (preferences == null || !peer.binder.isBinderAlive ||
                         !peer.deadline.refresh(SystemClock.elapsedRealtime())

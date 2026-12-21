@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Tracks the Binder delivered by [BridgeProvider] and its death. */
+/** Owns the Daemon Binders delivered by [BridgeProvider] for the current management access epoch. */
 object DaemonRegistry {
     fun interface Listener {
         fun onDaemonChanged(daemon: IDaemonService?)
@@ -29,14 +29,15 @@ object DaemonRegistry {
         var dead = false
 
         override fun binderDied() {
-            val changed = synchronized(lock) {
+            val epoch = synchronized(lock) {
                 dead = true
                 superseded.remove(this)
-                if (current !== this) return@synchronized false
+                if (current !== this) return
+                val epoch = managementAccessEpoch
                 select(superseded.removeLastOrNull())
-                true
+                epoch
             }
-            if (changed) notifyListeners()
+            notifyListeners(epoch)
         }
 
         fun unlink() {
@@ -51,6 +52,7 @@ object DaemonRegistry {
     private val lock = Any()
     private var current: LinkedDaemon? = null
     private var generation = 0L
+    private var managementAccessEpoch = 0L
     private val superseded = ArrayList<LinkedDaemon>()
     private val mutableAttachment = MutableStateFlow<Attachment?>(null)
     internal val attachments = mutableAttachment.asStateFlow()
@@ -76,23 +78,52 @@ object DaemonRegistry {
         }
     }
 
-    fun attach(daemon: IDaemonService) {
+    internal fun currentManagementAccessEpoch(): Long = synchronized(lock) { managementAccessEpoch }
+
+    internal fun attach(
+        daemon: IDaemonService,
+        expectedManagementAccessEpoch: Long = currentManagementAccessEpoch(),
+    ) {
         val next = LinkedDaemon(daemon, daemon.asBinder())
-        val stale = synchronized(lock) {
-            try {
-                next.binder.linkToDeath(next, 0)
-            } catch (failure: RemoteException) {
-                throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
+        try {
+            next.binder.linkToDeath(next, 0)
+        } catch (failure: RemoteException) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
+        }
+        val stale = try {
+            synchronized(lock) {
+                if (expectedManagementAccessEpoch != managementAccessEpoch) {
+                    throw SecurityException("management access changed during daemon attach")
+                }
+                if (next.dead) throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching")
+                current?.let(superseded::add)
+                val replaced = superseded.filter { it.binder === next.binder }
+                superseded.removeAll(replaced)
+                select(next)
+                replaced
             }
-            if (next.dead) throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching")
-            current?.let(superseded::add)
-            val replaced = superseded.filter { it.binder === next.binder }
-            superseded.removeAll(replaced)
-            select(next)
-            replaced
+        } catch (failure: RuntimeException) {
+            next.unlink()
+            throw failure
         }
         stale.forEach(LinkedDaemon::unlink)
-        notifyListeners()
+        notifyListeners(expectedManagementAccessEpoch)
+    }
+
+    /**
+     * Withdraws published and fallback attachments after local management access is lost.
+     * The state flow reports disconnection. Activation listeners receive Binder death events.
+     */
+    internal fun invalidateManagementAccess() {
+        val detached = synchronized(lock) {
+            managementAccessEpoch++
+            val linked = superseded.toMutableList()
+            current?.let(linked::add)
+            superseded.clear()
+            select(null)
+            linked
+        }
+        detached.forEach(LinkedDaemon::unlink)
     }
 
     private fun select(next: LinkedDaemon?) {
@@ -109,10 +140,14 @@ object DaemonRegistry {
         listeners.remove(listener)
     }
 
-    private fun notifyListeners() {
-        listeners.forEach { listener ->
+    private fun notifyListeners(expectedManagementAccessEpoch: Long) {
+        for (listener in listeners) {
+            val daemon = synchronized(lock) {
+                if (expectedManagementAccessEpoch != managementAccessEpoch) return
+                current?.daemon
+            }
             try {
-                listener.onDaemonChanged(daemon())
+                listener.onDaemonChanged(daemon)
             } catch (failure: RuntimeException) {
                 Log.w(TAG, "a daemon registry listener failed: ${failure.describe()}")
             }

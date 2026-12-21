@@ -21,6 +21,7 @@ internal class PrimaryPreferenceSync(
     val preferences = mutablePreferences.asStateFlow()
     private val lock = Any()
     private var current: Connection? = null
+    private var managementGeneration = 0L
 
     interface Endpoint : ForwarderBackhaul, Closeable {
         val callback: ICompanionEndpoint
@@ -33,6 +34,7 @@ internal class PrimaryPreferenceSync(
         uri: String,
         grant: StatusGrant,
         bridge: IPrimaryBridge,
+        expectedManagementGeneration: Long,
         createEndpoint: (Connection) -> Endpoint,
         canSelect: (Connection) -> Boolean,
         selectWithGrant: (() -> Boolean) -> Boolean,
@@ -53,7 +55,11 @@ internal class PrimaryPreferenceSync(
         try {
             val selected = selectWithGrant {
                 synchronized(lock) {
-                    if (!connection.binder.isBinderAlive || !canSelect(connection)) return@synchronized false
+                    if (expectedManagementGeneration != managementGeneration || !connection.binder.isBinderAlive ||
+                        !canSelect(connection)
+                    ) {
+                        return@synchronized false
+                    }
                     displaced = current
                     current = connection
                     installed = true
@@ -72,6 +78,17 @@ internal class PrimaryPreferenceSync(
     fun currentConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isOpen() }
 
     fun liveConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isLive() }
+
+    /** Capture before querying the Provider so results crossing a local authority loss cannot select a peer. */
+    fun currentManagementGeneration(): Long = synchronized(lock) { managementGeneration }
+
+    fun onManagementLost(worker: CoroutineScope) {
+        val detached = synchronized(lock) {
+            managementGeneration++
+            detachLocked()
+        }
+        if (detached != null) worker.launch { detached.release() }
+    }
 
     fun revoke(uri: String) {
         val detached = synchronized(lock) {

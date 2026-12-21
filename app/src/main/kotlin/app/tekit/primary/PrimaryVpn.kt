@@ -35,7 +35,7 @@ internal class PrimaryVpn(
     }
 
     fun retry() {
-        if (canRecover()) PrimaryVpnStartup.onVpnIntentChanged()
+        if (canRecover()) PrimaryVpnStartup.requestReconciliation()
     }
 
     fun setWanted(wanted: Boolean) {
@@ -44,7 +44,7 @@ internal class PrimaryVpn(
             intentLock.withLock {
                 if (record.state.vpnWanted != wanted) persistWanted(wanted)
             }
-            PrimaryVpnStartup.onVpnIntentChanged()
+            PrimaryVpnStartup.requestReconciliation()
         }
     }
 

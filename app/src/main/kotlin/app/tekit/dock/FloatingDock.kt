@@ -4,13 +4,11 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AppOpsManager
 import android.app.Application
-import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
-import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -34,9 +32,9 @@ import android.view.WindowManager
 import android.widget.Button
 import androidx.core.content.ContextCompat
 import app.tekit.DockActivity
-import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.R
+import app.tekit.TekitApplication
 import app.tekit.UnlockState
 import app.tekit.state.DockOpenMode
 import kotlinx.coroutines.CancellationException
@@ -57,7 +55,7 @@ import kotlin.math.roundToInt
 internal object FloatingDock {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    fun start(application: Application, modes: Flow<DockOpenMode>) {
+    fun start(application: TekitApplication, modes: Flow<DockOpenMode>) {
         scope.launch {
             modes.distinctUntilChanged().collectLatest { mode ->
                 if (mode == DockOpenMode.OVERLAY) FloatingDockWindow(application).watch()
@@ -98,7 +96,7 @@ internal suspend fun registerFloatingDockObserver(
 }
 
 /** All callbacks that change the window run on the main thread. */
-private class FloatingDockWindow(private val application: Application) {
+private class FloatingDockWindow(private val application: TekitApplication) {
     private val main = Handler(Looper.getMainLooper())
     private val authority = ManagementAuthority(application)
     private var watching = false
@@ -111,9 +109,6 @@ private class FloatingDockWindow(private val application: Application) {
             if (intent.action == Intent.ACTION_CONFIGURATION_CHANGED) detach()
             refresh()
         }
-    }
-    private val pointer = object : ContentObserver(main) {
-        override fun onChange(selfChange: Boolean) = refresh()
     }
     private val appOp = AppOpsManager.OnOpChangedListener { _, _ -> main.post { refresh() } }
 
@@ -138,18 +133,16 @@ private class FloatingDockWindow(private val application: Application) {
 
     suspend fun watch() {
         var attemptedEvents = false
-        var attemptedPointer = false
+        var stopManagementObservation: (() -> Unit)? = null
         var appOps: AppOpsManager? = null
         try {
             registerObserver("activity lifecycle") { application.registerActivityLifecycleCallbacks(activities) }
             attemptedEvents = true
-            registerObserver("profile and screen broadcasts") {
+            registerObserver("screen and configuration broadcasts") {
                 ContextCompat.registerReceiver(
                     application,
                     events,
-                    IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED).apply {
-                        addAction(DevicePolicyManager.ACTION_DEVICE_OWNER_CHANGED)
-                        addAction(Intent.ACTION_USER_UNLOCKED)
+                    IntentFilter(Intent.ACTION_USER_UNLOCKED).apply {
                         addAction(Intent.ACTION_USER_PRESENT)
                         addAction(Intent.ACTION_SCREEN_ON)
                         addAction(Intent.ACTION_SCREEN_OFF)
@@ -158,10 +151,6 @@ private class FloatingDockWindow(private val application: Application) {
                     ContextCompat.RECEIVER_EXPORTED,
                 )
             }
-            attemptedPointer = true
-            registerObserver("managed profile selection") {
-                application.contentResolver.registerContentObserver(ManagedProfilePointer.uri, false, pointer)
-            }
             registerObserver("overlay permission") {
                 val manager = checkNotNull(application.getSystemService(AppOpsManager::class.java)) {
                     "AppOpsManager is unavailable"
@@ -169,19 +158,16 @@ private class FloatingDockWindow(private val application: Application) {
                 appOps = manager
                 manager.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, application.packageName, appOp)
             }
+            stopManagementObservation = application.managementChanges.observe(::refresh)
             watching = true
             refresh()
             awaitCancellation()
         } finally {
             watching = false
+            stopManagementObservation?.invoke()
             detach()
             appOps?.let { manager ->
                 release("stop watching floating Dock overlay permission") { manager.stopWatchingMode(appOp) }
-            }
-            if (attemptedPointer) {
-                release("unregister the floating Dock profile observer") {
-                    application.contentResolver.unregisterContentObserver(pointer)
-                }
             }
             if (attemptedEvents) {
                 release("unregister the floating Dock receiver") { application.unregisterReceiver(events) }

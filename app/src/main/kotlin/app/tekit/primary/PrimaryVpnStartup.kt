@@ -41,7 +41,7 @@ internal object PrimaryVpnStartup {
         }
     }
 
-    fun onVpnIntentChanged() {
+    fun requestReconciliation() {
         vpnChanges.trySend(Unit)
     }
 

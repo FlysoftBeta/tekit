@@ -37,6 +37,7 @@ class PrimaryPreferenceSyncTest {
         val callbacks = BinderCallbacks()
         val remote = bridge(callbacks = callbacks)
         val endpoint = SimulatedEndpoint()
+        val startedIn = live.currentManagementGeneration()
         var queries = 0
 
         val result = acceptStatusGrant(
@@ -50,7 +51,7 @@ class PrimaryPreferenceSyncTest {
             },
             complete = { verified, stillAccepting ->
                 live.open(
-                    grant.token, grant, verified, { endpoint },
+                    grant.token, grant, verified, startedIn, { endpoint },
                     canSelect = { stillAccepting() },
                     selectWithGrant = { it() },
                     isGrantActive = { true },
@@ -424,20 +425,32 @@ class PrimaryPreferenceSyncTest {
         assertEquals(preferences, live.preferences.value)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `connection loss clears preferences and rejects a late sync reply`() {
+    fun `management loss clears the selected connection and releases its resources on the worker`() = runTest {
         val live = preferenceSync { 0L }
-        val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
-        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
-
-        assertNull(live.preferences.value)
+        val callbacks = BinderCallbacks()
+        val grant = StatusGrant(10, "grant")
+        val remote = bridge(callbacks = callbacks)
+        val endpoint = SimulatedEndpoint()
+        val connection = live.connect(grant.token, grant, remote, endpoint) { true }
+        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
         assertTrue(connection.accept(preferences))
-        assertEquals(preferences, live.preferences.value)
+        val descriptor = SimulatedResource()
+        val lookup = endpoint.publish(descriptor)
 
-        connection.close()
+        live.onManagementLost(backgroundScope)
+
+        assertNull(live.currentConnection())
         assertNull(live.preferences.value)
         assertFalse(connection.accept(preferences))
-        assertNull(live.preferences.value)
+        assertEquals(0, endpoint.closes)
+        assertEquals(0, descriptor.closes)
+        assertEquals(0, lookup.closes)
+
+        runCurrent()
+
+        assertReleased(endpoint, descriptor, lookup, callbacks)
     }
 
     @Test
@@ -541,7 +554,8 @@ class PrimaryPreferenceSyncTest {
             lateinit var second: PrimaryPreferenceSync.Connection
             refreshes.tick(true) { attempt ->
                 second = checkNotNull(live.open(
-                    grant.token, grant, bridge(callbacks = callbacks), { endpoint }, attempt::tryBind,
+                    grant.token, grant, bridge(callbacks = callbacks), live.currentManagementGeneration(),
+                    { endpoint }, attempt::tryBind,
                     selectWithGrant = { it() },
                 ) { throw AssertionError("The monitor must not query the URI grant") })
                 assertTrue(second.accept(stale))
@@ -653,6 +667,38 @@ class PrimaryPreferenceSyncTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a Provider query begun before management loss cannot replace the recovered connection`() = runTest {
+        val live = preferenceSync { 0L }
+        val grant = StatusGrant(10, "grant")
+        val callbacks = BinderCallbacks()
+        val remote = bridge(callbacks = callbacks)
+        val queriedEndpoint = SimulatedEndpoint()
+        val blockedQuery = CompletableDeferred<IPrimaryBridge>()
+        val pendingOpen = launch(start = CoroutineStart.UNDISPATCHED) {
+            val startedIn = live.currentManagementGeneration()
+            val queried = blockedQuery.await()
+            val connection = live.open(
+                grant.token, grant, queried, startedIn, { queriedEndpoint }, canSelect = { true },
+                selectWithGrant = { it() }, isGrantActive = { true },
+            )
+            assertNull(connection)
+        }
+
+        live.onManagementLost(backgroundScope)
+        val recovered = live.connect(grant.token, grant, remote) { true }
+        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+        assertTrue(recovered.accept(preferences))
+        blockedQuery.complete(remote)
+        pendingOpen.join()
+
+        assertSame(recovered, live.liveConnection())
+        assertSame(recovered, callbacks.recipients.single())
+        assertEquals(preferences, live.preferences.value)
+        assertEquals(1, queriedEndpoint.closes)
+    }
+
     @Test
     fun `a candidate that expires after linking releases its endpoint and death registration`() {
         var now = 0L
@@ -665,6 +711,7 @@ class PrimaryPreferenceSyncTest {
             uri = "grant",
             grant = StatusGrant(10, "grant"),
             bridge = bridge(callbacks = callbacks),
+            expectedManagementGeneration = live.currentManagementGeneration(),
             createEndpoint = { endpoint },
             canSelect = attempt::tryBind,
             selectWithGrant = { select ->
@@ -987,12 +1034,15 @@ class PrimaryPreferenceSyncTest {
         endpoint: SimulatedEndpoint = SimulatedEndpoint(),
         isGrantActive: () -> Boolean,
     ): PrimaryPreferenceSync.Connection = checkNotNull(open(
-        uri, grant, bridge, { endpoint }, canSelect = { true },
+        uri, grant, bridge, currentManagementGeneration(), { endpoint }, canSelect = { true },
         selectWithGrant = { select -> select() }, isGrantActive = isGrantActive,
     ))
 
     private fun PrimaryPreferenceSync.openForTest(grant: StatusGrant, attempt: CompanionRefreshes.Attempt) =
-        open(grant.token, grant, bridge(), { SimulatedEndpoint() }, attempt::tryBind, selectWithGrant = { it() }) { true }
+        open(
+            grant.token, grant, bridge(), currentManagementGeneration(), { SimulatedEndpoint() },
+            attempt::tryBind, selectWithGrant = { it() },
+        ) { true }
 
     private fun PrimaryPreferenceSync.Connection.accept(preferences: SharedPrimaryPreferences): Boolean =
         acceptSync(PrimarySyncReply(preferences, CORE_READY))

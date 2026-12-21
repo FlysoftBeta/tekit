@@ -3,19 +3,23 @@ package app.tekit
 import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.util.Log
 import app.tekit.companion.CompanionRuntime
+import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
 import app.tekit.ui.PrimaryUx
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
+    fun onManagementLost()
 }
 
 /** Assembles the runtime for the main App process according to its Android user and authority. */
 class TekitApplication : Application() {
     @Volatile
     private var runtime: MainProcessRuntime? = null
+    internal val managementChanges by lazy { ManagementChanges(this) }
 
     internal val role: RuntimeRole
         get() = runtime?.role ?: RuntimeRole.UNSUPPORTED
@@ -30,8 +34,14 @@ class TekitApplication : Application() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
 
-        updateMainUserVpnEntry()
-        when (ManagementAuthority(this).resolveRole()) {
+        try {
+            updateMainUserVpnEntry()
+        } catch (failure: RuntimeException) {
+            Log.w("TekitApplication", "Could not update the Main User VPN launcher", failure)
+        }
+        val authority = ManagementAuthority(this)
+        if (!managementChanges.start { recheckManagement(authority) }) return
+        when (authority.resolveRole()) {
             RuntimeRole.PRIMARY -> {
                 val primary = PrimaryRuntime(this)
                 val ux = PrimaryUx(this, primary)
@@ -46,6 +56,13 @@ class TekitApplication : Application() {
             }
             RuntimeRole.UNSUPPORTED -> Unit
         }
+    }
+
+    private fun recheckManagement(authority: ManagementAuthority) {
+        val active = runtime ?: return
+        if (authority.resolveRole() == active.role) return
+        DaemonRegistry.invalidateManagementAccess()
+        active.onManagementLost()
     }
 
     private fun updateMainUserVpnEntry() {

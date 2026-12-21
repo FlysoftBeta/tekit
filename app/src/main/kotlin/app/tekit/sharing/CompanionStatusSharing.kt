@@ -42,6 +42,7 @@ internal class CompanionStatusSharing(
         caller: ComponentName?,
         createEndpoint: (PrimaryPreferenceSync.Connection) -> PrimaryPreferenceSync.Endpoint,
     ): StatusGrantAcceptance {
+        val startedIn = preferenceSync.currentManagementGeneration()
         val (uri, grant, deadlineMs) = companionStatusOperation(null) {
             parseCompanionGrantIntent(context, access, intent, caller)
         } ?: return StatusGrantAcceptance.Rejected
@@ -52,11 +53,15 @@ internal class CompanionStatusSharing(
                 queryScope = grantQueries,
                 deadlineMs = deadlineMs,
                 nowMs = System::currentTimeMillis,
-                reserve = { reserveGrant(uri, grant, attempt, it) && grant.userId == access.managedProfileUser },
+                reserve = { stillAccepting ->
+                    reserveGrant(uri, grant, attempt) {
+                        stillAccepting() && startedIn == preferenceSync.currentManagementGeneration()
+                    } && grant.userId == access.managedProfileUser
+                },
                 query = { queryPrimary(uri) },
                 complete = { bridge, stillAccepting ->
                     preferenceSync.open(
-                        uri.toString(), grant, bridge, createEndpoint,
+                        uri.toString(), grant, bridge, startedIn, createEndpoint,
                         canSelect = { stillAccepting() },
                         selectWithGrant = { select -> completeGrant(uri, grant, attempt, select) },
                     ) { withLocalStatusIdentity { isActive(uri, grant) } } != null
@@ -142,11 +147,14 @@ internal class CompanionStatusSharing(
 
     fun currentConnection(): PrimaryPreferenceSync.Connection? = preferenceSync.currentConnection()
 
+    fun onManagementLost(worker: CoroutineScope) = preferenceSync.onManagementLost(worker)
+
     fun openPrimaryConnection(
         attempt: CompanionRefreshes.Attempt,
         createEndpoint: (PrimaryPreferenceSync.Connection) -> PrimaryPreferenceSync.Endpoint,
     ): PrimaryPreferenceSync.Connection? =
         companionStatusOperation(null) {
+            val startedIn = preferenceSync.currentManagementGeneration()
             val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
             if (!attempt.isOpening()) return@companionStatusOperation null
             // Acceptance can select a connection between the refresh's first check and the active grant check.
@@ -154,7 +162,7 @@ internal class CompanionStatusSharing(
             val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
             if (!attempt.isOpening()) return@companionStatusOperation null
             preferenceSync.open(
-                uri.toString(), grant, bridge, createEndpoint,
+                uri.toString(), grant, bridge, startedIn, createEndpoint,
                 canSelect = attempt::tryBind,
                 selectWithGrant = { select -> withActiveGrant(uri, grant, select) == true },
             ) { withLocalStatusIdentity { isActive(uri, grant) } }

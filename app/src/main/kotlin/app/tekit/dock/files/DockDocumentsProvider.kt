@@ -1,73 +1,26 @@
 package app.tekit.dock.files
 
-import android.app.admin.DevicePolicyManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.database.ContentObserver
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.Binder
 import android.os.CancellationSignal
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.util.Log
-import androidx.core.content.ContextCompat
-import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.R
-import app.tekit.currentUserId
-import app.tekit.protocol.Endpoints
+import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
 import java.io.FileNotFoundException
 
 class DockDocumentsProvider : DocumentsProvider() {
     private val appContext get() = checkNotNull(context)
 
-    override fun onCreate(): Boolean {
-        if (currentUserId() == Endpoints.USER_ID) return true
-        val resolver = appContext.contentResolver
-        val rootsUri = DocumentsContract.buildRootsUri(DockDocument.authority(appContext.packageName))
-        fun notifyRootsChanged() = tryRootNotification("notify Files of Dock root changes") {
-            resolver.notifyChange(rootsUri, null, 0)
-        }
-
-        tryRootNotification("observe the Managed Profile pointer") {
-            resolver.registerContentObserver(
-                ManagedProfilePointer.uri,
-                false,
-                object : ContentObserver(Handler(Looper.getMainLooper())) {
-                    override fun onChange(selfChange: Boolean) = notifyRootsChanged()
-                },
-            )
-        }
-        tryRootNotification("register the profile owner change receiver") {
-            ContextCompat.registerReceiver(
-                appContext,
-                object : BroadcastReceiver() {
-                    override fun onReceive(context: Context, intent: Intent) = notifyRootsChanged()
-                },
-                IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED),
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-        }
-        notifyRootsChanged()
-        return true
-    }
-
-    private inline fun tryRootNotification(action: String, operation: () -> Unit) {
-        try {
-            operation()
-        } catch (error: RuntimeException) {
-            // Root invalidation is advisory. The provider checks live authority when serving requests.
-            Log.w(TAG, "Could not $action (${error.javaClass.simpleName})")
-        }
-    }
+    override fun onCreate(): Boolean = true
 
     override fun queryRoots(projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: ROOT_COLUMNS, 1).apply {
@@ -119,7 +72,8 @@ class DockDocumentsProvider : DocumentsProvider() {
     private fun primaryAllowed(): Boolean {
         val identity = Binder.clearCallingIdentity()
         return try {
-            ManagementAuthority(appContext).primaryAllowed()
+            (appContext.applicationContext as? TekitApplication)?.role == RuntimeRole.PRIMARY &&
+                ManagementAuthority(appContext).primaryAllowed()
         } finally {
             Binder.restoreCallingIdentity(identity)
         }
@@ -136,9 +90,17 @@ class DockDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_SIZE, if (directory) null else 0L)
     }
 
-    private companion object {
-        const val TAG = "DockDocumentsProvider"
-        val ROOT_COLUMNS = arrayOf(
+    internal companion object {
+        fun notifyRootsChanged(context: Context) {
+            try {
+                val rootsUri = DocumentsContract.buildRootsUri(DockDocument.authority(context.packageName))
+                context.contentResolver.notifyChange(rootsUri, null, 0)
+            } catch (failure: RuntimeException) {
+                Log.w("DockDocumentsProvider", "Could not notify Files of Dock root changes", failure)
+            }
+        }
+
+        private val ROOT_COLUMNS = arrayOf(
             Root.COLUMN_ROOT_ID,
             Root.COLUMN_DOCUMENT_ID,
             Root.COLUMN_TITLE,
@@ -146,7 +108,7 @@ class DockDocumentsProvider : DocumentsProvider() {
             Root.COLUMN_FLAGS,
             Root.COLUMN_MIME_TYPES,
         )
-        val DOCUMENT_COLUMNS = arrayOf(
+        private val DOCUMENT_COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE,

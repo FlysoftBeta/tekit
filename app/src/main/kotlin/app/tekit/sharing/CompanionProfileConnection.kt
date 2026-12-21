@@ -31,6 +31,8 @@ internal class CompanionProfileConnection(
     suspend fun acceptGrant(intent: Intent, caller: ComponentName?): StatusGrantAcceptance =
         sharing.acceptGrant(intent, caller) { CompanionEndpoint(it) }
 
+    fun onManagementLost() = sharing.onManagementLost(worker)
+
     fun monitor() {
         worker.launch {
             val refreshes = CompanionRefreshes(worker, sharing::currentConnection, SystemClock::elapsedRealtime)

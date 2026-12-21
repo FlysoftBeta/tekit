@@ -128,6 +128,11 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
 
     fun readyDockTasks(): PrimaryDockTasks? = daemonSession.readyDockTasks()
 
+    override fun onManagementLost() {
+        PrimaryVpnStartup.requestReconciliation()
+        profileConnection.onManagementLost()
+    }
+
     /** Loads the product record and starts configuration-dependent services after settlement. */
     fun start(onConfigured: () -> Unit) {
         VpnProcessMode.installCore(profileConnection, ManagementAuthority(application)::primaryAllowed)

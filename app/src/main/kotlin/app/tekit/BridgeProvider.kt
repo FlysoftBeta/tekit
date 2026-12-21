@@ -58,6 +58,7 @@ class BridgeProvider : ContentProvider() {
     }
 
     private fun attach(extras: Bundle?, callerPid: Int, callerUid: Int): Bundle {
+        val managementAccessEpoch = DaemonRegistry.currentManagementAccessEpoch()
         val data = extras ?: throw SecurityException("the bridge attach has no extras")
         DaemonAttachAccess.requireMatchingCaller(
             pid = requiredInt(data, Endpoints.BRIDGE_EXTRA_PID),
@@ -88,9 +89,9 @@ class BridgeProvider : ContentProvider() {
                 throw IllegalStateException("the App APK is missing at $sourceDir")
             }
             val digest = apkDigest(source, sourceDir)
-            requireAttachTarget(appContext)
             val reply = buildReply(appContext, info, sourceDir, digest)
-            DaemonRegistry.attach(daemon)
+            requireAttachTarget(appContext)
+            DaemonRegistry.attach(daemon, managementAccessEpoch)
             reply
         }
     }
