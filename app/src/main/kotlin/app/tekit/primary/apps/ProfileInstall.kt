@@ -39,6 +39,12 @@ internal class ProfileInstallException(
 
 internal class ProfileInstallUnconfirmedException(cause: Exception? = null) : IOException(cause)
 
+internal data class InstalledProfilePackage(
+    val packageName: String?,
+    val longVersionCode: Long,
+    val splitNames: List<String>?,
+)
+
 internal object ProfileInstall {
     suspend fun install(
         context: Context,
@@ -47,17 +53,57 @@ internal object ProfileInstall {
         confirm: suspend (Intent) -> Unit,
     ): ProfileInstallResult {
         val packageManager = context.packageManager
+        val base = prepared.base
+        val splitNames = prepared.plan.splits.map { it.name }.intersect(selected)
+        submitAndAwaitSuccess(context, packageManager, base.packageName, prepared.files(splitNames), confirm)
+
+        coroutineContext.ensureActive()
+        base.confirmProfileInstall(splitNames) {
+            val installed = packageManager.getPackageInfo(base.packageName, 0)
+            InstalledProfilePackage(
+                installed.packageName,
+                installed.longVersionCode,
+                installed.splitNames?.asList(),
+            )
+        }
+        coroutineContext.ensureActive()
+        val expansionFailure = try {
+            prepared.writeExpansions()
+            null
+        } catch (failure: IOException) {
+            failure
+        } catch (failure: SecurityException) {
+            failure
+        }
+        coroutineContext.ensureActive()
+        val launch = try {
+            packageManager.getLaunchIntentForPackage(base.packageName)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: RuntimeException) {
+            // The installation is verified. Only the optional Open action is unavailable.
+            null
+        }
+        return ProfileInstallResult(launch, expansionFailure)
+    }
+
+    private suspend fun submitAndAwaitSuccess(
+        context: Context,
+        packageManager: PackageManager,
+        packageName: String,
+        apks: List<StreamedFile>,
+        confirm: suspend (Intent) -> Unit,
+    ) {
         val installer = packageManager.packageInstaller
-        val apks = prepared.files(selected)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(prepared.base.packageName)
+            setAppPackageName(packageName)
             setSize(apks.sumOf { it.size })
         }
-        val id = installer.createSession(params)
+        val sessionId = installer.createSession(params)
         var commitAttempted = false
         try {
             InstallStatusReceiver.awaitResult(context) { sender, results ->
-                installer.openSession(id).use { session ->
+                installer.openSession(sessionId).use { session ->
                     apks.forEachIndexed { index, apk ->
                         coroutineContext.ensureActive()
                         val name = if (index == 0) "base.apk" else "split_$index.apk"
@@ -73,33 +119,7 @@ internal object ProfileInstall {
                     commitAttempted = true
                     session.commit(sender)
                 }
-                while (true) {
-                    val result = results.awaitProfileInstallCallback()
-                    val status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
-                    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION ||
-                        status == PackageInstaller.STATUS_FAILURE_BLOCKED
-                    ) {
-                        val users = context.getSystemService(UserManager::class.java)
-                        val sourceFailure = profileInstallSourceFailure(
-                            hasRestriction = { users?.hasUserRestriction(it) == true },
-                            canRequest = packageManager::canRequestPackageInstalls,
-                        )
-                        if (sourceFailure != null) throw ProfileInstallException(sourceFailure)
-                    }
-                    when (status) {
-                        PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                            val confirmation = result.confirmationIntent()
-                                ?: throw ProfileInstallUnconfirmedException()
-                            // Start the next callback deadline after the UI launches Android's prompt.
-                            confirm(confirmation)
-                        }
-                        PackageInstaller.STATUS_SUCCESS -> break
-                        else -> throw ProfileInstallException(
-                            profileInstallFailure(status),
-                            result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
-                        )
-                    }
-                }
+                results.awaitInstallSuccess(context, packageManager, sessionId, packageName, confirm)
             }
         } catch (failure: CancellationException) {
             throw failure
@@ -108,32 +128,60 @@ internal object ProfileInstall {
             throw ProfileInstallUnconfirmedException(failure)
         } finally {
             try {
-                installer.abandonSession(id)
+                installer.abandonSession(sessionId)
             } catch (_: RuntimeException) {
                 // Android may already have closed the session after a terminal result.
             }
         }
-        prepared.base.confirmProfileInstall {
-            val installed = packageManager.getPackageInfo(prepared.base.packageName, 0)
-            installed.packageName to installed.longVersionCode
+    }
+
+    private suspend fun ReceiveChannel<Intent>.awaitInstallSuccess(
+        context: Context,
+        packageManager: PackageManager,
+        sessionId: Int,
+        packageName: String,
+        confirm: suspend (Intent) -> Unit,
+    ) {
+        while (true) {
+            val result = awaitProfileInstallCallback()
+            result.checkReportedIdentity(sessionId, packageName)
+            val status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION ||
+                status == PackageInstaller.STATUS_FAILURE_BLOCKED
+            ) {
+                val users = context.getSystemService(UserManager::class.java)
+                val sourceFailure = profileInstallSourceFailure(
+                    hasRestriction = { users?.hasUserRestriction(it) == true },
+                    canRequest = packageManager::canRequestPackageInstalls,
+                )
+                if (sourceFailure != null) throw ProfileInstallException(sourceFailure)
+            }
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val confirmation = result.confirmationIntent()
+                        ?: throw ProfileInstallUnconfirmedException()
+                    confirmation.checkReportedIdentity(sessionId, packageName)
+                    // Start the next callback deadline after the UI launches Android's prompt.
+                    confirm(confirmation)
+                }
+                PackageInstaller.STATUS_SUCCESS -> return
+                else -> throw ProfileInstallException(
+                    profileInstallFailure(status),
+                    result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
+                )
+            }
         }
-        val expansionFailure = try {
-            prepared.writeExpansions()
-            null
-        } catch (failure: IOException) {
-            failure
-        } catch (failure: SecurityException) {
-            failure
-        }
-        val launch = try {
-            packageManager.getLaunchIntentForPackage(prepared.base.packageName)
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (_: RuntimeException) {
-            // The package and version were verified. Only the optional Open action is unavailable.
-            null
-        }
-        return ProfileInstallResult(launch, expansionFailure)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.checkReportedIdentity(sessionId: Int, packageName: String) {
+        val reported = extras
+        requireProfileInstallIdentity(
+            sessionId,
+            packageName,
+            reported?.get(PackageInstaller.EXTRA_SESSION_ID),
+            reported?.get(PackageInstaller.EXTRA_PACKAGE_NAME),
+        )
     }
 
     private fun Intent.confirmationIntent(): Intent? =
@@ -149,8 +197,25 @@ internal suspend fun <T : Any> ReceiveChannel<T>.awaitProfileInstallCallback(
     timeoutMs: Long = PROFILE_INSTALL_CALLBACK_TIMEOUT_MS,
 ): T = withTimeoutOrNull(timeoutMs) { receive() } ?: throw ProfileInstallUnconfirmedException()
 
-internal fun LocalApk.confirmProfileInstall(readInstalled: () -> Pair<String?, Long>) {
-    val (installedPackage, installedVersion) = try {
+internal fun requireProfileInstallIdentity(
+    sessionId: Int,
+    packageName: String,
+    reportedSessionId: Any?,
+    reportedPackageName: Any?,
+) {
+    // The private callback is created for this submission. Android may omit identity extras.
+    if ((reportedSessionId != null && reportedSessionId != sessionId) ||
+        (reportedPackageName != null && reportedPackageName != packageName)
+    ) {
+        throw ProfileInstallUnconfirmedException()
+    }
+}
+
+internal fun LocalApk.confirmProfileInstall(
+    splitNames: Set<String>,
+    readInstalled: () -> InstalledProfilePackage,
+) {
+    val (installedPackage, installedVersion, installedSplits) = try {
         readInstalled()
     } catch (failure: CancellationException) {
         throw failure
@@ -159,7 +224,9 @@ internal fun LocalApk.confirmProfileInstall(readInstalled: () -> Pair<String?, L
     } catch (failure: RuntimeException) {
         throw ProfileInstallUnconfirmedException(failure)
     }
-    if (installedPackage != packageName || installedVersion != longVersionCode) {
+    if (installedPackage != packageName || installedVersion != longVersionCode ||
+        installedSplits.orEmpty().toSet() != splitNames
+    ) {
         throw ProfileInstallUnconfirmedException()
     }
 }

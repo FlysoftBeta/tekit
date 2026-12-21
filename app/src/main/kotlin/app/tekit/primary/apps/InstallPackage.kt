@@ -2,6 +2,8 @@ package app.tekit.primary.apps
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.BitmapFactory
@@ -15,7 +17,6 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.DisplayMetrics
-import app.tekit.ipc.StreamedFile
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.FileInputStream
@@ -23,6 +24,7 @@ import java.io.FileNotFoundException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
@@ -32,6 +34,17 @@ import org.json.JSONObject
 /** A package file that cannot be installed; the message is shown to the user as it is. */
 class InstallPackageException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
+/** A base or split APK that Primary can reopen from the inspected source. */
+internal class StreamedFile(
+    val size: Long,
+    val md5: String,
+    private val open: () -> InputStream,
+) {
+    fun writeTo(sink: OutputStream) {
+        open().use { input -> input.copyTo(sink, 64 * 1024) }
+    }
+}
+
 /**
  * One package ready to install: the base APK, all splits of the bundle and the OBB files. Which
  * splits are installed is a set of their names; [plan] holds the choices and the default.
@@ -40,6 +53,8 @@ class InstallPackageException(message: String, cause: Throwable? = null) : IOExc
  * carries the MD5 recorded during inspection. [ProfileInstall] checks the MD5 while writing a profile
  * install, and the daemon does the check for an outside install. The owner calls [close] once the
  * install ends or is declined.
+ *
+ * [installedProfileVersion] is the Managed Profile version observed during preparation for that target.
  */
 internal class PreparedInstall(
     val base: LocalApk,
@@ -49,6 +64,7 @@ internal class PreparedInstall(
     private val expansions: Expansions?,
     private val icon: (PackageManager) -> Drawable,
     private val source: ParcelFileDescriptor?,
+    val installedProfileVersion: PackageVersion? = null,
 ) {
     /** The size of each split by name. */
     val splitSizes: Map<String, Long> = splitFiles.mapValues { it.value.size }
@@ -148,20 +164,24 @@ internal object InstallPackages {
 
     fun isPackageFile(name: String): Boolean = EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
 
-    /** Opens and inspects [uri] in place. Blocking I/O: call it off the main thread. */
-    fun prepare(context: Context, uri: Uri, useInstalledSplits: Boolean = true): PreparedInstall {
+    /** Opens and inspects [uri] in place for [target]. Call it off the main thread. */
+    fun prepare(context: Context, uri: Uri, target: InstallTarget = InstallTarget.MANAGED_PROFILE): PreparedInstall {
         val shared = uri.path?.takeIf { uri.scheme == ContentResolver.SCHEME_FILE }?.let(::File)
         if (shared != null) {
             if (!(shared.isFile && shared.canRead())) {
                 throw InstallPackageException("无法读取 ${shared.path}，请检查文件和存储权限")
             }
-            return prepare(context, shared, null, useInstalledSplits)
+            return prepare(context, shared, null, target)
         }
         val descriptor = openSeekable(context, uri)
         try {
-            return prepare(context, File("/proc/self/fd/${descriptor.fd}"), descriptor, useInstalledSplits)
+            return prepare(context, File("/proc/self/fd/${descriptor.fd}"), descriptor, target)
         } catch (failure: Throwable) {
-            descriptor.close()
+            try {
+                descriptor.close()
+            } catch (closeFailure: IOException) {
+                failure.addSuppressed(closeFailure)
+            }
             throw failure
         }
     }
@@ -170,13 +190,13 @@ internal object InstallPackages {
         context: Context,
         archive: File,
         source: ParcelFileDescriptor?,
-        useInstalledSplits: Boolean,
+        target: InstallTarget,
     ): PreparedInstall {
         val entries = bundleEntries(archive)
-        if (entries == null) {
+        val prepared = if (entries == null) {
             val base = inspectForInstall(context, archive)
             val file = StreamedFile(base.size, base.md5) { FileInputStream(archive) }
-            return PreparedInstall(
+            PreparedInstall(
                 base = base,
                 plan = SplitPlan.NONE,
                 baseFile = file,
@@ -184,25 +204,29 @@ internal object InstallPackages {
                 expansions = null,
                 icon = { packageManager -> archiveIcon(packageManager, archive) },
                 source = source,
+                installedProfileVersion = installedProfilePackage(context, base.packageName, target)?.toVersion(),
             )
-        }
-        ZipFile(archive).use { zip ->
+        } else ZipFile(archive).use { zip ->
             val apks = inspectApks(archive, zip, entries.apks)
             val base = SplitSelection.base(apks.keys.toList())
             val baseApk = apks.getValue(base)
+            val packageName = base.manifest.packageName
+            val installed = installedProfilePackage(context, packageName, target)
+            val installedApp = installed?.applicationInfo
             val splits = (apks - base).entries.associate { (apk, read) ->
                 apk.manifest.split!! to StreamedFile(read.size, read.md5, zipEntry(archive, apk.entry))
             }
             val plan = SplitSelection.plan(
                 names = splits.keys.toList(),
                 device = deviceTraits(context),
-                installed = if (useInstalledSplits) installedSplits(context, base.manifest.packageName) else emptySet(),
+                installed = installed?.splitNames.orEmpty().toSet(),
             )
-            val packageName = base.manifest.packageName
-            val label = bundleLabel(zip) ?: installedLabel(context, packageName) ?: packageName
+            val label = bundleLabel(zip)
+                ?: installedApp?.let { context.packageManager.getApplicationLabel(it).toString() }
+                ?: packageName
             val local = validateForInstall(baseApk.toLocalApk(label))
             val iconBytes = zip.getEntry(ICON_ENTRY)?.let { readEntry(zip, it, MAX_ICON_BYTES) }
-            return PreparedInstall(
+            PreparedInstall(
                 base = local,
                 plan = plan,
                 baseFile = StreamedFile(baseApk.size, baseApk.md5, zipEntry(archive, base.entry)),
@@ -210,10 +234,13 @@ internal object InstallPackages {
                 expansions = entries.expansions.takeIf { it.isNotEmpty() }?.let {
                     Expansions(archive, it, entries.expansionSize)
                 },
-                icon = { packageManager -> bundleIcon(packageManager, iconBytes, packageName) },
+                icon = { packageManager -> bundleIcon(packageManager, iconBytes, installedApp) },
                 source = source,
+                installedProfileVersion = installed?.toVersion(),
             )
         }
+        if (target == InstallTarget.MAIN_USER) prepared.requireOutsideCompatible()
+        return prepared
     }
 
     /** Opens [uri] for reading; a descriptor without random access cannot be read in place. */
@@ -354,26 +381,14 @@ internal object InstallPackages {
             }
         }
 
-    private fun installedLabel(context: Context, packageName: String): String? =
-        try {
-            val info = context.packageManager.getApplicationInfo(packageName, 0)
-            context.packageManager.getApplicationLabel(info).toString()
-        } catch (failure: PackageManager.NameNotFoundException) {
-            null
-        }
-
     /**
-     * The bundle's `icon.png`, else the installed version's icon, else the system's default one. The
-     * base APK is never written out, so its own resources are not read.
+     * The bundle's `icon.png`, then the Managed Profile installation's icon for a Managed Profile
+     * install, then the system's default icon. The base APK stays inside the bundle.
      */
-    private fun bundleIcon(packageManager: PackageManager, bytes: ByteArray?, packageName: String): Drawable {
+    private fun bundleIcon(packageManager: PackageManager, bytes: ByteArray?, installed: ApplicationInfo?): Drawable {
         val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
         if (bitmap != null) return BitmapDrawable(Resources.getSystem(), bitmap)
-        return try {
-            packageManager.getApplicationIcon(packageName)
-        } catch (failure: PackageManager.NameNotFoundException) {
-            packageManager.defaultActivityIcon
-        }
+        return installed?.let { packageManager.getApplicationIcon(it) } ?: packageManager.defaultActivityIcon
     }
 
     /** The launcher icon of a plain APK at [apk], or the system's default one. */
@@ -399,12 +414,17 @@ internal object InstallPackages {
         return bytes
     }
 
-    private fun installedSplits(context: Context, packageName: String): Set<String> =
-        try {
-            context.packageManager.getPackageInfo(packageName, 0).splitNames.orEmpty().toSet()
-        } catch (failure: PackageManager.NameNotFoundException) {
-            emptySet()
+    private fun installedProfilePackage(context: Context, packageName: String, target: InstallTarget): PackageInfo? {
+        if (target != InstallTarget.MANAGED_PROFILE) return null
+        return try {
+            context.packageManager.getPackageInfo(packageName, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
         }
+    }
+
+    private fun PackageInfo.toVersion(): PackageVersion =
+        PackageVersion(versionName?.takeIf(String::isNotBlank) ?: longVersionCode.toString(), longVersionCode)
 
     private fun deviceTraits(context: Context): DeviceTraits {
         val locales = context.resources.configuration.locales

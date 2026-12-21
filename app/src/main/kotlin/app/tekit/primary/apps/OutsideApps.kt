@@ -10,8 +10,6 @@ import app.tekit.protocol.RpcException
 import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 
-internal data class PackageVersion(val name: String, val code: Long)
-
 internal data class OutsideApp(
     val packageName: String,
     val label: String,

@@ -2,7 +2,6 @@ package app.tekit.ui
 
 import android.app.Application
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -13,6 +12,7 @@ import app.tekit.dock.TileColor
 import app.tekit.primary.apps.ConfirmUnknownOutsideVersion
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.InstallPackages
+import app.tekit.primary.apps.InstallTarget
 import app.tekit.primary.apps.OutsideFileInstallResult
 import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.PackageVersion
@@ -125,11 +125,8 @@ internal class InstallViewModel(application: Application, val target: InstallTar
             var opened: PreparedInstall? = null
             mutableState.value = try {
                 val (files, facts) = withContext(Dispatchers.IO) {
-                    val files = InstallPackages.prepare(
-                        getApplication(), uri, useInstalledSplits = target == InstallTarget.PROFILE,
-                    )
+                    val files = InstallPackages.prepare(getApplication(), uri, target)
                     opened = files
-                    if (target == InstallTarget.OUTSIDE) files.requireOutsideCompatible()
                     files to factsOf(files)
                 }
                 prepared = files
@@ -164,8 +161,8 @@ internal class InstallViewModel(application: Application, val target: InstallTar
     }
 
     fun install() = when (target) {
-        InstallTarget.PROFILE -> installInProfile()
-        InstallTarget.OUTSIDE -> installOutside()
+        InstallTarget.MANAGED_PROFILE -> installInProfile()
+        InstallTarget.MAIN_USER -> installOutside()
     }
 
     private fun installInProfile() {
@@ -228,7 +225,7 @@ internal class InstallViewModel(application: Application, val target: InstallTar
     }
 
     fun registerOutside() {
-        check(target == InstallTarget.OUTSIDE)
+        check(target == InstallTarget.MAIN_USER)
         val facts = when (val current = mutableState.value) {
             is InstallUiState.Ready -> current.facts
             is InstallUiState.RegistrationFailed -> current.facts
@@ -292,7 +289,7 @@ internal class InstallViewModel(application: Application, val target: InstallTar
     private suspend fun factsOf(files: PreparedInstall): InstallFacts {
         val base = files.base
         val icon = files.loadIcon(packageManager).toImageBitmap()
-        val observed = if (target == InstallTarget.OUTSIDE) {
+        val observed = if (target == InstallTarget.MAIN_USER) {
             runtime.mainUserApps.observeOutsideInstall(base.packageName)
         } else null
         return InstallFacts(
@@ -302,8 +299,8 @@ internal class InstallViewModel(application: Application, val target: InstallTar
             seed = TileColor.seed(icon),
             version = PackageVersion(base.versionName, base.longVersionCode),
             current = when (target) {
-                InstallTarget.PROFILE -> installedProfileVersion(base.packageName)
-                InstallTarget.OUTSIDE -> (observed as? OutsideInstallObservation.Installed)?.version
+                InstallTarget.MANAGED_PROFILE -> files.installedProfileVersion
+                InstallTarget.MAIN_USER -> (observed as? OutsideInstallObservation.Installed)?.version
             },
             outsideVersionUnknown = observed == OutsideInstallObservation.Unknown,
             baseSize = base.size,
@@ -311,16 +308,6 @@ internal class InstallViewModel(application: Application, val target: InstallTar
             splitSizes = files.splitSizes,
             expansionSize = files.expansionSize,
         )
-    }
-
-    private fun installedProfileVersion(packageName: String): PackageVersion? {
-        return try {
-            val info = packageManager.getPackageInfo(packageName, 0)
-            val code = info.longVersionCode
-            PackageVersion(info.versionName?.takeIf(String::isNotBlank) ?: code.toString(), code)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
     }
 }
 

@@ -7,29 +7,12 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
-
-/** One file the daemon reads from a pipe: what it must hash to and how to open its bytes again. */
-internal class StreamedFile(
-    val size: Long,
-    val md5: String,
-    private val open: () -> InputStream,
-) {
-    /** Copies the bytes into [sink]. */
-    fun writeTo(sink: OutputStream) {
-        open().use { input -> input.copyTo(sink, COPY_BUFFER_BYTES) }
-    }
-
-    private companion object {
-        const val COPY_BUFFER_BYTES = 64 * 1024
-    }
-}
 
 /** Source error and whether the reliable pipe reported invalid input to its reader. */
 internal class DaemonStreamWriteException(

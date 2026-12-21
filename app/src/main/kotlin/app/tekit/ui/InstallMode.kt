@@ -3,18 +3,21 @@ package app.tekit.ui
 import android.content.Intent
 import androidx.annotation.StringRes
 import app.tekit.R
+import app.tekit.primary.apps.InstallTarget
 import app.tekit.primary.apps.PackageVersion
 
-internal enum class InstallTarget(@StringRes val title: Int) {
-    PROFILE(R.string.apps_inside_title),
-    OUTSIDE(R.string.apps_tab_outside),
-}
-
-/** The target and the availability of its operations in this window. */
+/** Presentation and available actions for the selected installation target. */
 internal enum class InstallMode(val target: InstallTarget) {
-    PROFILE(InstallTarget.PROFILE),
-    OUTSIDE_READY(InstallTarget.OUTSIDE),
-    OUTSIDE_OFFLINE(InstallTarget.OUTSIDE);
+    PROFILE(InstallTarget.MANAGED_PROFILE),
+    OUTSIDE_READY(InstallTarget.MAIN_USER),
+    OUTSIDE_OFFLINE(InstallTarget.MAIN_USER);
+
+    @get:StringRes
+    val title: Int
+        get() = when (target) {
+            InstallTarget.MANAGED_PROFILE -> R.string.apps_inside_title
+            InstallTarget.MAIN_USER -> R.string.apps_tab_outside
+        }
 
     val needsDaemon: Boolean get() = this == OUTSIDE_OFFLINE
     private val canRegister: Boolean get() = this == OUTSIDE_READY

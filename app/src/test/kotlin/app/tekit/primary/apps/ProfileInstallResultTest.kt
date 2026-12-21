@@ -14,6 +14,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileInstallResultTest {
+    @Test
+    fun android9PendingCallbackCanOmitThePackageName() {
+        requireProfileInstallIdentity(42, "example.app", reportedSessionId = 42, reportedPackageName = null)
+    }
+
+    @Test
+    fun optionalCallbackIdentityMayBeAbsentOrMatchTheSubmission() {
+        requireProfileInstallIdentity(42, "example.app", reportedSessionId = null, reportedPackageName = null)
+        requireProfileInstallIdentity(42, "example.app", reportedSessionId = null, reportedPackageName = "example.app")
+        requireProfileInstallIdentity(42, "example.app", reportedSessionId = 42, reportedPackageName = "example.app")
+    }
+
+    @Test
+    fun conflictingCallbackIdentityLeavesTheInstallUnconfirmed() {
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            requireProfileInstallIdentity(42, "example.app", reportedSessionId = 43, reportedPackageName = "example.app")
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            requireProfileInstallIdentity(42, "example.app", reportedSessionId = 42, reportedPackageName = "other.app")
+        }
+    }
+
+    @Test
+    fun malformedCallbackIdentityLeavesTheInstallUnconfirmed() {
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            requireProfileInstallIdentity(42, "example.app", reportedSessionId = "42", reportedPackageName = null)
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            requireProfileInstallIdentity(42, "example.app", reportedSessionId = null, reportedPackageName = 1)
+        }
+    }
+
+    @Test
+    fun installedSplitNamesMustMatchTheSelectionInAnyOrder() {
+        val apk = LocalApk("example.app", 7L, "1.7", "signature", "digest", 1L, "Example")
+        val selected = setOf("feature", "feature.config.en")
+        val installed = InstalledProfilePackage(apk.packageName, apk.longVersionCode, selected.reversed())
+
+        apk.confirmProfileInstall(selected) { installed }
+
+        val mismatches = listOf(
+            null,
+            listOf("feature"),
+            listOf("feature", "feature.config.de"),
+            listOf("feature", "feature.config.en", "feature.config.de"),
+        )
+        for (splits in mismatches) {
+            assertThrows(ProfileInstallUnconfirmedException::class.java) {
+                apk.confirmProfileInstall(selected) { installed.copy(splitNames = splits) }
+            }
+        }
+        assertThrows(ProfileInstallUnconfirmedException::class.java) {
+            apk.confirmProfileInstall(emptySet()) { installed }
+        }
+    }
+
     @Test(timeout = 5_000L)
     fun aMissingInstallerCallbackLeavesTheInstallUnconfirmed() {
         val results = Channel<Int>()

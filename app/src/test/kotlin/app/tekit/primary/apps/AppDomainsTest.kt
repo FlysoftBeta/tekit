@@ -3,7 +3,6 @@ package app.tekit.primary.apps
 import android.content.pm.PackageInstaller
 import android.os.UserManager
 import app.tekit.ipc.DaemonStreamWriteException
-import app.tekit.ipc.StreamedFile
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstalledPackageVersion
@@ -115,15 +114,15 @@ class AppDomainsTest {
         assertThrows(InstallPackageException::class.java) { apk.toMdmRow() }
         assertEquals(Int.MAX_VALUE, apk.copy(longVersionCode = Int.MAX_VALUE.toLong()).toMdmRow().versionCode)
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            apk.confirmProfileInstall { "another.package" to longVersionCode }
+            apk.confirmProfileInstall(emptySet()) { InstalledProfilePackage("another.package", longVersionCode, null) }
         }
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            apk.confirmProfileInstall { "example" to Int.MAX_VALUE.toLong() }
+            apk.confirmProfileInstall(emptySet()) { InstalledProfilePackage("example", 7L, null) }
         }
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            apk.confirmProfileInstall { "example" to (longVersionCode + 1L) }
+            apk.confirmProfileInstall(emptySet()) { InstalledProfilePackage("example", longVersionCode + 1L, null) }
         }
-        apk.confirmProfileInstall { "example" to longVersionCode }
+        apk.confirmProfileInstall(emptySet()) { InstalledProfilePackage("example", longVersionCode, null) }
     }
 
     @Test
@@ -132,7 +131,7 @@ class AppDomainsTest {
         val failure = IllegalStateException("package manager unavailable")
 
         val unconfirmed = assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            apk.confirmProfileInstall { throw failure }
+            apk.confirmProfileInstall(emptySet()) { throw failure }
         }
 
         assertSame(failure, unconfirmed.cause)
@@ -144,7 +143,7 @@ class AppDomainsTest {
         val cancelled = CancellationException("cancelled")
 
         val failure = assertThrows(CancellationException::class.java) {
-            apk.confirmProfileInstall { throw cancelled }
+            apk.confirmProfileInstall(emptySet()) { throw cancelled }
         }
 
         assertSame(cancelled, failure)

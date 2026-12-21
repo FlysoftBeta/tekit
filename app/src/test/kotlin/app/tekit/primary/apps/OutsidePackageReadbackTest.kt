@@ -1,6 +1,5 @@
 package app.tekit.primary.apps
 
-import app.tekit.ipc.StreamedFile
 import app.tekit.primary.PrimaryDaemonFixture
 import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.protocol.Endpoints

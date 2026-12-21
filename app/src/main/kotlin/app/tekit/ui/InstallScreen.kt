@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tekit.R
+import app.tekit.primary.apps.InstallTarget
 import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.Split
 import app.tekit.primary.apps.SplitKind
@@ -123,7 +124,7 @@ internal fun InstallScreen(
                 ) {
                     if (!choosing) {
                         Text(
-                            stringResource(mode.target.title),
+                            stringResource(mode.title),
                             style = MaterialTheme.typography.labelLarge,
                         )
                         state.facts?.let { Identity(it) }
@@ -333,7 +334,9 @@ private fun ReadyStatus(
         }
         MissingSplits(facts, selected)
         when {
-            mode.target == InstallTarget.PROFILE -> CenteredText(stringResource(R.string.install_profile_version_shared))
+            mode.target == InstallTarget.MANAGED_PROFILE -> {
+                CenteredText(stringResource(R.string.install_profile_version_shared))
+            }
             facts.outsideVersionUnknown -> CenteredText(stringResource(R.string.install_outside_version_unobserved))
             facts.current != null && facts.current.code != facts.version.code -> {
                 CenteredText(stringResource(R.string.apps_register_version_conflict))

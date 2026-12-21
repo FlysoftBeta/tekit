@@ -12,17 +12,17 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.tekit.primary.apps.InstallTarget
 import app.tekit.ui.InstallAction
 import app.tekit.ui.InstallMode
 import app.tekit.ui.InstallScreen
-import app.tekit.ui.InstallTarget
 import app.tekit.ui.InstallViewModel
 import app.tekit.ui.ManagementGatedActivity
 import kotlinx.coroutines.launch
 
 /** Opens a package for installation in the current profile. */
 open class InstallActivity internal constructor(private val target: InstallTarget) : ManagementGatedActivity() {
-    constructor() : this(InstallTarget.PROFILE)
+    constructor() : this(InstallTarget.MANAGED_PROFILE)
 
     private val model: InstallViewModel by viewModels {
         viewModelFactory { initializer { InstallViewModel(application, target) } }
@@ -37,7 +37,7 @@ open class InstallActivity internal constructor(private val target: InstallTarge
             return
         }
         model.prepare(uri)
-        if (model.target == InstallTarget.PROFILE) {
+        if (model.target == InstallTarget.MANAGED_PROFILE) {
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     model.confirmation.pending.collect { request ->
@@ -56,8 +56,8 @@ open class InstallActivity internal constructor(private val target: InstallTarge
             val state by model.state.collectAsStateWithLifecycle()
             val selected by model.selected.collectAsStateWithLifecycle()
             val mode = when (model.target) {
-                InstallTarget.PROFILE -> InstallMode.PROFILE
-                InstallTarget.OUTSIDE -> {
+                InstallTarget.MANAGED_PROFILE -> InstallMode.PROFILE
+                InstallTarget.MAIN_USER -> {
                     val snapshot by tekit.primaryRuntime.snapshotFlow.collectAsStateWithLifecycle()
                     if (snapshot.daemonReady) InstallMode.OUTSIDE_READY else InstallMode.OUTSIDE_OFFLINE
                 }
@@ -90,4 +90,4 @@ open class InstallActivity internal constructor(private val target: InstallTarge
 }
 
 /** Opens packages selected by the outside apps page. */
-class OutsideInstallActivity : InstallActivity(InstallTarget.OUTSIDE)
+class OutsideInstallActivity : InstallActivity(InstallTarget.MAIN_USER)
