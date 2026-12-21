@@ -856,6 +856,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const homeGesture = 'INSTRUMENTATION_STATUS: tekitHomeGesture=passed';
     const binding = 'INSTRUMENTATION_STATUS: tekitLiveAccessibilityBinding=passed';
     const singleQuery = 'INSTRUMENTATION_STATUS: tekitSingleHandoffQuery=passed';
+    const revokeDuringSync = 'INSTRUMENTATION_STATUS: tekitRevokeDuringSync=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileSession}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitSaveDuringSync=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
@@ -866,6 +867,10 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         [profileSession, duringSync, homeGesture, binding, commonReports, ordinaryOutput].join('\r\n'), false),
         /tekitSingleHandoffQuery=passed/);
+    const profileChecks = [profileSession, duringSync, homeGesture, binding, singleQuery].join('\r\n');
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        [profileChecks, commonReports, ordinaryOutput].join('\r\n'), false),
+        /tekitRevokeDuringSync=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
@@ -881,7 +886,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         `${vpnSession}\r\n${vpnTraffic}\r\n${lifetime}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionRestartPrepared=passed/);
     for (const [vpn, scenario] of [
-        [false, [profileSession, duringSync, homeGesture, binding, singleQuery].join('\r\n')],
+        [false, [profileChecks, revokeDuringSync].join('\r\n')],
         [true, vpnChecks],
     ]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),
@@ -923,7 +928,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
     const vpnReports = ['VpnSmoke', 'LiveProfileRestart', 'VpnOwners', 'VpnTraffic', 'CompanionSessionLifetime',
         'CompanionRestartPrepared'];
     const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture',
-        'LiveAccessibilityBinding', 'SingleHandoffQuery'];
+        'LiveAccessibilityBinding', 'SingleHandoffQuery', 'RevokeDuringSync'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
     const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
     const setupTest = passingTest.replace(testClass, setupClass);

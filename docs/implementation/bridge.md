@@ -114,7 +114,7 @@ A `true` reply confirms dispatch. A `false` reply leaves the session intact, for
 
 ### Revocation and recovery
 
-Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the URI permission. Companion moves the URI to a pending release record before releasing the persisted permission. Either side can retry the release using the retained record. Disconnect ends preference access and the VPN exchange and invalidates existing Binder references to that grant.
+Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline, then withdraws the matching live session before revoking the URI permission. This clears Companion's reported accessibility binding and the session ID used by the VPN. Primary retains the installation record. Companion moves the URI to a pending release record and clears its live snapshot before releasing the persisted permission. Either side can retry the release using the retained record.
 
 The persisted URI can open the bridge again after process death or when the selected profile and management authority return. Both app processes must have started with valid local roles. Restoring the pointer lets an existing Primary serve requests again. A process that started with `UNSUPPORTED` has no runtime and shows reinstall guidance. To resume using Primary's preferences, Companion must sync successfully on the new connection.
 
@@ -128,7 +128,7 @@ While the profile is locked, paused, or no longer selected, Companion treats its
 
 ### Endpoint exchange
 
-Companion calls `IPrimaryBridge.sync(nonce, companion, accessibilityConnected)` with a session UUID, its reverse `ICompanionEndpoint` Binder and the current binding state of its accessibility service. Primary checks the caller and grant, then calls the reverse endpoint's `isActive(nonce)` outside the grant lock. After the callback, Primary checks that the same URI is still confirmed and reads the latest published preferences for the reply. A save during the callback takes effect in that reply. If the grant or preferences are unavailable, the exchange fails. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt)
+Companion calls `IPrimaryBridge.sync(nonce, companion, accessibilityConnected)` with a session UUID, its reverse `ICompanionEndpoint` Binder and the current binding state of its accessibility service. Primary checks the caller and grant, then calls the reverse endpoint's `isActive(nonce)` outside the grant lock. After the callback, Primary checks the same grant, reads the latest published preferences and accepts the peer under the grant lock. A save during the callback takes effect in that reply. A disconnect during the callback prevents the pending sync from publishing a session or returning preferences. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt)
 
 Primary keeps the binding observation in memory with the live peer. A refresh can update the observation without changing the peer ID. Disconnecting clears both values together. A missing session leaves the binding unknown. The setting saved in Android and the binding reported by Companion can differ.
 

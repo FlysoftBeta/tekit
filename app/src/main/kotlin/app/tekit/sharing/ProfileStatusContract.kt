@@ -10,6 +10,8 @@ internal const val SYNC_CORE_TUN = "coreTun"
 internal const val EXTRA_CONNECT_COMPANION = "app.tekit.status.connect_companion"
 internal const val EXTRA_PAIRING_DEADLINE = "app.tekit.status.pairing_deadline"
 
+internal data class PrimarySyncReply(val preferences: SharedPrimaryPreferences, val coreTun: String)
+
 internal data class StatusGrant(val userId: Int, val token: String)
 
 internal const val PAIRING_WINDOW_MS = 120_000L

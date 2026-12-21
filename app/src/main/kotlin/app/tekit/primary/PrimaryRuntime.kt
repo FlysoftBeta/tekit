@@ -19,7 +19,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
-import app.tekit.sharing.PrimaryProfileConnection
 import app.tekit.sharing.PrimaryStatusSharing
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -85,7 +84,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
     val statusSharing = PrimaryStatusSharing(application) { sharedPrimaryPreferences }
-    val profileConnection = PrimaryProfileConnection(statusSharing)
+    val profileConnection = statusSharing.profileConnection
     val companionSession = profileConnection.companionSession
     val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, companionSession, ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)

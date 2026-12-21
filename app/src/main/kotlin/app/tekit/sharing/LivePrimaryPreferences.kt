@@ -206,8 +206,6 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
     }
 }
 
-internal data class PrimarySyncReply(val preferences: SharedPrimaryPreferences, val coreTun: String)
-
 /** Advances local expiry and allows a replacement while an expired attempt is in flight. */
 internal class CompanionRefreshes(
     private val scope: CoroutineScope,

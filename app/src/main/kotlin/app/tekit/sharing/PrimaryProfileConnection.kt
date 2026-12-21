@@ -36,7 +36,8 @@ internal class PrimaryProfileConnection(
     override val companionSessionIds: Flow<Long?> = companionSession.map { it?.id }
 
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val lock = Any()
+    // Grant checks precede this lock so local expiry can run even when Android's grant check stalls.
+    private val peerLock = Any()
     private var currentPeer: CompanionPeer? = null
     private var bindAttempt = 0L
     private var lastBoundAttempt = 0L
@@ -56,36 +57,71 @@ internal class PrimaryProfileConnection(
         }
     }
 
-    /** Binds or refreshes the Companion endpoint and reports the current core TUN status. */
+    /** Binds or refreshes the Companion endpoint and returns its preferences and core TUN status. */
     fun syncCompanion(
         connectionId: String,
         nonce: String,
         companion: ICompanionEndpoint,
         accessibilityConnected: Boolean,
-    ): String? {
+    ): PrimarySyncReply? {
         if (!matchesStatusPeer(Process.myUid(), Binder.getCallingUid(), Endpoints.USER_ID) ||
-            !validNonce(nonce) || !isConnectionActive(connectionId)
+            !validNonce(nonce)
         ) return null
 
         val binder = companion.asBinder()
-        val (existing, attempt) = synchronized(lock) {
-            val matching = currentPeer?.takeIf {
+        val (peer, isNewPeer) = synchronized(peerLock) {
+            val existing = currentPeer?.takeIf {
                 it.connectionId == connectionId && it.nonce == nonce && it.binder === binder
             }
-            matching to if (matching == null) ++bindAttempt else bindAttempt
+            if (existing != null) existing to false
+            else CompanionPeer(companion, connectionId, nonce, ++bindAttempt) to true
         }
-        if (existing == null) {
-            val peer = bindPeer(connectionId, nonce, companion, attempt, accessibilityConnected) ?: return null
-            if (!validatePeer(peer)) return null
-        } else {
-            if (!existing.isActive()) {
-                dropPeer(existing)
-                return null
+        if (!peer.isActive()) {
+            if (!isNewPeer) dropPeer(peer)
+            return null
+        }
+        if (isNewPeer && !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
+
+        var detached: CompanionPeer? = null
+        var reply: PrimarySyncReply? = null
+        try {
+            reply = sharing.finishSync(connectionId) { preferences ->
+                synchronized(peerLock) {
+                    val ownsAttempt = if (isNewPeer) peer.sessionId > lastBoundAttempt else currentPeer === peer
+                    if (!ownsAttempt) return@synchronized null
+                    if (preferences == null || !peer.binder.isBinderAlive ||
+                        !peer.deadline.refresh(SystemClock.elapsedRealtime())
+                    ) {
+                        if (!isNewPeer) detached = clearPeer()
+                        return@synchronized null
+                    }
+                    if (isNewPeer) {
+                        detached = currentPeer
+                        currentPeer = peer
+                        lastBoundAttempt = peer.sessionId
+                    }
+                    mutableCompanionSession.value = CompanionSession(peer.sessionId, accessibilityConnected)
+                    val tun = coreTun
+                    PrimarySyncReply(
+                        preferences,
+                        if (tun == CORE_STOPPED || peer.matchesTunSession(tun)) tun else CORE_READY,
+                    )
+                }
             }
-            if (!validatePeer(existing, accessibilityConnected)) return null
+            return reply
+        } finally {
+            if (isNewPeer && reply == null) peer.unlink()
+            detached?.unlink()
         }
-        val tun = coreTun
-        return if (tun == CORE_STOPPED || tun.startsWith("$nonce/")) tun else CORE_READY
+    }
+
+    /** Called by PrimaryStatusSharing with the grant locked and local reads blocked. */
+    fun withdrawCompanion(connectionId: String) {
+        val detached = synchronized(peerLock) {
+            if (currentPeer?.connectionId != connectionId) return
+            clearPeer()
+        }
+        detached?.unlink()
     }
 
     fun hasActiveCompanion(connectionId: String, nonce: String): Boolean {
@@ -96,35 +132,6 @@ internal class PrimaryProfileConnection(
             return false
         }
         return activePeer() === peer
-    }
-
-    private fun bindPeer(
-        connectionId: String,
-        nonce: String,
-        companion: ICompanionEndpoint,
-        attempt: Long,
-        accessibilityConnected: Boolean,
-    ): CompanionPeer? {
-        val peer = CompanionPeer(companion, connectionId, nonce, attempt)
-        if (!peer.isActive() || !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
-        val active = isConnectionActive(connectionId)
-        var previous: CompanionPeer? = null
-        val installed = synchronized(lock) {
-            if (!active || attempt <= lastBoundAttempt || !peer.binder.isBinderAlive ||
-                !peer.deadline.refresh(SystemClock.elapsedRealtime())
-            ) return@synchronized false
-            previous = currentPeer
-            currentPeer = peer
-            lastBoundAttempt = attempt
-            mutableCompanionSession.value = CompanionSession(peer.sessionId, accessibilityConnected)
-            true
-        }
-        if (!installed) {
-            peer.unlink()
-            return null
-        }
-        previous?.unlink()
-        return peer
     }
 
     override fun take(sessionId: Long): CompanionTunLease? {
@@ -164,7 +171,7 @@ internal class PrimaryProfileConnection(
     private fun activePeer(): CompanionPeer? = localPeer()?.takeIf { validatePeer(it) }
 
     private fun localPeer(): CompanionPeer? {
-        val expired = synchronized(lock) {
+        val expired = synchronized(peerLock) {
             val peer = currentPeer ?: return null
             if (peer.deadline.isFresh(SystemClock.elapsedRealtime())) return peer
             clearPeer()
@@ -174,21 +181,11 @@ internal class PrimaryProfileConnection(
         return null
     }
 
-    private fun validatePeer(peer: CompanionPeer, accessibilityConnected: Boolean? = null): Boolean {
+    private fun validatePeer(peer: CompanionPeer): Boolean {
         val active = peer.binder.isBinderAlive && isConnectionActive(peer.connectionId)
-        synchronized(lock) {
+        synchronized(peerLock) {
             if (currentPeer !== peer) return false
-            val now = SystemClock.elapsedRealtime()
-            val fresh = active && when (accessibilityConnected) {
-                null -> peer.deadline.isFresh(now)
-                else -> peer.deadline.refresh(now)
-            }
-            if (fresh) {
-                if (accessibilityConnected != null) {
-                    mutableCompanionSession.value = CompanionSession(peer.sessionId, accessibilityConnected)
-                }
-                return true
-            }
+            if (active && peer.deadline.isFresh(SystemClock.elapsedRealtime())) return true
             clearPeer()
         }
         peer.unlink()
@@ -196,16 +193,18 @@ internal class PrimaryProfileConnection(
     }
 
     private fun dropPeer(peer: CompanionPeer) {
-        synchronized(lock) {
+        synchronized(peerLock) {
             if (currentPeer !== peer) return
             clearPeer()
         }
         peer.unlink()
     }
 
-    private fun clearPeer() {
+    private fun clearPeer(): CompanionPeer? {
+        val peer = currentPeer
         currentPeer = null
         mutableCompanionSession.value = null
+        return peer
     }
 
     private inner class CompanionPeer(

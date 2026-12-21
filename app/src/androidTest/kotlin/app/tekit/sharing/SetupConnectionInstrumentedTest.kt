@@ -54,6 +54,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -151,7 +152,7 @@ class SetupConnectionInstrumentedTest {
                 assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
                 assertEquals(0, handoffs.get())
                 reply(foregroundReply, Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-                val session = withTimeout(WAIT_MS) { runtime.companionSession.first { it != null } }
+                val session = withTimeout(WAIT_MS) { runtime.companionSession.filterNotNull().first() }
                 awaitActivityStage {
                     settings.hasWindowFocus() && lifecycle.getActivitiesInStage(Stage.RESUMED).any { it === settings }
                 }
@@ -165,6 +166,7 @@ class SetupConnectionInstrumentedTest {
                 assertReadOnlyGrant(profileUser)
                 assertEquals(VpnState.Stopped, VpnController.state.value)
                 verifyDockLosesDaemon(daemon)
+                assertEquals(session.id, runtime.companionSession.value?.id)
             }
         } finally {
             instrumentation.runOnMainSync {
@@ -173,9 +175,7 @@ class SetupConnectionInstrumentedTest {
                 settings.finish()
             }
             if (connectionTestStarted) {
-                assertTrue("The smoke connection must be revoked", runtime.statusSharing.revoke())
-                withTimeout(WAIT_MS) { runtime.companionSession.first { it == null } }
-                assertTrue(outgoingGrants().isEmpty())
+                revokeCompanion()
                 assertFalse(DaemonRegistry.isConnected())
             }
         }
@@ -264,7 +264,7 @@ class SetupConnectionInstrumentedTest {
                 assertEquals(0, handoffs.get())
                 reply(response, Methods.CompanionSetup, CompanionSetupResult(emptyList()))
 
-                val session = withTimeout(WAIT_MS) { runtime.companionSession.first { it != null } }
+                val session = withTimeout(WAIT_MS) { runtime.companionSession.filterNotNull().first() }
                 awaitSettingsResumed()
                 awaitText(R.string.tab_network).click()
                 awaitText(R.string.companion_connection_connected)
@@ -280,8 +280,14 @@ class SetupConnectionInstrumentedTest {
                 awaitText(R.string.status_sharing_outgoing, enabledAction = true).click()
                 awaitText(R.string.status_sharing_revoke, enabledAction = true).click()
                 awaitText(R.string.status_sharing_unpaired)
-                withTimeout(WAIT_MS) { runtime.companionSession.first { it == null } }
                 assertDisconnectedCompanion()
+                assertState(installed)
+
+                awaitText(R.string.status_sharing_pair_action, enabledAction = true).click()
+                awaitText(R.string.status_sharing_shared)
+                val replacement = withTimeout(WAIT_MS) { runtime.companionSession.filterNotNull().first() }
+                assertTrue("Reconnecting must create a new session", session.id != replacement.id)
+                assertReadOnlyGrant(profileUser)
                 assertState(installed)
                 assertEquals(1, handoffs.get())
             }
@@ -292,11 +298,7 @@ class SetupConnectionInstrumentedTest {
                 connections.forEach { it.finish() }
                 settings.finish()
             }
-            if (monitoring) {
-                assertTrue("The smoke connection must be revoked", runtime.statusSharing.revoke())
-                withTimeout(WAIT_MS) { runtime.companionSession.first { it == null } }
-                assertDisconnectedCompanion()
-            }
+            if (monitoring) revokeCompanion()
         }
         reportPassed("tekitFirstSetupConnection")
     }
@@ -324,6 +326,13 @@ class SetupConnectionInstrumentedTest {
         assertTrue(runtime.configLoaded)
         assertEquals(expected, AppStateCodec.decode(file.readText()))
         assertEquals(expected, runtime.state)
+    }
+
+    private fun revokeCompanion() {
+        val expected = runtime.state
+        assertTrue("The smoke connection must be revoked", runtime.statusSharing.revoke())
+        assertDisconnectedCompanion()
+        assertState(expected)
     }
 
     private fun assertDisconnectedCompanion() {

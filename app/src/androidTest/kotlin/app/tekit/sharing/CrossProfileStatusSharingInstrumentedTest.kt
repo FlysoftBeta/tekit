@@ -51,6 +51,12 @@ import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import java.io.Closeable
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -394,8 +400,15 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         val companionSharing = companion.statusSharing
         assertTrue(runBlocking { companionSharing.savedGrantPresence().first() })
-        click(R.string.status_sharing_revoke)
-        findText(R.string.status_sharing_unpaired)
+        fun revokePrimarySharing() {
+            click(R.string.status_sharing_revoke)
+            findText(R.string.status_sharing_unpaired)
+        }
+        if (profileAvailabilitySmokeEnabled) {
+            assertRevokeDuringSync(secondBridge, profileUser, ::revokePrimarySharing)
+        } else {
+            revokePrimarySharing()
+        }
         openCompanionStatusSharing(connected = false)
         assertStatusSharingCleared(profileUser, firstUri, secondUri)
         val savedGrant = runBlocking {
@@ -1011,17 +1024,59 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun assertSaveDuringSync(bridge: IPrimaryBridge, profileUser: Int) {
         val nonce = UUID.randomUUID().toString()
-        val endpoint = object : ICompanionEndpoint.Stub() {
-            override fun isActive(challenge: String): Boolean {
-                if (challenge != nonce || !matchesStatusPeer(android.os.Process.myUid(), Binder.getCallingUid(), profileUser)) {
-                    return false
+        val endpoint = syncTestEndpoint(nonce, profileUser) {
+            // Complete a real Primary save while the original sync is waiting for this reply.
+            runCatching {
+                withLocalStatusIdentity {
+                    saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF)
                 }
-                // Complete a real Primary save while the original sync is waiting for this reply.
-                return runCatching {
-                    withLocalStatusIdentity {
-                        saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF)
-                    }
-                }.isSuccess
+            }.isSuccess
+        }
+        val reply = checkNotNull(bridge.sync(nonce, endpoint, false)) { "Sync failed during the Primary save" }
+        assertArrayEquals(longArrayOf(0, 0), reply.getLongArray(SYNC_PREFERENCES))
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitSaveDuringSync", "passed") })
+    }
+
+    private fun assertRevokeDuringSync(bridge: IPrimaryBridge, profileUser: Int, revoke: () -> Unit) {
+        val nonce = UUID.randomUUID().toString()
+        val callbackEntered = CountDownLatch(1)
+        val callbackReply = CompletableFuture<Boolean>()
+        val endpoint = syncTestEndpoint(nonce, profileUser) {
+            callbackEntered.countDown()
+            try {
+                callbackReply.get(2 * UI_TIMEOUT_MS, MILLISECONDS)
+            } catch (_: TimeoutException) {
+                callbackReply.complete(false)
+                callbackReply.getNow(false)
+            }
+        }
+        val startedAt = SystemClock.elapsedRealtime()
+        val pending = FutureTask<Bundle?> { bridge.sync(nonce, endpoint, false) }
+        thread(isDaemon = true, name = "status-sharing-sync", block = pending::run)
+        try {
+            assertTrue("Primary did not call the reverse endpoint", callbackEntered.await(UI_TIMEOUT_MS, MILLISECONDS))
+            revoke()
+            assertTrue("The reverse callback timed out during revocation", callbackReply.complete(true))
+            assertNull(
+                "Pending sync returned a snapshot after Primary revoked access",
+                pending.get(UI_TIMEOUT_MS, MILLISECONDS),
+            )
+            assertTrue(
+                "Sync reached the session timeout before revocation could be verified",
+                profileResponseFresh(startedAt, SystemClock.elapsedRealtime()),
+            )
+        } finally {
+            callbackReply.complete(false)
+            pending.cancel(true)
+        }
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitRevokeDuringSync", "passed") })
+    }
+
+    private fun syncTestEndpoint(nonce: String, profileUser: Int, onActive: () -> Boolean): ICompanionEndpoint =
+        object : ICompanionEndpoint.Stub() {
+            override fun isActive(challenge: String): Boolean {
+                return challenge == nonce && matchesStatusPeer(Process.myUid(), Binder.getCallingUid(), profileUser) &&
+                    onActive()
             }
 
             override fun take(token: Array<String?>): ParcelFileDescriptor? = null
@@ -1034,10 +1089,6 @@ class CrossProfileStatusSharingInstrumentedTest {
                 targetPort: Int,
             ): String? = null
         }
-        val reply = checkNotNull(bridge.sync(nonce, endpoint, false)) { "Sync failed during the Primary save" }
-        assertArrayEquals(longArrayOf(0, 0), reply.getLongArray(SYNC_PREFERENCES))
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitSaveDuringSync", "passed") })
-    }
 
     private fun verifyLiveAccessibilityBinding(profileUser: Int) {
         val original = checkNotNull(companionRuntime.liveConnection())

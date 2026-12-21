@@ -16,6 +16,7 @@ internal class PrimaryStatusSharing(
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
     private val grantLock = Any()
+    val profileConnection = PrimaryProfileConnection(this)
 
     fun prepareAuthorization(): StatusPairingLaunch? = statusOperation(null) {
         synchronized(grantLock) {
@@ -86,7 +87,10 @@ internal class PrimaryStatusSharing(
 
     private fun revokeRecordedGrant(uri: Uri): Boolean = revokeStatusGrant(
         blockReads = { settings.edit().remove(CONFIRMED).remove(DEADLINE).commit() },
-        release = { context.revokeUriPermission(access.localUri(uri), STATUS_READ) },
+        release = {
+            parseStatusGrantPath(uri.encodedPath.orEmpty())?.let { profileConnection.withdrawCompanion(it.token) }
+            context.revokeUriPermission(access.localUri(uri), STATUS_READ)
+        },
         clearRecord = { settings.edit().remove(GRANT).commit() },
     )
 
@@ -107,20 +111,20 @@ internal class PrimaryStatusSharing(
         result(preferences, outgoing.token)
     }
 
-    /** Samples preferences after sync has verified the peer and its Android grant. */
-    fun readSyncPreferences(uri: Uri): SharedPrimaryPreferences? = synchronized(grantLock) {
-        if (!settings.getBoolean(CONFIRMED, false) || access.recordedUri(GRANT)?.let(access::localUri) != uri) {
-            return@synchronized null
+    /** Samples preferences and completes sync with the grant locked across validation and publication. */
+    fun <T> finishSync(connectionId: String, accept: (SharedPrimaryPreferences?) -> T): T = withLocalStatusIdentity {
+        synchronized(grantLock) {
+            val preferences = if (readConnectionId() == connectionId) readPublishedPreferences() else null
+            accept(preferences)
         }
-        readPublishedPreferences()
     }
 
     /** Reads the local grant state without contacting Companion. */
-    fun connectionId(): String? = statusOperation(null) {
-        synchronized(grantLock) {
-            val companionUid = Endpoints.USER_ID * Endpoints.USER_ID_RANGE + access.uid % Endpoints.USER_ID_RANGE
-            authorizedGrant(companionUid, -1, allowPending = false)?.token
-        }
+    fun connectionId(): String? = synchronized(grantLock) { readConnectionId() }
+
+    private fun readConnectionId(): String? = statusOperation(null) {
+        val companionUid = Endpoints.USER_ID * Endpoints.USER_ID_RANGE + access.uid % Endpoints.USER_ID_RANGE
+        authorizedGrant(companionUid, -1, allowPending = false)?.token
     }
 
     private fun requireAuthorization(
