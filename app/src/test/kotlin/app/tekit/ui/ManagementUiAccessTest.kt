@@ -4,6 +4,7 @@ import app.tekit.ManagementAuthority
 import app.tekit.RoleResolver
 import app.tekit.RuntimeRole
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ManagementUiAccessTest {
@@ -84,5 +85,77 @@ class ManagementUiAccessTest {
             throw SecurityException("owner query denied")
         }
         assertEquals(ManagementUiAccess.REINSTALL, access)
+    }
+
+    @Test
+    fun `a failed owner registration aborts observer startup`() {
+        val registrationFailure = SecurityException("owner registration denied")
+        val failure = runCatching {
+            observeManagementUiAccess(
+                onChanged = { error("Observer startup failed") },
+                registerOwner = { throw registrationFailure },
+                registerPointer = { error("Owner registration failed") },
+                onCleanupFailure = { throw it },
+            )
+        }.exceptionOrNull()
+
+        assertSame(registrationFailure, failure)
+    }
+
+    @Test
+    fun `a failed pointer registration releases the owner observer and rejects late callbacks`() {
+        val registrationFailure = SecurityException("pointer registration denied")
+        val cleanupFailure = IllegalArgumentException("owner unregistration failed")
+        val cleanupFailures = mutableListOf<RuntimeException>()
+        lateinit var ownerChanged: () -> Unit
+        val failure = runCatching {
+            observeManagementUiAccess(
+                onChanged = { error("Observer startup failed") },
+                registerOwner = register@ { notifyChanged ->
+                    ownerChanged = notifyChanged
+                    return@register { throw cleanupFailure }
+                },
+                registerPointer = { throw registrationFailure },
+                onCleanupFailure = { cleanupFailures.add(it) },
+            )
+        }.exceptionOrNull()
+
+        assertSame(registrationFailure, failure)
+        assertEquals(listOf(cleanupFailure), cleanupFailures)
+        ownerChanged()
+    }
+
+    @Test
+    fun `stopping observers disables callbacks and attempts both cleanups`() {
+        val cleanupFailure = IllegalArgumentException("pointer unregistration failed")
+        val cleanupFailures = mutableListOf<RuntimeException>()
+        var changes = 0
+        var ownerUnregistrations = 0
+        lateinit var ownerChanged: () -> Unit
+        lateinit var pointerChanged: () -> Unit
+        val stop = observeManagementUiAccess(
+            onChanged = { changes++ },
+            registerOwner = register@ { notifyChanged ->
+                ownerChanged = notifyChanged
+                return@register { ownerUnregistrations++ }
+            },
+            registerPointer = register@ { notifyChanged ->
+                pointerChanged = notifyChanged
+                return@register { throw cleanupFailure }
+            },
+            onCleanupFailure = { cleanupFailures.add(it) },
+        )
+
+        ownerChanged()
+        pointerChanged()
+        assertEquals(2, changes)
+
+        stop()
+        stop()
+        ownerChanged()
+        pointerChanged()
+        assertEquals(2, changes)
+        assertEquals(1, ownerUnregistrations)
+        assertEquals(listOf(cleanupFailure), cleanupFailures)
     }
 }

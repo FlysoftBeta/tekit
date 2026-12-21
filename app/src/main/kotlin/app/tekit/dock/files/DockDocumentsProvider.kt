@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
+import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
@@ -32,23 +33,40 @@ class DockDocumentsProvider : DocumentsProvider() {
         if (currentUserId() == Endpoints.USER_ID) return true
         val resolver = appContext.contentResolver
         val rootsUri = DocumentsContract.buildRootsUri(DockDocument.authority(appContext.packageName))
-        resolver.registerContentObserver(
-            ManagedProfilePointer.uri,
-            false,
-            object : ContentObserver(Handler(Looper.getMainLooper())) {
-                override fun onChange(selfChange: Boolean) = resolver.notifyChange(rootsUri, null, 0)
-            },
-        )
-        ContextCompat.registerReceiver(
-            appContext,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) = resolver.notifyChange(rootsUri, null, 0)
-            },
-            IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED),
-            ContextCompat.RECEIVER_EXPORTED,
-        )
-        resolver.notifyChange(rootsUri, null, 0)
+        fun notifyRootsChanged() = tryRootNotification("notify Files of Dock root changes") {
+            resolver.notifyChange(rootsUri, null, 0)
+        }
+
+        tryRootNotification("observe the Managed Profile pointer") {
+            resolver.registerContentObserver(
+                ManagedProfilePointer.uri,
+                false,
+                object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) = notifyRootsChanged()
+                },
+            )
+        }
+        tryRootNotification("register the profile owner change receiver") {
+            ContextCompat.registerReceiver(
+                appContext,
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) = notifyRootsChanged()
+                },
+                IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }
+        notifyRootsChanged()
         return true
+    }
+
+    private inline fun tryRootNotification(action: String, operation: () -> Unit) {
+        try {
+            operation()
+        } catch (error: RuntimeException) {
+            // Root invalidation is advisory. The provider checks live authority when serving requests.
+            Log.w(TAG, "Could not $action (${error.javaClass.simpleName})")
+        }
     }
 
     override fun queryRoots(projection: Array<out String>?): Cursor =
@@ -119,6 +137,7 @@ class DockDocumentsProvider : DocumentsProvider() {
     }
 
     private companion object {
+        const val TAG = "DockDocumentsProvider"
         val ROOT_COLUMNS = arrayOf(
             Root.COLUMN_ROOT_ID,
             Root.COLUMN_DOCUMENT_ID,

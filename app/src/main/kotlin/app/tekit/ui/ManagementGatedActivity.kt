@@ -9,6 +9,7 @@ import android.database.ContentObserver
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
@@ -26,18 +27,8 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected open val requiredRole: RuntimeRole? get() = RuntimeRole.PRIMARY
 
     private val authority by lazy { ManagementAuthority(this) }
-    private var observingOwner = false
-    private var observingPointer = false
-    private val ownerChanged = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            checkManagementAccess()
-        }
-    }
-    private val pointerChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            if (observingPointer) checkManagementAccess()
-        }
-    }
+    private var unregisterManagementObservers: (() -> Unit)? = null
+    private var closingForManagementAccess = false
 
     final override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,19 +37,18 @@ abstract class ManagementGatedActivity : ComponentActivity() {
 
     final override fun onStart() {
         super.onStart()
-        if (isFinishing) return
-        ContextCompat.registerReceiver(
-            this,
-            ownerChanged,
-            IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED).apply {
-                addAction(DevicePolicyManager.ACTION_DEVICE_OWNER_CHANGED)
-            },
-            ContextCompat.RECEIVER_EXPORTED,
-        )
-        observingOwner = true
-        if (currentUserId() != Endpoints.USER_ID) {
-            contentResolver.registerContentObserver(ManagedProfilePointer.uri, false, pointerChanged)
-            observingPointer = true
+        if (isFinishing || closingForManagementAccess) return
+        unregisterManagementObservers = try {
+            observeManagementUiAccess(
+                onChanged = { checkManagementAccess() },
+                registerOwner = ::registerOwnerObserver,
+                registerPointer = if (currentUserId() != Endpoints.USER_ID) ::registerPointerObserver else null,
+                onCleanupFailure = { Log.w(TAG, "Could not unregister a management UI observer", it) },
+            )
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Could not register management UI observers", failure)
+            closeForManagementAccess(ManagementUiAccess.REINSTALL)
+            return
         }
         // Recheck after registration to cover changes while the activity was stopped.
         checkManagementAccess()
@@ -71,14 +61,7 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     }
 
     final override fun onStop() {
-        if (observingPointer) {
-            contentResolver.unregisterContentObserver(pointerChanged)
-            observingPointer = false
-        }
-        if (observingOwner) {
-            unregisterReceiver(ownerChanged)
-            observingOwner = false
-        }
+        stopObservingManagementAccess()
         super.onStop()
     }
 
@@ -100,7 +83,7 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     protected open fun onProductAccessLost() = Unit
 
     protected fun checkManagementAccess(): Boolean {
-        if (isFinishing) return false
+        if (isFinishing || closingForManagementAccess) return false
         val processRole = (application as? TekitApplication)?.role ?: RuntimeRole.UNSUPPORTED
         val access = managementUiAccess(requiredRole, processRole) {
             authority.resolveRole()
@@ -111,12 +94,47 @@ abstract class ManagementGatedActivity : ComponentActivity() {
     }
 
     private fun closeForManagementAccess(access: ManagementUiAccess) {
-        if (isFinishing) return
+        if (isFinishing || closingForManagementAccess) return
+        closingForManagementAccess = true
         window.decorView.visibility = View.INVISIBLE
+        stopObservingManagementAccess()
         onProductAccessLost()
         if (access == ManagementUiAccess.REINSTALL) {
             ManagementStatusActivity.open(this)
         }
         finish()
+    }
+
+    private fun registerOwnerObserver(onChanged: () -> Unit): () -> Unit {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = onChanged()
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED).apply {
+                addAction(DevicePolicyManager.ACTION_DEVICE_OWNER_CHANGED)
+            },
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        return { unregisterReceiver(receiver) }
+    }
+
+    private fun registerPointerObserver(onChanged: () -> Unit): () -> Unit {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = onChanged()
+        }
+        contentResolver.registerContentObserver(ManagedProfilePointer.uri, false, observer)
+        return { contentResolver.unregisterContentObserver(observer) }
+    }
+
+    private fun stopObservingManagementAccess() {
+        val unregister = unregisterManagementObservers
+        unregisterManagementObservers = null
+        unregister?.invoke()
+    }
+
+    private companion object {
+        const val TAG = "ManagementGatedActivity"
     }
 }

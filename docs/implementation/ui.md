@@ -18,9 +18,11 @@ Primary hosts Settings, package installation, and Dock in the Managed Profile. C
 | [`CompanionConnectionActivity`](../../app/src/main/kotlin/app/tekit/sharing/CompanionConnectionActivity.kt) | Companion shows the live preferences and local accessibility status in 管理域内连接. Either side can disconnect from its own page. |
 | [`ProfileStatusAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) | Validates and accepts the Companion grant forwarded by Android. The exported receiver requires the app's signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. |
 
-Each product window declares its required `RuntimeRole`. Settings and installation windows require Primary. The Main User VPN page and grant receiver require Companion. The launcher, Dock and connection page accept either authorized role.
+Each product window declares its required `RuntimeRole`. Settings, installation windows and 管理 Companion 连接 require Primary. The Main User VPN page, grant receiver and 管理域内连接 require Companion. The launcher and Dock accept either authorized role.
 
 [`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) compares the current authority with the assembled process role at creation, on start and resume, on new intents, on window focus, and on owner-change broadcasts. Started Primary windows also observe the [work profile pointer](protocol.md#工作资料指针). If it stops selecting their user or required authority is lost, the gate hides the controls, closes the window, and opens the read-only [需要重新安装 Tekit](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt) page. Settings, install, Dock and the connection page require the selected work profile to belong to Main User’s profile group, with tekit as its active Profile Owner and access to local VPN policy.
+
+If Android rejects registration of the owner receiver or the required pointer observer, the window closes and shows read-only reinstall guidance. The gate ignores late callbacks and releases each registration independently.
 
 Companion's launcher, Assistant, VPN, connection page and grant receiver require Main User management authority and access to its local VPN policy. If the required authority is absent, the gate shows 需要重新安装域外 Tekit and asks the administrator to verify Main User ownership and the active admin component. A valid-role process opening an entry reserved for the other role closes it. The grant receiver cancels acceptance if management access is lost. [Management checks](app.md#management-checks) · [Manifest](../../app/src/main/AndroidManifest.xml)
 
@@ -36,6 +38,8 @@ Companion's launcher, Assistant, VPN, connection page and grant receiver require
 While 悬浮窗 is selected, Primary observes screen, profile, activity and permission changes. If registration fails, Primary retries that observer every five seconds. Changing modes cancels retries and releases the observers. Losing overlay access hides the button without changing the saved mode. Restoring access brings the button back when the other display conditions hold. [FloatingDock.kt](../../app/src/main/kotlin/app/tekit/dock/FloatingDock.kt)
 
 In the Managed Profile's Android Files app, the Tekit root contains 打开 Dock. Selecting the entry opens Dock and Back returns to Files. The read-only DocumentsProvider supplies the shortcut for an authorized Primary. The Files entry works with any saved Dock mode. [DockDocumentsProvider.kt](../../app/src/main/kotlin/app/tekit/dock/files/DockDocumentsProvider.kt)
+
+The provider checks management access on every query and open. It logs observer and notification failures independently. Files may cache a stale root if a notification fails.
 
 The shortcut accepts only `ACTION_VIEW` with the local Dock document URI. If Files retained a valid shortcut after management access was lost, opening it shows read-only reinstall guidance. Invalid requests and requests to an authorized Companion close silently.
 

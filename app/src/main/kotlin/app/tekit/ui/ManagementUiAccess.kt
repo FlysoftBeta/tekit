@@ -24,3 +24,38 @@ internal fun managementUiAccess(
         else -> ManagementUiAccess.ALLOWED
     }
 }
+
+/** Registers the observers for one activity start/stop interval on the main thread. */
+internal fun observeManagementUiAccess(
+    onChanged: () -> Unit,
+    registerOwner: (() -> Unit) -> (() -> Unit),
+    registerPointer: ((() -> Unit) -> (() -> Unit))?,
+    onCleanupFailure: (RuntimeException) -> Unit,
+): () -> Unit {
+    fun unregister(observer: () -> Unit) {
+        try {
+            observer()
+        } catch (failure: RuntimeException) {
+            onCleanupFailure(failure)
+        }
+    }
+
+    var callback: (() -> Unit)? = null
+    val notifyChanged: () -> Unit = { callback?.invoke() }
+    val unregisterOwner = registerOwner(notifyChanged)
+    val unregisterPointer = try {
+        registerPointer?.invoke(notifyChanged)
+    } catch (failure: RuntimeException) {
+        unregister(unregisterOwner)
+        throw failure
+    }
+    callback = onChanged
+
+    return {
+        if (callback != null) {
+            callback = null
+            unregisterPointer?.let(::unregister)
+            unregister(unregisterOwner)
+        }
+    }
+}
