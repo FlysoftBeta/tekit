@@ -14,6 +14,10 @@ class AccessibilityHealthTest {
             AccessibilityHealth.DISABLED,
             health(connected = false, enabledServices = "other.app/.Reader:$shortComponent.Extra"),
         )
+        assertEquals(
+            AccessibilityHealth.DISABLED,
+            health(connected = false, enabledServices = "", accessibilityEnabled = null),
+        )
     }
 
     @Test
@@ -27,23 +31,36 @@ class AccessibilityHealthTest {
     }
 
     @Test
-    fun `losing the binding preserves the configured status until the component is removed`() {
-        assertEquals(AccessibilityHealth.CONNECTED, health(true, shortComponent))
-        assertEquals(AccessibilityHealth.CONFIGURED_UNBOUND, health(false, shortComponent))
-        assertEquals(AccessibilityHealth.DISABLED, health(false, "other.app/.Reader"))
+    fun `a listed component is disabled when the global switch is off or unset`() {
+        for (setting in listOf("0", "")) {
+            assertEquals(
+                AccessibilityHealth.DISABLED,
+                health(connected = false, enabledServices = shortComponent, accessibilityEnabled = setting),
+            )
+        }
     }
 
     @Test
-    fun `a local binding establishes connection even when configuration cannot be read`() {
-        assertEquals(AccessibilityHealth.CONNECTED, health(connected = true, enabledServices = fullComponent))
-        assertEquals(AccessibilityHealth.CONNECTED, health(connected = true, enabledServices = null))
+    fun `a local binding wins over disabled or unreadable configuration`() {
+        assertEquals(
+            AccessibilityHealth.CONNECTED,
+            health(connected = true, enabledServices = fullComponent, accessibilityEnabled = "0"),
+        )
+        assertEquals(
+            AccessibilityHealth.CONNECTED,
+            health(connected = true, enabledServices = null, accessibilityEnabled = null),
+        )
     }
 
     @Test
     fun `unreadable configuration without a binding reports unavailable`() {
         assertEquals(AccessibilityHealth.UNAVAILABLE, health(connected = false, enabledServices = null))
+        assertEquals(
+            AccessibilityHealth.UNAVAILABLE,
+            health(connected = false, enabledServices = shortComponent, accessibilityEnabled = null),
+        )
     }
 
-    private fun health(connected: Boolean, enabledServices: String?) =
-        accessibilityHealth(connected, enabledServices, fullComponent, shortComponent)
+    private fun health(connected: Boolean, enabledServices: String?, accessibilityEnabled: String? = "1") =
+        accessibilityHealth(connected, enabledServices, accessibilityEnabled, fullComponent, shortComponent)
 }

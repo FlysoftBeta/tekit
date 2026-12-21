@@ -18,16 +18,20 @@ internal enum class AccessibilityHealth(@StringRes val label: Int) {
 internal fun readAccessibilityHealth(context: Context): AccessibilityHealth {
     if (EngineerModeActivationService.isConnected()) return AccessibilityHealth.CONNECTED
 
-    val enabledServices = try {
-        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+    fun readSecureSetting(name: String): String? = try {
+        Settings.Secure.getString(context.contentResolver, name).orEmpty()
     } catch (failure: RuntimeException) {
-        Log.w("AccessibilityHealth", "Could not read the enabled accessibility services", failure)
+        Log.w("AccessibilityHealth", "Could not read Android secure setting $name", failure)
         null
     }
+
+    val enabledServices = readSecureSetting(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+    val accessibilityEnabled = readSecureSetting(Settings.Secure.ACCESSIBILITY_ENABLED)
     val component = ComponentName(context, EngineerModeActivationService::class.java)
     return accessibilityHealth(
         connected = EngineerModeActivationService.isConnected(),
         enabledServices = enabledServices,
+        accessibilityEnabled = accessibilityEnabled,
         fullComponent = component.flattenToString(),
         shortComponent = component.flattenToShortString(),
     )
@@ -36,14 +40,18 @@ internal fun readAccessibilityHealth(context: Context): AccessibilityHealth {
 internal fun accessibilityHealth(
     connected: Boolean,
     enabledServices: String?,
+    accessibilityEnabled: String?,
     fullComponent: String,
     shortComponent: String,
 ): AccessibilityHealth {
     if (connected) return AccessibilityHealth.CONNECTED
     if (enabledServices == null) return AccessibilityHealth.UNAVAILABLE
-    return if (enabledServices.split(':').any { it == fullComponent || it == shortComponent }) {
-        AccessibilityHealth.CONFIGURED_UNBOUND
-    } else {
-        AccessibilityHealth.DISABLED
+    if (enabledServices.split(':').none { it == fullComponent || it == shortComponent }) {
+        return AccessibilityHealth.DISABLED
+    }
+    return when (accessibilityEnabled) {
+        "1" -> AccessibilityHealth.CONFIGURED_UNBOUND
+        null -> AccessibilityHealth.UNAVAILABLE
+        else -> AccessibilityHealth.DISABLED
     }
 }
