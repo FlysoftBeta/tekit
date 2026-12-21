@@ -102,6 +102,8 @@ Restore the Managed Profile's storage or install-source grants through [Bootstra
 
 [`BootReceiver`](../../app/src/main/kotlin/app/tekit/BootReceiver.kt) receives `BOOT_COMPLETED` and brings up the app process. The role runtime arms the actions that wait for unlock.
 
+[`UnlockState`](../../app/src/main/kotlin/app/tekit/UnlockState.kt) checks credential storage through `UserManager`. Screen actions also require `KeyguardManager` to report that the lock screen is dismissed. If Android throws during either check, the caller treats the corresponding state as locked.
+
 ### VPN policy and startup
 
 [`PrimaryVpn`](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt) publishes the VPN configuration when Primary first has a configured record and refreshes it when configuration, managed apps, the saved switch or pending Main User installs change. Changing the switch waits for the record to load, saves `vpnWanted` and wakes Primary's startup watcher. The cross-profile bridge reads the value from the published product state. Saving intent and reconciling local policy share a lock.

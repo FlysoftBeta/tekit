@@ -2,6 +2,8 @@ package app.tekit.ui
 
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +17,7 @@ import app.tekit.MainUserVpnActivity
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
+import app.tekit.UnlockState
 import app.tekit.currentUserId
 import app.tekit.dock.files.DockDocument
 import app.tekit.dock.files.DockDocumentActivity
@@ -57,6 +60,23 @@ class ManagementStatusInstrumentedTest {
         assertEquals(RuntimeRole.UNSUPPORTED, application.role)
         assertNull(application.companionRuntime)
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+    }
+
+    @Test
+    fun failedUnlockChecksBlockScreenActionsWithoutCrashingTheCaller() {
+        for (unavailable in listOf(Context.USER_SERVICE, Context.KEYGUARD_SERVICE)) {
+            val queries = mutableListOf<String>()
+            val context = object : ContextWrapper(app) {
+                override fun getSystemService(name: String): Any? {
+                    queries.add(name)
+                    if (name == unavailable) throw SecurityException("Service unavailable")
+                    return super.getSystemService(name)
+                }
+            }
+            assertFalse(UnlockState.isScreenUnlocked(context))
+            assertTrue(unavailable in queries)
+            if (unavailable == Context.USER_SERVICE) assertFalse(Context.KEYGUARD_SERVICE in queries)
+        }
     }
 
     @Test

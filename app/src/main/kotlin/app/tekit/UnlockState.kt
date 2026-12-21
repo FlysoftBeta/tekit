@@ -25,13 +25,21 @@ internal object UnlockState {
     private const val TAG = "UnlockState"
 
     /** Whether the user unlocked the device and credential-encrypted storage is available. */
-    fun isUserUnlocked(context: Context): Boolean =
+    fun isUserUnlocked(context: Context): Boolean = try {
         context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "Could not check credential storage availability", failure)
+        false
+    }
 
     /** Whether [isUserUnlocked] holds and the lock screen, secure or not, is dismissed. */
-    fun isScreenUnlocked(context: Context): Boolean =
+    fun isScreenUnlocked(context: Context): Boolean = try {
         isUserUnlocked(context) &&
             context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "Could not check the lock screen", failure)
+        false
+    }
 
     /**
      * Runs [action] now when the user is already unlocked, otherwise once on
