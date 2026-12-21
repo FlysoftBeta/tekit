@@ -185,6 +185,7 @@ class ProfileInstallInstrumentedTest {
             val fixtureUri = Uri.fromFile(apk)
             val prepared = InstallPackages.prepare(app, fixtureUri)
             val receipt = try {
+                assertNull("The fixture must start absent in the profile", prepared.installedProfileVersion)
                 assertEquals(FIXTURE_PACKAGE, prepared.base.packageName)
                 assertEquals(FIXTURE_VERSION_CODE.toLong(), prepared.base.longVersionCode)
                 assertEquals(FIXTURE_VERSION_NAME, prepared.base.versionName)
@@ -372,6 +373,14 @@ class ProfileInstallInstrumentedTest {
             assertOutsideInstallOffline(app, fixtureUri, device)
             assertInstallActivity(app, fixtureUri, device, installerPackage)
             assertFixtureInstalled(app)
+            assertEquals(
+                PackageVersion(FIXTURE_VERSION_NAME, FIXTURE_VERSION_CODE.toLong()),
+                preparedVersion(app, fixtureUri, InstallTarget.MANAGED_PROFILE),
+            )
+            assertNull(
+                "Main User preview inherited the profile's installed version",
+                preparedVersion(app, fixtureUri, InstallTarget.MAIN_USER),
+            )
             assertUninstallAndReinstallInMyApps(app, prepared, device, installerPackage)
             assertFixtureInstalled(app)
         } finally {
@@ -379,6 +388,15 @@ class ProfileInstallInstrumentedTest {
         }
         assertTrue("The test administrator must restore $restriction", policy.getUserRestrictions(admin).getBoolean(restriction))
         assertTrue("The restored restriction must apply to the test profile", users.hasUserRestriction(restriction))
+    }
+
+    private fun preparedVersion(app: TekitApplication, uri: Uri, target: InstallTarget): PackageVersion? {
+        val prepared = InstallPackages.prepare(app, uri, target)
+        return try {
+            prepared.installedProfileVersion
+        } finally {
+            prepared.close()
+        }
     }
 
     private fun assertOutsideInstallOffline(app: TekitApplication, fixtureUri: Uri, device: UiDevice) {
@@ -558,17 +576,20 @@ class ProfileInstallInstrumentedTest {
         ) {
             app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
         }
-        assertTrue(
-            "ProfileApps listed $FIXTURE_PACKAGE after $operation",
-            ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
-        )
+        val inventory = runBlocking { ProfileApps.read(app).getOrThrow() }
+        assertFalse("Inventory retained $FIXTURE_PACKAGE after $operation", inventory.isInstalled(FIXTURE_PACKAGE))
+        assertTrue(inventory.apps.none { it.packageName == FIXTURE_PACKAGE })
     }
 
     private fun assertFixtureInstalled(app: TekitApplication) {
         val installed = app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
         assertEquals(FIXTURE_VERSION_CODE.toLong(), installed.longVersionCode)
         assertEquals(FIXTURE_VERSION_NAME, installed.versionName)
-        val listed = checkNotNull(ProfileApps.list(app).singleOrNull { it.packageName == FIXTURE_PACKAGE }) {
+        val inventory = runBlocking { ProfileApps.read(app).getOrThrow() }
+        assertTrue(inventory.isInstalled(FIXTURE_PACKAGE))
+        assertTrue("Primary must be present in the full inventory", inventory.isInstalled(app.packageName))
+        assertTrue("My Apps must exclude Primary", inventory.apps.none { it.packageName == app.packageName })
+        val listed = checkNotNull(inventory.apps.singleOrNull { it.packageName == FIXTURE_PACKAGE }) {
             "ProfileApps did not list one installed $FIXTURE_PACKAGE"
         }
         assertEquals(FIXTURE_LABEL, listed.label)

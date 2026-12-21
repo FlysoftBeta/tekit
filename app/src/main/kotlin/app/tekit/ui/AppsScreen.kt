@@ -45,12 +45,10 @@ import app.tekit.primary.apps.OutsideApp
 import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.ProfileApp
 import app.tekit.primary.apps.ProfileApps
+import app.tekit.primary.apps.ProfileUninstall
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.primary.apps.outsideAppsOf
 import app.tekit.primary.apps.systemAppsOf
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import app.tekit.R
 import app.tekit.state.AppConfig
 
@@ -140,7 +138,7 @@ private fun ProfileAppsScreen() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var readback by remember { mutableStateOf<Result<List<ProfileApp>>?>(null) }
     var actionError by remember { mutableStateOf<Int?>(null) }
-    var uninstallState by rememberSaveable(stateSaver = ProfileUninstall.Saver) {
+    var uninstallState by rememberSaveable(stateSaver = ProfileUninstallSaver) {
         mutableStateOf(ProfileUninstall.Idle)
     }
     var refresh by remember { mutableStateOf(0) }
@@ -153,21 +151,15 @@ private fun ProfileAppsScreen() {
     LaunchedEffect(lifecycle, request) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             readback = null
-            val result: Result<List<ProfileApp>> = try {
-                Result.success(withContext(Dispatchers.IO) { ProfileApps.list(context) })
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                Result.failure(failure)
-            }
+            val result = ProfileApps.read(context)
             if (refresh == request) {
-                readback = result
                 uninstallState = uninstallState.readback(result)
+                readback = result.map { it.apps }
             }
         }
     }
     val observedApps = readback
-    val message = actionError ?: uninstallState.message
+    val message = actionError ?: uninstallState.outcome?.messageResource
     PageContent {
         Hint(stringResource(R.string.apps_inside_title))
         message?.let { Hint(stringResource(it)) }
