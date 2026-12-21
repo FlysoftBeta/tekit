@@ -23,7 +23,7 @@ The abstract local socket `app.tekit.daemon` is the shared instance lock. If bin
 
 Both entry modes use the same handoff, including when the holder serves the same Managed Profile. Handoff accepts a system UID peer regardless of product version. App attachment independently requires matching product versions and a valid reply for the expected user. [App attachment](bridge.md)
 
-Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. All three outcomes allow handoff if the target checks pass. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. A recovery failure is reported through `system.status.lastError` and the log.
+Before requesting yield, the incoming instance offers its Binder to Primary for up to 30 seconds. The announcement returns `ANSWERED`, `PERSISTENT`, or `NO_ANSWER`. All three outcomes allow handoff if the target checks pass. `PERSISTENT` defers recovery of a Primary process using a replaced APK until the incoming instance acquires the lock. Recovery and the update persistence check select the process by name and Managed Profile user ID. Multiple matches or a missing package in the process record prevent the operation. A recovery failure is reported through `system.status.lastError` and the log.
 
 The incoming process sets a 35-second deadline before sending the yield request, then polls for the socket name to become available. The request uses a single unbuffered write because Android 9's local socket flush waits for the peer to read. Binding the lock grants service ownership. If binding or handoff fails, the incoming instance exits with code 1.
 
@@ -53,6 +53,8 @@ Cleanup restores an open display density trial first, while the App sessions can
 ## App sessions and Main User scope
 
 [`DaemonAppSessions`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonAppSessions.kt) owns both App bridges. The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. After initializing the Ensure engine, the session owner publishes the session and both users' package and installer services together in one [Primary binding](../../daemon/src/main/kotlin/app/tekit/daemon/PrimaryBinding.kt). It then releases RPCs waiting for the first Primary and starts the Companion connection loop. Detaching Primary withdraws the entire binding.
+
+The `primarySession` supplies the Managed Profile user ID and UsageStats Binder for foreground usage. Display density targets Main User and uses the WindowManager Binder from `companionSession` when available, falling back to `primarySession`.
 
 Package operations capture one binding for installation, removal and readback. A replacement during preparation fails the attachment check with `UNAVAILABLE`. Updating Primary can itself disconnect the session, so confirmation after dispatch reads the installed APK through the captured package service.
 

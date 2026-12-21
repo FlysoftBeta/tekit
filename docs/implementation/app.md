@@ -40,7 +40,7 @@ Product entry points recheck their local authority while open. The Companion gra
 
 [`PrimaryUx`](../../app/src/main/kotlin/app/tekit/ui/PrimaryUx.kt) starts the local Dock while Primary loads the record. It supplies the task session and Bluetooth preference to Dock. Primary signals when configuration is ready, including after a successful retry. At that point the UX starts the floating shortcut with a stream of Dock opening modes.
 
-Settings waits for the load result and settles any pending installer configuration before reporting readiness. On a load or save failure, Settings displays the error and reports the failed preparation to Bootstrap for the matching request. The Bootstrap startup receipt also requires the Settings window to be resumed and focused after unlock with management access. [Product record and installer configuration](state.md) · [Primary readiness](bootstrap-helper.md#primary-就绪)
+Settings passes the startup options through `PrimaryRuntime` to `PrimaryState`, which decodes the installer payload and saves any pending configuration before Settings reports readiness. On a load or save failure, Settings displays the error and reports the failed preparation to Bootstrap for the matching request. The Bootstrap startup receipt also requires the Settings window to be resumed and focused after unlock with management access. [Product record and installer configuration](state.md) · [Primary readiness](bootstrap-helper.md#primary-就绪)
 
 `PrimaryRuntime` exposes [`PrimarySnapshot`](../../app/src/main/kotlin/app/tekit/primary/PrimarySnapshot.kt) through `snapshotFlow` and `snapshot`. It publishes the product record, the generation of the ready Daemon session, status and permission readings, and messages from operations. Display-only screens consume a snapshot. The Dock observes the Bluetooth preference and uses a [task session](../../app/src/main/kotlin/app/tekit/primary/PrimaryDockTasks.kt) bound to a ready Daemon attachment.
 
@@ -50,7 +50,8 @@ Writes publish after persistence succeeds. Write errors propagate to the caller.
 
 | Owner | Responsibility |
 | --- | --- |
-| [`ProfileApps`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt) | Uses local Android APIs for installation, launch and uninstall in the Managed Profile. [Installation](installation.md) |
+| [`ProfileApps`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt) | Lists Managed Profile apps and builds uninstall Intents. |
+| [`ProfileInstall`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileInstall.kt) | Owns the Managed Profile PackageInstaller session, installation readback and expansion files. [Installation](installation.md) |
 | [`MainUserApps`](../../app/src/main/kotlin/app/tekit/primary/apps/MainUserApps.kt), exposed as `PrimaryRuntime.mainUserApps` | Installs and uninstalls Main User packages through Daemon. It reads the OEM catalogue and reconciles install claims against observed installed versions. It saves managed file installs and claims through `PrimaryState`. [Installation](installation.md) |
 | [`PrimaryCatalogue`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryCatalogue.kt), exposed as `PrimaryRuntime.catalogue` | Registers and deletes Outside Apps catalogue rows through Daemon and maintains their tracked scope through `PrimaryState`. [MDM catalogue](mdm.md) |
 | [`PrimaryAppList`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryAppList.kt) | Uses `ifly.login` to obtain OEM login details, prepares the OEM app list, submits reviewed changes and saves the blocklist. Primary publishes operation messages and errors in its snapshot. [App list planning and submission](mdm.md#应用列表计划与提交) |

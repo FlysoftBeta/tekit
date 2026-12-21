@@ -17,7 +17,7 @@ Primary loads `AppState.vpnWanted` from the product record. The switch in Networ
 
 The startup watchers normally check every five seconds, with earlier wakeups for Primary switch changes or Companion preference updates. They use a start backoff from five seconds to one minute. The saved intent, local Android policy, local service state and mounted Companion token are independent readings. [Network UI](ui.md#network-ui)
 
-Each user's VPN page offers Android recovery actions while that user's VPN intent is on. Missing service authorization offers the system consent prompt and VPN Settings. Missing configuration, another selected provider or an unavailable policy read offers VPN Settings. A successful consent result triggers a fresh policy read and retries startup only while the policy is ready and the user still has management authority and an on intent. Companion revalidates the live Primary connection before recovery and retry. [VpnRecovery.kt](../../app/src/main/kotlin/app/tekit/ui/VpnRecovery.kt)
+Each user's VPN page offers Android recovery actions while that user's VPN intent is on. Missing service authorization offers the system consent prompt and VPN Settings. Missing configuration, another selected provider or an unavailable policy read offers VPN Settings. A successful consent result triggers a fresh policy read and retries startup only while the policy is ready and the user still has management authority and an on intent. `PrimaryVpn` checks Core authority and the settled product record. `CompanionVpnStartup` checks the live Primary connection, its read permission and synchronized intent before recovery and retry. [VpnRecovery.kt](../../app/src/main/kotlin/app/tekit/ui/VpnRecovery.kt)
 
 <a id="服务入口和状态"></a>
 
