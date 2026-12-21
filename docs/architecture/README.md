@@ -113,6 +113,7 @@ flowchart LR
 | Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion needs local management authority and live Primary preferences to configure VPN policy. Forwarding requires the switch on, the Primary core ready, and Main User's tekit Always-on VPN, Lockdown and Android VPN permission. |
 | Open the local administrator login window | Yes | The VPN must be running. Daemon opens the system login UI. |
 | Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
+| Check whether Companion is installed while disconnected | Yes | Primary reads the installed bit through Daemon's Main User package service. A live Companion connection independently confirms installation. |
 | Connect Companion | No | Primary starts one handoff to Companion in Main User. Both sides must pass their management and profile checks. Android manages the URI read access used to open the bridge. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
 | Check the Main User accessibility service binding | No | Companion reports its local binding to Primary over the live connection. Primary shows an unknown binding when the connection is unavailable. |
@@ -215,14 +216,15 @@ are read as `DONE`.
 When the user selects **Install and connect** on Network or Maintenance, Primary saves
 `PENDING` and runs setup on the ready Daemon session. First-time automatic setup and explicit
 setup share the foreground connection handoff. Both require a confirmed installation, an idle
-setup controller and an inactive grant with no live session. Background completion saves the
+setup controller, the original ready Daemon attachment and an inactive grant with no live session. Background completion saves the
 installation result without queuing a launch. An automatic setup for an already confirmed
 installation leaves the connection choice intact.
 
 Primary records Companion installation from Daemon's Main User package readback or an
 authenticated live connection. If the package is present but setup fails, Primary keeps the
 setup intent pending and offers reinstall. Losing the connection leaves the record available
-for Dock settings. Confirmed removal clears the record and changes Home mode to Off.
+for Dock settings. When Daemon attaches or the user refreshes Settings, Primary can check
+the package while disconnected. Confirmed absence clears the record and changes Home mode to Off.
 [Companion idea](../idea/companion.md) · [App implementation](../implementation/app.md) · [State implementation](../implementation/state.md)
 
 <a id="companion-setup"></a>

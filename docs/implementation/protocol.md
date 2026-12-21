@@ -211,7 +211,8 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `mdm.uninstall` | `PackageParams` | `Unit` | `call` | Main User package services | Yes | Primary |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | Catalogue | No | Primary |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | Catalogue | Yes | Primary |
-| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | Managed Profile package services and install allowlist | Yes | Primary |
+| `update.install` | `UpdateInstallParams` | `UpdateInstallReceipt` | `callWithFile` | Managed Profile package services and install allowlist | Yes | Primary |
+| `companion.installed` | `Unit` | `Boolean` | `call` | Main User package service | No | Primary |
 | `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | Main User | Yes | Primary |
 | `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | Main User | Yes | Primary |
 | `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | Managed Profile and Main User settings | Yes | Primary |
@@ -226,7 +227,8 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 - `packages.versions` accepts 1 to 128 distinct, nonblank names in `packageNames`, excluding `app.tekit`. The `versions` map contains each requested name. Its value is either an `InstalledPackageVersion` with a 64-bit `versionCode` and `versionName`, or `null` when Android confirms absence. A failed read leaves the result unknown.
 - `mdm.apps` reports `MdmApp.installedVersionCode` as a nullable 64-bit integer. `mdm.install` reports `MdmInstalled.versionCode` as a 64-bit integer. Both carry Android's full installed version. Catalogue and request targets use 32-bit integers. [Catalogue readback](mdm.md#catalogue-readback-and-app-lists)
-- `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
+- `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns the installed version code and digest. Primary owns the update phases. [Update order and recovery](installation.md#installation-order-and-recovery)
+- `companion.installed` reads the installed bit of `app.tekit` in Main User, including hidden installations. An unavailable package service or a replaced Primary binding yields an error.
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed and requires `installationConfirmed=true`. With failures, `true` confirms only the installed package and `false` leaves its presence unconfirmed. Primary preserves the saved installation record on an unconfirmed result. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
 - Primary supplies a component to `system.startActivity`, which targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
@@ -244,8 +246,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `PermissionSnapshot` | Required Boolean `accessibility` for tekit’s Main User accessibility service |
 | `IflyLoginState` | String fields `userId`, `schoolId`, `classId` and `grantType`. The derived `loggedIn` is true for a nonempty `userId` other than `"0"`. |
 | `UpdateInstallParams` | `packageName: String`, `versionCode: Int`, `versionName: String`, `signature: String`, `md5: String`, `size: Long`, `timeoutMs: Long` |
-| `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
-| `UpdateStatus` | `phase: UpdatePhase`, `targetVersionCode: Int`, `detail: String? = null` |
+| `UpdateInstallReceipt` | `versionCode: Int`, `md5: String` from the verified installed APK |
 | `CompanionSetupResult` | `failures: List<CompanionSetupFailure>`, `installationConfirmed: Boolean` |
 | `CompanionRemoveResult` | `failures: List<CompanionRemoveFailure>` |
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
