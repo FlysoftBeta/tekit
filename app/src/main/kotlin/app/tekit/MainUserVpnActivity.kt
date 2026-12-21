@@ -26,7 +26,6 @@ import app.tekit.ui.VpnRecovery
 import app.tekit.ui.localVpnReadiness
 import app.tekit.ui.vpnStateLabel
 import app.tekit.vpn.ProfileVpnReadiness
-import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnStartupPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -37,6 +36,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
         val companion = checkNotNull((application as TekitApplication).companionRuntime)
+        val vpn = companion.vpnStartup
         enableEdgeToEdge()
         setContent {
             TekitTheme {
@@ -49,7 +49,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                             if (!checkManagementAccess()) return@retry
                             scope.launch {
                                 try {
-                                    companion.vpnStartup.retryForwarder(this@MainUserVpnActivity)
+                                    vpn.retryForwarder(this@MainUserVpnActivity)
                                 } catch (failure: CancellationException) {
                                     throw failure
                                 } catch (failure: Exception) {
@@ -75,7 +75,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     ),
                                 )
                                 if (wanted != null) {
-                                    val state by VpnController.state.collectAsStateWithLifecycle()
+                                    val state by vpn.state.collectAsStateWithLifecycle()
                                     val readiness = localVpnReadiness(wanted)
                                     SettingsItem(
                                         title = stringResource(R.string.vpn_policy_title),
@@ -94,7 +94,12 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                             onClick = retryForwarder,
                                         )
                                     }
-                                    VpnRecovery(wanted, readiness, onRetry = retryForwarder)
+                                    VpnRecovery(
+                                        wanted,
+                                        readiness,
+                                        canRecover = vpn::canRecover,
+                                        onRetry = retryForwarder,
+                                    )
                                 }
                             }
                             SettingsSection(stringResource(R.string.status_sharing_title)) {

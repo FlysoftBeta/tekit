@@ -56,7 +56,6 @@ import app.tekit.primary.apps.InstallPackages
 import app.tekit.OutsideInstallActivity
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.R
-import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
@@ -201,7 +200,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     vpnState = vpnState,
-                    onRetryVpn = PrimaryVpnStartup::onVpnIntentChanged,
+                    onRetryVpn = vpn::retry,
                     onOpenNetwork = openNetwork,
                     onRepair = ui::repairPermissions,
                     onOpenStatus = openStatus,
@@ -258,7 +257,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     daemonReady = snapshot.daemonReady,
                     settingsBusy = ui.busy,
                     onSetupCompanion = installAndConnectCompanion,
-                    onRetryVpn = PrimaryVpnStartup::onVpnIntentChanged,
+                    canRecoverVpn = vpn::canRecover,
+                    onRetryVpn = vpn::retry,
                     onOpenAdvanced = { navigator.open(Route.NetworkAdvanced) },
                     connectingCompanion = connectingCompanion,
                     onConnectCompanion = { sharing ->

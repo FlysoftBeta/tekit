@@ -37,6 +37,7 @@ internal fun NetworkScreen(
     daemonReady: Boolean,
     settingsBusy: Boolean,
     onSetupCompanion: () -> Unit,
+    canRecoverVpn: () -> Boolean,
     onRetryVpn: () -> Unit,
     onOpenAdvanced: () -> Unit,
     connectingCompanion: Boolean,
@@ -77,6 +78,7 @@ internal fun NetworkScreen(
         VpnSection(
             vpnEnabled = vpnEnabled,
             vpnState = vpnState,
+            canRecoverVpn = canRecoverVpn,
             onRetryVpn = onRetryVpn,
             onOpenAdvanced = onOpenAdvanced,
         )
@@ -186,6 +188,7 @@ private fun CompanionConnectionSection(
 private fun VpnSection(
     vpnEnabled: Boolean,
     vpnState: VpnState,
+    canRecoverVpn: () -> Boolean,
     onRetryVpn: () -> Unit,
     onOpenAdvanced: () -> Unit,
 ) {
@@ -200,7 +203,7 @@ private fun VpnSection(
             summary = if (vpnEnabled) null else stringResource(R.string.network_vpn_boot_reminder),
             trailing = { ValueText(vpnStatusText(vpnEnabled, vpnState)) },
         )
-        VpnRecovery(vpnEnabled, readiness, onRetryVpn)
+        VpnRecovery(vpnEnabled, readiness, canRecover = canRecoverVpn, onRetry = onRetryVpn)
         if (canRetryPrimaryVpn(vpnEnabled, readiness, vpnState)) {
             SettingsItem(
                 title = stringResource(R.string.network_vpn_start),

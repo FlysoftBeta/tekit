@@ -32,6 +32,12 @@ internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreference
     private val scope = CoroutineScope(SupervisorJob() + worker)
     private val backoff = VpnStartBackoff()
 
+    val state get() = VpnController.state
+
+    /** The live grant check includes Main User management authority. */
+    fun canRecover(): Boolean =
+        preferenceSync.liveConnection()?.canApplyVpnIntent(wanted = true) == true
+
     fun start(context: Context) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
             scope.launch { watchForwarder(unlocked) }

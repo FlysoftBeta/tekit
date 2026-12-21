@@ -5,6 +5,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,16 @@ internal class PrimaryVpn(
 
     val state get() = VpnController.state
     val kernelReload get() = VpnController.kernelReload
+
+    fun canRecover(): Boolean {
+        if (!VpnProcessMode.coreAllowed() || !record.loaded) return false
+        val current = record.state
+        return !current.installerConfigPending && current.vpnWanted
+    }
+
+    fun retry() {
+        if (canRecover()) PrimaryVpnStartup.onVpnIntentChanged()
+    }
 
     fun setWanted(wanted: Boolean) {
         scope.launch {

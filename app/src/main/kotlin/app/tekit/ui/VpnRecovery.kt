@@ -19,10 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.tekit.ManagementAuthority
 import app.tekit.R
-import app.tekit.RuntimeRole
-import app.tekit.TekitApplication
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
@@ -53,15 +50,19 @@ internal fun canRetryPrimaryVpn(
 
 /** Offers Android recovery actions for the local VPN while the current intent is on. */
 @Composable
-internal fun VpnRecovery(wanted: Boolean?, readiness: ProfileVpnReadiness, onRetry: () -> Unit) {
+internal fun VpnRecovery(
+    wanted: Boolean?,
+    readiness: ProfileVpnReadiness,
+    canRecover: () -> Boolean,
+    onRetry: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val policy = remember(context) { ProfileVpnPolicy(context) }
-    val authority = remember(context) { ManagementAuthority(context) }
     var requestingConsent by rememberSaveable { mutableStateOf(false) }
 
     fun retryAuthorizedVpn() {
-        if (policy.readiness(wanted = true) == ProfileVpnReadiness.READY && recoveryAllowed(context, authority)) {
+        if (policy.readiness(wanted = true) == ProfileVpnReadiness.READY && canRecover()) {
             onRetry()
         }
     }
@@ -82,7 +83,7 @@ internal fun VpnRecovery(wanted: Boolean?, readiness: ProfileVpnReadiness, onRet
             onClick = consentClick@{
                 if (!canOpenAndroidUi()) return@consentClick
                 val current = policy.readiness(wanted = true)
-                if (!recoveryAllowed(context, authority)) return@consentClick
+                if (!canRecover()) return@consentClick
                 if (current == ProfileVpnReadiness.READY) {
                     onRetry()
                     return@consentClick
@@ -98,7 +99,7 @@ internal fun VpnRecovery(wanted: Boolean?, readiness: ProfileVpnReadiness, onRet
                     retryAuthorizedVpn()
                     return@consentClick
                 }
-                if (!recoveryAllowed(context, authority)) return@consentClick
+                if (!canRecover()) return@consentClick
                 try {
                     requestingConsent = true
                     consent.launch(intent)
@@ -114,9 +115,9 @@ internal fun VpnRecovery(wanted: Boolean?, readiness: ProfileVpnReadiness, onRet
         enabled = !requestingConsent,
         onClick = settingsClick@{
             if (!canOpenAndroidUi()) return@settingsClick
-            if (vpnRecoveryAction(true, policy.readiness(wanted = true)) == null ||
-                !recoveryAllowed(context, authority)
-            ) return@settingsClick
+            if (vpnRecoveryAction(true, policy.readiness(wanted = true)) == null || !canRecover()) {
+                return@settingsClick
+            }
             try {
                 context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
             } catch (failure: RuntimeException) {
@@ -124,17 +125,6 @@ internal fun VpnRecovery(wanted: Boolean?, readiness: ProfileVpnReadiness, onRet
             }
         },
     )
-}
-
-private fun recoveryAllowed(context: Context, authority: ManagementAuthority): Boolean {
-    val app = context.applicationContext as TekitApplication
-    return when (app.role) {
-        RuntimeRole.PRIMARY -> authority.primaryAllowed() && app.primaryRuntime.configLoaded &&
-            app.primaryRuntime.state.vpnWanted
-        RuntimeRole.COMPANION -> authority.companionAllowed() &&
-            app.companionRuntime?.liveConnection()?.canApplyVpnIntent(true) == true
-        RuntimeRole.UNSUPPORTED -> false
-    }
 }
 
 private fun showVpnUiFailure(context: Context, message: Int, failure: RuntimeException) {
