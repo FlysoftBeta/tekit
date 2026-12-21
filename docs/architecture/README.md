@@ -187,7 +187,9 @@ A load or save failure stops deployment as soon as Bootstrap receives the matchi
 Primary acknowledges readiness when Settings is resumed and focused in the unlocked profile
 with management access. Bootstrap confirms the pointer and installed package before reporting the
 base APK's SHA-256 to the host. The host verifies the digest independently of Daemon assistance.
-Companion setup uses the ready Primary session when the saved intent calls for it.
+Primary owns the readiness decision for its Daemon session. Bootstrap reads that decision
+through the shell-only Provider after its optional startup attempt. Companion setup uses
+the ready session when the saved intent calls for it.
 [First install idea](../idea/first-install.md) · [Bootstrap implementation](../implementation/bootstrap-helper.md)
 
 <a id="companion-setup-intent"></a>

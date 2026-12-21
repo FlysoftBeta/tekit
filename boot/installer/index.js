@@ -6,7 +6,6 @@
 const { DEFAULT_CONFIG_PATH, ConfigError, loadConfig } = require('./config');
 const {
     APP_PACKAGE,
-    DAEMON_NAME,
     InstallerError,
     formatFailureReport,
     runInstaller,
@@ -34,8 +33,8 @@ Config fields:
 
 Exit status 0 indicates verified Primary deployment. Required phase failures return 1 with the
 failed phase, error, helper output and a filtered logcat tail. Ctrl+C stops the run when the host
-can resume from any current ADB call, then attempts staging cleanup and exits 130. Daemon assistance
-has its own result and process observation supplies no session receipt.`;
+can resume from any current ADB call, then attempts staging cleanup and exits 130. The Daemon
+phase reports whether Primary observed a ready session for the deployed profile.`;
 
 class UsageError extends Error {}
 
@@ -81,10 +80,11 @@ function printSuccess(run) {
     if (Number.isSafeInteger(run.profileUserId) && run.profileUserId > 0) {
         console.log(`  managed profile user ${run.profileUserId}`);
     }
-    const daemon = run.daemonPid === null
-        ? `daemon assistance ${run.daemonAssist}`
-        : `${DAEMON_NAME} pid ${run.daemonPid} observed by name`;
-    console.log(`  ${daemon}; daemon session status unknown`);
+    if (run.daemonAssist === 'session-ready') {
+        console.log('  Primary observed a ready Daemon session');
+    } else {
+        console.log(`  daemon assistance ${run.daemonAssist}; daemon session status unknown`);
+    }
 }
 
 function printFailure(error) {

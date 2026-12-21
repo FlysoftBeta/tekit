@@ -22,6 +22,12 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
+internal fun requireValidUserId(userId: Int) {
+    require(userId in Endpoints.USER_ID..Endpoints.MAX_USER_ID) {
+        "the user id $userId is outside ${Endpoints.USER_ID}..${Endpoints.MAX_USER_ID}"
+    }
+}
+
 /**
  * Installs the pushed APK through the Android [PackageInstaller] API as shell (uid 2000).
  *

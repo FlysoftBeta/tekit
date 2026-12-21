@@ -32,6 +32,7 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion with Main User VPN authority uses `FORWARDER`. A process without VPN setup uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
 | Daemon | The `tekit-daemon` process serves one Managed Profile and performs system operations in its fixed Main User scope. |
 | AppSession | Daemon's record of a connected app process, including its UID, user, installed build and system service connections. Daemon identifies and authorizes Primary and Companion through their respective sessions. |
+| Primary's Daemon session | Primary's connection to the current Daemon Binder. Primary marks the session ready after verifying identity and status, submitting policy and reading permissions on that attachment. Bootstrap can [observe readiness](implementation/protocol.md#daemon-session-observation) for the selected profile. |
 | Daemon instance handoff | The incoming Daemon asks the current instance to release the instance lock. The current instance exits and the incoming one starts serving after it takes the lock. App attachment checks the build version separately. |
 
 ## Cross-profile bridge

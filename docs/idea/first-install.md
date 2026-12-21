@@ -31,6 +31,6 @@ Bootstrap reports a deployment failure if Android rejects profile creation or th
 
 If the installer says Primary could not prepare its product record, check Settings in the work profile for the read or save error. Primary preserves a malformed record so you can recover its contents.
 
-After Primary is ready, Bootstrap attempts to start Daemon and reports a separate warning if the attempt fails. Primary's status page shows when Daemon has connected and offers [manual Activation](activation.md). [Companion setup](companion.md) uses a ready Daemon connection to configure Main User.
+After Primary is ready, Bootstrap attempts to start Daemon. A separate warning means the attempt failed or Primary could not confirm a ready session. You can use Primary offline and check the current connection on its status page. That page offers [manual Activation](activation.md). [Companion setup](companion.md) uses a ready Daemon connection to configure Main User.
 
 [Work profile lifecycle](profile.md) · [Bootstrap implementation](../implementation/bootstrap-helper.md)

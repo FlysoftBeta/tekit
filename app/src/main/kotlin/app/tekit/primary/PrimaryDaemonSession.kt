@@ -83,6 +83,11 @@ internal class PrimaryDaemonSession(
 
     fun readyAttachment(): Attachment? = (current as? State.Ready)?.session
 
+    fun hasLiveReadyAttachment(): Boolean {
+        val attachment = readyAttachment() ?: return false
+        return attachment.daemon.asBinder().isBinderAlive && readyAttachment() === attachment
+    }
+
     fun requireReadyAttachment(): Attachment =
         readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
 

@@ -673,19 +673,41 @@ async function installedPrimaryPath(requireAdb, profileUser) {
 
 async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }, { bothUsers = false } = {}) {
     const base = await installedPrimaryPath(requireAdb, profileUser);
-    const output = await requireAdb([
-        'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
-        '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
-        ...(bothUsers ? ['--both-users'] : []),
-    ], 45_000);
-    const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
     const identity = `user=${profileUser} productVersion=${productVersion}`;
-    const expected = ['TARGET', 'VERSION', 'HANDSHAKE'].map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
-    if (bothUsers) expected.push(`TEKIT_BRIDGE_USERS_OK ${identity}`);
-    if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
-        throw new Error(`Expected ordered bridge results:\n${expected.join('\n')}\nReceived:\n${output}`);
-    }
-    console.log(markers.join('\n'));
+    const verifyHandshake = async () => {
+        const output = await requireAdb([
+            'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
+            '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+            ...(bothUsers ? ['--both-users'] : []),
+        ], 45_000);
+        const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
+        const expected = ['TARGET', 'VERSION', 'HANDSHAKE'].map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
+        if (bothUsers) expected.push(`TEKIT_BRIDGE_USERS_OK ${identity}`);
+        if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
+            throw new Error(`Expected ordered bridge results:\n${expected.join('\n')}\nReceived:\n${output}`);
+        }
+        console.log(markers.join('\n'));
+    };
+    if (bothUsers) return verifyHandshake();
+
+    const observe = async (phase) => {
+        const output = await requireAdb([
+            'shell', '/system/bin/env', `CLASSPATH=${base}`, '/system/bin/app_process', '/system/bin',
+            'app.tekit.adb.PrimaryDaemonObservationSmokeMain', profileUser, phase,
+        ], 45_000);
+        const prefix = 'TEKIT_DAEMON_OBSERVATION_';
+        const expected = `${prefix}${phase}_OK ${identity}`;
+        const markers = adbLines(output).filter(line => line.startsWith(prefix));
+        if (markers.length !== 1 || markers[0] !== expected) {
+            throw new Error(`Expected ${expected}\nReceived:\n${output}`);
+        }
+        console.log(markers[0]);
+    };
+    await observe('OFFLINE');
+    const [handshake, ready] = await Promise.allSettled([verifyHandshake(), observe('READY')]);
+    if (handshake.status === 'rejected') throw handshake.reason;
+    if (ready.status === 'rejected') throw ready.reason;
+    await observe('WITHDRAWN');
 }
 
 async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }) {

@@ -47,21 +47,10 @@ internal data class ShellResult(
 /** Runs the optional Daemon assistance commands with the bootstrap's shell UID. */
 internal object ShellCommands {
     const val AM = "/system/bin/am"
-    const val PIDOF = "/system/bin/pidof"
     const val TIMEOUT_MS = 30_000L
 
     fun am(args: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult =
         run(listOf(AM) + args, timeoutMs)
-
-    /** Looks up the running process ids of [name]. */
-    fun pidof(name: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {
-        if (name.isBlank()) {
-            throw BootstrapFailure("cannot look up a blank process name")
-        }
-        return run(pidofArgs(name), timeoutMs)
-    }
-
-    internal fun pidofArgs(name: String): List<String> = listOf(PIDOF, name)
 
     private fun run(argv: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult {
         if (argv.isEmpty()) {

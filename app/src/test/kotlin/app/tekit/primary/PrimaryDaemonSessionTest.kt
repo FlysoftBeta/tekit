@@ -61,6 +61,7 @@ class PrimaryDaemonSessionTest {
         policy.success(Methods.SystemPolicy, Unit)
         val permissions = daemon.next(Methods.SystemPermissions)
         assertFalse(fixture.session.client.isAvailable())
+        assertFalse(fixture.session.hasLiveReadyAttachment())
         permissions.fail(ErrorCode.INTERNAL)
         fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Failed>().first()
         assertFalse(fixture.session.client.isAvailable())
@@ -72,6 +73,25 @@ class PrimaryDaemonSessionTest {
         assertSame(attachment, fixture.session.readyAttachment())
         assertEquals(attachment.generation, fixture.session.readyDockTasks()?.generation)
         assertEquals(listOf(attachment), fixture.ready)
+    }
+
+    @Test
+    fun readinessReportsOnlyTheCurrentLiveAttachmentWithoutRpc() = withSession { fixture ->
+        assertFalse(fixture.session.hasLiveReadyAttachment())
+        val original = fixture.attachReady(1)
+        assertTrue(fixture.session.hasLiveReadyAttachment())
+        assertTrue(original.calls.tryReceive().isFailure)
+
+        val replacement = FakeDaemon()
+        val attachment = fixture.attach(replacement, 2)
+        assertFalse(fixture.session.hasLiveReadyAttachment())
+        replacement.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
+        assertTrue(fixture.session.hasLiveReadyAttachment())
+
+        replacement.binderAlive = false
+        assertFalse(fixture.session.hasLiveReadyAttachment())
+        assertTrue(replacement.calls.tryReceive().isFailure)
     }
 
     @Test
@@ -350,6 +370,7 @@ class PrimaryDaemonSessionTest {
             assertSame(invalid.toString(), attachment, failed.attachment)
             assertFalse(fixture.session.client.isAvailable())
             assertFalse(pinnedClient.isAvailable())
+            assertFalse(fixture.session.hasLiveReadyAttachment())
             assertEquals(index + 1, fixture.ready.size)
             assertTrue(daemon.calls.tryReceive().isFailure)
 

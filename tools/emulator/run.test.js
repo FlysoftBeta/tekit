@@ -319,18 +319,39 @@ test('requires target validation, version rejection and a handshake with the dep
     const handshake = 'TEKIT_BRIDGE_HANDSHAKE_OK user=10 productVersion=3.0.0';
     const steps = [target, rejection, handshake];
     const complete = steps.join('\r\r\n');
-    const verify = (reply, { path = apk, bothUsers = false } = {}) => checkPrimaryHandshake(async (args) => {
-        if (args[1] === 'pm') {
-            assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
-            return `package:${path}`;
-        }
-        assert.deepEqual(args, [
-            'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${apk}`, '/system/bin/app_process',
-            '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
-            ...(bothUsers ? ['--both-users'] : []),
-        ]);
-        return reply;
-    }, { profileUser, productVersion }, { bothUsers });
+    const observationMarker = (phase) => `TEKIT_DAEMON_OBSERVATION_${phase}_OK user=10 productVersion=3.0.0`;
+    const verify = async (reply, { path = apk, bothUsers = false, observations = {} } = {}) => {
+        const calls = [];
+        let bridgeRunning = false;
+        await checkPrimaryHandshake(async (args) => {
+            if (args[1] === 'pm') {
+                assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
+                return `package:${path}`;
+            }
+            if (args[1] !== 'su') {
+                const phase = args.at(-1);
+                assert.ok(['OFFLINE', 'READY', 'WITHDRAWN'].includes(phase));
+                assert.deepEqual(args, [
+                    'shell', '/system/bin/env', `CLASSPATH=${apk}`, '/system/bin/app_process', '/system/bin',
+                    'app.tekit.adb.PrimaryDaemonObservationSmokeMain', profileUser, phase,
+                ]);
+                assert.equal(bridgeRunning, phase === 'READY');
+                calls.push(phase);
+                return observations[phase] ?? `diagnostic\r\r\n${observationMarker(phase)}\r\r\n`;
+            }
+            assert.deepEqual(args, [
+                'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${apk}`, '/system/bin/app_process',
+                '/system/bin', 'app.tekit.daemon.BridgeVersionSmokeMain', profileUser,
+                ...(bothUsers ? ['--both-users'] : []),
+            ]);
+            calls.push('bridge');
+            bridgeRunning = true;
+            await Promise.resolve();
+            bridgeRunning = false;
+            return reply;
+        }, { profileUser, productVersion }, { bothUsers });
+        assert.deepEqual(calls, bothUsers ? ['bridge'] : ['OFFLINE', 'bridge', 'READY', 'WITHDRAWN']);
+    };
     await verify(`diagnostic\r\r\n${complete}\r\r\n`);
     const invalid = /Expected ordered bridge results/;
     for (const step of steps) {
@@ -343,6 +364,16 @@ test('requires target validation, version rejection and a handshake with the dep
     }
     for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
         await assert.rejects(verify(complete, { path: other }), /one installed Primary base APK/);
+    }
+    for (const [phase, output] of [
+        ['OFFLINE', ''],
+        ['READY', observationMarker('READY').replace('3.0.0', '3.0.1')],
+        ['READY', observationMarker('READY').replace('user=10', 'user=0')],
+        ['WITHDRAWN', `${observationMarker('WITHDRAWN')}\n${observationMarker('WITHDRAWN')}`],
+        ['WITHDRAWN', observationMarker('OFFLINE')],
+    ]) {
+        await assert.rejects(verify(complete, { observations: { [phase]: output } }),
+            new RegExp(`Expected TEKIT_DAEMON_OBSERVATION_${phase}_OK`));
     }
     const users = 'TEKIT_BRIDGE_USERS_OK user=10 productVersion=3.0.0';
     const afterRestart = `${complete}\n${users}`;

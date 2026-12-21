@@ -124,7 +124,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     val sharedPrimaryPreferences: SharedPrimaryPreferences?
         get() = if (record.loaded) state.toSharedPrimaryPreferences() else null
     internal val daemonGeneration: Long? get() = daemonSession.readyAttachment()?.generation
-    val daemonReady: Boolean get() = daemonGeneration != null
+    val daemonReady: Boolean get() = daemonSession.hasLiveReadyAttachment()
     val lastError: String? get() = snapshot.lastError
 
     /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */

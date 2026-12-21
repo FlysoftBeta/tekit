@@ -28,6 +28,8 @@ const APK_BYTES = 'APK-BYTES';
 const APK_SHA256 = createHash('sha256').update(APK_BYTES).digest('hex');
 const READY_PREFIX = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${APK_SHA256} versionName=tekit`;
 const READY_LINE = `${READY_PREFIX} productVersion=3.0.0`;
+const ASSIST_PREFIX = 'tekit-adb: daemon-assist';
+const SESSION_READY_LINE = `${ASSIST_PREFIX} session-ready user=10`;
 
 const PROPS = {
     'ro.product.model': 'Pixel',
@@ -69,9 +71,7 @@ function createFakeAdb(options = {}) {
     const state = {
         serial: null,
         props: { ...PROPS, ...(options.props ?? {}) },
-        daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
-        daemonAssist: options.daemonAssist ?? 'process-observed',
         receipt: options.receipt ?? READY_LINE,
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
@@ -112,18 +112,6 @@ function createFakeAdb(options = {}) {
                 const showing = state.keyguard.length > 1 ? state.keyguard.shift() : state.keyguard[0];
                 return ok({ stdout: `      KeyguardStateMonitor\n        mIsShowing=${showing}\n` });
             }
-            if (command === 'pidof tekit-daemon') {
-                return state.daemon === 'running'
-                    ? ok({ stdout: '4242\n' })
-                    : failure();
-            }
-            if (command === 'dumpsys activity processes') {
-                return ok({
-                    stdout: state.daemon === 'running'
-                        ? '  *APP* UID 2000 4242:tekit-daemon/u0a200\n'
-                        : '  (no matching process)\n',
-                });
-            }
             if (command.startsWith('logcat ')) {
                 if (state.logcat === 'fail') {
                     return failure({ stderr: 'logcat exploded' });
@@ -138,6 +126,8 @@ function createFakeAdb(options = {}) {
             }
             if (list.includes(BOOTSTRAP_CLASS)) {
                 const receipt = state.receipt;
+                const assistance = options.daemonAssist ?? SESSION_READY_LINE;
+                const stdout = `${receipt}\n${assistance}\n`;
                 if (state.bootstrap === 'fail') {
                     return failure({ stdout: 'partial stdout', stderr: 'bootstrap exploded' });
                 }
@@ -150,7 +140,7 @@ function createFakeAdb(options = {}) {
                     return failure({ timedOut: true, code: null });
                 }
                 if (state.bootstrap === 'timeout-after-ready') {
-                    return failure({ timedOut: true, code: null, stdout: `${receipt}\n` });
+                    return failure({ timedOut: true, code: null, stdout });
                 }
                 if (state.bootstrap === 'no-result') {
                     return ok({ stdout: 'bootstrap ok\n' });
@@ -163,6 +153,12 @@ function createFakeAdb(options = {}) {
                 }
                 if (state.bootstrap === 'stderr-receipt') {
                     return ok({ stderr: `${receipt}\n` });
+                }
+                if (state.bootstrap === 'assistance-before-receipt') {
+                    return ok({ stdout: `${assistance}\n${receipt}\n` });
+                }
+                if (state.bootstrap === 'stderr-assistance') {
+                    return ok({ stdout: `${receipt}\n`, stderr: `${assistance}\n` });
                 }
                 if (state.bootstrap === 'duplicate-receipt') {
                     return ok({ stdout: `${receipt}\n${receipt}\n` });
@@ -177,9 +173,9 @@ function createFakeAdb(options = {}) {
                     return ok({ stdout: `${receipt} extra\n` });
                 }
                 if (state.bootstrap === 'nonzero-after-ready') {
-                    return failure({ code: 1, stdout: `${receipt}\n`, stderr: 'bootstrap exploded' });
+                    return failure({ code: 1, stdout, stderr: 'bootstrap exploded' });
                 }
-                return ok({ stdout: `${receipt}\ntekit-adb: daemon-assist ${state.daemonAssist}\n` });
+                return ok({ stdout });
             }
             return ok();
         },
@@ -240,8 +236,9 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.deepEqual(run.phases.map((phase) => phase.name), PHASE_NAMES);
     assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
     assert.equal(run.serial, 'SER1');
-    assert.equal(run.daemonPid, 4242);
-    assert.equal(run.daemonAssist, 'process-observed');
+    assert.equal(run.daemonAssist, 'session-ready');
+    assert.equal(run.phases.find((phase) => phase.name === 'daemon').detail,
+        'Primary observed a ready Daemon session');
     assert.equal(run.versionCode, 110);
     assert.equal(run.versionName, 'tekit');
     assert.equal(run.productVersion, '3.0.0');
@@ -261,7 +258,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
     assert.deepEqual(bootstrap.args, [
         `CLASSPATH=${remoteApk}`, 'app_process', '/system/bin', '--nice-name=tekit-adb',
-        BOOTSTRAP_CLASS, remoteApk, '--app-config', remoteAppConfig,
+        BOOTSTRAP_CLASS, remoteApk, '--daemon-wait-ms', '1000', '--app-config', remoteAppConfig,
     ]);
     assert.ok(run.bootstrapLog.startsWith(`$ adb -s SER1 shell ${bootstrap.args.join(' ')}\n`));
 
@@ -270,6 +267,8 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
 
     assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
         'a successful run reads no logcat');
+    assert.equal(adb.calls.shell.some(({ args }) =>
+        args[0] === 'pidof' || args.join(' ') === 'dumpsys activity processes'), false);
     assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the run writes no files');
 });
 
@@ -285,9 +284,29 @@ test('does not create or pass an appConfig file when the config omits it', async
     const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
     assert.deepEqual(bootstrap.args, [
         `CLASSPATH=${remoteApk}`, 'app_process', '/system/bin', '--nice-name=tekit-adb',
-        BOOTSTRAP_CLASS, remoteApk,
+        BOOTSTRAP_CLASS, remoteApk, '--daemon-wait-ms', '1000',
     ]);
     assert.deepEqual(removalCommands(adb), [['rm', '-f', remoteApk]]);
+});
+
+test('passes daemonSec to Bootstrap in rounded, bounded milliseconds', async (t) => {
+    const { apk } = fixture(t);
+    for (const [daemonTimeout, expected] of [
+        [undefined, '120000'],
+        [1.2345, '1235'],
+        [Number.MIN_VALUE, '1'],
+        [Number.MAX_VALUE, '2147483647'],
+    ]) {
+        const adb = createFakeAdb();
+        const timeouts = { bootstrapSec: 1 };
+        if (daemonTimeout !== undefined) timeouts.daemonSec = daemonTimeout;
+        const config = { apk, timeouts };
+        await runInstaller({ config, adb, log: () => {} });
+
+        const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
+        assert.deepEqual(bootstrap.args.slice(-2), ['--daemon-wait-ms', expected]);
+        assert.equal(bootstrap.timeoutMs, 1000);
+    }
 });
 
 test('overlapping installs of the same APK pass each invocation its own appConfig', async (t) => {
@@ -299,7 +318,8 @@ test('overlapping installs of the same APK pass each invocation its own appConfi
         const shell = adb.shell;
         adb.shell = (args, timeoutMs) => {
             if (args.includes(BOOTSTRAP_CLASS)) {
-                const [base, option, config] = args.slice(-3);
+                const base = args[5];
+                const [option, config] = args.slice(-2);
                 assert.equal(stagedFiles.get(base), APK_BYTES);
                 assert.equal(option, '--app-config');
                 configsSeen.push(JSON.parse(stagedFiles.get(config)));
@@ -359,7 +379,9 @@ for (const failedPush of [1, 2]) {
         assert.equal(second.calls.shell.some((call) => call.args.includes(BOOTSTRAP_CLASS)), false);
         assert.equal(run.profileUserId, 10);
         const bootstrap = first.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
-        assert.deepEqual(bootstrap.args.slice(-3), [firstPaths[0], '--app-config', firstPaths[1]]);
+        assert.deepEqual(bootstrap.args.slice(5), [
+            firstPaths[0], '--daemon-wait-ms', '1000', '--app-config', firstPaths[1],
+        ]);
         assert.equal(stagedFiles.size, 0);
     });
 }
@@ -401,14 +423,18 @@ test('writes the appConfig source text without normalizing it', async (t) => {
 
 test('verifies the deployment from the receipt without shell settings or package queries', async (t) => {
     const { apk } = fixture(t);
-    const adb = createFakeAdb({ receipt: `${READY_LINE}\r\r` });
+    const adb = createFakeAdb({
+        receipt: `${READY_LINE.replace('user=10', 'user=99999')}\r\r`,
+        daemonAssist: `${ASSIST_PREFIX} session-ready user=99999\r`,
+    });
     const run = await runInstaller({
         config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
         adb,
         log: () => {},
     });
 
-    assert.equal(run.profileUserId, 10);
+    assert.equal(run.profileUserId, 99999);
+    assert.equal(run.daemonAssist, 'session-ready');
     assert.equal(run.versionCode, 110);
     assert.equal(run.versionName, 'tekit');
     assert.equal(run.productVersion, '3.0.0');
@@ -417,41 +443,36 @@ test('verifies the deployment from the receipt without shell settings or package
 
     const installPhase = run.phases.find((phase) => phase.name === 'install');
     assert.equal(installPhase.status, 'passed');
-    assert.equal(installPhase.detail, 'productVersion=3.0.0 versionCode=110; managed profile user 10');
+    assert.equal(installPhase.detail, 'productVersion=3.0.0 versionCode=110; managed profile user 99999');
 });
 
-test('reports a missing daemon process after verifying deployed Primary', async (t) => {
+test('keeps Primary deployment verified when Daemon readiness is unknown', async (t) => {
     const { apk } = fixture(t);
-    const adb = createFakeAdb({ daemon: 'missing' });
-    let clock = 0;
-    const now = () => clock += 5_000;
-    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
-
-    const run = await runInstaller({ config, adb, log: () => {}, now, sleep: async () => {} });
-
-    assert.equal(run.profileUserId, 10);
-    assert.equal(run.daemonAssist, 'process-unobserved');
-    assert.equal(run.daemonPid, null);
-    assert.equal(run.phases.find((phase) => phase.name === 'install').status, 'passed');
-    assert.equal(run.phases.find((phase) => phase.name === 'daemon').status, 'warning');
-    assert.equal(run.phases.at(-1).status, 'passed');
-});
-
-test('verifies the deployment after optional assistance fails or times out', async (t) => {
-    const { apk } = fixture(t);
-    for (const scenario of [
-        { options: { daemonAssist: 'failed' }, outcome: 'failed' },
-        { options: { bootstrap: 'timeout-after-ready' }, outcome: 'timed-out' },
+    for (const [name, options, outcome] of [
+        ['failed', { daemonAssist: `${ASSIST_PREFIX} failed` }, 'failed'],
+        ['unverified', { daemonAssist: `${ASSIST_PREFIX} unverified` }, 'unverified'],
+        ['timeout', { bootstrap: 'timeout-after-ready' }, 'timed-out'],
+        ['missing', { daemonAssist: '' }, 'unreported'],
+        ['stderr only', { bootstrap: 'stderr-assistance' }, 'unreported'],
+        ['legacy process observation', { daemonAssist: `${ASSIST_PREFIX} process-observed` }, 'invalid-result'],
+        ['wrong profile', { daemonAssist: `${ASSIST_PREFIX} session-ready user=11` }, 'invalid-result'],
+        ['noncanonical profile', { daemonAssist: `${ASSIST_PREFIX} session-ready user=010` }, 'invalid-result'],
+        ['trailing data', { daemonAssist: `${SESSION_READY_LINE} extra` }, 'invalid-result'],
+        ['before receipt', { bootstrap: 'assistance-before-receipt' }, 'invalid-result'],
+        ['duplicate', { daemonAssist: `${SESSION_READY_LINE}\n${SESSION_READY_LINE}` }, 'invalid-result'],
+        ['contradictory', { daemonAssist: `${ASSIST_PREFIX} failed\n${SESSION_READY_LINE}` }, 'invalid-result'],
+        ['malformed duplicate', { daemonAssist: `${SESSION_READY_LINE}\n  ${ASSIST_PREFIX}` }, 'invalid-result'],
     ]) {
-        const adb = createFakeAdb(scenario.options);
-        const run = await runInstaller({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
+        await t.test(name, async () => {
+            const adb = createFakeAdb(options);
+            const run = await runInstaller({ config: { apk, timeouts: TIMEOUTS }, adb, log: () => {} });
 
-        assert.equal(run.daemonAssist, scenario.outcome);
-        assert.equal(run.profileUserId, 10);
-        assert.equal(run.daemonPid, null);
-        assert.equal(run.phases.find((phase) => phase.name === 'install').status, 'passed');
-        assert.equal(run.phases.find((phase) => phase.name === 'daemon').status, 'warning');
-        assert.equal(adb.calls.shell.some((call) => call.args[0] === 'pidof'), false);
+            assert.equal(run.daemonAssist, outcome);
+            assert.equal(run.profileUserId, 10);
+            assert.equal(run.phases.find((phase) => phase.name === 'install').status, 'passed');
+            assert.equal(run.phases.find((phase) => phase.name === 'daemon').status, 'warning');
+            assert.equal(run.phases.at(-1).status, 'passed');
+        });
     }
 });
 
@@ -471,7 +492,7 @@ test('rejects an APK digest mismatch even after an assistance timeout', async (t
         assert.match(error.message, /installed APK SHA-256 differs from the local APK/);
         assert.ok(error.message.includes(otherDigest));
         assert.ok(error.message.includes(APK_SHA256));
-        assert.equal(adb.calls.shell.some((call) => call.args[0] === 'pidof'), false);
+        assert.equal(error.run.phases.find((phase) => phase.name === 'daemon').status, 'skipped');
         assert.match(formatFailureReport(error.run), /^installer: failed at install\n/);
     }
 });

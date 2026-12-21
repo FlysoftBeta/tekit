@@ -20,8 +20,8 @@ private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
-private const val DAEMON_START_TIMEOUT_MS = 60_000L
-private const val DAEMON_POLL_INTERVAL_MS = 500L
+private const val DAEMON_WAIT_FLAG = "--daemon-wait-ms"
+private const val DEFAULT_DAEMON_WAIT_MS = 120_000
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
 
@@ -46,7 +46,11 @@ object BootstrapMain {
         setProcessName(Endpoints.BOOTSTRAP_NICE_NAME)
         try {
             val options = parseOptions(args)
-            Bootstrap.run(options.apkPath, readAppConfig(options.appConfigPath))
+            Bootstrap.run(
+                resolveApkPath(options.apkArgument),
+                readAppConfig(options.appConfigPath),
+                options.daemonWaitMs,
+            )
         } catch (failure: BootstrapFailure) {
             fail(failure.message ?: "bootstrap failed", failure)
         } catch (failure: Throwable) {
@@ -62,14 +66,20 @@ object BootstrapMain {
         exitProcess(1)
     }
 
-    private data class BootstrapOptions(val apkPath: String, val appConfigPath: String?)
+    internal data class BootstrapOptions(
+        val apkArgument: String?,
+        val appConfigPath: String?,
+        val daemonWaitMs: Int,
+    )
 
     /**
-     * `BootstrapMain [<apk>] [--app-config <path>]`. Omitting the APK selects the `CLASSPATH` entry.
+     * `BootstrapMain [<apk>] [--app-config <path>] [--daemon-wait-ms <milliseconds>]`.
+     * Omitting the APK selects the `CLASSPATH` entry.
      */
-    private fun parseOptions(args: Array<String>): BootstrapOptions {
+    internal fun parseOptions(args: Array<String>): BootstrapOptions {
         var apkArgument: String? = null
         var appConfigPath: String? = null
+        var daemonWaitMs: Int? = null
         var index = 0
         while (index < args.size) {
             val argument = args[index]
@@ -85,6 +95,18 @@ object BootstrapMain {
                 index += 2
                 continue
             }
+            if (argument == DAEMON_WAIT_FLAG) {
+                if (daemonWaitMs != null) {
+                    throw BootstrapFailure("$DAEMON_WAIT_FLAG is given more than once")
+                }
+                daemonWaitMs = args.getOrNull(index + 1)
+                    ?.takeIf { it.all { digit -> digit in '0'..'9' } }
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+                    ?: throw BootstrapFailure("$DAEMON_WAIT_FLAG requires a decimal integer in 1..${Int.MAX_VALUE}")
+                index += 2
+                continue
+            }
             if (argument.startsWith("--")) {
                 throw BootstrapFailure("unknown bootstrap option: $argument")
             }
@@ -94,7 +116,7 @@ object BootstrapMain {
             apkArgument = argument
             index += 1
         }
-        return BootstrapOptions(resolveApkPath(apkArgument), appConfigPath)
+        return BootstrapOptions(apkArgument, appConfigPath, daemonWaitMs ?: DEFAULT_DAEMON_WAIT_MS)
     }
 
     /** The product version on the deployment receipt comes from this APK's Bootstrap code. */
@@ -172,7 +194,7 @@ object BootstrapMain {
 
 /** Runs Primary deployment and reports the separate Daemon assistance outcome. */
 private object Bootstrap {
-    fun run(apkPath: String, appConfigBase64: String?) {
+    fun run(apkPath: String, appConfigBase64: String?, daemonWaitMs: Int) {
         if (Process.myUid() != Endpoints.SHELL_UID) {
             throw BootstrapFailure("Bootstrap requires the Android ADB shell identity")
         }
@@ -183,22 +205,34 @@ private object Bootstrap {
             ensureOemReinstallWhitelist = ::ensureInstallWhitelist,
         )
         val (managedUserId, managedSourceDir) = deployment.deploy(appConfigBase64)
-        reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
+        reportDaemonAssistance(managedUserId, managedSourceDir, daemonWaitMs)
     }
 
-    private fun reportDaemonAssistance(start: () -> Unit) {
-        val outcome = try {
-            start()
-            "process-observed"
-        } catch (failure: Exception) {
-            Log.w(TAG, "optional daemon assistance failed", failure)
-            "failed"
-        } catch (failure: LinkageError) {
-            Log.w(TAG, "optional daemon assistance failed", failure)
-            "failed"
+    private fun reportDaemonAssistance(userId: Int, sourceDir: String, timeoutMs: Int) {
+        val submitted = runOptionalDaemonStep("optional daemon assistance failed") {
+            startManagedDaemon(sourceDir, userId)
+            true
+        }
+        val outcome = when {
+            !submitted -> "failed"
+            runOptionalDaemonStep("could not verify the Primary Daemon session for user $userId") {
+                PrimaryDaemonObservation(userId).awaitReady(timeoutMs)
+            } -> "session-ready user=$userId"
+            else -> "unverified"
         }
         System.out.println("$TAG: daemon-assist $outcome")
     }
+
+    private inline fun runOptionalDaemonStep(failureMessage: String, action: () -> Boolean): Boolean =
+        try {
+            action()
+        } catch (failure: Exception) {
+            Log.w(TAG, failureMessage, failure)
+            false
+        } catch (failure: LinkageError) {
+            Log.w(TAG, failureMessage, failure)
+            false
+        }
 
     /** Opens the OEM engineering-mode page for optional Daemon assistance. */
     private fun openEngineeringMode() {
@@ -288,10 +322,7 @@ private object Bootstrap {
         Log.i(TAG, "wrote ${Endpoints.INSTALL_WHITELIST_KEY}=$merged")
     }
 
-    /**
-     * Submits the protocol's direct daemon command on the engineering-mode page for [userId] and
-     * waits until the daemon process is visible. The command is never staged under `/sdcard`.
-     */
+    /** Submits the protocol's direct daemon command on the engineering-mode page for [userId]. */
     private fun startManagedDaemon(sourceDir: String, userId: Int) {
         val command = try {
             DaemonLaunch.command(sourceDir, userId)
@@ -302,29 +333,5 @@ private object Bootstrap {
             )
         }
         withEngineeringMode(command)
-        awaitDaemonVisible(userId)
-    }
-
-    private fun awaitDaemonVisible(userId: Int) {
-        val deadline = System.currentTimeMillis() + DAEMON_START_TIMEOUT_MS
-        while (true) {
-            val result = ShellCommands.pidof(Endpoints.DAEMON_NICE_NAME)
-            if (result.succeeded && parsePids(result.stdout).isNotEmpty()) {
-                Log.i(
-                    TAG,
-                    "${Endpoints.DAEMON_NICE_NAME} for user $userId is running: " +
-                        result.stdout.trim(),
-                )
-                return
-            }
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0) {
-                throw BootstrapFailure(
-                    "${Endpoints.DAEMON_NICE_NAME} for user $userId was not visible within " +
-                        "$DAEMON_START_TIMEOUT_MS ms: ${result.output.ifEmpty { result.describe() }}",
-                )
-            }
-            pause(minOf(remaining, DAEMON_POLL_INTERVAL_MS), "waiting for ${Endpoints.DAEMON_NICE_NAME}")
-        }
     }
 }

@@ -22,8 +22,8 @@ function capture(stream, callback) {
 
 test('prints the failure report to stderr without a diagnostics directory', () => {
     const run = {
-        failedPhase: 'daemon',
-        error: 'tekit-daemon is not running after 120s.',
+        failedPhase: 'install',
+        error: 'the installed APK SHA-256 differs from the local APK.',
         errorStack: undefined,
         bootstrapLog: null,
         logcat: {
@@ -38,8 +38,8 @@ test('prints the failure report to stderr without a diagnostics directory', () =
 
     const text = capture('error', () => printFailure({ run }));
 
-    assert.match(text, /installer: failed at daemon/);
-    assert.match(text, /tekit-daemon is not running after 120s\./);
+    assert.match(text, /installer: failed at install/);
+    assert.match(text, /the installed APK SHA-256 differs from the local APK\./);
     assert.match(text, /installer: logcat \(last 2 of 2 matching lines, logcat -d -v threadtime -t 4000\):/);
     assert.match(text, /ActivityManager: Start proc 4242:tekit-daemon/);
     assert.match(text, /AndroidRuntime: FATAL EXCEPTION: main/);
@@ -70,7 +70,7 @@ test('prints the success summary without a diagnostics path', () => {
         versionCode: 110,
         productVersion: '3.0.0',
         profileUserId: 10,
-        daemonPid: 4242,
+        daemonAssist: 'session-ready',
     };
 
     const text = capture('log', () => printSuccess(run));
@@ -78,7 +78,7 @@ test('prints the success summary without a diagnostics path', () => {
     assert.match(text, /installer: Primary deployed on SER1/);
     assert.match(text, /^  app\.tekit 3\.0\.0 \(versionCode 110\)$/m);
     assert.match(text, /managed profile user 10/);
-    assert.match(text, /tekit-daemon pid 4242 observed by name; daemon session status unknown/);
+    assert.match(text, /^  Primary observed a ready Daemon session$/m);
     assert.doesNotMatch(text, /summary|diagnostics/);
 });
 
@@ -89,7 +89,6 @@ test('prints the deployed product version and daemon assistance failure', () => 
         versionCode: 110,
         productVersion: '3.1.4',
         profileUserId: 10,
-        daemonPid: null,
         daemonAssist: 'failed',
     };
 
@@ -97,7 +96,7 @@ test('prints the deployed product version and daemon assistance failure', () => 
 
     assert.match(text, /installer: Primary deployed on SER1/);
     assert.match(text, /^  app\.tekit 3\.1\.4 \(versionCode 110\)$/m);
-    assert.match(text, /daemon assistance failed; daemon session status unknown/);
+    assert.match(text, /^  daemon assistance failed; daemon session status unknown$/m);
 });
 
 test('main reports an interrupted run without adding a process signal listener', async (t) => {

@@ -93,13 +93,15 @@ directory, and the first existing file wins.
 | `device` | Copies the selected APK to a temporary directory for this run and reads the copy's size and SHA-256. Resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for the selected device and reads its model, build, SDK and ABI. | The APK copy is readable and exactly one device matches the selection. |
 | `unlock` | Reads Main User and lock screen state from `dumpsys user` and `dumpsys window policy`. Repeats the check before Bootstrap. | Main User reports `RUNNING_UNLOCKED` (or `3`) within `unlockSec`. If the policy dump reports lock screen state, it must report that the lock screen is dismissed. The helper confirms the lock screen state on the device. |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-installer-<token>.apk`. With `appConfig`, pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-<token>-app-config.json`. Each invocation generates its own token. | Every requested push exits 0 |
-| `bootstrap` | Runs the pushed APK's `BootstrapMain` through `app_process` as UID 2000. Sets `CLASSPATH` and the APK argument to the staged APK path and supplies `--app-config <path>` when configured. | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
+| `bootstrap` | Runs the pushed APK's `BootstrapMain` through `app_process` as UID 2000. Sets the staged APK path in `CLASSPATH` and the APK argument. Supplies `--daemon-wait-ms <milliseconds>` and, when configured, `--app-config <path>`. | Exactly one valid `primary-ready` result is received. A helper timeout after that result is recorded as an assistance timeout. A nonzero helper exit fails deployment. |
 | `install` | Compares the SHA-256 in Bootstrap's deployment receipt with the APK selected in the device phase. | The digests match. The receipt identifies Android version code `110` and name `tekit`. The installer reports the profile user and the independent product version. |
-| `daemon` | If the helper observed the Daemon, checks the process name with `pidof` or `dumpsys activity processes` | Reports the observed PID if found within `daemonSec`, or a warning if assistance failed, timed out, went unreported or the host could not observe the process |
+| `daemon` | Reads Bootstrap's Daemon assistance result from its standard output. | On successful helper exit, exactly one `daemon-assist session-ready user=<id>` result follows the deployment receipt and names the same profile user. Other outcomes leave the session status unknown and produce a warning. |
 | `done` | Records verified Primary deployment | The required deployment phases passed |
 
 The host pushes the same copy it hashed, even if a build replaces the configured APK while the
 installer waits for the device to unlock. Allow room for one APK in the host temporary directory.
+The host converts `daemonSec` to milliseconds, rounds up and clamps the observation budget to
+`1..2147483647`. The `bootstrapSec` timeout bounds the whole helper call.
 On failure the remaining phases are marked `skipped`. The host cleans up its temporary directory
 and attempts to remove each remote path it pushed to, including partially transferred files.
 A caller running Bootstrap directly owns its input files. Use the helper output and filtered logcat
@@ -124,8 +126,8 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
    After Settings confirms startup, Bootstrap checks the installed base APK against the staged input.
    It verifies the deployment grants, Main User unlock state, profile pointer, profile availability
    and owner authority before emitting a [deployment receipt](../docs/implementation/protocol.md#bootstrap-回执).
-4. Attempts Daemon startup on the engineering-mode page and reports the independent `daemon-assist`
-   result.
+4. Assists Daemon startup on the engineering-mode page and reports whether Primary observed a ready
+   Daemon session.
 
 Android owns the profile and its management state. If Android refuses creation or an operation on
 the stored target fails, Bootstrap reports a deployment failure. On retry, a saved user ID is used
@@ -137,8 +139,7 @@ The app's Companion setup is available after Primary establishes a Daemon sessio
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and reports output in a `Command result:` area. The
 helper opens the page, enters one command and presses `start_btn1`; an `END` button is pressed once
-to finish a running command. The automator leaves the page after submitting, presses Home and treats
-the submission as complete. Daemon process visibility is checked with `pidof`.
+to finish a running command. The automator leaves the page after submitting and presses Home.
 
 ### Managed daemon command
 
@@ -150,9 +151,9 @@ the engineering-mode page:
 ```
 
 The source directory is the installed managed App's `sourceDir`; it must be whitespace-free. The
-command is not stored under `/sdcard`. The helper waits up to 60 s for `pidof tekit-daemon` and
-reports `process-observed` or `failed`. After `process-observed`, the host checks again within
-`daemonSec`. Both checks identify a process by name. The host reports the session status as unknown.
+command is not stored under `/sdcard`. A `session-ready` result records that Primary observed a
+ready Daemon session for the deployed profile during Bootstrap. A helper result of `unverified`
+or `failed` leaves the session status unknown.
 
 ### appConfig pass-through
 
@@ -175,8 +176,7 @@ If preparation stops before the save commits, a rerun can retry even after Prima
 [Installer configuration](../docs/implementation/state.md#installer-configuration)
 
 The successful run prints the serial, product version and Android package version code (for example,
-`app.tekit 3.0.0 (versionCode 110)`), Managed Profile user and either the observed Daemon PID or the
-assistance outcome.
+`app.tekit 3.0.0 (versionCode 110)`), Managed Profile user and the Daemon session observation.
 
 ### Installer diagnostics
 

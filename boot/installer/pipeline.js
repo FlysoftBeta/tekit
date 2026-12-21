@@ -3,7 +3,7 @@
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
 // Primary in a new or verified tekit work profile. The installer checks the receipt's APK digest
-// against the host's staged copy and reports the optional daemon process observation.
+// against the host's staged copy and reports Primary's Daemon session observation.
 
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
@@ -20,7 +20,6 @@ const MAIN_USER_ID = 0;
 const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
-const DAEMON_NAME = 'tekit-daemon';
 const STAGED_APK_NAME = 'tekit.apk';
 const PHASE_NAMES = Object.freeze([
     'device',
@@ -34,7 +33,7 @@ const PHASE_NAMES = Object.freeze([
 
 const POLL_INTERVAL_MS = 1_000;
 const QUICK_TIMEOUT_MS = 20_000;
-const DUMPSYS_TIMEOUT_MS = 30_000;
+const MAX_DAEMON_WAIT_MS = 2_147_483_647;
 const LOGCAT_TIMEOUT_MS = 30_000;
 const MAX_DETAIL_CHARS = 4_000;
 const LOGCAT_READ_LINES = 4_000;
@@ -86,7 +85,7 @@ function appConfigText(config) {
 }
 
 /** The `app_process` argv run through `adb shell`; no host shell is involved. */
-function bootstrapArgs(remoteApk, remoteAppConfig) {
+function bootstrapArgs(remoteApk, remoteAppConfig, daemonWaitMs) {
     const args = [
         `CLASSPATH=${remoteApk}`,
         'app_process',
@@ -94,6 +93,8 @@ function bootstrapArgs(remoteApk, remoteAppConfig) {
         `--nice-name=${BOOTSTRAP_NICE_NAME}`,
         BOOTSTRAP_CLASS,
         remoteApk,
+        '--daemon-wait-ms',
+        String(daemonWaitMs),
     ];
     if (remoteAppConfig !== null) {
         args.push('--app-config', remoteAppConfig);
@@ -124,7 +125,6 @@ function createRun(options) {
         productVersion: null,
         profileUserId: null,
         daemonAssist: null,
-        daemonPid: null,
         phases: [],
         active: null,
         bootstrapLog: null,
@@ -483,10 +483,31 @@ function bootstrapLogText(run, args, result) {
     ].join('\n');
 }
 
+function daemonAssistOutcome(lines, receiptIndex, userId) {
+    const outcomes = lines.filter((line) => /^\s*tekit-adb: daemon-assist/.test(line));
+    if (outcomes.length === 0) return 'unreported';
+    if (outcomes.length !== 1 || lines.indexOf(outcomes[0]) <= receiptIndex) return 'invalid-result';
+
+    switch (outcomes[0]) {
+        case `tekit-adb: daemon-assist session-ready user=${userId}`:
+            return 'session-ready';
+        case 'tekit-adb: daemon-assist unverified':
+            return 'unverified';
+        case 'tekit-adb: daemon-assist failed':
+            return 'failed';
+        default:
+            return 'invalid-result';
+    }
+}
+
 async function bootstrapPhase(run, options) {
     startPhase(run, 'bootstrap', options.log);
     await waitForUnlock(run, options);
-    const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig);
+    const daemonWaitMs = Math.min(
+        MAX_DAEMON_WAIT_MS,
+        Math.max(1, Math.ceil(timeoutOf(run.config, 'daemonSec') * 1000)),
+    );
+    const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig, daemonWaitMs);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
     run.bootstrapLog = bootstrapLogText(run, args, result);
     await checkInterruption(options.signal);
@@ -509,9 +530,9 @@ async function bootstrapPhase(run, options) {
     if (receipt === null) {
         throw new InstallerFailure('the bootstrap helper returned no valid managed Primary readiness result');
     }
-    const outcomes = lines.filter((line) => line.startsWith('tekit-adb: daemon-assist '));
-    const outcome = outcomes.length === 1 ? /^tekit-adb: daemon-assist (process-observed|failed)$/.exec(outcomes[0]) : null;
-    run.daemonAssist = result.timedOut ? 'timed-out' : outcome?.[1] ?? 'unreported';
+    run.daemonAssist = result.timedOut
+        ? 'timed-out'
+        : daemonAssistOutcome(lines, lines.indexOf(receipts[0]), receipt.userId);
     for (const line of result.stderr.split(/\r?\n/)) {
         if (/^tekit-adb: Could not release the deployment WakeLock\b/.test(line)) {
             options.log(`[installer] warning: ${oneLine(line)}`);
@@ -542,75 +563,14 @@ function installPhase(run, options, receipt) {
     );
 }
 
-function findDaemonPid(run) {
-    const pidof = run.adb.shell(['pidof', DAEMON_NAME], QUICK_TIMEOUT_MS);
-    if (pidof.ok) {
-        for (const token of pidof.stdout.trim().split(/\s+/)) {
-            const pid = Number(token);
-            if (Number.isSafeInteger(pid) && pid > 0) {
-                return pid;
-            }
-        }
-    }
-    const dump = run.adb.shell(['dumpsys', 'activity', 'processes'], DUMPSYS_TIMEOUT_MS);
-    if (!dump.ok) {
-        return null;
-    }
-    const lines = dump.stdout.split(/\r?\n/);
-    const nameIndex = lines.findIndex((line) => line.includes(DAEMON_NAME));
-    if (nameIndex < 0) {
-        return null;
-    }
-    for (let index = nameIndex; index < Math.min(nameIndex + 4, lines.length); index += 1) {
-        const match = /(?:^|\s)pid=(\d+)/.exec(lines[index]) ??
-            /(?:^|\s)(\d+):tekit-daemon/.exec(lines[index]);
-        if (match === null) {
-            continue;
-        }
-        const pid = Number(match[1]);
-        if (Number.isSafeInteger(pid) && pid > 0) {
-            return pid;
-        }
-    }
-    return null;
-}
-
 async function daemonPhase(run, options) {
     startPhase(run, 'daemon', options.log);
     await checkInterruption(options.signal);
-    if (run.daemonAssist !== 'process-observed') {
+    if (run.daemonAssist === 'session-ready') {
+        endPhase(run, 'passed', 'Primary observed a ready Daemon session', options.log);
+    } else {
         endPhase(run, 'warning', `daemon assistance ${run.daemonAssist}; session unverified`, options.log);
-        return;
     }
-    const timeoutSec = timeoutOf(run.config, 'daemonSec');
-    const deadline = options.now() + timeoutSec * 1000;
-    for (;;) {
-        let pid;
-        try {
-            pid = findDaemonPid(run);
-        } catch (error) {
-            run.daemonAssist = 'process-unobserved';
-            endPhase(run, 'warning', `daemon process check failed: ${error.message}`, options.log);
-            return;
-        }
-        await checkInterruption(options.signal);
-        if (pid !== null) {
-            run.daemonPid = pid;
-            endPhase(run, 'passed', `${DAEMON_NAME} pid ${pid} observed by name; session unverified`, options.log);
-            return;
-        }
-        if (options.now() >= deadline) {
-            break;
-        }
-        await options.sleep(options.pollIntervalMs);
-    }
-    run.daemonAssist = 'process-unobserved';
-    endPhase(
-        run,
-        'warning',
-        `${DAEMON_NAME} process not observed within ${timeoutSec}s; session unverified`,
-        options.log,
-    );
 }
 
 function donePhase(run, options) {
@@ -758,7 +718,6 @@ async function runInstaller(options) {
 module.exports = {
     APP_PACKAGE,
     BOOTSTRAP_CLASS,
-    DAEMON_NAME,
     PHASE_NAMES,
     SETTINGS_ACTIVITY,
     InstallerError,

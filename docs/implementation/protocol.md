@@ -39,6 +39,8 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 | `PRIMARY_STARTUP_RECEIPT` | `receipt` |
 | `PRIMARY_STARTUP_PREPARATION_FAILED` | `preparationFailed` |
 | `PRIMARY_STARTUP_TIMEOUT_MS` | `30000` |
+| `PRIMARY_DAEMON_SESSION_METHOD` | `daemonSession` |
+| `PRIMARY_DAEMON_READY_USER` | `readyUserId` |
 
 <a id="bridge-标识"></a>
 
@@ -133,7 +135,19 @@ tekit-adb: primary-ready user=<userId> versionCode=110 sha256=<digest> versionNa
 
 The user ID follows the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. The Android package identity requires `versionCode=110` and `versionName=tekit`. The independent `productVersion` comes from Bootstrap's `BuildConfig.PRODUCT_VERSION`. It has three dot-separated decimal components, each written as `0` or as a positive integer without leading zeros. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
 
-Bootstrap reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
+### Daemon session observation
+
+Bootstrap calls `daemonSession` on the same shell-only Provider in the selected profile. The argument is the Bootstrap APK's `productVersion`. A positive reply contains a single `Int` field, `readyUserId`, equal to the profile user ID. Primary checks its role, management authority, product version and current ready Binder attachment. A missing session or a failed check returns `null`. This read leaves the Settings receipt and session lifecycle unchanged.
+
+The helper reports one assistance outcome after the deployment receipt.
+
+| Output line | Meaning |
+| --- | --- |
+| `tekit-adb: daemon-assist session-ready user=<userId>` | Primary observed a ready session in the deployed profile. The session may have existed before this installation. |
+| `tekit-adb: daemon-assist unverified` | The attempt finished without a valid session observation. |
+| `tekit-adb: daemon-assist failed` | The optional startup attempt failed. |
+
+The host accepts a positive result only for the profile in the verified deployment receipt. A missing, ambiguous, malformed or late result leaves the session unverified. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
 
 <a id="帧与错误"></a>
 

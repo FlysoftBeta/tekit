@@ -30,6 +30,19 @@ class PrimaryStartupProviderInstrumentedTest {
     }
 
     @Test
+    fun appCallerCannotReadDaemonReadiness() {
+        val denied = assertThrows(SecurityException::class.java) {
+            instrumentation.targetContext.contentResolver.call(
+                provider,
+                Endpoints.PRIMARY_DAEMON_SESSION_METHOD,
+                BuildConfig.PRODUCT_VERSION,
+                null,
+            )
+        }
+        assertEquals("Primary daemon readiness requires the shell UID", denied.message)
+    }
+
+    @Test
     fun shellCanReadProviderAndWrongUserGetsNoReceipt() {
         // This AVD runs the app in user 0. The receipt models a separate Primary user.
         assertEquals(0, currentUserId())
@@ -46,6 +59,14 @@ class PrimaryStartupProviderInstrumentedTest {
             PrimaryStartupReceipt.Outcome.READY,
             PrimaryStartupReceipt.read(request, primaryUser, version, SystemClock.elapsedRealtime()),
         )
+        assertEquals("Result: null", shell(command))
+    }
+
+    @Test
+    fun shellGetsNoDaemonReadinessFromMainUser() {
+        assertEquals(Endpoints.USER_ID, currentUserId())
+        val command = "content call --user ${Endpoints.USER_ID} --uri $provider " +
+            "--method ${Endpoints.PRIMARY_DAEMON_SESSION_METHOD} --arg ${BuildConfig.PRODUCT_VERSION}"
         assertEquals("Result: null", shell(command))
     }
 

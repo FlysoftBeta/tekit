@@ -43,6 +43,8 @@ object Endpoints {
     const val PRIMARY_STARTUP_RECEIPT = "receipt"
     const val PRIMARY_STARTUP_PREPARATION_FAILED = "preparationFailed"
     const val PRIMARY_STARTUP_TIMEOUT_MS = 30_000L
+    const val PRIMARY_DAEMON_SESSION_METHOD = "daemonSession"
+    const val PRIMARY_DAEMON_READY_USER = "readyUserId"
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"
     const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.EngineerModeActivationService"

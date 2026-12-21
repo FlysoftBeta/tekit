@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -160,6 +161,9 @@ internal object PrimaryHandshakeSmoke {
                         check(companionSession() == null && sessions.primaryBinding === binding) {
                             "Stopping the Companion bridge did not leave only the Primary binding"
                         }
+                    } else {
+                        // Keep the inert server available to the concurrent ADB shell observation.
+                        delay(SHELL_OBSERVATION_WINDOW_MS)
                     }
                     // Join the reply workers so any setup gate closes and its Binder reply is sent.
                     serverJob.complete()
@@ -235,6 +239,7 @@ internal object PrimaryHandshakeSmoke {
 
     private const val TAG = "PrimaryHandshakeSmoke"
     private const val HANDSHAKE_TIMEOUT_MS = 30_000L
+    private const val SHELL_OBSERVATION_WINDOW_MS = 5_000L
     private const val READ_LIFECYCLE = "read lifecycle state"
     private const val READ_STATUS_SESSION = "read status session"
     private val handshakeCalls = listOf(

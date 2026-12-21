@@ -74,11 +74,13 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
 
     class FakeDaemon {
         val calls = Channel<Call>(Channel.UNLIMITED)
+        var binderAlive = true
         private val binder = Proxy.newProxyInstance(
             javaClass.classLoader,
             arrayOf(IBinder::class.java),
         ) { _, method, _ ->
             when (method.name) {
+                "isBinderAlive" -> binderAlive
                 "linkToDeath" -> null
                 "unlinkToDeath" -> true
                 else -> error(method.name)
