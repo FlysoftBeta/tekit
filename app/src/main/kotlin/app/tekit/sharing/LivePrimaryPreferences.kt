@@ -30,12 +30,11 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         uri: String,
         grant: StatusGrant,
         bridge: IPrimaryBridge,
-        attempt: CompanionRefreshes.Attempt,
         createEndpoint: (Connection) -> Endpoint,
+        canSelect: (Connection) -> Boolean,
         selectWithGrant: (() -> Boolean) -> Boolean,
         isGrantActive: () -> Boolean,
     ): Connection? {
-        if (!attempt.isOpening()) return null
         val connection = Connection(uri, grant, bridge, isGrantActive, createEndpoint)
         val linked = companionStatusOperation(false) {
             connection.binder.linkToDeath(connection, 0)
@@ -51,7 +50,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         try {
             val selected = selectWithGrant {
                 synchronized(lock) {
-                    if (!connection.binder.isBinderAlive || !attempt.tryBind(connection)) return@synchronized false
+                    if (!connection.binder.isBinderAlive || !canSelect(connection)) return@synchronized false
                     displaced = current
                     current = connection
                     installed = true

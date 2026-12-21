@@ -23,10 +23,10 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
     private val grantModel: ProfileStatusGrantViewModel by viewModels()
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
-        val sharing = checkNotNull((application as TekitApplication).companionRuntime).statusSharing
+        val connection = checkNotNull((application as TekitApplication).companionRuntime).profileConnection
         val request = intent
         val caller = callingActivity
-        val acceptance = grantModel.accept { sharing.acceptGrant(request, caller) }
+        val acceptance = grantModel.accept { connection.acceptGrant(request, caller) }
         lifecycleScope.launch {
             val result = acceptance.await()
             lifecycle.withResumed { showGrantResult(result) }

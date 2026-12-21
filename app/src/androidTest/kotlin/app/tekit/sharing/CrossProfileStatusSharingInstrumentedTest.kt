@@ -49,6 +49,7 @@ import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
+import java.io.Closeable
 import java.util.UUID
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -176,12 +177,20 @@ class CrossProfileStatusSharingInstrumentedTest {
         )
         openNetworkFromPrimaryStatus()
         assertPrimaryCompanionSetupOffered(installationConfirmed = false)
-        val firstPermission = connectCompanion(profileUser, initialPreferences)
+        val firstPermission = connectCompanion(
+            profileUser,
+            initialPreferences,
+            verifySingleQuery = profileAvailabilitySmokeEnabled,
+        )
+        val firstConnection = checkNotNull(companion.liveConnection())
         val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
         val firstBridge = assertProviderBridge(firstUri)
-        val firstConnection = checkNotNull(companion.liveConnection())
         assertEquals(initialPreferences, companion.livePrimaryPreferences.value)
         assertBridgePreferences(firstBridge, initialPreferences)
+        if (profileAvailabilitySmokeEnabled) {
+            assertSame(firstConnection, companion.liveConnection())
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitSingleHandoffQuery", "passed") })
+        }
         assertArrayEquals(longArrayOf(), firstBridge.readPreferences(null))
         assertArrayEquals(longArrayOf(), firstBridge.readPreferences(UUID.randomUUID().toString()))
         openCompanionStatusSharing(connected = true)
@@ -1117,17 +1126,26 @@ class CrossProfileStatusSharingInstrumentedTest {
         awaitPageText(R.string.msg_daemon_not_connected)
     }
 
-    private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {
+    private fun connectCompanion(
+        profileUser: Int,
+        expected: SharedPrimaryPreferences,
+        verifySingleQuery: Boolean = false,
+    ): UriPermission {
         val existingUris = resolver.persistedUriPermissions.map { it.uri }.toSet()
         assertTrue(statusGrants(profileUser).isEmpty())
         assertVpnDisconnected()
-        clickPageLink(R.string.connect_companion_action, Direction.UP)
-        if (expected.vpnWanted) {
-            runBlocking {
-                withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it == expected } }
+        awaitPageText(R.string.connect_companion_action, Direction.UP) { action ->
+            val handoff: () -> Unit = {
+                action.click()
+                if (expected.vpnWanted) {
+                    runBlocking {
+                        withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it == expected } }
+                    }
+                } else {
+                    awaitStoppedWithPreferences(expected)
+                }
             }
-        } else {
-            awaitStoppedWithPreferences(expected)
+            if (verifySingleQuery) assertSingleHandoffQuery(handoff) else handoff()
         }
         findText(R.string.tab_network)
         assertTrue(device.wait(Until.gone(exactText(R.string.connect_companion_action)), UI_TIMEOUT_MS) == true)
@@ -1140,6 +1158,33 @@ class CrossProfileStatusSharingInstrumentedTest {
         )
         return singleStatusReadGrant(profileUser).also { grant ->
             assertEquals(existingUris + grant.uri, resolver.persistedUriPermissions.map { it.uri }.toSet())
+        }
+    }
+
+    private fun assertSingleHandoffQuery(handoff: () -> Unit) {
+        val traceFile = "/data/local/tmp/tekit-handoff-${UUID.randomUUID()}.txt"
+        try {
+            val connection = Closeable {
+                assertEquals(
+                    "Stopped IPC tracing. Dumping logs to: $traceFile",
+                    shell("am trace-ipc stop --dump-file $traceFile").trim(),
+                )
+            }.use {
+                assertEquals("Starting IPC tracing.", shell("am trace-ipc start").trim())
+                handoff()
+                checkNotNull(companionRuntime.liveConnection())
+            }
+            // Android 9 records each outgoing Binder query and groups identical call stacks.
+            val queries = shell("cat $traceFile").splitToSequence("\nCount: ", "\nTraces for process: ")
+                .filter { stack ->
+                    "at android.content.ContentProviderProxy.query(" in stack &&
+                        "at app.tekit.sharing.CompanionStatusSharing.queryPrimary(" in stack
+                }
+                .sumOf { it.substringBefore('\n').toLong() }
+            assertEquals("Companion Provider queries before the first live preferences", 1L, queries)
+            assertSame(connection, companionRuntime.liveConnection())
+        } finally {
+            shell("rm -f $traceFile")
         }
     }
 

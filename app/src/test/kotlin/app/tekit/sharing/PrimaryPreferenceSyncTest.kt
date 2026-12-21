@@ -22,6 +22,72 @@ import org.junit.Test
 
 class PrimaryPreferenceSyncTest {
     @Test
+    fun `pairing selects the queried bridge and waits for sync to publish preferences`() = runBlocking {
+        val live = PrimaryPreferenceSync { 0L }
+        val grant = StatusGrant(10, "grant")
+        val callbacks = BinderCallbacks()
+        val remote = bridge(callbacks = callbacks)
+        val endpoint = SimulatedEndpoint()
+        var queries = 0
+
+        val result = acceptStatusGrant(
+            queryScope = this,
+            deadlineMs = PAIRING_WINDOW_MS,
+            nowMs = { 0L },
+            reserve = { it() },
+            query = {
+                queries++
+                remote
+            },
+            complete = { verified, stillAccepting ->
+                live.open(
+                    grant.token, grant, verified, { endpoint },
+                    canSelect = { stillAccepting() },
+                    selectWithGrant = { it() },
+                    isGrantActive = { true },
+                ) != null
+            },
+            discard = { error("Verified grant was discarded") },
+        )
+
+        assertEquals(StatusGrantAcceptance.Accepted, result)
+        assertEquals(1, queries)
+        val connection = checkNotNull(live.currentConnection())
+        assertSame(remote.asBinder(), connection.binder)
+        assertSame(connection, callbacks.recipients.single())
+        assertNull(live.preferences.value)
+        assertNull(live.liveConnection())
+
+        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+        assertTrue(connection.accept(preferences))
+        assertEquals(preferences, live.preferences.value)
+        assertSame(connection, live.liveConnection())
+    }
+
+    @Test
+    fun `a rejected query discards the reservation without attempting selection`() = runBlocking {
+        var reserved = false
+        val result = acceptStatusGrant(
+            queryScope = this,
+            deadlineMs = PAIRING_WINDOW_MS,
+            nowMs = { 0L },
+            reserve = { stillAccepting ->
+                reserved = stillAccepting()
+                reserved
+            },
+            query = { null },
+            complete = { _, _ -> error("There is no bridge to select") },
+            discard = {
+                assertTrue(reserved)
+                reserved = false
+            },
+        )
+
+        assertEquals(StatusGrantAcceptance.Failed, result)
+        assertFalse(reserved)
+    }
+
+    @Test
     fun `a response arriving at the deadline applies neither preferences nor TUN status`() = runBlocking {
         var now = 1_000L
         val live = PrimaryPreferenceSync { now }
@@ -465,13 +531,14 @@ class PrimaryPreferenceSyncTest {
         val live = PrimaryPreferenceSync { now }
         val callbacks = BinderCallbacks()
         val endpoint = SimulatedEndpoint()
+        val attempt = CompanionRefreshes.Attempt { now }
 
         val expired = live.open(
             uri = "grant",
             grant = StatusGrant(10, "grant"),
             bridge = bridge(callbacks = callbacks),
-            attempt = CompanionRefreshes.Attempt { now },
             createEndpoint = { endpoint },
+            canSelect = attempt::tryBind,
             selectWithGrant = { select ->
                 assertEquals(1, callbacks.recipients.size)
                 now = 6_000L
@@ -703,12 +770,12 @@ class PrimaryPreferenceSyncTest {
         endpoint: SimulatedEndpoint = SimulatedEndpoint(),
         isGrantActive: () -> Boolean,
     ): PrimaryPreferenceSync.Connection = checkNotNull(open(
-        uri, grant, bridge, CompanionRefreshes.Attempt { 0L }, { endpoint },
+        uri, grant, bridge, { endpoint }, canSelect = { true },
         selectWithGrant = { select -> select() }, isGrantActive = isGrantActive,
     ))
 
     private fun PrimaryPreferenceSync.openForTest(grant: StatusGrant, attempt: CompanionRefreshes.Attempt) =
-        open(grant.token, grant, bridge(), attempt, { SimulatedEndpoint() }, selectWithGrant = { it() }) { true }
+        open(grant.token, grant, bridge(), { SimulatedEndpoint() }, attempt::tryBind, selectWithGrant = { it() }) { true }
 
     private fun PrimaryPreferenceSync.Connection.accept(preferences: SharedPrimaryPreferences): Boolean =
         acceptSync(PrimarySyncReply(preferences, CORE_READY))

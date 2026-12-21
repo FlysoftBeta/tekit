@@ -49,7 +49,11 @@ internal class CompanionStatusSharing(
         return access.parseQualifiedUri(uri)?.takeIf { isReadable(uri, it) }
     }
 
-    suspend fun acceptGrant(intent: Intent, caller: ComponentName?): StatusGrantAcceptance {
+    suspend fun acceptGrant(
+        intent: Intent,
+        caller: ComponentName?,
+        createEndpoint: (PrimaryPreferenceSync.Connection) -> PrimaryPreferenceSync.Endpoint,
+    ): StatusGrantAcceptance {
         val grant = companionStatusOperation(null) { incomingGrant(intent, caller) }
             ?: return StatusGrantAcceptance.Rejected
         val deadlineMs = companionStatusOperation(Long.MIN_VALUE) {
@@ -65,8 +69,14 @@ internal class CompanionStatusSharing(
                 deadlineMs = deadlineMs,
                 nowMs = System::currentTimeMillis,
                 reserve = { reserveGrant(uri, grant, attempt, it) && grant.userId == access.managedProfileUser },
-                query = { queryPrimary(uri) != null },
-                complete = { completeGrant(uri, grant, attempt, it) },
+                query = { queryPrimary(uri) },
+                complete = { bridge, stillAccepting ->
+                    preferenceSync.open(
+                        uri.toString(), grant, bridge, createEndpoint,
+                        canSelect = { stillAccepting() },
+                        selectWithGrant = { select -> completeGrant(uri, grant, attempt, select) },
+                    ) { withLocalStatusIdentity { isActive(uri, grant) } } != null
+                },
                 discard = { discardUnfinishedGrant(uri, attempt) },
             )
         }
@@ -94,13 +104,13 @@ internal class CompanionStatusSharing(
         uri: Uri,
         grant: StatusGrant,
         attempt: IncomingStatusApproval,
-        stillAccepting: () -> Boolean,
+        select: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        val accepted = attempt.canComplete(
+        val accepted = attempt.tryComplete(
             current = approval,
             recordedUri = settings.getString(GRANT, null),
             verifyGrant = { access.companionAllowed() && isReadable(uri, grant) && isPersisted(uri) },
-            stillAccepting = stillAccepting,
+            select = select,
         )
         if (accepted) approval = null
         accepted
@@ -144,12 +154,15 @@ internal class CompanionStatusSharing(
         companionStatusOperation(null) {
             val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
             if (!attempt.isOpening()) return@companionStatusOperation null
+            // Acceptance can select a connection between the refresh's first check and the active grant check.
+            preferenceSync.currentConnection()?.let { return@companionStatusOperation it.takeIf(attempt::tryBind) }
             val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
-            preferenceSync.open(uri.toString(), grant, bridge, attempt, createEndpoint, selectWithGrant = { select ->
-                withActiveGrant(uri, grant, select) == true
-            }) {
-                withLocalStatusIdentity { isActive(uri, grant) }
-            }
+            if (!attempt.isOpening()) return@companionStatusOperation null
+            preferenceSync.open(
+                uri.toString(), grant, bridge, createEndpoint,
+                canSelect = attempt::tryBind,
+                selectWithGrant = { select -> withActiveGrant(uri, grant, select) == true },
+            ) { withLocalStatusIdentity { isActive(uri, grant) } }
         }
 
     private fun activeGrant(): Pair<Uri, StatusGrant>? {
@@ -243,8 +256,8 @@ internal suspend fun acceptStatusGrant(
     deadlineMs: Long,
     nowMs: () -> Long,
     reserve: (() -> Boolean) -> Boolean,
-    query: () -> Boolean,
-    complete: (() -> Boolean) -> Boolean,
+    query: () -> IPrimaryBridge?,
+    complete: (IPrimaryBridge, () -> Boolean) -> Boolean,
     discard: () -> Unit,
 ): StatusGrantAcceptance {
     val acceptance = currentCoroutineContext()
@@ -252,16 +265,16 @@ internal suspend fun acceptStatusGrant(
     var accepted = false
     try {
         if (!reserve(stillAccepting)) return StatusGrantAcceptance.Failed
-        val verified = withTimeoutOrNull(pairingTimeRemainingMs(deadlineMs, nowMs())) {
+        val bridge = withTimeoutOrNull(pairingTimeRemainingMs(deadlineMs, nowMs())) {
             // The synchronous Provider call can outlive the wait and owns no grant state.
-            val pending = queryScope.async { stillAccepting() && query() }
+            val pending = queryScope.async { if (stillAccepting()) query() else null }
             try {
                 pending.await()
             } finally {
                 pending.cancel()
             }
-        }
-        accepted = verified == true && complete(stillAccepting)
+        } ?: return StatusGrantAcceptance.Failed
+        accepted = complete(bridge, stillAccepting)
         return if (accepted) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
     } finally {
         if (!accepted) discard()

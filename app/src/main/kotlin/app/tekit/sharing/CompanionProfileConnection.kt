@@ -1,6 +1,8 @@
 package app.tekit.sharing
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -25,6 +27,9 @@ internal class CompanionProfileConnection(
     private val sharing: CompanionStatusSharing,
 ) : ForwarderBackhaul {
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    suspend fun acceptGrant(intent: Intent, caller: ComponentName?): StatusGrantAcceptance =
+        sharing.acceptGrant(intent, caller) { CompanionEndpoint(it) }
 
     fun monitor() {
         worker.launch {

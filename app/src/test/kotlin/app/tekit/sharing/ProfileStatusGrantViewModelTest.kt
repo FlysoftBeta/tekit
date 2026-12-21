@@ -1,5 +1,6 @@
 package app.tekit.sharing
 
+import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -26,6 +27,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileStatusGrantViewModelTest {
+    private val verifiedBridge = Proxy.newProxyInstance(
+        IPrimaryBridge::class.java.classLoader,
+        arrayOf(IPrimaryBridge::class.java),
+    ) { _, method, _ -> error("Unexpected bridge method ${method.name}") } as IPrimaryBridge
+
     @Test
     fun `a replacement observer receives the existing grant result`() = runBlocking {
         val model = ProfileStatusGrantViewModel()
@@ -82,7 +88,7 @@ class ProfileStatusGrantViewModelTest {
         var reservedUri: String? = null
         var persistedUri: String? = null
 
-        suspend fun accept(uri: String, deadlineMs: Long, query: () -> Boolean) = acceptStatusGrant(
+        suspend fun accept(uri: String, deadlineMs: Long, query: () -> IPrimaryBridge?) = acceptStatusGrant(
             queryScope = queries,
             deadlineMs = deadlineMs,
             nowMs = { DEADLINE - remainingMs + scheduler.currentTime },
@@ -95,8 +101,9 @@ class ProfileStatusGrantViewModelTest {
                 true
             },
             query = query,
-            complete = { stillAccepting ->
+            complete = { bridge, stillAccepting ->
                 assertEquals("next", uri)
+                assertSame(verifiedBridge, bridge)
                 assertEquals(uri, reservedUri)
                 assertTrue(stillAccepting())
                 reservedUri = null
@@ -115,7 +122,7 @@ class ProfileStatusGrantViewModelTest {
                     accept("original", DEADLINE) {
                         queryStarted.complete(Unit)
                         check(releaseQuery.await(5, TimeUnit.SECONDS))
-                        true
+                        verifiedBridge
                     }
                 }
             }
@@ -145,7 +152,7 @@ class ProfileStatusGrantViewModelTest {
             assertNull(persistedUri)
             assertFalse(worker.isCompleted)
 
-            val next = replacement.accept { accept("next", DEADLINE + 10_000) { true } }
+            val next = replacement.accept { accept("next", DEADLINE + 10_000) { verifiedBridge } }
             assertEquals(StatusGrantAcceptance.Accepted, withTimeout(5_000) { next.await() })
             releaseQuery.countDown()
             withTimeout(5_000) { worker.join() }
@@ -179,9 +186,10 @@ class ProfileStatusGrantViewModelTest {
                     deadlineMs = DEADLINE,
                     nowMs = nowMs::get,
                     reserve = { it() },
-                    query = { true },
-                    complete = { stillAccepting ->
-                        val accepted = attempt.canComplete(
+                    query = { verifiedBridge },
+                    complete = { bridge, stillAccepting ->
+                        assertSame(verifiedBridge, bridge)
+                        val accepted = attempt.tryComplete(
                             current = reservation,
                             recordedUri = recordedUri,
                             verifyGrant = {
@@ -189,7 +197,7 @@ class ProfileStatusGrantViewModelTest {
                                 check(release.await(5, TimeUnit.SECONDS))
                                 persisted
                             },
-                            stillAccepting = stillAccepting,
+                            select = stillAccepting,
                         )
                         if (accepted) reservation = null
                         accepted

@@ -568,7 +568,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall
         ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed',
             'tekitCompanionSessionLifetime=passed', 'tekitCompanionRestartPrepared=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed',
-            'tekitHomeGesture=passed', 'tekitLiveAccessibilityBinding=passed'];
+            'tekitHomeGesture=passed', 'tekitLiveAccessibilityBinding=passed', 'tekitSingleHandoffQuery=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
         'tekitConnectCompanion=passed', 'tekitDockForwarding=passed', 'tekitCompanionInstallRecord=passed',

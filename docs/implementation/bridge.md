@@ -77,6 +77,8 @@ Primary sets one two-minute deadline for the pending grant, the handoff and the 
 
 Companion waits for the initial Provider query only until that deadline. If the query stalls, Companion can release the pending grant and finish the handoff while Android completes the call. A late reply cannot accept the grant or clear a newer request. Primary rejects late launches and results and discards only the matching unconfirmed request. A confirmed grant has its own lifetime.
 
+The first sync uses the Binder returned by that query. The connection publishes preferences only after a valid sync reply. If the connection ends, Companion can query Primary again using the persisted URI. [Endpoint exchange](#grant-and-endpoint-exchange) · [Recovery](#revocation)
+
 <a id="profile-status-sharing"></a>
 <a id="status-sharing"></a>
 <a id="read-only-binder"></a>

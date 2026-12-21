@@ -26,7 +26,9 @@ Companion requires an active tekit Device Owner or Profile Owner in Main User wi
 
 ## Connect Companion
 
-On Primary's Network page, tap **Connect Companion** (连接 Companion). Android opens Companion in Main User to establish the direct connection. Companion accepts it without another tekit prompt. You can retry from Primary if the handoff fails.
+On Primary's Network page, tap **Connect Companion** (连接 Companion). Android opens Companion in Main User. Companion accepts the handoff and reads Primary's saved preferences over the same connection without another tekit prompt. If the connection drops, Companion retries while it retains access.
+
+Network shows installation and connection separately. A disconnected Companion can still be installed. If Companion is missing or broken, the same page offers installation or reinstallation when Daemon is ready.
 
 Primary can confirm Companion through setup or this live connection. With Companion confirmed and Daemon ready, choose Home as the Dock opening mode to request the Main User Assistant assignment. In Home mode, the Main User launcher or Assistant can open Primary's Dock through the connection while Daemon is offline. The Dock app grid stays available, and its recent cards, snapshots and task actions require a ready Daemon.
 

@@ -32,12 +32,12 @@ internal data class OutgoingStatusGrant(val token: String, val deadlineMs: Long,
 }
 
 internal class IncomingStatusApproval(private val uri: String) {
-    fun canComplete(
+    fun tryComplete(
         current: IncomingStatusApproval?,
         recordedUri: String?,
         verifyGrant: () -> Boolean,
-        stillAccepting: () -> Boolean,
-    ): Boolean = current === this && recordedUri == uri && verifyGrant() && stillAccepting()
+        select: () -> Boolean,
+    ): Boolean = current === this && recordedUri == uri && verifyGrant() && select()
 }
 
 internal data class StatusPairingReceipt(val requestCode: Int, val token: String) {
