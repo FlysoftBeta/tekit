@@ -222,11 +222,12 @@ are read as `DONE`.
 | `MANUAL_ONLY` | Setup requires an explicit user request. Primary persists this intent before requesting Companion removal, independently of the package's actual installation state. |
 
 When the user selects **Install and connect** on Network or Maintenance, Primary saves
-`PENDING` and runs setup on the ready Daemon session. First-time automatic setup and explicit
-setup share the foreground connection handoff. Both require a confirmed installation, an idle
-setup controller, the original ready Daemon attachment and an inactive grant with no live session. Background completion saves the
-installation result without queuing a launch. An automatic setup for an already confirmed
-installation leaves the connection choice intact.
+`PENDING` and runs setup on the ready Daemon session. Primary verifies that session through
+the write that confirms setup. Once Primary saves `DONE`, the foreground window can start the
+direct connection even if Daemon exits or restarts. The offer expires if another operation
+starts, a peer connects, or the window stops receiving offers. An existing grant also
+suppresses the offer. Automatic setup offers a connection only for a first installation.
+Background completion saves the result without queuing a launch.
 
 Primary records Companion installation from Daemon's Main User package readback or an
 authenticated live connection. If the package is present but setup fails, Primary keeps the

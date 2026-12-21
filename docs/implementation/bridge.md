@@ -96,7 +96,7 @@ The cursor has no data rows. `sync(nonce, companion, accessibilityConnected)` ca
 | 0 | `0` or `1` | `config.autoActivation` |
 | 1 | `0` or `1` | `vpnWanted` |
 
-Each runtime owns one `statusSharing` instance for its Android user. On Primary, the Provider, connection monitor and Settings use the same outgoing grant record and lock. On Companion, the receiving Activity, connection monitor and connection page use the same incoming grant record and pending request.
+Each runtime owns one `statusSharing` instance for its Android user. On Primary, the Provider, connection monitor and Settings use the same outgoing grant record and lock. On Companion, the receiving Activity, connection monitor and connection page use the same incoming grant record and pending request. The monitor waits for the verified endpoint selection before starting the first sync. An accepted URI wakes the monitor immediately, including when a new URI replaces another one. On process start, the monitor checks any stored URI immediately. Each sync independently verifies access.
 
 `CompanionRuntime.livePrimaryPreferences` exposes the authenticated sync reply as a `StateFlow<SharedPrimaryPreferences?>` shared by its preference display, automatic Activation, forwarding and Dock eligibility. Connection loss clears the snapshot and stops forwarding. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
 
@@ -108,7 +108,7 @@ Companion requires `autoActivation=true` in the live snapshot before checking fo
 
 ### Dock command
 
-Companion checks its live preference snapshot, local management access and URI grant before sending one `IPrimaryBridge.openDock(String nonce)` call. Primary verifies the caller, selected profile, management authority, confirmed grant, saved preferences and live session nonce. With Companion installed and Home mode selected, Primary starts the local `DockActivity` with `ACTION_ASSIST`. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Dock entry](ui.md#open-dock-from-assistant)
+Companion checks its live preference snapshot, local management access and URI grant before sending one `IPrimaryBridge.openDock(String nonce)` call. Primary verifies the caller, selected profile, management authority, confirmed grant, saved preferences and live session nonce. The Binder endpoint passes the verified request to Primary. Primary requires a confirmed Companion installation and Home mode. `PrimaryUx` launches the local `DockActivity` with `ACTION_ASSIST`. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Dock entry](ui.md#open-dock-from-assistant)
 
 A `true` reply confirms dispatch. A `false` reply leaves the session intact, for example when Home mode is off. If the Binder transaction fails or Primary throws `SecurityException`, Companion closes the calling session immediately, clears its live preferences and releases its TUN publication. A replacement session keeps its own preferences and TUN. Companion never repeats the command on the replacement. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt)
 
