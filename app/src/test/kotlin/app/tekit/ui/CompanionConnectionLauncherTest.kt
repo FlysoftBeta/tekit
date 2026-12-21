@@ -1,4 +1,4 @@
-package app.tekit.primary
+package app.tekit.ui
 
 import app.tekit.ManagementAuthority
 import app.tekit.sharing.PrimarySharingView
@@ -6,12 +6,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class PrimaryCompanionConnectionTest {
+class CompanionConnectionLauncherTest {
     @Test
     fun `connecting Companion requires the selected profile and management authority`() {
         var selectedProfile: Int? = 10
         var hasPolicyAuthority = true
-        fun canConnect() = PrimaryCompanionConnection.canConnect(
+        fun canConnect() = canConnectCompanion(
             primaryAllowed = { ManagementAuthority.primaryAllowed(10, { selectedProfile }, { hasPolicyAuthority }) },
             sharing = PrimarySharingView.Inactive,
         )
@@ -26,7 +26,7 @@ class PrimaryCompanionConnectionTest {
 
     @Test
     fun `only an inactive connection allows a new Companion handoff`() {
-        fun canConnect(sharing: PrimarySharingView) = PrimaryCompanionConnection.canConnect(
+        fun canConnect(sharing: PrimarySharingView) = canConnectCompanion(
             primaryAllowed = { true },
             sharing = sharing,
         )

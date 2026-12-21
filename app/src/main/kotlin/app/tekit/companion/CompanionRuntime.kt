@@ -24,7 +24,7 @@ internal class CompanionRuntime(private val application: Application) : MainProc
     val profileConnection = CompanionProfileConnection(application, statusAccess, statusSharing)
     val vpnStartup = CompanionVpnStartup(preferenceSync)
 
-    override fun start() {
+    fun start() {
         VpnProcessMode.installForwarder(profileConnection)
         profileConnection.monitor()
         ActivationController.start(application)

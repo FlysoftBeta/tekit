@@ -38,7 +38,6 @@ import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.R
 import app.tekit.UnlockState
-import app.tekit.state.AppState
 import app.tekit.state.DockOpenMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +50,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -59,9 +57,9 @@ import kotlin.math.roundToInt
 internal object FloatingDock {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    fun start(application: Application, states: Flow<AppState>) {
+    fun start(application: Application, modes: Flow<DockOpenMode>) {
         scope.launch {
-            states.map { it.dockOpenMode }.distinctUntilChanged().collectLatest { mode ->
+            modes.distinctUntilChanged().collectLatest { mode ->
                 if (mode == DockOpenMode.OVERLAY) FloatingDockWindow(application).watch()
             }
         }

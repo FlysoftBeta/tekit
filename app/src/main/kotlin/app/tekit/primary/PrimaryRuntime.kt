@@ -5,8 +5,6 @@ import android.util.Log
 import app.tekit.MainProcessRuntime
 import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
-import app.tekit.dock.DockController
-import app.tekit.dock.FloatingDock
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.apps.MainUserApps
@@ -38,7 +36,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -125,13 +122,17 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     val daemonReady: Boolean get() = daemonSession.hasLiveReadyAttachment()
     val lastError: String? get() = snapshot.lastError
 
-    /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */
-    override fun start() {
+    val dockTaskSessions: Flow<PrimaryDockTasks?> get() = daemonSession.dockTaskSessions
+
+    fun readyDockTasks(): PrimaryDockTasks? = daemonSession.readyDockTasks()
+
+    /** Loads the product record and starts configuration-dependent services after settlement. */
+    fun start(onConfigured: () -> Unit) {
         VpnProcessMode.installCore(profileConnection, ManagementAuthority(application)::primaryAllowed)
         profileConnection.monitor()
         record.startWhenConfigured(snapshotFlow.map { it.state }) {
             companionSetup.observeConnection()
-            FloatingDock.start(application, snapshotFlow.map { it.state })
+            onConfigured()
             vpn.observeStops()
             selfUpdate.recover()
             observeDaemonSession()
@@ -139,12 +140,6 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
             logs.start()
             PrimaryVpnStartup.start(application, vpn)
         }
-        DockController.start(
-            application = application,
-            taskSessions = daemonSession.dockTaskSessions,
-            readyTasks = daemonSession::readyDockTasks,
-            allowBluetooth = snapshotFlow.map { it.state.config.allowBluetooth }.distinctUntilChanged(),
-        )
     }
 
     /** Loads the record and settles installer preferences before displaying settings. */

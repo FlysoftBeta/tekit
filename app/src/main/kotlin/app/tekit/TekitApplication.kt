@@ -6,10 +6,10 @@ import android.content.pm.PackageManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
+import app.tekit.ui.PrimaryUx
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
-    fun start()
 }
 
 /** Assembles the runtime for the main App process according to its Android user and authority. */
@@ -31,13 +31,21 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
 
         updateMainUserVpnEntry()
-        val assembled = when (ManagementAuthority(this).resolveRole()) {
-            RuntimeRole.PRIMARY -> PrimaryRuntime(this)
-            RuntimeRole.COMPANION -> CompanionRuntime(this)
-            RuntimeRole.UNSUPPORTED -> return
+        when (ManagementAuthority(this).resolveRole()) {
+            RuntimeRole.PRIMARY -> {
+                val primary = PrimaryRuntime(this)
+                val ux = PrimaryUx(this, primary)
+                runtime = primary
+                primary.start(ux::startFloatingDock)
+                ux.startDock()
+            }
+            RuntimeRole.COMPANION -> {
+                val companion = CompanionRuntime(this)
+                runtime = companion
+                companion.start()
+            }
+            RuntimeRole.UNSUPPORTED -> Unit
         }
-        runtime = assembled
-        assembled.start()
     }
 
     private fun updateMainUserVpnEntry() {
