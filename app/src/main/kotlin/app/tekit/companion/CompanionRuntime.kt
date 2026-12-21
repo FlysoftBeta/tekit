@@ -2,6 +2,7 @@ package app.tekit.companion
 
 import android.app.Application
 import android.os.SystemClock
+import app.tekit.EngineerModeActivationService
 import app.tekit.MainProcessRuntime
 import app.tekit.RuntimeRole
 import app.tekit.companion.activation.ActivationController
@@ -18,7 +19,10 @@ internal class CompanionRuntime(private val application: Application) : MainProc
     override val role: RuntimeRole get() = RuntimeRole.COMPANION
 
     private val statusAccess = ProfileStatusAccess(application)
-    private val preferenceSync = PrimaryPreferenceSync(SystemClock::elapsedRealtime)
+    private val preferenceSync = PrimaryPreferenceSync(
+        now = SystemClock::elapsedRealtime,
+        accessibilityConnected = { EngineerModeActivationService.isConnected() },
+    )
     val livePrimaryPreferences get() = preferenceSync.preferences
     val statusSharing = CompanionStatusSharing(application, statusAccess, preferenceSync)
     val profileConnection = CompanionProfileConnection(application, statusAccess, statusSharing)

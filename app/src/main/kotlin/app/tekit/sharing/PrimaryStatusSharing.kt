@@ -3,7 +3,6 @@ package app.tekit.sharing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import app.tekit.primary.prepareCompanionGrantIntent
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 import java.util.UUID
@@ -23,9 +22,7 @@ internal class PrimaryStatusSharing(
             if (!access.primaryAllowed() || readSharingState() != PrimarySharingView.Inactive) return@synchronized null
             val grant = StatusGrant(access.userId, UUID.randomUUID().toString())
             val uri = access.qualifiedUri(grant)
-            val intent = prepareCompanionGrantIntent(
-                context, STATUS_AUTHORIZATION_ACTION, uri, PATH_PREFIX, ProfileStatusAuthorizationActivity::class.java,
-            ) ?: return@synchronized null
+            val intent = prepareCompanionGrantIntent(context, uri) ?: return@synchronized null
             if (access.managedProfileUser != access.userId) return@synchronized null
             val pairing = StatusPairingLaunch(grant.token, intent)
             try {

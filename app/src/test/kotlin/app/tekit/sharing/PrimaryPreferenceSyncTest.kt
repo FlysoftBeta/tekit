@@ -32,7 +32,7 @@ import org.junit.Test
 class PrimaryPreferenceSyncTest {
     @Test
     fun `pairing selects the queried bridge and waits for sync to publish preferences`() = runBlocking {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val grant = StatusGrant(10, "grant")
         val callbacks = BinderCallbacks()
         val remote = bridge(callbacks = callbacks)
@@ -99,7 +99,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a response arriving at the deadline applies neither preferences nor TUN status`() = runBlocking {
         var now = 1_000L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val endpoint = SimulatedEndpoint { assertNull(live.preferences.value) }
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(), endpoint) { true }
         val first = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
@@ -126,8 +126,37 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
+    fun `sync checks the grant and releases the selected connection when Primary returns no reply`() {
+        for (grantActive in listOf(false, true)) {
+            val live = PrimaryPreferenceSync(now = { 0L }, accessibilityConnected = { true })
+            val callbacks = BinderCallbacks()
+            val reverseBinder = Proxy.newProxyInstance(
+                ICompanionEndpoint::class.java.classLoader, arrayOf(ICompanionEndpoint::class.java),
+            ) { _, method, _ -> error("Unexpected reverse Binder method ${method.name}") } as ICompanionEndpoint
+            val endpoint = SimulatedEndpoint(reverseBinder)
+            val requests = mutableListOf<String?>()
+            val remote = bridge(callbacks = callbacks, sync = { nonce, callback, accessibilityConnected ->
+                assertSame(reverseBinder, callback)
+                assertTrue(accessibilityConnected)
+                requests += nonce
+                null
+            })
+            val connection = live.connect("grant", StatusGrant(10, "grant"), remote, endpoint) { grantActive }
+            assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)))
+            val descriptor = SimulatedResource()
+            val lookup = endpoint.publish(descriptor)
+
+            assertFalse(connection.sync())
+            assertEquals(if (grantActive) listOf(connection.nonce) else emptyList<String>(), requests)
+            assertNull(live.preferences.value)
+            assertNull(live.currentConnection())
+            assertReleased(endpoint, descriptor, lookup, callbacks)
+        }
+    }
+
+    @Test
     fun `detecting a dead Binder clears the snapshot before the death callback`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         var alive = true
         val callbacks = BinderCallbacks()
         val endpoint = SimulatedEndpoint()
@@ -147,7 +176,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `a snapshot read cannot use a replacement even when its preferences are equal`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val grant = StatusGrant(10, "grant")
         val remote = bridge()
@@ -171,7 +200,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `the page reads the reply accepted while checking the displayed connection's grant`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val earlier = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val latest = earlier.copy(autoActivation = true)
         lateinit var connection: PrimaryPreferenceSync.Connection
@@ -189,7 +218,7 @@ class PrimaryPreferenceSyncTest {
     fun `the page hides stale preferences and accessibility during a stalled refresh`() = runTest {
         val original = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         for (updated in listOf(null, original.copy(autoActivation = true))) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
             assertTrue(connection.accept(original))
             val seen = mutableListOf<Pair<CompanionStatusView, AccessibilityHealth>>()
@@ -247,7 +276,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a lost grant hides synchronized preferences until the authorized replacement syncs`() {
         var grantAvailable = true
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
         val grant = StatusGrant(10, "grant")
         val connection = live.connect("grant", grant, bridge()) { grantAvailable }
@@ -269,7 +298,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `VPN intent checks expire the connection before the monitor runs`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val callbacks = BinderCallbacks()
         val endpoint = SimulatedEndpoint()
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(callbacks = callbacks), endpoint) { true }
@@ -291,7 +320,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `both VPN switch values require the local grant even with a live Binder`() {
         for (wanted in listOf(false, true)) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             var allowed = true
             val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { allowed }
             assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)))
@@ -307,7 +336,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `an exception verifying the local grant closes the matching VPN intent connection`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
             throw SecurityException("Grant unavailable")
         }
@@ -321,7 +350,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `VPN intent verification rejects a session that expires during the grant check`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
             now = 6_000L
             true
@@ -335,7 +364,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a grant result from the old connection preserves a replacement with the same VPN intent`() {
         for (allowed in listOf(false, true)) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
             val sharedBridge = bridge()
             lateinit var replacement: PrimaryPreferenceSync.Connection
@@ -355,7 +384,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `VPN intent changes on the current connection invalidate a pending policy check`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val enabled = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         val disabled = enabled.copy(vpnWanted = false)
         lateinit var connection: PrimaryPreferenceSync.Connection
@@ -373,7 +402,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a sync refreshes the deadline and an expired connection requires a replacement`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val previous = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
         assertTrue(previous.accept(preferences))
@@ -397,7 +426,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `connection loss clears preferences and rejects a late sync reply`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
 
@@ -413,7 +442,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `a late reply and close from the previous connection leave the replacement intact`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val callbacks = BinderCallbacks()
         val remote = bridge(callbacks = callbacks)
         val previousEndpoint = SimulatedEndpoint()
@@ -449,7 +478,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a blocked refresh allows a replacement once its connection expires`() = runBlocking {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val refreshes = CompanionRefreshes(
             CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
         ) { now }
@@ -489,7 +518,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `the monitor expires a live snapshot while both refresh slots are stalled`() = runBlocking {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val refreshes = CompanionRefreshes(
             CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
         ) { now }
@@ -553,7 +582,7 @@ class PrimaryPreferenceSyncTest {
     fun `an open can finish before its deadline but expires at the deadline without a monitor tick`() = runBlocking {
         for (finishedAt in listOf(5_999L, 6_000L)) {
             var now = 0L
-            val live = PrimaryPreferenceSync { now }
+            val live = preferenceSync { now }
             val refreshes = CompanionRefreshes(
                 CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
             ) { now }
@@ -584,7 +613,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `two stalled opens wait for a free slot and their late results leave the replacement intact`() = runBlocking {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val refreshes = CompanionRefreshes(
             CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
         ) { now }
@@ -627,7 +656,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a candidate that expires after linking releases its endpoint and death registration`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val callbacks = BinderCallbacks()
         val endpoint = SimulatedEndpoint()
         val attempt = CompanionRefreshes.Attempt { now }
@@ -654,7 +683,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `revocation clears the matching grant and prevents its in-flight sync from publishing`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val callbacks = BinderCallbacks()
         val endpoint = SimulatedEndpoint()
         val remote = bridge(callbacks = callbacks)
@@ -679,7 +708,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `fresh reads send the synchronized connection's nonce and preserve its snapshot and deadline`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val reads = mutableListOf<String?>()
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge { nonce ->
             reads += nonce
@@ -705,7 +734,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a valid or invalid read from the replaced connection leaves the replacement intact`() {
         for (values in listOf(longArrayOf(1, 0), longArrayOf(1, 2))) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
             lateinit var replacement: PrimaryPreferenceSync.Connection
             lateinit var sharedBridge: IPrimaryBridge
@@ -731,7 +760,7 @@ class PrimaryPreferenceSyncTest {
             { throw SecurityException("Grant revoked") },
         )
         for (read in reads) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
             val endpoint = SimulatedEndpoint()
             val callbacks = BinderCallbacks()
@@ -752,7 +781,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `the grant must be active before and after reading preferences`() {
         for (allowedBeforeRead in listOf(false, true)) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             var allowed = allowedBeforeRead
             var reads = 0
             val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
@@ -772,7 +801,7 @@ class PrimaryPreferenceSyncTest {
     @Test
     fun `a valid read that returns at the deadline clears the expired snapshot`() {
         var now = 0L
-        val live = PrimaryPreferenceSync { now }
+        val live = preferenceSync { now }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge {
             now = 6_000L
@@ -787,7 +816,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `Dock requires a synchronized connection and sends its nonce even with VPN off`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val requests = mutableListOf<String?>()
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge(openDock = {
             requests += it
@@ -808,7 +837,7 @@ class PrimaryPreferenceSyncTest {
     fun `Dock refusal preserves the lease and a failed transaction closes it before a death callback`() {
         val failures = listOf(RemoteException(), SecurityException("Grant revoked"), DeadObjectException())
         for (failure in failures) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
             val callbacks = BinderCallbacks()
             val endpoint = SimulatedEndpoint()
@@ -850,7 +879,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `a live snapshot cannot authorize a settings link after local profile access is lost`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         var selected = true
         val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { selected }
         assertFalse(connection.hasCurrentGrant())
@@ -868,7 +897,7 @@ class PrimaryPreferenceSyncTest {
     fun `Dock rejects a revoked grant or a connection that expires during grant verification`() {
         for (grantRevoked in listOf(false, true)) {
             var now = 0L
-            val live = PrimaryPreferenceSync { now }
+            val live = preferenceSync { now }
             val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
                 if (!grantRevoked) now = 6_000L
                 !grantRevoked
@@ -882,7 +911,7 @@ class PrimaryPreferenceSyncTest {
 
     @Test
     fun `a same-grant replacement cannot dispatch a pending Dock request from the old connection`() {
-        val live = PrimaryPreferenceSync { 0L }
+        val live = preferenceSync { 0L }
         val grant = StatusGrant(10, "grant")
         val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
         val requests = mutableListOf<String?>()
@@ -910,7 +939,7 @@ class PrimaryPreferenceSyncTest {
     fun `a Dock receipt or failure belongs to the connection that sent the call`() {
         val failure = RemoteException()
         for (dispatched in listOf(false, true)) {
-            val live = PrimaryPreferenceSync { 0L }
+            val live = preferenceSync { 0L }
             val grant = StatusGrant(10, "grant")
             val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
             val previousEndpoint = SimulatedEndpoint()
@@ -948,6 +977,9 @@ class PrimaryPreferenceSyncTest {
         }
     }
 
+    private fun preferenceSync(now: () -> Long): PrimaryPreferenceSync =
+        PrimaryPreferenceSync(now, accessibilityConnected = { false })
+
     private fun PrimaryPreferenceSync.connect(
         uri: String,
         grant: StatusGrant,
@@ -969,6 +1001,7 @@ class PrimaryPreferenceSyncTest {
         isAlive: () -> Boolean = { true },
         callbacks: BinderCallbacks = BinderCallbacks(),
         openDock: (String?) -> Boolean = { throw AssertionError("Unexpected Dock request") },
+        sync: (String?, ICompanionEndpoint?, Boolean) -> Bundle? = { _, _, _ -> error("Unexpected bridge sync") },
         read: (String?) -> LongArray? = { error("Unexpected preference read") },
     ): IPrimaryBridge {
         val binder = Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, args ->
@@ -986,7 +1019,7 @@ class PrimaryPreferenceSyncTest {
             override fun asBinder(): IBinder = binder
             override fun readPreferences(nonce: String?): LongArray? = read(nonce)
             override fun sync(nonce: String?, companion: ICompanionEndpoint?, accessibilityConnected: Boolean): Bundle? =
-                error("Unexpected bridge sync")
+                sync.invoke(nonce, companion, accessibilityConnected)
             override fun openDock(nonce: String?): Boolean = openDock.invoke(nonce)
         }
     }
@@ -1007,7 +1040,10 @@ class PrimaryPreferenceSyncTest {
         assertTrue(callbacks.recipients.isEmpty())
     }
 
-    private class SimulatedEndpoint(private val onApplyCoreTun: () -> Unit = {}) : PrimaryPreferenceSync.Endpoint {
+    private class SimulatedEndpoint(
+        private val reverseBinder: ICompanionEndpoint? = null,
+        private val onApplyCoreTun: () -> Unit = {},
+    ) : PrimaryPreferenceSync.Endpoint {
         private val lease = PublishedTun<SimulatedResource, SimulatedResource>(::SimulatedResource, SimulatedResource::close)
         val coreTunReplies = mutableListOf<String>()
         var closes = 0
@@ -1029,7 +1065,8 @@ class PrimaryPreferenceSyncTest {
             lease.withdraw()?.close()
         }
 
-        override val callback: ICompanionEndpoint get() = error("Unexpected reverse Binder access")
+        override val callback: ICompanionEndpoint
+            get() = checkNotNull(reverseBinder) { "Unexpected reverse Binder access" }
         override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean = error("Unexpected TUN offer")
         override suspend fun withdraw(token: String): Unit = error("Unexpected TUN withdrawal")
         override fun isReady(): Boolean = error("Unexpected backhaul readiness check")

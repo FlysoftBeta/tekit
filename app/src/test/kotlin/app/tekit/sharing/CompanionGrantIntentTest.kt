@@ -1,4 +1,4 @@
-package app.tekit.primary
+package app.tekit.sharing
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -6,10 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
-import android.os.Process
 import android.os.RemoteException
-import android.os.UserHandle
-import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -40,28 +37,15 @@ internal class CompanionStatusSharing(
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
 
-    private fun incomingGrant(intent: Intent, caller: ComponentName?): StatusGrant? {
-        if (caller != ComponentName(context, PrimaryConnectionActivity::class.java) || !access.companionAllowed() ||
-            intent.action != STATUS_AUTHORIZATION_ACTION || intent.flags and STATUS_GRANT_FLAGS != STATUS_GRANT_FLAGS ||
-            intent.flags and FORBIDDEN_FLAGS != 0 || intent.clipData != null || intent.selector != null
-        ) return null
-        val uri = intent.data ?: return null
-        return access.parseQualifiedUri(uri)?.takeIf { isReadable(uri, it) }
-    }
-
     suspend fun acceptGrant(
         intent: Intent,
         caller: ComponentName?,
         createEndpoint: (PrimaryPreferenceSync.Connection) -> PrimaryPreferenceSync.Endpoint,
     ): StatusGrantAcceptance {
-        val grant = companionStatusOperation(null) { incomingGrant(intent, caller) }
-            ?: return StatusGrantAcceptance.Rejected
-        val deadlineMs = companionStatusOperation(Long.MIN_VALUE) {
-            intent.getLongExtra(EXTRA_PAIRING_DEADLINE, Long.MIN_VALUE)
-        }
-        if (pairingTimeRemainingMs(deadlineMs, System.currentTimeMillis()) == 0L) return StatusGrantAcceptance.Rejected
+        val (uri, grant, deadlineMs) = companionStatusOperation(null) {
+            parseCompanionGrantIntent(context, access, intent, caller)
+        } ?: return StatusGrantAcceptance.Rejected
         return companionStatusOperation(StatusGrantAcceptance.Failed) {
-            val uri = access.qualifiedUri(grant)
             val attempt = IncomingStatusApproval(uri.toString())
             // Android 9 verifies the monitor regions in the individual grant operations.
             acceptStatusGrant(
@@ -98,9 +82,9 @@ internal class CompanionStatusSharing(
         val pendingRelease = access.recordedUri(REVOKING)
         if (pendingRelease != null) {
             if (pendingRelease == uri || access.parseQualifiedUri(pendingRelease) == null ||
-                !isReadable(uri, grant) || !stillAccepting() || !revokeRecordedGrant(pendingRelease)
+                !access.hasReadablePrimaryGrant(uri, grant) || !stillAccepting() || !revokeRecordedGrant(pendingRelease)
             ) return@synchronized false
-            if (!access.companionAllowed() || !isReadable(uri, grant)) return@synchronized false
+            if (!access.companionAllowed() || !access.hasReadablePrimaryGrant(uri, grant)) return@synchronized false
         }
         if (!stillAccepting()) return@synchronized false
         approval = attempt
@@ -118,7 +102,9 @@ internal class CompanionStatusSharing(
         val accepted = attempt.tryComplete(
             current = approval,
             recordedUri = settings.getString(GRANT, null),
-            verifyGrant = { access.companionAllowed() && isReadable(uri, grant) && isPersisted(uri) },
+            verifyGrant = {
+                access.companionAllowed() && access.hasReadablePrimaryGrant(uri, grant) && isPersisted(uri)
+            },
             select = select,
         )
         if (accepted) approval = null
@@ -188,7 +174,7 @@ internal class CompanionStatusSharing(
     private fun clearRevokedGrant(uri: Uri, grant: StatusGrant) {
         synchronized(grantLock) {
             if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) return
-            if (!access.companionAllowed() || !profileAvailable(grant) || isPersisted(uri)) return
+            if (!access.companionAllowed() || !access.isPrimaryProfileAvailable(grant) || isPersisted(uri)) return
             check(settings.edit().remove(GRANT).commit()) { "Could not clear the revoked Companion grant" }
         }
     }
@@ -202,7 +188,7 @@ internal class CompanionStatusSharing(
     private fun isActive(uri: Uri, grant: StatusGrant): Boolean = withActiveGrant(uri, grant) { true } == true
 
     private fun <T> withActiveGrant(uri: Uri, grant: StatusGrant, action: () -> T): T? {
-        if (!access.companionAllowed() || !isReadable(uri, grant) || !isPersisted(uri)) return null
+        if (!access.companionAllowed() || !access.hasReadablePrimaryGrant(uri, grant) || !isPersisted(uri)) return null
         return synchronized(grantLock) {
             if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) null else action()
         }
@@ -212,17 +198,6 @@ internal class CompanionStatusSharing(
 
     private fun queryPrimary(uri: Uri): IPrimaryBridge? =
         resolver.query(uri, null, null, null, null)?.use(::readPrimaryBridge)
-
-    private fun isReadable(uri: Uri, grant: StatusGrant): Boolean =
-        profileAvailable(grant) && access.hasReadGrant(uri, Process.myPid(), access.uid)
-
-    private fun profileAvailable(grant: StatusGrant): Boolean {
-        if (grant.userId != access.managedProfileUser) return false
-        val profile = UserHandle.getUserHandleForUid(grant.userId * Endpoints.USER_ID_RANGE)
-        val users = access.users
-        return users.isUserUnlocked && profile in users.userProfiles && !users.isQuietModeEnabled(profile) &&
-            users.isUserUnlocked(profile)
-    }
 
     fun revoke(): Boolean = companionStatusOperation(false) {
         synchronized(grantLock) {
@@ -255,7 +230,6 @@ internal class CompanionStatusSharing(
     private fun isPersisted(uri: Uri): Boolean = access.isPersisted(uri, resolver.persistedUriPermissions)
 
     private companion object {
-        const val FORBIDDEN_FLAGS = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         const val REVOKING = "incoming_revoking"
     }
 }

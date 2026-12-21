@@ -6,14 +6,13 @@ import android.content.UriPermission
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
+import android.os.UserHandle
 import android.os.UserManager
 import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.protocol.Endpoints
 
-internal const val STATUS_AUTHORIZATION_ACTION = "app.tekit.status.AUTHORIZE_COMPANION"
 internal const val STATUS_READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
-internal const val STATUS_GRANT_FLAGS = STATUS_READ or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
 
 internal fun profileStatusAuthority(packageName: String): String = "$packageName.status-sharing"
 
@@ -35,6 +34,17 @@ internal class ProfileStatusAccess(private val context: Context) {
 
     fun hasReadGrant(uri: Uri, pid: Int, uid: Int): Boolean =
         context.checkUriPermission(uri, pid, uid, STATUS_READ) == PackageManager.PERMISSION_GRANTED
+
+    fun hasReadablePrimaryGrant(uri: Uri, grant: StatusGrant): Boolean =
+        isPrimaryProfileAvailable(grant) && hasReadGrant(uri, Process.myPid(), uid)
+
+    fun isPrimaryProfileAvailable(grant: StatusGrant): Boolean {
+        if (grant.userId != managedProfileUser) return false
+        val profile = UserHandle.getUserHandleForUid(grant.userId * Endpoints.USER_ID_RANGE)
+        val users = this.users
+        return users.isUserUnlocked && profile in users.userProfiles && !users.isQuietModeEnabled(profile) &&
+            users.isUserUnlocked(profile)
+    }
 
     fun isPersisted(uri: Uri, permissions: List<UriPermission>): Boolean {
         val local = localUri(uri)

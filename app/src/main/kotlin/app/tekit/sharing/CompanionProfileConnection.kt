@@ -50,13 +50,7 @@ internal class CompanionProfileConnection(
             if (!attempt.tryBind(existing)) return
             existing
         }
-        if (!remote.hasOpenGrant()) return
-        val reply = remote.sync()
-        if (reply == null) {
-            remote.close()
-            return
-        }
-        if (remote.hasOpenGrant()) remote.acceptSync(reply)
+        remote.sync()
     }
 
     override suspend fun offer(tun: ParcelFileDescriptor, token: String): Boolean {

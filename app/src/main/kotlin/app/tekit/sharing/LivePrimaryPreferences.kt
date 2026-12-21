@@ -1,7 +1,7 @@
 package app.tekit.sharing
 
 import android.os.IBinder
-import app.tekit.EngineerModeActivationService
+import androidx.annotation.VisibleForTesting
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.ForwarderBackhaul
 import java.io.Closeable
@@ -13,7 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Owns the selected Companion connection and its synchronized preferences. */
-internal class PrimaryPreferenceSync(private val now: () -> Long) {
+internal class PrimaryPreferenceSync(
+    private val now: () -> Long,
+    private val accessibilityConnected: () -> Boolean,
+) {
     private val mutablePreferences = MutableStateFlow<SharedPrimaryPreferences?>(null)
     val preferences = mutablePreferences.asStateFlow()
     private val lock = Any()
@@ -102,17 +105,24 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         /** Checks the local grant as well as the intent for Companion policy and startup. */
         fun canApplyVpnIntent(wanted: Boolean): Boolean = checkWithGrant { matchesVpnIntent(wanted) }
 
-        fun sync(): PrimarySyncReply? = companionStatusOperation(null) {
-            if (!isOpen()) return@companionStatusOperation null
-            val reply = bridge.sync(nonce, endpoint.callback, EngineerModeActivationService.isConnected())
-                ?: return@companionStatusOperation null
-            val preferences = reply.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)
-                ?: return@companionStatusOperation null
-            val coreTun = reply.getString(SYNC_CORE_TUN) ?: return@companionStatusOperation null
-            if (coreTun != CORE_STOPPED && coreTun != CORE_READY && !coreTun.startsWith("$nonce/")) {
-                return@companionStatusOperation null
+        fun sync(): Boolean {
+            if (!hasOpenGrant()) return false
+            val reply = companionStatusOperation(null) {
+                val result = bridge.sync(nonce, endpoint.callback, accessibilityConnected())
+                    ?: return@companionStatusOperation null
+                val preferences = result.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)
+                    ?: return@companionStatusOperation null
+                val coreTun = result.getString(SYNC_CORE_TUN) ?: return@companionStatusOperation null
+                if (coreTun != CORE_STOPPED && coreTun != CORE_READY && !coreTun.startsWith("$nonce/")) {
+                    return@companionStatusOperation null
+                }
+                PrimarySyncReply(preferences, coreTun)
             }
-            PrimarySyncReply(preferences, coreTun)
+            if (reply == null) {
+                close()
+                return false
+            }
+            return hasOpenGrant() && acceptSync(reply)
         }
 
         /** Rechecks the selected profile and persisted URI before acting on a live snapshot. */
@@ -174,7 +184,8 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         }
 
         /** Applies the core status before publishing the preferences from the same reply. */
-        fun acceptSync(reply: PrimarySyncReply): Boolean {
+        @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+        internal fun acceptSync(reply: PrimarySyncReply): Boolean {
             var withdrawn: Closeable? = null
             val accepted = withOpen { acceptedAt ->
                 withdrawn = endpoint.applyCoreTun(reply)
