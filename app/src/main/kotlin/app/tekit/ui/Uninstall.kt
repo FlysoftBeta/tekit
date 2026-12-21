@@ -7,12 +7,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import app.tekit.R
-import app.tekit.primary.CompanionRemovalRecordWriteException
-import app.tekit.protocol.CompanionRemoveResult
-import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.ManagedProfileDeleteResult
-import app.tekit.protocol.RpcException
-import app.tekit.protocol.describe
+import app.tekit.primary.CompanionRemovalCompletion
+import app.tekit.primary.ManagedProfileDeletionCompletion
 
 /** One destructive maintenance action; each one is confirmed on its own. */
 internal enum class RemovalAction(
@@ -49,19 +45,14 @@ internal enum class RemovalAction(
     /** Both actions require a ready Daemon and idle maintenance controls. */
     fun available(daemonConnected: Boolean, busy: Boolean): Boolean = daemonConnected && !busy
 
-    fun failureMessage(failure: Exception): String {
-        if (this == REMOVE_COMPANION && failure is CompanionRemovalRecordWriteException) {
-            return "$successMessage，但无法更新本地保存的状态。界面显示的安装状态可能已过时。"
-        }
-        val code = (failure as? RpcException)?.code
-        val message = if (code?.mayHaveExecuted == true || code == ErrorCode.PROTOCOL) {
-            unconfirmedMessage
-        } else {
-            failedMessage
-        }
-        return "$message\n${failure.describe()}"
+    fun failureMessage(details: String, unconfirmed: Boolean): String {
+        val message = if (unconfirmed) unconfirmedMessage else failedMessage
+        return "$message\n$details"
     }
 }
+
+internal val companionRemovalRecordUnsavedMessage =
+    "${RemovalAction.REMOVE_COMPANION.successMessage}，但无法更新本地保存的状态。界面显示的安装状态可能已过时。"
 
 /** The failed result of one removal action, shown until dismissed. */
 internal sealed interface RemovalFailure {
@@ -69,17 +60,17 @@ internal sealed interface RemovalFailure {
     val details: String
     val unconfirmed: Boolean
 
-    data class CompanionRemove(val result: CompanionRemoveResult) : RemovalFailure {
-        override val unconfirmed = result.failures.any { it.error.code == ErrorCode.TIMEOUT }
+    data class CompanionRemove(val result: CompanionRemovalCompletion.Incomplete) : RemovalFailure {
+        override val unconfirmed = result.unconfirmed
         override val title = if (unconfirmed) "域外 Companion 移除结果未确认" else "移除域外 Companion 未完成"
-        override val details: String = companionRemoveFailuresText(result)
+        override val details: String = companionRemoveFailuresText(result.reply)
     }
 
-    data class ManagedProfileDelete(val result: ManagedProfileDeleteResult) : RemovalFailure {
-        override val unconfirmed = result.failures.any { it.error.code == ErrorCode.TIMEOUT }
+    data class ManagedProfileDelete(val result: ManagedProfileDeletionCompletion.Incomplete) : RemovalFailure {
+        override val unconfirmed = result.unconfirmed
         override val title =
             if (unconfirmed) "工作资料删除结果未确认" else "删除工作资料未完成"
-        override val details: String = managedProfileDeleteFailuresText(result)
+        override val details: String = managedProfileDeleteFailuresText(result.reply)
     }
 }
 

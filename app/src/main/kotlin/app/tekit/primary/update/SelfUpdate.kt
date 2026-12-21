@@ -117,8 +117,16 @@ internal fun UpdateInstallReceipt.requireInstalledTarget(targetVersionCode: Int,
 }
 
 /** An invalid response may arrive after installation takes effect. */
-internal val ErrorCode.updateInstallUnconfirmed: Boolean
+private val ErrorCode.updateInstallUnconfirmed: Boolean
     get() = mayHaveExecuted || this == ErrorCode.PROTOCOL
+
+internal sealed interface SelfUpdateCompletion {
+    data object Completed : SelfUpdateCompletion
+
+    data class Failed(val failure: Exception) : SelfUpdateCompletion {
+        val unconfirmed = failure is RpcException && failure.code.updateInstallUnconfirmed
+    }
+}
 
 /**
  * Updates the existing Primary through one `update.install` call.
@@ -159,16 +167,20 @@ internal class SelfUpdate(
      * [nextVolume] supplies each additional volume when requested.
      * The current update phase is published through Primary's product record.
      */
-    suspend fun update(
+    suspend fun applyPackage(
         file: File,
         nextVolume: suspend (number: Int) -> File,
-    ): Unit = operationLock.withLock {
-        val daemon = readyDaemonClient()
+    ): SelfUpdateCompletion = operationLock.withLock {
         try {
+            val daemon = readyDaemonClient()
             installPackage(file, nextVolume, daemon)
-        } catch (failure: RpcException) {
-            if (failure.code.updateInstallUnconfirmed) recover()
+            SelfUpdateCompletion.Completed
+        } catch (failure: CancellationException) {
             throw failure
+        } catch (failure: Exception) {
+            val result = SelfUpdateCompletion.Failed(failure)
+            if (result.unconfirmed) recover()
+            result
         }
     }
 

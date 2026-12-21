@@ -1,6 +1,7 @@
 package app.tekit.primary
 
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon
+import app.tekit.protocol.CompanionRemoveFailure
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
@@ -420,8 +421,9 @@ class CompanionOperationTest {
             runCurrent()
 
             unblockRecordWrites(blocker)
-            val removal = runCatching { controller.remove() }.exceptionOrNull() as RpcException
-            assertEquals(ErrorCode.UNAVAILABLE, removal.code)
+            val removal = controller.remove() as CompanionRemovalCompletion.Failed
+            assertEquals(ErrorCode.UNAVAILABLE, (removal.failure as RpcException).code)
+            assertFalse(removal.unconfirmed)
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertEquals(CompanionOperation.SETUP, controller.operation.value)
 
@@ -448,8 +450,8 @@ class CompanionOperationTest {
             assertFalse(savedState().companionInstalled)
 
             unblockRecordWrites(blocker)
-            val removal = runCatching { controller.remove() }.exceptionOrNull() as RpcException
-            assertEquals(ErrorCode.UNAVAILABLE, removal.code)
+            val removal = controller.remove() as CompanionRemovalCompletion.Failed
+            assertEquals(ErrorCode.UNAVAILABLE, (removal.failure as RpcException).code)
             advanceTimeBy(1_000)
             runCurrent()
 
@@ -517,8 +519,8 @@ class CompanionOperationTest {
         page.cancelAndJoin()
         assertEquals(CompanionOperation.REMOVE, controller.operation.value)
         assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
-        val duplicate = runCatching { controller.remove() }.exceptionOrNull() as RpcException
-        assertEquals(ErrorCode.UNAVAILABLE, duplicate.code)
+        val duplicate = controller.remove() as CompanionRemovalCompletion.Failed
+        assertEquals(ErrorCode.UNAVAILABLE, (duplicate.failure as RpcException).code)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
         assertTrue(daemon.calls.tryReceive().isFailure)
 
@@ -534,12 +536,24 @@ class CompanionOperationTest {
     }
 
     @Test
-    fun `failed removal preserves Home and allows a later confirmed removal`() =
+    fun `unconfirmed removal preserves Home and allows a later confirmed removal`() =
         withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)) { fixture, controller ->
             val daemon = fixture.attachReady(1)
-            val failure = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
-            daemon.next(Methods.CompanionRemove).fail(ErrorCode.INTERNAL)
-            assertEquals(ErrorCode.INTERNAL, (failure.await().exceptionOrNull() as RpcException).code)
+            for (code in listOf(ErrorCode.INTERNAL, ErrorCode.PROTOCOL)) {
+                val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
+                daemon.next(Methods.CompanionRemove).fail(code)
+                val failure = removal.await() as CompanionRemovalCompletion.Failed
+                assertEquals(code, (failure.failure as RpcException).code)
+                assertTrue(failure.unconfirmed)
+            }
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
+            val reply = CompanionRemoveResult(
+                listOf(CompanionRemoveFailure(RpcError(ErrorCode.TIMEOUT, "no readback"))),
+            )
+            daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, reply)
+            val incomplete = removal.await() as CompanionRemovalCompletion.Incomplete
+            assertEquals(reply, incomplete.reply)
+            assertTrue(incomplete.unconfirmed)
             assertNull(controller.operation.value)
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
@@ -559,7 +573,7 @@ class CompanionOperationTest {
             val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
             daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
             sessions.value = CompanionSession(1L, false)
-            assertTrue(removal.await().failures.isEmpty())
+            assertEquals(CompanionRemovalCompletion.Removed, removal.await())
             yield()
             assertFalse(savedState().companionInstalled)
             assertEquals(DockOpenMode.OVERLAY, savedState().dockOpenMode)
@@ -729,7 +743,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
             assertTrue(removal.isCompleted)
-            assertTrue(removal.await().failures.isEmpty())
+            assertEquals(CompanionRemovalCompletion.Removed, removal.await())
             assertEquals(manualOnly.copy(companionInstalled = false, dockOpenMode = DockOpenMode.OFF), savedState())
             assertNull(controller.operation.value)
             assertTrue(daemon.calls.tryReceive().isFailure)
@@ -759,7 +773,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
             assertTrue(removal.isCompleted)
-            assertTrue(removal.await().failures.isEmpty())
+            assertEquals(CompanionRemovalCompletion.Removed, removal.await())
             assertEquals(
                 installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY, dockOpenMode = DockOpenMode.OFF),
                 savedState(),
@@ -775,7 +789,7 @@ class CompanionOperationTest {
         val published = mutableListOf<AppState>()
         withController(installed, onPublish = { published += it }) { fixture, controller ->
             val daemon = fixture.attachReady(1)
-            val removal = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
             val call = daemon.next(Methods.CompanionRemove)
             blockRecordWrites()
             call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
@@ -784,14 +798,14 @@ class CompanionOperationTest {
             assertFalse(removal.isCompleted)
             assertEquals(CompanionOperation.REMOVE, controller.operation.value)
             assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
-            val duplicate = runCatching { controller.remove() }.exceptionOrNull() as RpcException
-            assertEquals(ErrorCode.UNAVAILABLE, duplicate.code)
+            val duplicate = controller.remove() as CompanionRemovalCompletion.Failed
+            assertEquals(ErrorCode.UNAVAILABLE, (duplicate.failure as RpcException).code)
 
             advanceTimeBy(1)
             runCurrent()
             assertTrue(removal.isCompleted)
-            val failure = removal.await().exceptionOrNull() as CompanionRemovalRecordWriteException
-            assertTrue(failure.cause?.cause is IOException)
+            val result = removal.await() as CompanionRemovalCompletion.RemovedWithUnsavedRecord
+            assertTrue(result.failure.cause is IOException)
             val manualOnly = installed.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
             assertEquals(manualOnly, savedState())
             assertEquals(listOf(installed, manualOnly), published)
@@ -804,7 +818,7 @@ class CompanionOperationTest {
     fun `session replacement keeps the original removal reserved until its reply settles`() =
         withController { fixture, controller ->
             val original = fixture.attachReady(1)
-            val removal = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
             val oldCall = original.next(Methods.CompanionRemove)
             val replacement = fixture.attachReady(2)
 
@@ -812,7 +826,9 @@ class CompanionOperationTest {
             assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
             assertTrue(replacement.calls.tryReceive().isFailure)
             oldCall.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
-            assertEquals(ErrorCode.DISCONNECTED, (removal.await().exceptionOrNull() as RpcException).code)
+            val failure = removal.await() as CompanionRemovalCompletion.Failed
+            assertEquals(ErrorCode.DISCONNECTED, (failure.failure as RpcException).code)
+            assertTrue(failure.unconfirmed)
             assertNull(controller.operation.value)
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
 
@@ -825,8 +841,9 @@ class CompanionOperationTest {
             val daemon = fixture.attachReady(1)
             val blocker = temp.newFolder("${AppStateStore.FILE_NAME}.tmp")
 
-            val failure = runCatching { controller.remove() }.exceptionOrNull()
-            assertTrue(failure is IllegalStateException)
+            val failure = controller.remove() as CompanionRemovalCompletion.Failed
+            assertTrue(failure.failure is IllegalStateException)
+            assertFalse(failure.unconfirmed)
             assertNull(controller.operation.value)
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
             assertTrue(daemon.calls.tryReceive().isFailure)
@@ -921,7 +938,7 @@ class CompanionOperationTest {
     private suspend fun PrimaryCompanionSetup.completeRemoval(daemon: FakeDaemon) = coroutineScope {
         val removal = async(start = CoroutineStart.UNDISPATCHED) { remove() }
         daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
-        assertTrue(removal.await().failures.isEmpty())
+        assertEquals(CompanionRemovalCompletion.Removed, removal.await())
         assertNull(operation.value)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
     }

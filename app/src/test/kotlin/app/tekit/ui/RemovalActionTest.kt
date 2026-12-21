@@ -1,6 +1,7 @@
 package app.tekit.ui
 
-import app.tekit.primary.CompanionRemovalRecordWriteException
+import app.tekit.primary.CompanionRemovalCompletion
+import app.tekit.primary.ManagedProfileDeletionCompletion
 import app.tekit.protocol.CompanionRemoveFailure
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
@@ -8,6 +9,7 @@ import app.tekit.protocol.ManagedProfileDeleteFailure
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -56,10 +58,12 @@ class RemovalActionTest {
     @Test
     fun companionRemoveFailuresListEveryErrorCodeAndMessage() {
         val failure = RemovalFailure.CompanionRemove(
-            CompanionRemoveResult(
-                listOf(
-                    CompanionRemoveFailure(RpcError(ErrorCode.INTERNAL, "boom")),
-                    CompanionRemoveFailure(RpcError(ErrorCode.UNAVAILABLE, "gone")),
+            CompanionRemovalCompletion.Incomplete(
+                CompanionRemoveResult(
+                    listOf(
+                        CompanionRemoveFailure(RpcError(ErrorCode.INTERNAL, "boom")),
+                        CompanionRemoveFailure(RpcError(ErrorCode.UNAVAILABLE, "gone")),
+                    ),
                 ),
             ),
         )
@@ -72,8 +76,10 @@ class RemovalActionTest {
     @Test
     fun managedProfileDeleteFailuresListEveryErrorCodeAndMessage() {
         val failure = RemovalFailure.ManagedProfileDelete(
-            ManagedProfileDeleteResult(
-                listOf(ManagedProfileDeleteFailure(RpcError(ErrorCode.IO_ERROR, "unwritable"))),
+            ManagedProfileDeletionCompletion.Incomplete(
+                ManagedProfileDeleteResult(
+                    listOf(ManagedProfileDeleteFailure(RpcError(ErrorCode.IO_ERROR, "unwritable"))),
+                ),
             ),
         )
 
@@ -85,10 +91,12 @@ class RemovalActionTest {
     fun unconfirmedRemovalResultsAskTheUserToCheckAndroidBeforeRetrying() {
         val timeout = RpcError(ErrorCode.TIMEOUT, "result unknown")
         val companion = RemovalFailure.CompanionRemove(
-            CompanionRemoveResult(listOf(CompanionRemoveFailure(timeout))),
+            CompanionRemovalCompletion.Incomplete(CompanionRemoveResult(listOf(CompanionRemoveFailure(timeout)))),
         )
         val profile = RemovalFailure.ManagedProfileDelete(
-            ManagedProfileDeleteResult(listOf(ManagedProfileDeleteFailure(timeout))),
+            ManagedProfileDeletionCompletion.Incomplete(
+                ManagedProfileDeleteResult(listOf(ManagedProfileDeleteFailure(timeout))),
+            ),
         )
 
         assertEquals("域外 Companion 移除结果未确认", companion.title)
@@ -102,8 +110,14 @@ class RemovalActionTest {
     fun uncertainRpcFailuresAskTheUserToCheckTheRequestedTarget() {
         for (code in listOf(ErrorCode.TIMEOUT, ErrorCode.DISCONNECTED, ErrorCode.PROTOCOL, ErrorCode.IO_ERROR)) {
             val failure = RpcException(code, "no usable reply")
-            val companion = RemovalAction.REMOVE_COMPANION.failureMessage(failure)
-            val profile = RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(failure)
+            val companion = RemovalAction.REMOVE_COMPANION.failureMessage(
+                failure.describe(),
+                CompanionRemovalCompletion.Failed(failure).unconfirmed,
+            )
+            val profile = RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(
+                failure.describe(),
+                ManagedProfileDeletionCompletion.Failed(failure).unconfirmed,
+            )
 
             assertTrue(companion.contains("在 Android 设置中检查主用户的应用状态，再按需重试"))
             assertTrue(profile.contains("在 Android 设置中检查工作资料状态，再按需重试"))
@@ -114,11 +128,9 @@ class RemovalActionTest {
 
     @Test
     fun confirmedCompanionRemovalWithAnUnsavedRecordWarnsOfStaleInstallStatus() {
-        val failure = CompanionRemovalRecordWriteException(IllegalStateException("cannot write app state"))
-
         assertEquals(
             "域外 Companion 已移除，但无法更新本地保存的状态。界面显示的安装状态可能已过时。",
-            RemovalAction.REMOVE_COMPANION.failureMessage(failure),
+            companionRemovalRecordUnsavedMessage,
         )
     }
 
@@ -128,7 +140,10 @@ class RemovalActionTest {
 
         assertEquals(
             "移除域外 Companion 失败\nIllegalStateException: cannot write app state",
-            RemovalAction.REMOVE_COMPANION.failureMessage(failure),
+            RemovalAction.REMOVE_COMPANION.failureMessage(
+                failure.describe(),
+                CompanionRemovalCompletion.Failed(failure).unconfirmed,
+            ),
         )
     }
 
@@ -138,11 +153,17 @@ class RemovalActionTest {
 
         assertEquals(
             "移除域外 Companion 失败\nno Primary session",
-            RemovalAction.REMOVE_COMPANION.failureMessage(failure),
+            RemovalAction.REMOVE_COMPANION.failureMessage(
+                failure.describe(),
+                CompanionRemovalCompletion.Failed(failure).unconfirmed,
+            ),
         )
         assertEquals(
             "删除工作资料失败\nno Primary session",
-            RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(failure),
+            RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(
+                failure.describe(),
+                ManagedProfileDeletionCompletion.Failed(failure).unconfirmed,
+            ),
         )
     }
 }

@@ -9,11 +9,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.tekit.R
+import app.tekit.primary.CompanionRemovalCompletion
 import app.tekit.primary.CompanionSetupCompletion
+import app.tekit.primary.ManagedProfileDeletionCompletion
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
-import app.tekit.primary.update.updateInstallUnconfirmed
-import app.tekit.protocol.RpcException
+import app.tekit.primary.update.SelfUpdateCompletion
 import app.tekit.protocol.describe
 import app.tekit.sharing.PrimarySharingView
 import java.io.File
@@ -84,25 +85,24 @@ internal class MaintenanceUiState(
             val updateJob = coroutineContext.job
             var volumeDirectory = file.parentFile
             try {
-                withContext(Dispatchers.IO) {
-                    runtime.selfUpdate.update(file) { number ->
+                val result = withContext(Dispatchers.IO) {
+                    runtime.selfUpdate.applyPackage(file) { number ->
                         val picked = awaitVolume(number, volumeDirectory, updateJob)
                         volumeDirectory = picked.parentFile
                         picked
                     }
                 }
-                showMessage(updateSummary(context, runtime.snapshot))
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: RpcException) {
-                val message = if (failure.code.updateInstallUnconfirmed) {
-                    R.string.msg_update_unknown_reason
-                } else {
-                    R.string.msg_update_failed_reason
+                when (result) {
+                    SelfUpdateCompletion.Completed -> showMessage(updateSummary(context, runtime.snapshot))
+                    is SelfUpdateCompletion.Failed -> {
+                        val message = if (result.unconfirmed) {
+                            R.string.msg_update_unknown_reason
+                        } else {
+                            R.string.msg_update_failed_reason
+                        }
+                        showMessage(context.getString(message, result.failure.describe()))
+                    }
                 }
-                showMessage(context.getString(message, failure.describe()))
-            } catch (failure: Exception) {
-                showMessage(context.getString(R.string.msg_update_failed_reason, failure.describe()))
             } finally {
                 busy = false
             }
@@ -143,15 +143,15 @@ internal class MaintenanceUiState(
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { runtime.companionSetup.remove() }
-                if (result.failures.isEmpty()) {
-                    showMessage(RemovalAction.REMOVE_COMPANION.successMessage)
-                } else {
-                    removalFailure = RemovalFailure.CompanionRemove(result)
+                val action = RemovalAction.REMOVE_COMPANION
+                when (result) {
+                    CompanionRemovalCompletion.Removed -> showMessage(action.successMessage)
+                    is CompanionRemovalCompletion.RemovedWithUnsavedRecord ->
+                        showMessage(companionRemovalRecordUnsavedMessage)
+                    is CompanionRemovalCompletion.Incomplete -> removalFailure = RemovalFailure.CompanionRemove(result)
+                    is CompanionRemovalCompletion.Failed ->
+                        showMessage(action.failureMessage(result.failure.describe(), result.unconfirmed))
                 }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                showMessage(RemovalAction.REMOVE_COMPANION.failureMessage(failure))
             } finally {
                 busy = false
             }
@@ -204,15 +204,14 @@ internal class MaintenanceUiState(
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { runtime.deleteManagedProfile() }
-                if (result.failures.isEmpty()) {
-                    showMessage(RemovalAction.DELETE_MANAGED_PROFILE.successMessage)
-                } else {
-                    removalFailure = RemovalFailure.ManagedProfileDelete(result)
+                val action = RemovalAction.DELETE_MANAGED_PROFILE
+                when (result) {
+                    ManagedProfileDeletionCompletion.Deleted -> showMessage(action.successMessage)
+                    is ManagedProfileDeletionCompletion.Incomplete ->
+                        removalFailure = RemovalFailure.ManagedProfileDelete(result)
+                    is ManagedProfileDeletionCompletion.Failed ->
+                        showMessage(action.failureMessage(result.failure.describe(), result.unconfirmed))
                 }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                showMessage(RemovalAction.DELETE_MANAGED_PROFILE.failureMessage(failure))
             } finally {
                 busy = false
             }

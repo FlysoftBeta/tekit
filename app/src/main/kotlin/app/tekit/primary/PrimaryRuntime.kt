@@ -26,6 +26,7 @@ import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal sealed interface ManagedProfileDeletionCompletion {
+    data object Deleted : ManagedProfileDeletionCompletion
+
+    data class Incomplete(val reply: ManagedProfileDeleteResult) : ManagedProfileDeletionCompletion {
+        val unconfirmed = reply.failures.any { it.error.code == ErrorCode.TIMEOUT }
+    }
+
+    data class Failed(val failure: Exception) : ManagedProfileDeletionCompletion {
+        val unconfirmed = failure is RpcException &&
+            (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL)
+    }
+}
 
 /**
  * Assembles Primary services and publishes the product record and daemon session state.
@@ -217,8 +231,19 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     }
 
     /** Asks the ready daemon to delete its Managed Profile. Android can stop Primary during deletion. */
-    suspend fun deleteManagedProfile(): ManagedProfileDeleteResult =
-        daemonSession.requireReadyClient().call(Methods.ManagedProfileDelete, Unit)
+    suspend fun deleteManagedProfile(): ManagedProfileDeletionCompletion =
+        try {
+            val reply = daemonSession.requireReadyClient().call(Methods.ManagedProfileDelete, Unit)
+            if (reply.failures.isEmpty()) {
+                ManagedProfileDeletionCompletion.Deleted
+            } else {
+                ManagedProfileDeletionCompletion.Incomplete(reply)
+            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            ManagedProfileDeletionCompletion.Failed(failure)
+        }
 
     private fun observeDaemonSession() {
         scope.launch {

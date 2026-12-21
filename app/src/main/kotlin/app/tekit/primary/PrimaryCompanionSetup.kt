@@ -42,8 +42,19 @@ internal sealed interface CompanionSetupCompletion {
     data class Failed(val message: String) : CompanionSetupCompletion
 }
 
-internal class CompanionRemovalRecordWriteException(cause: RuntimeException) :
-    Exception("Could not save the confirmed Companion removal", cause)
+internal sealed interface CompanionRemovalCompletion {
+    data object Removed : CompanionRemovalCompletion
+    data class RemovedWithUnsavedRecord(val failure: RuntimeException) : CompanionRemovalCompletion
+
+    data class Incomplete(val reply: CompanionRemoveResult) : CompanionRemovalCompletion {
+        val unconfirmed = reply.failures.any { it.error.code == ErrorCode.TIMEOUT }
+    }
+
+    data class Failed(val failure: Exception) : CompanionRemovalCompletion {
+        val unconfirmed = failure is RpcException &&
+            (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL)
+    }
+}
 
 /** Owns Main User Companion setup, removal and the installation record. */
 internal class PrimaryCompanionSetup(
@@ -255,38 +266,46 @@ internal class PrimaryCompanionSetup(
     }
 
     /** Saves manual-only setup before dispatch and records confirmed removal before returning. */
-    suspend fun remove(): CompanionRemoveResult {
-        val removal = record.withStateLock {
-            val attachment = daemonSession.requireReadyAttachment()
-            val running = operation.value
-            if (running == CompanionOperation.REMOVE) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 移除正在进行")
+    suspend fun remove(): CompanionRemovalCompletion =
+        try {
+            val removal = record.withStateLock {
+                val attachment = daemonSession.requireReadyAttachment()
+                val running = operation.value
+                if (running == CompanionOperation.REMOVE) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 移除正在进行")
+                }
+                record.persist { it.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY) }
+                if (running == CompanionOperation.SETUP) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 正在设置，请在设置结束后重试移除")
+                }
+                scope.async(start = CoroutineStart.LAZY) {
+                    runRemoval(attachment)
+                }.reserve(CompanionOperation.REMOVE)
             }
-            record.persist { it.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY) }
-            if (running == CompanionOperation.SETUP) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 正在设置，请在设置结束后重试移除")
-            }
-            scope.async(start = CoroutineStart.LAZY) {
-                runRemoval(attachment)
-            }.reserve(CompanionOperation.REMOVE)
+            removal.start()
+            removal.await()
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            CompanionRemovalCompletion.Failed(failure)
         }
-        removal.start()
-        return removal.await()
+
+    private suspend fun runRemoval(attachment: Attachment): CompanionRemovalCompletion {
+        val reply = daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
+        return if (reply.failures.isEmpty()) {
+            saveConfirmedRemoval()
+        } else {
+            CompanionRemovalCompletion.Incomplete(reply)
+        }
     }
 
-    private suspend fun runRemoval(attachment: Attachment): CompanionRemoveResult {
-        val result = daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
-        if (result.failures.isEmpty()) saveConfirmedRemoval()
-        return result
-    }
-
-    private suspend fun saveConfirmedRemoval() {
+    private suspend fun saveConfirmedRemoval(): CompanionRemovalCompletion {
         record.withStateLock {
             // Binder death may arrive after the package manager confirms removal.
             removedCompanionSessionId = companionSession.value?.id
             companionObservedAfterRemoval = false
         }
-        try {
+        return try {
             retryConfirmedRecordWrite {
                 record.withStateLock {
                     // A new verified peer confirms installation even if it disconnects during a retry.
@@ -303,10 +322,11 @@ internal class PrimaryCompanionSetup(
                     }
                 }
             }
+            CompanionRemovalCompletion.Removed
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: RuntimeException) {
-            throw CompanionRemovalRecordWriteException(failure)
+            CompanionRemovalCompletion.RemovedWithUnsavedRecord(failure)
         }
     }
 

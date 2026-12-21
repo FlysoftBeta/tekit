@@ -103,7 +103,7 @@ class SelfUpdateTest {
         }
 
         assertEquals(ErrorCode.PROTOCOL, failure.code)
-        assertTrue(failure.code.updateInstallUnconfirmed)
+        assertTrue(SelfUpdateCompletion.Failed(failure).unconfirmed)
     }
 
     @Test
@@ -116,7 +116,7 @@ class SelfUpdateTest {
         }
 
         assertEquals(ErrorCode.PROTOCOL, failure.code)
-        assertTrue(failure.code.updateInstallUnconfirmed)
+        assertTrue(SelfUpdateCompletion.Failed(failure).unconfirmed)
     }
 
     private fun candidate(

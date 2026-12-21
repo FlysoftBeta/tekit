@@ -638,8 +638,8 @@ class PrimaryDaemonSessionTest {
         val setupCall = daemon.next(Methods.CompanionSetup)
 
         assertEquals(CompanionSetupCompletion.Failed("域外 Companion 设置正在进行"), setup.retry())
-        val failure = runCatching { setup.remove() }.exceptionOrNull() as RpcException
-        assertEquals(ErrorCode.UNAVAILABLE, failure.code)
+        val failure = setup.remove() as CompanionRemovalCompletion.Failed
+        assertEquals(ErrorCode.UNAVAILABLE, (failure.failure as RpcException).code)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
         assertTrue(daemon.calls.tryReceive().isFailure)
 

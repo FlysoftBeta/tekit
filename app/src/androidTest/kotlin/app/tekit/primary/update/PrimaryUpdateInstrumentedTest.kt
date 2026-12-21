@@ -194,13 +194,10 @@ class PrimaryUpdateInstrumentedTest {
             val attachment = DaemonRegistry.Attachment(service, 1L)
             val daemon = DaemonClient({ attachment }, { attachment })
             val update = SelfUpdate(app, record, updateScope, { daemon }, { error(it) })
-            val failure = try {
-                update.update(archive) { error("Unexpected update volume $it") }
-                error("Primary received an install success despite the lost reply")
-            } catch (failure: RpcException) {
-                failure
-            }
-            assertEquals(ErrorCode.DISCONNECTED, failure.code)
+            val result = update.applyPackage(archive) { error("Unexpected update volume $it") }
+            check(result is SelfUpdateCompletion.Failed) { "Primary reported success despite the lost reply" }
+            assertTrue(result.unconfirmed)
+            assertEquals(ErrorCode.DISCONNECTED, (result.failure as RpcException).code)
             val pending = checkNotNull(pendingAtDispatch) { "The receiver never consumed the update" }
             assertEquals(pending, record.state.update)
             val saved = savedState(app)
