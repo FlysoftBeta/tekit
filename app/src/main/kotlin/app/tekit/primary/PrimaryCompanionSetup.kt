@@ -172,9 +172,8 @@ internal class PrimaryCompanionSetup(
             removedCompanionSessionId = companionSession.value?.id
             companionObservedAfterRemoval = false
         }
-        var retriesLeft = REMOVAL_RECORD_RETRIES
-        while (true) {
-            try {
+        try {
+            retryConfirmedRecordWrite {
                 record.withStateLock {
                     // A new verified peer confirms installation even if it disconnects during a retry.
                     val sessionId = companionSession.value?.id
@@ -189,16 +188,11 @@ internal class PrimaryCompanionSetup(
                         )
                     }
                 }
-                return
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: RuntimeException) {
-                if (failure.cause !is IOException || retriesLeft == 0) {
-                    throw CompanionRemovalRecordWriteException(failure)
-                }
             }
-            retriesLeft--
-            delay(REMOVAL_RECORD_RETRY_MS)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RuntimeException) {
+            throw CompanionRemovalRecordWriteException(failure)
         }
     }
 
@@ -211,24 +205,40 @@ internal class PrimaryCompanionSetup(
             return "域外 Companion 设置失败：${failure.describe()}"
         }
         CompanionSetupTrigger.resultMessage(result)?.let { return it }
-        return record.withStateLock {
-            if (daemonSession.readyAttachment() !== attachment) {
-                return@withStateLock "daemon 连接已变化，无法确认域外 Companion 设置"
+        return try {
+            retryConfirmedRecordWrite {
+                record.withStateLock {
+                    if (daemonSession.readyAttachment() !== attachment) {
+                        return@withStateLock "daemon 连接已变化，无法确认域外 Companion 设置"
+                    }
+                    record.persist { CompanionSetupTrigger.afterResult(it, result) }
+                    null
+                }
             }
-            try {
-                record.persist { CompanionSetupTrigger.afterResult(it, result) }
-                null
-            } catch (failure: RuntimeException) {
-                "保存状态失败：${failure.describe()}"
-            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RuntimeException) {
+            "保存已确认的域外 Companion 设置结果失败：${failure.describe()}"
         }
+    }
+
+    private suspend fun <T> retryConfirmedRecordWrite(write: () -> T): T {
+        repeat(CONFIRMED_RECORD_RETRIES) {
+            try {
+                return write()
+            } catch (failure: RuntimeException) {
+                if (failure is CancellationException || failure.cause !is IOException) throw failure
+            }
+            delay(CONFIRMED_RECORD_RETRY_MS)
+        }
+        return write()
     }
 
     private companion object {
         const val TAG = "PrimaryCompanionSetup"
         const val INSTALLATION_OBSERVATION_RETRY_MS = 5_000L
-        const val REMOVAL_RECORD_RETRIES = 2
-        const val REMOVAL_RECORD_RETRY_MS = 1_000L
+        const val CONFIRMED_RECORD_RETRIES = 2
+        const val CONFIRMED_RECORD_RETRY_MS = 1_000L
         // Covers the daemon's main Companion install and its post-install ensure pass.
         const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
         // Covers the exclusive wait, the uninstall observer and the package readback.
@@ -241,8 +251,8 @@ internal class PrimaryCompanionSetup(
  *
  * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
  * can request setup automatically after a successful handshake if this process has yet to request
- * setup. An empty failure list records DONE, while a failed or uncertain reply keeps PENDING for
- * the next process or an explicit retry.
+ * setup. Saving a confirmed setup changes PENDING to DONE, while a failed or uncertain reply
+ * keeps PENDING for the next process or an explicit retry.
  */
 internal object CompanionSetupTrigger {
     fun shouldRequest(

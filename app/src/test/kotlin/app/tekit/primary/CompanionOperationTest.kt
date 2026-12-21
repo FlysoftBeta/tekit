@@ -50,7 +50,7 @@ class CompanionOperationTest {
     private val stateFile get() = temp.root.resolve(AppStateStore.FILE_NAME)
 
     @Test
-    fun `automatic setup stays visible until the daemon result is saved`() =
+    fun `automatic setup stays reserved until the confirmed result is saved after an IO failure`() =
         withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING)) { fixture, controller ->
             assertNull(controller.operation.value)
             val daemon = fixture.attachReady(1)
@@ -58,10 +58,21 @@ class CompanionOperationTest {
             assertEquals(CompanionOperation.SETUP, controller.operation.value)
             assertEquals(CompanionSetupIntent.PENDING, savedIntent())
 
+            val blocker = blockRecordWrites()
             setup.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-            controller.operation.first { it == null }
+            advanceTimeBy(1_999)
+            runCurrent()
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+            assertEquals(CompanionSetupIntent.PENDING, savedIntent())
+            assertFalse(savedState().companionInstalled)
+
+            unblockRecordWrites(blocker)
+            advanceTimeBy(1)
+            runCurrent()
+            assertNull(controller.operation.value)
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
             assertTrue(savedState().companionInstalled)
+            assertTrue(daemon.calls.tryReceive().isFailure)
         }
 
     @Test
@@ -77,6 +88,81 @@ class CompanionOperationTest {
         assertEquals(CompanionSetupIntent.PENDING, savedIntent())
         assertFalse(savedState().companionInstalled)
     }
+
+    @Test
+    fun `confirmed setup reports a persistent local write failure when its retries expire`() =
+        withController { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val call = daemon.next(Methods.CompanionSetup)
+            blockRecordWrites()
+            call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            advanceTimeBy(1_999)
+            runCurrent()
+            assertFalse(setup.isCompleted)
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+            assertEquals("域外 Companion 设置正在进行", controller.retry())
+
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(setup.isCompleted)
+            assertTrue(setup.await()?.startsWith("保存已确认的域外 Companion 设置结果失败：") == true)
+            assertEquals(CompanionSetupIntent.PENDING, savedIntent())
+            assertFalse(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+        }
+
+    @Test
+    fun `confirmed setup cannot save on a replacement ready attachment after a write failure`() =
+        withController { fixture, controller ->
+            val original = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val call = original.next(Methods.CompanionSetup)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+
+            unblockRecordWrites(blocker)
+            val replacement = fixture.attachReady(2)
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(setup.isCompleted)
+            assertEquals("daemon 连接已变化，无法确认域外 Companion 设置", setup.await())
+            assertEquals(CompanionSetupIntent.PENDING, savedIntent())
+            assertFalse(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+            assertTrue(original.calls.tryReceive().isFailure)
+            assertTrue(replacement.calls.tryReceive().isFailure)
+        }
+
+    @Test
+    fun `a setup record retry preserves manual only intent saved during the retry wait`() =
+        withController { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val call = daemon.next(Methods.CompanionSetup)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+
+            unblockRecordWrites(blocker)
+            val removal = runCatching { controller.remove() }.exceptionOrNull() as RpcException
+            assertEquals(ErrorCode.UNAVAILABLE, removal.code)
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(setup.isCompleted)
+            assertNull(setup.await())
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+            assertTrue(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+        }
 
     @Test
     fun `removal outlives its page and excludes setup and a second removal`() = withController { fixture, controller ->

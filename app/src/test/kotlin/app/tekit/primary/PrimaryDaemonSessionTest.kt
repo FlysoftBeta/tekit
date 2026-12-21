@@ -586,7 +586,7 @@ class PrimaryDaemonSessionTest {
     }
 
     @Test
-    fun explicitSetupReportsFailureToSaveDone() = withSession { fixture ->
+    fun explicitSetupRecoversAfterStoreCleanupRemovesTheBlockedTempPath() = withSession { fixture ->
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val store = AppStateStore(file)
         store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
@@ -600,10 +600,14 @@ class PrimaryDaemonSessionTest {
         coroutineScope {
             val waiting = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
             val call = daemon.next(Methods.CompanionSetup)
-            temp.newFolder("${file.name}.tmp")
+            val blocker = temp.newFolder("${file.name}.tmp")
             call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-            assertTrue(waiting.await()?.startsWith("保存状态失败：") == true)
-            assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
+            assertNull(waiting.await())
+            assertFalse(blocker.exists())
+            val saved = AppStateCodec.decode(file.readText())
+            assertEquals(CompanionSetupIntent.DONE, saved.companionSetupIntent)
+            assertTrue(saved.companionInstalled)
+            assertTrue(daemon.calls.tryReceive().isFailure)
         }
     }
 

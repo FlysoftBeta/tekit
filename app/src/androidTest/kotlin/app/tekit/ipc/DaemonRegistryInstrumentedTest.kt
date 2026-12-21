@@ -251,7 +251,16 @@ class DaemonRegistryInstrumentedTest {
             )
             store.loadOrSeed(pending)
             var published = AppState()
-            val record = PrimaryState(store, scope, { published }, { state, _ -> published = state }) { error(it) }
+            val temp = directory.resolve("${file.name}.tmp")
+            var stagedWriteFailure = false
+            val record = PrimaryState(store, scope, { published }, { state, initial ->
+                published = state
+                if (!initial && state == pending && !stagedWriteFailure) {
+                    // After retry saves PENDING, block the first result write. Store cleanup removes the empty directory.
+                    check(temp.mkdir())
+                    stagedWriteFailure = true
+                }
+            }) { error(it) }
             record.start {}
             assertNull(withTimeout(WAIT_MS) { record.awaitLoad() })
 
@@ -299,6 +308,8 @@ class DaemonRegistryInstrumentedTest {
                 assertRecord(pending)
 
                 assertNull(withTimeout(WAIT_MS) { setup.retry() })
+                assertTrue("The setup result must encounter a blocked temporary file", stagedWriteFailure)
+                assertFalse("The recovered save must leave no temporary file", temp.exists())
                 assertRecord(pending.copy(companionSetupIntent = CompanionSetupIntent.DONE, companionInstalled = true))
                 assertEquals(
                     rehandshakeCalls + Methods.CompanionSetup.name,
