@@ -9,6 +9,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.sharing.CompanionSession
+import app.tekit.sharing.PrimarySharingView
 import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
@@ -78,13 +79,11 @@ class CompanionOperationTest {
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
             assertTrue(savedState().companionInstalled)
             assertTrue(daemon.calls.tryReceive().isFailure)
-            assertEquals(listOf(1L), offers)
-            assertTrue(controller.canConnectAfterAutomaticSetup(1))
+            assertEquals(listOf(PrimarySharingView.Inactive), offers)
 
             fixture.attachReady(2)
             runCurrent()
-            assertEquals(listOf(1L), offers)
-            assertFalse(controller.canConnectAfterAutomaticSetup(1))
+            assertEquals(listOf(PrimarySharingView.Inactive), offers)
         }
 
     @Test
@@ -133,6 +132,221 @@ class CompanionOperationTest {
     }
 
     @Test
+    fun `automatic setup expires its handoff when Daemon changes during the grant read`() {
+        lateinit var replaceDaemon: () -> Unit
+        var reads = 0
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING),
+            readSharing = {
+                reads++
+                replaceDaemon()
+                PrimarySharingView.Inactive
+            },
+        ) { fixture, controller ->
+            replaceDaemon = { fixture.attach(FakeDaemon(), 2) }
+            val offers = observeConnectionOffers(controller)
+            val daemon = fixture.attachReady(1)
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertEquals(1, reads)
+            assertTrue(offers.isEmpty())
+        }
+    }
+
+    @Test
+    fun `explicit setup only offers an inactive grant to an eligible window`() {
+        var sharing = PrimarySharingView.Inactive
+        var reads = 0
+        var foreground = true
+        var pauseDuringRead = false
+        var announced = false
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
+            readSharing = {
+                assertEquals(CompanionSetupIntent.DONE, savedIntent())
+                assertTrue(announced)
+                reads++
+                if (pauseDuringRead) foreground = false
+                sharing
+            },
+        ) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            suspend fun completeSetup(): CompanionSetupCompletion {
+                announced = false
+                val setup = async(start = CoroutineStart.UNDISPATCHED) {
+                    controller.retry(onInstalled = { announced = true }, windowEligible = { foreground })
+                }
+                daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+                return setup.await().also { assertTrue(announced) }
+            }
+
+            for (view in PrimarySharingView.entries) {
+                sharing = view
+                assertEquals(
+                    CompanionSetupCompletion.Completed(view.takeIf { it == PrimarySharingView.Inactive }),
+                    completeSetup(),
+                )
+            }
+            assertEquals(PrimarySharingView.entries.size, reads)
+            sharing = PrimarySharingView.Inactive
+            pauseDuringRead = true
+            assertEquals(CompanionSetupCompletion.Completed(null), completeSetup())
+            assertEquals(PrimarySharingView.entries.size + 1, reads)
+            assertEquals(CompanionSetupCompletion.Completed(null), completeSetup())
+            assertEquals(PrimarySharingView.entries.size + 1, reads)
+        }
+    }
+
+    @Test
+    fun `cancelling the window during the grant read keeps the installation and drops the handoff`() {
+        lateinit var cancelRequest: () -> Unit
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
+            readSharing = {
+                cancelRequest()
+                PrimarySharingView.Inactive
+            },
+        ) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry { true } }
+            cancelRequest = { setup.cancel() }
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            setup.join()
+
+            assertTrue(setup.isCancelled)
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertTrue(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+        }
+    }
+
+    @Test
+    fun `installation readback keeps evidence on failure and clears Home on confirmed absence`() {
+        val initial = AppState(
+            companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
+            companionInstalled = true,
+            dockOpenMode = DockOpenMode.HOME,
+        )
+        val publications = mutableListOf<AppState>()
+        withController(initial, onPublish = { publications += it }) { fixture, controller ->
+            controller.refreshInstallation()
+            runCurrent()
+            val daemon = fixture.attachReady(1)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+            publications.clear()
+
+            controller.refreshInstallation()
+            val unchanged = daemon.next(Methods.CompanionInstalled)
+            controller.refreshInstallation()
+            runCurrent()
+            assertTrue(daemon.calls.tryReceive().isFailure)
+            unchanged.success(Methods.CompanionInstalled, true)
+            runCurrent()
+            assertTrue(publications.isEmpty())
+
+            controller.refreshInstallation()
+            daemon.next(Methods.CompanionInstalled).fail(ErrorCode.UNAVAILABLE)
+            runCurrent()
+            assertEquals(initial, savedState())
+            assertTrue(publications.isEmpty())
+
+            controller.refreshInstallation()
+            daemon.next(Methods.CompanionInstalled).success(Methods.CompanionInstalled, false)
+            runCurrent()
+            val absent = initial.copy(companionInstalled = false, dockOpenMode = DockOpenMode.OFF)
+            assertEquals(absent, savedState())
+            assertEquals(listOf(absent), publications)
+        }
+    }
+
+    @Test
+    fun `a replacement Daemon can confirm presence while an older read is outstanding`() =
+        withController(
+            AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY, dockOpenMode = DockOpenMode.OVERLAY),
+        ) { fixture, controller ->
+            val original = fixture.attachReady(1)
+            controller.refreshInstallation()
+            val stale = original.next(Methods.CompanionInstalled)
+
+            val replacement = fixture.attachReady(2)
+            controller.refreshInstallation()
+            replacement.next(Methods.CompanionInstalled).success(Methods.CompanionInstalled, true)
+            runCurrent()
+            stale.success(Methods.CompanionInstalled, false)
+            runCurrent()
+
+            assertTrue(savedState().companionInstalled)
+            assertEquals(DockOpenMode.OVERLAY, savedState().dockOpenMode)
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+        }
+
+    @Test
+    fun `installation reads cannot overwrite a completed setup or removal`() =
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            controller.refreshInstallation()
+            val staleAbsence = daemon.next(Methods.CompanionInstalled)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val setupCall = daemon.next(Methods.CompanionSetup)
+            controller.refreshInstallation()
+            runCurrent()
+            assertTrue(daemon.calls.tryReceive().isFailure)
+
+            setupCall.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
+            staleAbsence.success(Methods.CompanionInstalled, false)
+            runCurrent()
+            assertTrue(savedState().companionInstalled)
+
+            controller.refreshInstallation()
+            val stalePresence = daemon.next(Methods.CompanionInstalled)
+            controller.completeRemoval(daemon)
+            stalePresence.success(Methods.CompanionInstalled, true)
+            runCurrent()
+            assertFalse(savedState().companionInstalled)
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+        }
+
+    @Test
+    fun `a complete peer lifetime between observations invalidates an earlier absence read`() {
+        var lastPeer = 0L
+        val installed = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
+        withController(installed, lastSessionId = { lastPeer }) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            controller.refreshInstallation()
+            val stale = daemon.next(Methods.CompanionInstalled)
+            lastPeer++
+            stale.success(Methods.CompanionInstalled, false)
+            runCurrent()
+            assertEquals(installed, savedState())
+        }
+    }
+
+    @Test
+    fun `an observed Companion connection supersedes an earlier installation read`() {
+        val sessions = MutableStateFlow<CompanionSession?>(null)
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY), sessions) { fixture, controller ->
+            controller.observeConnection()
+            val daemon = fixture.attachReady(1)
+            controller.refreshInstallation()
+            val stale = daemon.next(Methods.CompanionInstalled)
+            sessions.value = CompanionSession(1, false)
+            runCurrent()
+            assertTrue(savedState().companionInstalled)
+            controller.refreshInstallation()
+            runCurrent()
+            assertTrue(daemon.calls.tryReceive().isFailure)
+
+            sessions.value = null
+            stale.success(Methods.CompanionInstalled, false)
+            runCurrent()
+            assertTrue(savedState().companionInstalled)
+        }
+    }
+
+    @Test
     fun `manual setup is visible before dispatch and clears after an RPC failure`() = withController { fixture, controller ->
         val daemon = fixture.attachReady(1)
         val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
@@ -140,7 +354,7 @@ class CompanionOperationTest {
         assertTrue(daemon.calls.tryReceive().isFailure)
 
         daemon.next(Methods.CompanionSetup).fail(ErrorCode.INTERNAL)
-        assertTrue(setup.await()?.startsWith("域外 Companion 设置失败：") == true)
+        assertTrue((setup.await() as CompanionSetupCompletion.Failed).message.startsWith("域外 Companion 设置失败："))
         assertNull(controller.operation.value)
         assertEquals(CompanionSetupIntent.PENDING, savedIntent())
         assertFalse(savedState().companionInstalled)
@@ -158,12 +372,12 @@ class CompanionOperationTest {
             runCurrent()
             assertFalse(setup.isCompleted)
             assertEquals(CompanionOperation.SETUP, controller.operation.value)
-            assertEquals("域外 Companion 设置正在进行", controller.retry())
+            assertEquals(CompanionSetupCompletion.Failed("域外 Companion 设置正在进行"), controller.retry())
 
             advanceTimeBy(1)
             runCurrent()
             assertTrue(setup.isCompleted)
-            assertTrue(setup.await()?.startsWith("保存已确认的域外 Companion 设置结果失败：") == true)
+            assertTrue((setup.await() as CompanionSetupCompletion.Failed).message.startsWith("保存已确认的域外 Companion 设置结果失败："))
             assertEquals(CompanionSetupIntent.PENDING, savedIntent())
             assertFalse(savedState().companionInstalled)
             assertNull(controller.operation.value)
@@ -187,7 +401,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
             assertTrue(setup.isCompleted)
-            assertEquals("daemon 连接已变化，无法确认域外 Companion 设置", setup.await())
+            assertEquals(CompanionSetupCompletion.Failed("daemon 连接已变化，无法确认域外 Companion 设置"), setup.await())
             assertEquals(CompanionSetupIntent.PENDING, savedIntent())
             assertFalse(savedState().companionInstalled)
             assertNull(controller.operation.value)
@@ -214,7 +428,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
             assertTrue(setup.isCompleted)
-            assertNull(setup.await())
+            assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
             assertNull(controller.operation.value)
@@ -239,7 +453,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
 
-            assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+            assertEquals(CompanionSetupCompletion.Failed(SETUP_FAILURE_MESSAGE), setup.await())
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
             assertNull(controller.operation.value)
@@ -262,7 +476,7 @@ class CompanionOperationTest {
             advanceTimeBy(1_000)
             runCurrent()
 
-            assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+            assertEquals(CompanionSetupCompletion.Failed(SETUP_FAILURE_MESSAGE), setup.await())
             assertEquals(CompanionSetupIntent.PENDING, savedIntent())
             assertFalse(savedState().companionInstalled)
             assertNull(controller.operation.value)
@@ -282,7 +496,7 @@ class CompanionOperationTest {
                 val publicationsBeforeReply = published.size
                 call.success(Methods.CompanionSetup, failedSetup(installationConfirmed))
 
-                assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+                assertEquals(CompanionSetupCompletion.Failed(SETUP_FAILURE_MESSAGE), setup.await())
                 assertEquals(publicationsBeforeReply, published.size)
                 assertEquals(pending, savedState())
                 assertNull(controller.operation.value)
@@ -302,7 +516,7 @@ class CompanionOperationTest {
 
         page.cancelAndJoin()
         assertEquals(CompanionOperation.REMOVE, controller.operation.value)
-        assertEquals("域外 Companion 移除正在进行，请在移除结束后重试设置", controller.retry())
+        assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
         val duplicate = runCatching { controller.remove() }.exceptionOrNull() as RpcException
         assertEquals(ErrorCode.UNAVAILABLE, duplicate.code)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
@@ -312,7 +526,7 @@ class CompanionOperationTest {
         controller.operation.first { it == null }
         val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
         daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-        assertNull(setup.await())
+        assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
         assertNull(controller.operation.value)
         assertEquals(CompanionSetupIntent.DONE, savedIntent())
         runCurrent()
@@ -569,7 +783,7 @@ class CompanionOperationTest {
             runCurrent()
             assertFalse(removal.isCompleted)
             assertEquals(CompanionOperation.REMOVE, controller.operation.value)
-            assertEquals("域外 Companion 移除正在进行，请在移除结束后重试设置", controller.retry())
+            assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
             val duplicate = runCatching { controller.remove() }.exceptionOrNull() as RpcException
             assertEquals(ErrorCode.UNAVAILABLE, duplicate.code)
 
@@ -595,7 +809,7 @@ class CompanionOperationTest {
             val replacement = fixture.attachReady(2)
 
             assertEquals(CompanionOperation.REMOVE, controller.operation.value)
-            assertEquals("域外 Companion 移除正在进行，请在移除结束后重试设置", controller.retry())
+            assertEquals(CompanionSetupCompletion.Failed("域外 Companion 移除正在进行，请在移除结束后重试设置"), controller.retry())
             assertTrue(replacement.calls.tryReceive().isFailure)
             oldCall.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
             assertEquals(ErrorCode.DISCONNECTED, (removal.await().exceptionOrNull() as RpcException).code)
@@ -653,6 +867,8 @@ class CompanionOperationTest {
         sessions: MutableStateFlow<CompanionSession?> = MutableStateFlow(null),
         onPublish: (AppState) -> Unit = {},
         onError: (String) -> Unit = { error(it) },
+        readSharing: () -> PrimarySharingView = { PrimarySharingView.Inactive },
+        lastSessionId: () -> Long = { 0L },
         test: suspend TestScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
     ) = runTest(timeout = 5.seconds) {
         val appScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
@@ -661,9 +877,12 @@ class CompanionOperationTest {
             val store = AppStateStore(stateFile)
             store.loadOrSeed(initial)
             val record = fixture.startRecord(store, onPublish)
-            val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessions) { message, _ ->
-                onError(message)
-            }
+            val controller = PrimaryCompanionSetup(
+                appScope, record, fixture.session, sessions,
+                reportError = { message, _ -> onError(message) },
+                readSharing = readSharing,
+                lastSessionId = lastSessionId,
+            )
             fixture.onReady = controller::onDaemonReady
             test(fixture, controller)
         } finally {
@@ -688,12 +907,12 @@ class CompanionOperationTest {
         installationConfirmed,
     )
 
-    private fun TestScope.observeConnectionOffers(controller: PrimaryCompanionSetup): List<Long> {
-        val offers = mutableListOf<Long>()
+    private fun TestScope.observeConnectionOffers(controller: PrimaryCompanionSetup): List<PrimarySharingView> {
+        val offers = mutableListOf<PrimarySharingView>()
         backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            controller.automaticConnectionOffers.collect { generation ->
+            controller.automaticConnectionOffers { true }.collect { sharing ->
                 assertNull(controller.operation.value)
-                offers += generation
+                offers += sharing
             }
         }
         return offers

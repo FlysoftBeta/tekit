@@ -32,6 +32,7 @@ class MutatingMethodsTest {
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to true,
             Methods.UpdateInstall.name to true,
+            Methods.CompanionInstalled.name to false,
             Methods.CompanionSetup.name to true,
             Methods.CompanionRemove.name to true,
             Methods.ManagedProfileDelete.name to true,

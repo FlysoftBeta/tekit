@@ -42,6 +42,9 @@ internal class PrimaryProfileConnection(
     private var bindAttempt = 0L
     private var lastBoundAttempt = 0L
 
+    /** Retains the last accepted ID even if a short-lived peer disconnects between observations. */
+    val lastCompanionSessionId: Long get() = synchronized(peerLock) { lastBoundAttempt }
+
     @Volatile
     private var coreTun = CORE_STOPPED
 

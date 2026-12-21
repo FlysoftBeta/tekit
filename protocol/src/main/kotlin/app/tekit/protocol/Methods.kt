@@ -61,10 +61,10 @@ object Methods {
     /** The APK travels as the `IDaemonService.callWithFile` descriptor, which may be a pipe. */
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateInstallReceipt.serializer())
 
-    /**
-     * Installs and configures the main-user Companion and the main-user VPN protection as one
-     * callee-scheduled operation. Repeated on an already configured state; no step parameters.
-     */
+    /** Reads the installed bit of app.tekit in Main User, including a hidden installation. */
+    val CompanionInstalled = Method("companion.installed", Unit.serializer(), Boolean.serializer())
+
+    /** Installs and configures Companion in Main User and reports the verified result. */
     val CompanionSetup =
         Method("companion.setup", Unit.serializer(), CompanionSetupResult.serializer())
 

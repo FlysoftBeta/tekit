@@ -24,6 +24,7 @@ import app.tekit.currentUserId
 import app.tekit.ipc.testfixture.FirstRegistryBinderService
 import app.tekit.ipc.testfixture.RegistryHandshakeFixture
 import app.tekit.ipc.testfixture.SecondRegistryBinderService
+import app.tekit.primary.CompanionSetupCompletion
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.primary.PrimaryCompanionSetup
 import app.tekit.primary.PrimaryDaemonSession
@@ -42,7 +43,6 @@ import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
-import app.tekit.ui.runCompanionSetupAndConnect
 import java.io.Closeable
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -252,6 +252,7 @@ class DaemonRegistryInstrumentedTest {
                 dockOpenMode = DockOpenMode.OVERLAY,
             )
             val confirmedPending = pending.copy(companionInstalled = true)
+            val completed = confirmedPending.copy(companionSetupIntent = CompanionSetupIntent.DONE)
             store.loadOrSeed(pending)
             var published = AppState()
             val temp = directory.resolve("${file.name}.tmp")
@@ -276,9 +277,17 @@ class DaemonRegistryInstrumentedTest {
             lateinit var setup: PrimaryCompanionSetup
             val session = PrimaryDaemonSession(scope, { record.state.toDevicePolicy() }, { setup.onDaemonReady(it) })
             val setupError = CompletableDeferred<Pair<String, DaemonRegistry.Attachment?>>()
-            setup = PrimaryCompanionSetup(scope, record, session, MutableStateFlow(null)) { message, attachment ->
-                setupError.complete(message to attachment)
-            }
+            var sharingReads = 0
+            setup = PrimaryCompanionSetup(
+                scope, record, session, MutableStateFlow(null),
+                reportError = { message, attachment -> setupError.complete(message to attachment) },
+                lastSessionId = { 0L },
+                readSharing = {
+                    sharingReads++
+                    assertRecord(completed)
+                    PrimarySharingView.Inactive
+                },
+            )
             setup.observeConnection()
             session.start()
             FixtureBinding(
@@ -311,44 +320,25 @@ class DaemonRegistryInstrumentedTest {
                 assertEquals(rehandshakeCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
                 assertRecord(pending)
 
-                val handoffs = mutableListOf<PrimarySharingView>()
-                var partialError: String? = null
-                withTimeout(WAIT_MS) {
-                    runCompanionSetupAndConnect(
-                        retry = setup::retry,
-                        showSetupResult = {
-                            assertRecord(confirmedPending)
-                            partialError = it
-                        },
-                        canConnect = { setup.canConnectAfterSetup },
-                        readSharing = { error("Incomplete setup must not read the sharing grant") },
-                        connect = { handoffs += it },
-                    )
-                }
-                assertEquals("域外 Companion 设置未完成，1 项失败：IO_ERROR：fixture post-install write failed", partialError)
-                assertTrue("Incomplete setup must leave the handoff idle", handoffs.isEmpty())
+                val partial = withTimeout(WAIT_MS) { setup.retry { true } }
+                assertEquals(
+                    CompanionSetupCompletion.Failed("域外 Companion 设置未完成，1 项失败：IO_ERROR：fixture post-install write failed"),
+                    partial,
+                )
+                assertRecord(confirmedPending)
+                assertEquals("Incomplete setup must leave the handoff idle", 0, sharingReads)
                 // The confirmed record, ready Daemon and idle operation allow Settings to offer reinstall.
                 assertTrue(session.hasLiveReadyAttachment())
                 assertNull(setup.operation.value)
-                assertFalse(setup.canConnectAfterAutomaticSetup(attachment.generation))
                 val partialSetupCalls = rehandshakeCalls + Methods.CompanionSetup.name
                 assertEquals(partialSetupCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
 
-                val completed = confirmedPending.copy(companionSetupIntent = CompanionSetupIntent.DONE)
                 blockResultWrite = true
-                withTimeout(WAIT_MS) {
-                    runCompanionSetupAndConnect(
-                        retry = setup::retry,
-                        showSetupResult = { assertNull(it) },
-                        canConnect = { setup.canConnectAfterSetup },
-                        readSharing = {
-                            assertRecord(completed)
-                            PrimarySharingView.Inactive
-                        },
-                        connect = { handoffs += it },
-                    )
-                }
-                assertEquals(listOf(PrimarySharingView.Inactive), handoffs)
+                assertEquals(
+                    CompanionSetupCompletion.Completed(PrimarySharingView.Inactive),
+                    withTimeout(WAIT_MS) { setup.retry { true } },
+                )
+                assertEquals(1, sharingReads)
                 assertTrue("The setup result must encounter a blocked temporary file", stagedWriteFailure)
                 assertFalse("The recovered save must leave no temporary file", temp.exists())
                 assertRecord(completed)

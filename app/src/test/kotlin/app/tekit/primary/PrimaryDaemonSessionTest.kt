@@ -527,7 +527,7 @@ class PrimaryDaemonSessionTest {
         fixture.attach(daemon, 1)
         daemon.answerIdentity()
         val policy = daemon.next(Methods.SystemPolicy)
-        assertEquals(NEEDS_DAEMON, setup.retry())
+        assertEquals(CompanionSetupCompletion.Failed(NEEDS_DAEMON), setup.retry())
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, record.state.companionSetupIntent)
         policy.success(Methods.SystemPolicy, Unit)
         daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
@@ -546,11 +546,13 @@ class PrimaryDaemonSessionTest {
                     installationConfirmed = true,
                 ),
             )
-            assertEquals("域外 Companion 设置未完成，1 项失败：UNAVAILABLE：management is unavailable", failed.await())
+            assertEquals(
+                CompanionSetupCompletion.Failed("域外 Companion 设置未完成，1 项失败：UNAVAILABLE：management is unavailable"),
+                failed.await(),
+            )
             val partial = AppStateCodec.decode(file.readText())
             assertEquals(CompanionSetupIntent.PENDING, partial.companionSetupIntent)
             assertTrue(partial.companionInstalled)
-            assertFalse(setup.canConnectAfterAutomaticSetup(1))
 
             val replacement = FakeDaemon()
             val attachment = fixture.attach(replacement, 2)
@@ -560,7 +562,7 @@ class PrimaryDaemonSessionTest {
 
             val completed = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
             replacement.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-            assertNull(completed.await())
+            assertEquals(CompanionSetupCompletion.Completed(null), completed.await())
             assertEquals(
                 partial.copy(companionSetupIntent = CompanionSetupIntent.DONE),
                 AppStateCodec.decode(file.readText()),
@@ -589,7 +591,7 @@ class PrimaryDaemonSessionTest {
             replacement.completeHandshake()
             fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
             late.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-            assertTrue(waiting.await()?.contains("the daemon attachment has changed") == true)
+            assertTrue((waiting.await() as CompanionSetupCompletion.Failed).message.contains("the daemon attachment has changed"))
             assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
         }
     }
@@ -611,7 +613,7 @@ class PrimaryDaemonSessionTest {
             val call = daemon.next(Methods.CompanionSetup)
             val blocker = temp.newFolder("${file.name}.tmp")
             call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
-            assertNull(waiting.await())
+            assertEquals(CompanionSetupCompletion.Completed(null), waiting.await())
             assertFalse(blocker.exists())
             val saved = AppStateCodec.decode(file.readText())
             assertEquals(CompanionSetupIntent.DONE, saved.companionSetupIntent)
@@ -635,7 +637,7 @@ class PrimaryDaemonSessionTest {
         permissions.success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
         val setupCall = daemon.next(Methods.CompanionSetup)
 
-        assertEquals("域外 Companion 设置正在进行", setup.retry())
+        assertEquals(CompanionSetupCompletion.Failed("域外 Companion 设置正在进行"), setup.retry())
         val failure = runCatching { setup.remove() }.exceptionOrNull() as RpcException
         assertEquals(ErrorCode.UNAVAILABLE, failure.code)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
@@ -725,7 +727,12 @@ class PrimaryDaemonSessionTest {
     }
 
     private fun PrimaryDaemonFixture.createCompanionSetup(record: PrimaryState): PrimaryCompanionSetup =
-        PrimaryCompanionSetup(scope, record, session, MutableStateFlow(null)) { message, _ -> error(message) }
+        PrimaryCompanionSetup(
+            scope, record, session, MutableStateFlow(null),
+            reportError = { message, _ -> error(message) },
+            readSharing = { error("Setup without a requesting window must not read the sharing grant") },
+            lastSessionId = { 0L },
+        )
 
     private fun inconsistentStatusReplies(status: DaemonStatus) = listOf(
         status.copy(pid = status.pid + 1),

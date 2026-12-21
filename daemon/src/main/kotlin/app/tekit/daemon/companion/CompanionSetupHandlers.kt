@@ -113,11 +113,17 @@ internal fun awaitPostInstallProblems(
 }
 
 /**
- * Installs and configures the main-user Companion under the dispatcher's exclusive gate. The
- * managed Primary session supplies the main-user services and the Companion APK.
+ * Reads Companion installation state and handles exclusive Companion setup. The managed Primary
+ * session supplies the Main User services and the Companion APK.
  */
 internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
+        on(Methods.CompanionInstalled) {
+            val binding = runtime.requirePrimaryBinding()
+            val installed = binding.mainPackages.isInstalledForUser(Endpoints.APP_PACKAGE)
+            runtime.requireCurrentPrimary(binding)
+            installed
+        }
         on(Methods.CompanionSetup) { setup() }
     }
 

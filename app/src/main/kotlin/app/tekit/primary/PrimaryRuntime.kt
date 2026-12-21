@@ -74,12 +74,19 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
         scope = scope,
         readPolicy = { state.toDevicePolicy() },
-        onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
+        onReady = { attachment ->
+            companionSetup.onDaemonReady(attachment)
+            companionSetup.refreshInstallation()
+        },
     )
     val statusSharing = PrimaryStatusSharing(application) { sharedPrimaryPreferences }
     val profileConnection = statusSharing.profileConnection
     val companionSession = profileConnection.companionSession
-    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, companionSession, ::reportError)
+    val companionSetup = PrimaryCompanionSetup(
+        scope, record, daemonSession, companionSession, ::reportError,
+        readSharing = statusSharing::view,
+        lastSessionId = profileConnection::lastCompanionSessionId,
+    )
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     val vpn = PrimaryVpn(
         scope = scope,
@@ -167,8 +174,9 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() = daemonSession.stop(::reportError)
 
-    /** Runs a handshake or refreshes a ready daemon session. */
+    /** A new handshake triggers the same installation readback when its attachment becomes ready. */
     fun refresh() {
+        companionSetup.refreshInstallation()
         daemonSession.refresh()
     }
 

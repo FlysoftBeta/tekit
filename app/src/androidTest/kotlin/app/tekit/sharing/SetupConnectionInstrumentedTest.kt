@@ -31,6 +31,7 @@ import app.tekit.dock.DockController
 import app.tekit.dock.DockTasks
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.CompanionOperation
+import app.tekit.primary.CompanionSetupCompletion
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.Endpoints
@@ -228,7 +229,8 @@ class SetupConnectionInstrumentedTest {
                 reply(response, Methods.CompanionSetup, CompanionSetupResult(listOf(
                     CompanionSetupFailure(RpcError(ErrorCode.UNAVAILABLE, REJECTED_FIRST_SETUP)),
                 )))
-                assertTrue(withTimeout(WAIT_MS) { attempt.await() }?.contains(REJECTED_FIRST_SETUP) == true)
+                val failed = withTimeout(WAIT_MS) { attempt.await() } as CompanionSetupCompletion.Failed
+                assertTrue(failed.message.contains(REJECTED_FIRST_SETUP))
                 withTimeout(WAIT_MS) { runtime.companionSetup.operation.first { it == null } }
                 assertEquals(1, daemon.setupCalls.get())
                 assertState(pending)

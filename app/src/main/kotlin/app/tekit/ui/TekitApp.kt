@@ -60,10 +60,8 @@ import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
 import app.tekit.vpn.VpnState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
@@ -114,16 +112,9 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val currentConnectCompanion by rememberUpdatedState(connectCompanion)
     LaunchedEffect(runtime, lifecycle, ui) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            runtime.companionSetup.automaticConnectionOffers.collect { generation ->
-                connectAfterCompanionSetup(
-                    canConnect = {
-                        !ui.busy && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                            runtime.companionSetup.canConnectAfterAutomaticSetup(generation)
-                    },
-                    readSharing = { withContext(Dispatchers.IO) { runtime.statusSharing.view() } },
-                    connect = { currentConnectCompanion(it) },
-                )
-            }
+            runtime.companionSetup.automaticConnectionOffers {
+                !ui.busy && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            }.collect { currentConnectCompanion(it) }
         }
     }
     val installAndConnectCompanion: () -> Unit = {

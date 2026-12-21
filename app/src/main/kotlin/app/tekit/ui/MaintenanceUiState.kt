@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.tekit.R
+import app.tekit.primary.CompanionSetupCompletion
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.update.updateInstallUnconfirmed
@@ -173,23 +174,18 @@ internal class MaintenanceUiState(
             }
             lifecycle.addObserver(observer)
             try {
-                runCompanionSetupAndConnect(
-                    retry = {
-                        try {
-                            withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
-                        } catch (failure: CancellationException) {
-                            throw failure
-                        } catch (failure: Exception) {
-                            context.getString(R.string.companion_setup_failed, failure.describe())
-                        }
-                    },
-                    showSetupResult = { error ->
-                        showMessage(error ?: context.getString(R.string.companion_setup_complete))
-                    },
-                    canConnect = { foregroundRequest && runtime.companionSetup.canConnectAfterSetup },
-                    readSharing = { withContext(Dispatchers.IO) { runtime.statusSharing.view() } },
-                    connect = connect,
+                val result = runtime.companionSetup.retry(
+                    onInstalled = { showMessage(context.getString(R.string.companion_setup_complete)) },
+                    windowEligible = { foregroundRequest },
                 )
+                when (result) {
+                    is CompanionSetupCompletion.Failed -> showMessage(result.message)
+                    is CompanionSetupCompletion.Completed -> result.connectionOffer?.let(connect)
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(context.getString(R.string.companion_setup_failed, failure.describe()))
             } finally {
                 lifecycle.removeObserver(observer)
                 busy = false
@@ -226,18 +222,4 @@ internal class MaintenanceUiState(
     fun dismissRemovalFailure() {
         removalFailure = null
     }
-}
-
-/** A successful setup can request one handoff after checking the current grant and session. */
-internal suspend fun runCompanionSetupAndConnect(
-    retry: suspend () -> String?,
-    showSetupResult: (String?) -> Unit,
-    canConnect: () -> Boolean,
-    readSharing: suspend () -> PrimarySharingView,
-    connect: (PrimarySharingView) -> Unit,
-) {
-    val error = retry()
-    coroutineContext.ensureActive()
-    showSetupResult(error)
-    if (error == null) connectAfterCompanionSetup(canConnect, readSharing, connect)
 }

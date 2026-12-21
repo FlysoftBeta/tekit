@@ -71,6 +71,15 @@ internal object PrimaryHandshakeSmoke {
                 if (bothUsers) handshakeObserved.complete(Unit)
                 PermissionSnapshot(accessibility = false)
             }
+            on(Methods.CompanionInstalled) {
+                val binding = sessions.primaryBinding
+                    ?: throw RpcException(ErrorCode.UNAVAILABLE, "Primary is not attached")
+                val installed = binding.mainPackages.isInstalledForUser(Endpoints.APP_PACKAGE)
+                if (sessions.primaryBinding !== binding) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "the Primary attachment changed")
+                }
+                installed
+            }
             on(Methods.CompanionSetup) {
                 check(lifecycle.state == DaemonState.EXCLUSIVE) { "Setup ran without the exclusive gate" }
                 calls += Methods.CompanionSetup.name
@@ -242,7 +251,12 @@ internal object PrimaryHandshakeSmoke {
             },
         ) { "The attached Companion cannot query the daemon lifecycle" }
         check(
-            listOf(Methods.SystemPolicy.name, Methods.SystemPermissions.name, Methods.CompanionSetup.name).all {
+            listOf(
+                Methods.SystemPolicy.name,
+                Methods.SystemPermissions.name,
+                Methods.CompanionInstalled.name,
+                Methods.CompanionSetup.name,
+            ).all {
                 SessionAccess.allows(primaryCaller.role, it) && !SessionAccess.allows(companionCaller.role, it)
             },
         ) { "Primary handshake handlers were not restricted to the Primary session" }

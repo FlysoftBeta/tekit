@@ -9,6 +9,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.sharing.CompanionSession
+import app.tekit.sharing.PrimarySharingView
 import app.tekit.state.AppState
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
@@ -19,17 +20,27 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class CompanionOperation { SETUP, REMOVE }
+
+internal sealed interface CompanionSetupCompletion {
+    data class Completed(val connectionOffer: PrimarySharingView?) : CompanionSetupCompletion
+    data class Failed(val message: String) : CompanionSetupCompletion
+}
 
 internal class CompanionRemovalRecordWriteException(cause: RuntimeException) :
     Exception("Could not save the confirmed Companion removal", cause)
@@ -41,33 +52,99 @@ internal class PrimaryCompanionSetup(
     private val daemonSession: PrimaryDaemonSession,
     private val companionSession: StateFlow<CompanionSession?>,
     private val reportError: (String, Attachment?) -> Unit,
+    private val readSharing: () -> PrimarySharingView,
+    private val lastSessionId: () -> Long,
 ) {
     // The record lock covers operation admission and connection observations.
     private var requested = false
     private var removedCompanionSessionId: Long? = null
     private var companionObservedAfterRemoval = false
+    private class InstallationRead(val attachment: Attachment, val lastSessionId: Long)
+    private var installationRead: InstallationRead? = null
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
-    private val connectionOffers = Channel<Long>()
+    private val handoffCandidates = Channel<Attachment>()
+    private val workerContext = scope.coroutineContext.minusKey(Job)
 
     /** One offer to a waiting Settings window. Without a receiver the offer expires. */
-    val automaticConnectionOffers = connectionOffers.receiveAsFlow()
+    fun automaticConnectionOffers(windowEligible: () -> Boolean): Flow<PrimarySharingView> =
+        handoffCandidates.receiveAsFlow().mapNotNull { connectionAfterSetup(it, windowEligible) }
 
-    val canConnectAfterSetup: Boolean
-        get() = record.state.companionInstalled && companionSession.value == null && operation.value == null
+    private fun canOfferConnection(attachment: Attachment): Boolean {
+        val state = record.state
+        return state.companionInstalled && state.companionSetupIntent == CompanionSetupIntent.DONE &&
+            canReadInstallation(attachment)
+    }
 
-    fun canConnectAfterAutomaticSetup(generation: Long): Boolean =
-        canConnectAfterSetup && record.state.companionSetupIntent == CompanionSetupIntent.DONE &&
-            daemonSession.hasLiveReadyAttachment() && daemonSession.readyAttachment()?.generation == generation
+    private suspend fun connectionAfterSetup(
+        attachment: Attachment,
+        windowEligible: () -> Boolean,
+    ): PrimarySharingView? {
+        val lastPeer = lastSessionId()
+        if (!windowEligible() || !canOfferConnection(attachment)) return null
+        val sharing = withContext(workerContext) { readSharing() }
+        currentCoroutineContext().ensureActive()
+        return sharing.takeIf {
+            it == PrimarySharingView.Inactive && windowEligible() && canOfferConnection(attachment) &&
+                lastPeer == lastSessionId()
+        }
+    }
 
     /** Called after Primary publishes its settled configuration. */
     fun observeConnection() {
         scope.launch {
             companionSession.map { it?.id }.distinctUntilChanged().collectLatest { sessionId ->
-                if (sessionId != null) confirmInstallation(sessionId)
+                if (sessionId != null) {
+                    record.withStateLock { installationRead = null }
+                    confirmInstallation(sessionId)
+                }
             }
         }
     }
+
+    /** Samples Android's installation state when no operation or live peer supplies newer evidence. */
+    fun refreshInstallation() {
+        scope.launch {
+            val read = record.withStateLock {
+                val attachment = daemonSession.readyAttachment() ?: return@withStateLock null
+                if (installationRead?.attachment === attachment || !canReadInstallation(attachment)) {
+                    return@withStateLock null
+                }
+                InstallationRead(attachment, lastSessionId()).also { installationRead = it }
+            } ?: return@launch
+            try {
+                val installed = try {
+                    daemonSession.clientFor(read.attachment).call(Methods.CompanionInstalled, Unit)
+                } catch (_: RpcException) {
+                    // An unavailable read supplies no installation evidence.
+                    return@launch
+                }
+                record.withStateLock {
+                    if (installationRead !== read || !canReadInstallation(read.attachment) ||
+                        read.lastSessionId != lastSessionId()
+                    ) return@withStateLock
+                    val state = record.state
+                    val dockMode = if (!installed && state.dockOpenMode == DockOpenMode.HOME) {
+                        DockOpenMode.OFF
+                    } else {
+                        state.dockOpenMode
+                    }
+                    val next = state.copy(companionInstalled = installed, dockOpenMode = dockMode)
+                    if (next != state) record.persist { next }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RuntimeException) {
+                reportError("保存域外 Companion 安装状态失败：${failure.describe()}", read.attachment)
+            } finally {
+                record.withStateLock { if (installationRead === read) installationRead = null }
+            }
+        }
+    }
+
+    private fun canReadInstallation(attachment: Attachment): Boolean =
+        operation.value == null && companionSession.value == null &&
+            daemonSession.hasLiveReadyAttachment() && daemonSession.readyAttachment() === attachment
 
     private suspend fun confirmInstallation(sessionId: Long) {
         var reportedFailure = false
@@ -98,6 +175,7 @@ internal class PrimaryCompanionSetup(
 
     /** Reserves the operation under the record lock before the lazy job can start. */
     private fun <T : Job> T.reserve(kind: CompanionOperation, onSuccess: () -> Unit = {}): T = apply {
+        installationRead = null
         mutableOperation.value = kind
         // Only this completion handler releases the reservation. Until then, admission rejects
         // a replacement. The handler also runs if cancellation prevents the job from starting.
@@ -119,6 +197,7 @@ internal class PrimaryCompanionSetup(
             }
             requested = true
             val firstInstallationAtAdmission = awaitsFirstInstallation()
+            val previousPeer = lastSessionId()
             var confirmedFirstInstallation = false
             scope.launch(start = CoroutineStart.LAZY) {
                 runSetup(attachment) { confirmedFirstInstallation = firstInstallationAtAdmission }?.let { message ->
@@ -126,42 +205,53 @@ internal class PrimaryCompanionSetup(
                     reportError(message, attachment)
                 }
             }.reserve(CompanionOperation.SETUP) {
-                if (confirmedFirstInstallation && canConnectAfterAutomaticSetup(attachment.generation)) {
-                    connectionOffers.trySend(attachment.generation)
+                if (confirmedFirstInstallation && canOfferConnection(attachment) && lastSessionId() == previousPeer) {
+                    handoffCandidates.trySend(attachment)
                 }
             }
         }
         job?.start()
     }
 
-    /** Saves the setup intent and returns a failure message, or null after setup completes. */
-    suspend fun retry(): String? {
-        val setup = try {
-            record.withStateLock {
-                val attachment = daemonSession.requireReadyAttachment()
-                when (operation.value) {
-                    CompanionOperation.SETUP -> throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 设置正在进行")
-                    CompanionOperation.REMOVE -> throw RpcException(
-                        ErrorCode.UNAVAILABLE,
-                        "域外 Companion 移除正在进行，请在移除结束后重试设置",
-                    )
-                    null -> Unit
+    /** Runs the requested setup and offers a connection to the requesting window when eligible. */
+    suspend fun retry(
+        onInstalled: () -> Unit = {},
+        windowEligible: () -> Boolean = { false },
+    ): CompanionSetupCompletion {
+        val (attachment, setup) = try {
+            withContext(workerContext) {
+                val admitted = record.withStateLock {
+                    val attachment = daemonSession.requireReadyAttachment()
+                    when (operation.value) {
+                        CompanionOperation.SETUP -> throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 设置正在进行")
+                        CompanionOperation.REMOVE -> throw RpcException(
+                            ErrorCode.UNAVAILABLE,
+                            "域外 Companion 移除正在进行，请在移除结束后重试设置",
+                        )
+                        null -> Unit
+                    }
+                    try {
+                        record.persist(CompanionSetupTrigger::retry)
+                    } catch (failure: RuntimeException) {
+                        throw RpcException(ErrorCode.IO_ERROR, "保存状态失败", failure)
+                    }
+                    requested = true
+                    val setup = scope.async(start = CoroutineStart.LAZY) { runSetup(attachment) }
+                        .reserve(CompanionOperation.SETUP)
+                    attachment to setup
                 }
-                try {
-                    record.persist(CompanionSetupTrigger::retry)
-                } catch (failure: RuntimeException) {
-                    throw RpcException(ErrorCode.IO_ERROR, "保存状态失败", failure)
-                }
-                requested = true
-                scope.async(start = CoroutineStart.LAZY) { runSetup(attachment) }
-                    .reserve(CompanionOperation.SETUP)
+                // The accepted operation belongs to the App even if the UI stops waiting.
+                admitted.second.start()
+                admitted
             }
         } catch (failure: RpcException) {
-            return failure.describe()
+            return CompanionSetupCompletion.Failed(failure.describe())
         }
-        // The accepted operation belongs to the App even if the UI stops waiting.
-        setup.start()
-        return setup.await()
+        val failure = setup.await()
+        currentCoroutineContext().ensureActive()
+        if (failure != null) return CompanionSetupCompletion.Failed(failure)
+        onInstalled()
+        return CompanionSetupCompletion.Completed(connectionAfterSetup(attachment, windowEligible))
     }
 
     /** Saves manual-only setup before dispatch and records confirmed removal before returning. */

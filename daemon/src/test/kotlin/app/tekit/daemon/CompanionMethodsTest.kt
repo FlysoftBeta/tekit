@@ -44,6 +44,7 @@ class CompanionMethodsTest {
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to false,
             Methods.UpdateInstall.name to false,
+            Methods.CompanionInstalled.name to false,
             Methods.CompanionSetup.name to false,
             Methods.CompanionRemove.name to false,
             Methods.ManagedProfileDelete.name to false,
