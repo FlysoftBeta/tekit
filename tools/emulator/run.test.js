@@ -814,7 +814,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
 });
 
-test('restarts only Main User Companion after Primary turns off the disconnected VPN', async () => {
+test('checks the Settings handoff in Primary or restarts Companion after the disconnected VPN stops', async () => {
     const profileUser = '13';
     const testTimeout = 17_000;
     const testClass = 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest';
@@ -827,6 +827,8 @@ test('restarts only Main User Companion after Primary turns off the disconnected
     const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture',
         'LiveAccessibilityBinding', 'SingleHandoffQuery'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
+    const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
+    const passingSetup = `${report('SetupConnection')}\r\n${passingTest.replace(testClass, setupClass)}`;
     const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
     const broadcast = (action) => [
         'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
@@ -839,6 +841,7 @@ test('restarts only Main User Companion after Primary turns off the disconnected
     async function exercise({
         vpnSmoke = true, hostInstall = false, omitPrepared = false, delayedTransitions = false, onReply = on,
         disableReply = broadcastOk, offReply = off, restartReply = passingRestart, restartCode = 0, failure, stoppedAt,
+        setupReply = passingSetup,
     } = {}) {
         const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
             ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
@@ -861,7 +864,12 @@ test('restarts only Main User Companion after Primary turns off the disconnected
                     off.replace('service=Stopped', 'service=Running')]] : []),
                 ['read stopped', broadcast('READ'), offReply],
                 ['restart', [...start, '-e', 'companionRestart', 'true', ...target], restartReply, testTimeout, restartCode],
-            ] : []),
+            ] : [
+                ['setup', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                    '-e', 'managedProfileUser', profileUser, '-e', 'setupConnectionSmoke', 'true',
+                    '-e', 'class', setupClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
+                setupReply, testTimeout],
+            ]),
         ];
         let calls = 0;
         let lastCommand;
@@ -888,6 +896,7 @@ test('restarts only Main User Companion after Primary turns off the disconnected
     }
 
     await exercise({ vpnSmoke: false });
+    await exercise({ vpnSmoke: false, setupReply: passingTest, failure: /tekitSetupConnection=passed/, stoppedAt: 'setup' });
     await exercise({ delayedTransitions: true });
     await exercise({ hostInstall: true });
     await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });

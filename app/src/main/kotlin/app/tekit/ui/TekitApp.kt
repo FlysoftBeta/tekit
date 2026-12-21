@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ipc.DaemonCommand
 import app.tekit.currentUserId
@@ -69,6 +70,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TekitApp(runtime: PrimaryRuntime) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val ui = remember(runtime, snackbarHostState) {
@@ -106,6 +108,9 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     }
 
     val (connectingCompanion, connectCompanion) = rememberCompanionConnection(snackbarHostState)
+    val installAndConnectCompanion: () -> Unit = {
+        ui.maintenance.installAndConnectCompanion(lifecycle, connectCompanion)
+    }
 
     // The manual path copies the direct-start command before opening the page; the confirmation is
     // a toast because the page covers the App's snackbar.
@@ -233,11 +238,13 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     companionOperation = companionOperation,
                     daemonReady = snapshot.daemonReady,
                     settingsBusy = ui.busy,
-                    onSetupCompanion = ui.maintenance::retryCompanionSetup,
+                    onSetupCompanion = installAndConnectCompanion,
                     onRetryVpn = PrimaryVpnStartup::onVpnIntentChanged,
                     onOpenAdvanced = { navigator.open(Route.NetworkAdvanced) },
                     connectingCompanion = connectingCompanion,
-                    onConnectCompanion = connectCompanion,
+                    onConnectCompanion = { sharing ->
+                        if (!ui.busy && runtime.companionSetup.operation.value == null) connectCompanion(sharing)
+                    },
                     onReload = vpn::reload,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
@@ -271,11 +278,12 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     logs = logs,
                     busy = ui.busy,
                     companionOperation = companionOperation,
+                    connectingCompanion = connectingCompanion,
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onRemoveCompanion = ui.maintenance::removeCompanion,
-                    onRetryCompanionSetup = ui.maintenance::retryCompanionSetup,
+                    onSetupCompanion = installAndConnectCompanion,
                     onDeleteManagedProfile = ui.maintenance::deleteManagedProfile,
                 )
             }

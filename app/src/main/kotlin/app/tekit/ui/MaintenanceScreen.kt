@@ -16,7 +16,7 @@ import app.tekit.primary.LogCaptureState
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 
-/** tekit itself: its services, diagnostics, updates, setup retry and removal. */
+/** tekit itself: its services, diagnostics, updates, Companion setup and removal. */
 @Composable
 internal fun MaintenanceScreen(
     snapshot: PrimarySnapshot,
@@ -24,11 +24,12 @@ internal fun MaintenanceScreen(
     logs: LogCaptureState,
     busy: Boolean,
     companionOperation: CompanionOperation?,
+    connectingCompanion: Boolean,
     onOpenStatus: () -> Unit,
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
     onRemoveCompanion: () -> Unit,
-    onRetryCompanionSetup: () -> Unit,
+    onSetupCompanion: () -> Unit,
     onDeleteManagedProfile: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -61,8 +62,8 @@ internal fun MaintenanceScreen(
                     installed = snapshot.state.companionInstalled,
                     operation = companionOperation,
                     daemonReady = connected,
-                    busy = busy,
-                    onSetup = onRetryCompanionSetup,
+                    busy = busy || connectingCompanion,
+                    onSetup = onSetupCompanion,
                 )
             }
             SettingsSection(stringResource(R.string.maintenance_remove)) {

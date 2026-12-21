@@ -136,7 +136,9 @@ A density trial uses 70–150% of the baseline dpi supplied by Primary. The cont
 
 Maintenance observes Primary’s live Companion operation, including automatic setup and work that started before the page opened. While 正在安装与配置域外 Companion or 正在移除域外 Companion is visible, Maintenance disables setup, removal, profile deletion and update submission. Starting an operation closes a pending removal confirmation or initial update picker. Diagnostics and logs remain available.
 
-When idle, the Companion setup action requires a ready Primary session. The action shows 安装域外 Companion when installation is unconfirmed and 重新安装域外 Companion when the record confirms installation. Primary saves `PENDING`, runs setup and records the result. [Companion setup](app.md#daemon-attachment-and-companion-setup)
+Network and Maintenance offer 安装并连接域外 Companion when installation is unconfirmed and 重新安装并连接域外 Companion when the record confirms installation. Both require a ready Daemon session. Primary saves `PENDING`, runs setup and records the installation result. [Companion setup](app.md#daemon-attachment-and-companion-setup)
+
+After confirmed setup, the requesting window checks for a live Companion session and reads the current grant on an I/O worker. If the grant is inactive and setup and removal are idle, it starts the same [connection handoff](bridge.md#cross-profile-handoff) as 连接 Companion. Pausing the window cancels the handoff request. Primary retains the installation result even if connection fails. Automatic setup runs independently of the Settings window.
 
 移除域外 Companion and 删除工作资料 require a ready Primary session and have separate confirmations and results. A change in the session generation dismisses a pending confirmation. An unconfirmed result asks the user to check Android Settings before retrying. Android can stop Primary during profile deletion before the reply arrives. [`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) · [Removal operations](removal.md)
 

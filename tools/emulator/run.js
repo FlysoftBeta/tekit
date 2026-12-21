@@ -768,9 +768,19 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
     };
     const test = await instrument('Status sharing');
     requireCrossProfileInstrumentationSuccess(test, vpnSmoke, hostInstall);
-    if (!vpnSmoke) return;
-
     const requireAdb = checkedAdb(adb);
+    if (!vpnSmoke) {
+        const setup = await requireAdb([
+            'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+            '-e', 'managedProfileUser', profileUser, '-e', 'setupConnectionSmoke', 'true',
+            '-e', 'class', 'app.tekit.sharing.SetupConnectionInstrumentedTest',
+            appInstrumentationRunner,
+        ], testTimeout);
+        console.log(setup);
+        requireInstrumentationReports(setup, 'Install and connect', ['tekitSetupConnection=passed']);
+        return;
+    }
+
     const requestPrimary = async (action, timeout = adbTimeout) => {
         const output = await requireAdb([
             'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
@@ -901,10 +911,8 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     if (!/^Success\b/m.test(owner)) throw new Error(`Could not register the Companion test Profile Owner\n${owner}`);
     const testInstall = await requireAdb(['install', '--user', '0', '-t', testApk], installTimeout);
     if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the status sharing test APK\n${testInstall}`);
-    if (vpnSmoke) {
-        // The traffic receiver runs as the test APK's own UID in each Android user.
-        await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
-    }
+    // The Managed Profile runs the Settings handoff test or the VPN traffic receiver.
+    await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
 
     await runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout });
     if (deployment && vpnSmoke) await checkPrimaryHandshake(requireAdb, deployment, { bothUsers: true });

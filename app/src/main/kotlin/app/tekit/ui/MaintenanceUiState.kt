@@ -6,16 +6,21 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import app.tekit.R
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.update.updateInstallUnconfirmed
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.sharing.PrimarySharingView
 import java.io.File
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -152,23 +157,44 @@ internal class MaintenanceUiState(
         }
     }
 
-    /** Shows the outcome of the requested Companion installation and configuration. */
-    fun retryCompanionSetup() {
-        if (actionsBusy) return
+    /** Runs the explicit Setup action and opens the handoff while its foreground request is valid. */
+    fun installAndConnectCompanion(lifecycle: Lifecycle, connect: (PrimarySharingView) -> Unit) {
+        if (actionsBusy || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
         busy = true
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // A pause expires the handoff request. The accepted installation still reports its result.
+            var foregroundRequest = true
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) foregroundRequest = false
+            }
+            lifecycle.addObserver(observer)
             try {
-                val error = withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
-                showMessage(error ?: "域外 Companion 安装与配置已完成")
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                showMessage("重试域外 Companion 设置失败：${failure.describe()}")
+                runCompanionSetupAndConnect(
+                    retry = {
+                        try {
+                            withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (failure: Exception) {
+                            context.getString(R.string.companion_setup_failed, failure.describe())
+                        }
+                    },
+                    showSetupResult = { error ->
+                        showMessage(error ?: context.getString(R.string.companion_setup_complete))
+                    },
+                    canConnect = {
+                        foregroundRequest && runtime.snapshot.state.companionInstalled &&
+                            runtime.companionSession.value == null && runtime.companionSetup.operation.value == null
+                    },
+                    readSharing = { withContext(Dispatchers.IO) { runtime.statusSharing.view() } },
+                    connect = connect,
+                )
             } finally {
+                lifecycle.removeObserver(observer)
                 busy = false
             }
         }
@@ -203,4 +229,22 @@ internal class MaintenanceUiState(
     fun dismissRemovalFailure() {
         removalFailure = null
     }
+}
+
+/** A successful setup can request one handoff after checking the current grant and session. */
+internal suspend fun runCompanionSetupAndConnect(
+    retry: suspend () -> String?,
+    showSetupResult: (String?) -> Unit,
+    canConnect: () -> Boolean,
+    readSharing: suspend () -> PrimarySharingView,
+    connect: (PrimarySharingView) -> Unit,
+) {
+    val error = retry()
+    coroutineContext.ensureActive()
+    showSetupResult(error)
+    if (error != null || !canConnect()) return
+
+    val sharing = readSharing()
+    coroutineContext.ensureActive()
+    if (sharing == PrimarySharingView.Inactive && canConnect()) connect(sharing)
 }

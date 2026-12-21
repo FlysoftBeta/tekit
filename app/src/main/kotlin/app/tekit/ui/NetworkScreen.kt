@@ -159,7 +159,7 @@ private fun CompanionConnectionSection(
             LinkItem(
                 title = stringResource(R.string.connect_companion_action),
                 summary = stringResource(R.string.connect_companion_summary),
-                enabled = !connecting && companionOperation == null,
+                enabled = !connecting && !settingsBusy && companionOperation == null,
                 onClick = { onConnect(sharing) },
             )
         } else {

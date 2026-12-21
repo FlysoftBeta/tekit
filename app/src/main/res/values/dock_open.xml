@@ -16,9 +16,11 @@
     <string name="companion_installation_status">安装记录</string>
     <string name="companion_installation_confirmed">已确认安装</string>
     <string name="companion_installation_unconfirmed">尚未确认安装</string>
-    <string name="companion_install_action">安装域外 Companion</string>
-    <string name="companion_reinstall_action">重新安装域外 Companion</string>
+    <string name="companion_install_action">安装并连接域外 Companion</string>
+    <string name="companion_reinstall_action">重新安装并连接域外 Companion</string>
     <string name="companion_reinstall_summary">如果域外 Companion 已被移除或需要重新配置，请重新安装。</string>
     <string name="companion_installing">正在安装与配置域外 Companion</string>
+    <string name="companion_setup_complete">域外 Companion 安装与配置已完成</string>
+    <string name="companion_setup_failed">重试域外 Companion 设置失败：%1$s</string>
     <string name="companion_removing">正在移除域外 Companion</string>
 </resources>

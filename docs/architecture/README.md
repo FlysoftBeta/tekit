@@ -206,8 +206,10 @@ receive installer configuration. Records with the field absent are read as `DONE
 | `DONE` | Setup is complete. If Companion is removed externally, a user can request setup again. |
 | `MANUAL_ONLY` | Setup requires an explicit user request. Primary persists this intent before requesting Companion removal, independently of the package's actual installation state. |
 
-An explicit retry from Maintenance saves `PENDING` and runs setup on the ready session.
-The page waits for the result. Companion setup creates a missing Main User installation.
+When the user selects **Install and connect** on Network or Maintenance, Primary saves
+`PENDING` and runs setup on the ready Daemon session. After confirmed setup, the foreground
+request starts the direct connection if there is no live session or existing grant. Background
+setup ends with its installation result.
 Primary separately records confirmed Companion installation after successful setup or an
 authenticated live connection. Losing the connection leaves the record available for Dock
 settings. Confirmed removal clears the record and changes Home mode to Off.

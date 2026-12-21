@@ -20,7 +20,7 @@ flowchart LR
 
 ## Set up Companion in Main User
 
-Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or configures Companion and checks its Main User accessibility configuration, tekit Assistant assignment and automatic Activation setting. Use Primary's Maintenance page to retry setup, reinstall a missing Companion or reconfigure it. Removing Companion through Maintenance makes setup manual until you request it again.
+Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or configures Companion and checks its Main User accessibility configuration, tekit Assistant assignment and automatic Activation setting. Removing Companion through Maintenance makes setup manual until you request it again.
 
 Companion requires an active tekit Device Owner or Profile Owner in Main User with access to the local VPN policy. Android assigns that role separately from package installation. Setup requires a matching Daemon session for Companion, so installing the package alone can leave setup pending. If management access is missing, Companion shows read-only reinstall guidance. [Setup in Maintenance](../implementation/ui.md#update-tekit-set-up-companion-or-remove-an-installation)
 
@@ -28,7 +28,7 @@ Companion requires an active tekit Device Owner or Profile Owner in Main User wi
 
 On Primary's Network page, tap **Connect Companion** (连接 Companion). Android opens Companion in Main User. Companion accepts the handoff and reads Primary's saved preferences over the same connection without another tekit prompt. If the connection drops, Companion retries while it retains access.
 
-Network shows installation and connection separately. A disconnected Companion can still be installed. If Companion is missing or broken, the same page offers installation or reinstallation when Daemon is ready.
+Network shows installation and connection separately. A disconnected Companion can still be installed. If Companion is missing or broken, choose **Install and connect** or **Reinstall and connect** on Network or Maintenance when Daemon is ready. Keep Settings in the foreground so it can open the connection after setup succeeds. If you leave Settings, use **Connect Companion** when you return.
 
 Primary can confirm Companion through setup or this live connection. With Companion confirmed and Daemon ready, choose Home as the Dock opening mode to request the Main User Assistant assignment. In Home mode, the Main User launcher or Assistant can open Primary's Dock through the connection while Daemon is offline. The Dock app grid stays available, and its recent cards, snapshots and task actions require a ready Daemon.
 

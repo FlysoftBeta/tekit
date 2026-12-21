@@ -35,12 +35,14 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Methods
+import app.tekit.sharing.PrimarySharingView
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
+import app.tekit.ui.runCompanionSetupAndConnect
 import java.io.Closeable
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -307,10 +309,24 @@ class DaemonRegistryInstrumentedTest {
                 assertEquals(rehandshakeCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
                 assertRecord(pending)
 
-                assertNull(withTimeout(WAIT_MS) { setup.retry() })
+                val installed = pending.copy(companionSetupIntent = CompanionSetupIntent.DONE, companionInstalled = true)
+                val handoffs = mutableListOf<PrimarySharingView>()
+                withTimeout(WAIT_MS) {
+                    runCompanionSetupAndConnect(
+                        retry = setup::retry,
+                        showSetupResult = { assertNull(it) },
+                        canConnect = { record.state.companionInstalled && setup.operation.value == null },
+                        readSharing = {
+                            assertRecord(installed)
+                            PrimarySharingView.Inactive
+                        },
+                        connect = { handoffs += it },
+                    )
+                }
+                assertEquals(listOf(PrimarySharingView.Inactive), handoffs)
                 assertTrue("The setup result must encounter a blocked temporary file", stagedWriteFailure)
                 assertFalse("The recovered save must leave no temporary file", temp.exists())
-                assertRecord(pending.copy(companionSetupIntent = CompanionSetupIntent.DONE, companionInstalled = true))
+                assertRecord(installed)
                 assertEquals(
                     rehandshakeCalls + Methods.CompanionSetup.name,
                     client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
