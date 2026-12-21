@@ -57,7 +57,9 @@ Core requires a published `VpnConfig` and the APK's `BuildConfig.DEFAULT_REWRITE
 
 Before and after establishing the Main User TUN, the forwarder checks local authority, a live connection with Primary’s VPN switch on, Core readiness and the attachment retry deadline. Companion's service holds the original descriptor and assigns each TUN a UUID. Its session retains a copy and publishes a token formed from the session nonce and TUN UUID. Primary calls `ICompanionEndpoint.take()` to receive a separate copy. A withdrawn or invalid publication closes the session's copy. [Descriptor exchange](bridge.md#descriptor-ownership-and-disconnection)
 
-Primary samples the Companion channel every two seconds while Core runs. If the channel is unavailable and there is no mounted Companion TUN, the interval backs off to at most 60 seconds. One synchronous read can run at a time on the IO dispatcher. The VPN worker waits up to two seconds. The service closes any descriptor left undelivered after timeout or cancellation.
+Core observes the peer ID from Primary's shared connection. On disconnect or replacement it drops the previous Companion inbound. A new peer triggers an immediate TUN read, followed by a two-second delay between samples. Polling stops while disconnected. Updates to the same peer's accessibility status leave the TUN in place.
+
+The VPN worker waits up to two seconds for a read. A synchronous Binder call can outlive that deadline, so the process allows one outstanding read per peer and two in total. A replacement peer can supply its TUN while an earlier peer's read is stalled. A late or superseded reply closes its descriptor without mounting it.
 
 | Channel sample | Mounted token | Core action |
 | --- | --- | --- |

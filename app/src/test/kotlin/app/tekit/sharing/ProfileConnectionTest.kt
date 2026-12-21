@@ -210,6 +210,35 @@ class ProfileConnectionTest {
     }
 
     @Test
+    fun ownerLookupRequiresTheExactPublishedTunAcrossSessionRotation() {
+        var lookupCount = 0
+        val published = PublishedTun<Descriptor, Descriptor>(
+            openOwnerLookup = { Descriptor().also { lookupCount++ } },
+            closeOwnerLookup = Descriptor::close,
+        )
+        val firstToken = "first-session/tun"
+        val replacementToken = "next-session/tun"
+        published.publish(firstToken, ::Descriptor)
+
+        assertNull(published.publicationFor("first-session/other-tun")?.ownerLookup())
+        assertNull(published.publicationFor(replacementToken)?.ownerLookup())
+        assertEquals(0, lookupCount)
+        val firstPublication = checkNotNull(published.publicationFor(firstToken))
+        val firstLookup = checkNotNull(firstPublication.ownerLookup())
+
+        published.publish(replacementToken, ::Descriptor)?.close()
+
+        assertNull(published.publicationFor(firstToken)?.ownerLookup())
+        assertEquals(1, lookupCount)
+        assertEquals(1, firstLookup.closes)
+        assertNull(firstPublication.ownerLookup())
+        val replacementLookup = checkNotNull(published.publicationFor(replacementToken)?.ownerLookup())
+        assertNotSame(firstLookup, replacementLookup)
+        assertEquals(2, lookupCount)
+        published.withdraw()?.close()
+    }
+
+    @Test
     fun acknowledgmentRenewsThePublicationDeadlineAndTimeoutDelaysItsEndpoint() {
         val lease = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
         val descriptor = Descriptor()

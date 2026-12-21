@@ -25,8 +25,6 @@ import app.tekit.rewriter.RewriterServer
 import app.tekit.rewriter.rules.Rules
 import java.security.SecureRandom
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +35,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The device-side VPN. In the core role it establishes the main TUN and runs the mihomo kernel and
@@ -59,7 +55,7 @@ class TekitVpnService : VpnService() {
     private var forwarderToken: String? = null
     private var forwardTunToken: String? = null
     private var offerJob: Job? = null
-    private var companionPollJob: Job? = null
+    private var companionWatchJob: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (VpnProcessMode.current == VpnProcessMode.DISABLED) {
@@ -288,71 +284,39 @@ class TekitVpnService : VpnService() {
         }
     }
 
-    /**
-     * Samples the companion channel while the core runs. Each sample is applied on
-     * [VpnController.worker], so it serializes with reload and teardown. The synchronous channel
-     * call runs on the IO dispatcher.
-     */
+    /** Applies Companion session changes and TUN samples on [VpnController.worker]. */
     private fun startCompanionTunWatcher(backhaul: CoreBackhaul) {
-        companionPollJob?.cancel()
-        companionPollJob = scope.launch {
-            var backoff = COMPANION_POLL_MS
-            while (isActive) {
-                delay(backoff)
-                val sample = sampleCompanionTun(backhaul)
-                if (sample is CompanionTunRead.Unavailable && forwardTunToken == null) {
-                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
-                    continue
-                }
-                backoff = COMPANION_POLL_MS
-                val present = sample as? CompanionTunRead.Present
-                val policySample = when (sample) {
-                    CompanionTunRead.Unavailable -> CompanionTunSample.Unavailable
-                    CompanionTunRead.Absent -> CompanionTunSample.Absent
-                    is CompanionTunRead.Present -> CompanionTunSample.Offered(sample.lease.token)
-                }
-                when (companionTunAction(forwardTunToken, policySample)) {
-                    CompanionTunAction.Keep -> Unit
-                    CompanionTunAction.Discard -> closeCompanionDescriptor(present!!.lease.fd)
-                    CompanionTunAction.Attach, CompanionTunAction.Replace ->
-                        applyForwardTun(backhaul, present!!.lease.fd, present.lease.token)
-                    CompanionTunAction.Detach -> applyForwardTun(backhaul, null, null)
-                }
-            }
+        companionWatchJob?.cancel()
+        companionWatchJob = scope.launch {
+            watchCompanionTun(
+                sessionIds = backhaul.companionSessionIds,
+                onSessionChanged = {
+                    if (forwardTunToken != null) applyForwardTun(backhaul, null, null)
+                },
+                sampleAndApply = { sessionId -> sampleCompanionTun(backhaul, sessionId) },
+            )
         }
     }
 
-    /** Bounds the wait on Binder and closes a descriptor returned after the caller's deadline. */
-    private suspend fun sampleCompanionTun(backhaul: CoreBackhaul): CompanionTunRead {
-        val pending = AtomicReference<ParcelFileDescriptor?>()
-        fun closePending() {
-            pending.getAndSet(null)?.let(::closeCompanionDescriptor)
+    private suspend fun sampleCompanionTun(backhaul: CoreBackhaul, sessionId: Long) {
+        val sample = CompanionTunReader.process.read(
+            sessionId = sessionId,
+            take = { backhaul.take(sessionId) },
+            close = { closeCompanionDescriptor(it.fd) },
+            onError = { Log.w(TAG, "Could not take the Companion TUN", it) },
+        )
+        val present = (sample as? CompanionTunRead.Present)?.lease
+        val policySample = when (sample) {
+            CompanionTunRead.Unavailable -> CompanionTunSample.Unavailable
+            CompanionTunRead.Absent -> CompanionTunSample.Absent
+            is CompanionTunRead.Present -> CompanionTunSample.Offered(sample.lease.token)
         }
-        try {
-            val sample = withTimeoutOrNull(COMPANION_READ_TIMEOUT_MS) {
-                if (!companionReadInFlight.compareAndSet(false, true)) return@withTimeoutOrNull null
-                suspendCancellableCoroutine<CompanionTunRead> { caller ->
-                    scope.launch(Dispatchers.IO) {
-                        val sample = try {
-                            val lease = backhaul.take()
-                            if (lease != null) {
-                                pending.set(lease.fd)
-                                CompanionTunRead.Present(lease)
-                            } else {
-                                CompanionTunRead.Absent
-                            }
-                        } catch (error: Exception) {
-                            Log.w(TAG, "Could not take the companion TUN", error)
-                            CompanionTunRead.Unavailable
-                        }
-                        caller.resume(sample) { _, _, _ -> closePending() }
-                    }.invokeOnCompletion { companionReadInFlight.set(false) }
-                }
-            } ?: CompanionTunRead.Unavailable
-            if (sample is CompanionTunRead.Present) pending.set(null)
-            return sample
-        } finally {
-            closePending()
+        when (companionTunAction(forwardTunToken, policySample)) {
+            CompanionTunAction.Keep -> Unit
+            CompanionTunAction.Discard -> closeCompanionDescriptor(present!!.fd)
+            CompanionTunAction.Attach, CompanionTunAction.Replace ->
+                applyForwardTun(backhaul, present!!.fd, present.token)
+            CompanionTunAction.Detach -> applyForwardTun(backhaul, null, null)
         }
     }
 
@@ -535,8 +499,8 @@ class TekitVpnService : VpnService() {
         val backhaul = checkNotNull(VpnProcessMode.core)
         LocalAdminController.onCheckServed()
         backhaul.reportCoreTun(ready = false, token = null)
-        companionPollJob?.cancel()
-        companionPollJob = null
+        companionWatchJob?.cancel()
+        companionWatchJob = null
         forwardTunToken = null
         coreProfile = null
         if (coreOverrides != null) {
@@ -631,12 +595,6 @@ class TekitVpnService : VpnService() {
         error
     }
 
-    private sealed interface CompanionTunRead {
-        data object Absent : CompanionTunRead
-        data class Present(val lease: CompanionTunLease) : CompanionTunRead
-        data object Unavailable : CompanionTunRead
-    }
-
     private companion object {
         const val TAG = "tekit-vpn"
         const val CHANNEL = "vpn"
@@ -645,11 +603,8 @@ class TekitVpnService : VpnService() {
         const val FORWARDER_CONTROLLER = "forwarder"
         const val OFFER_INTERVAL_MS = 5_000L
         const val FORWARDER_ATTACH_POLL_MS = 2_000L
-        const val COMPANION_POLL_MS = 2_000L
-        const val COMPANION_READ_TIMEOUT_MS = 2_000L
         const val MAX_BACKOFF_MS = 60_000L
         const val HEX = "0123456789abcdef"
-        val companionReadInFlight = AtomicBoolean()
 
         fun randomSecret(): String {
             val bytes = ByteArray(16)

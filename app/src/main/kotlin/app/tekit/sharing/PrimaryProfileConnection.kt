@@ -15,9 +15,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -31,6 +33,7 @@ internal class PrimaryProfileConnection(
 
     /** Identifies the live Companion peer and its latest accessibility binding. */
     val companionSession: StateFlow<CompanionSession?> = mutableCompanionSession.asStateFlow()
+    override val companionSessionIds: Flow<Long?> = companionSession.map { it?.id }
 
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
@@ -102,7 +105,7 @@ internal class PrimaryProfileConnection(
         attempt: Long,
         accessibilityConnected: Boolean,
     ): CompanionPeer? {
-        val peer = CompanionPeer(companion, connectionId, nonce)
+        val peer = CompanionPeer(companion, connectionId, nonce, attempt)
         if (!peer.isActive() || !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
         val active = isConnectionActive(connectionId)
         var previous: CompanionPeer? = null
@@ -113,7 +116,7 @@ internal class PrimaryProfileConnection(
             previous = currentPeer
             currentPeer = peer
             lastBoundAttempt = attempt
-            mutableCompanionSession.value = CompanionSession(attempt, accessibilityConnected)
+            mutableCompanionSession.value = CompanionSession(peer.sessionId, accessibilityConnected)
             true
         }
         if (!installed) {
@@ -124,15 +127,15 @@ internal class PrimaryProfileConnection(
         return peer
     }
 
-    override fun take(): CompanionTunLease? {
-        val peer = activePeer() ?: return null
+    override fun take(sessionId: Long): CompanionTunLease? {
+        val peer = localPeer()?.takeIf { it.sessionId == sessionId && validatePeer(it) } ?: return null
         val token = arrayOfNulls<String>(1)
         val fd = runCatching { peer.endpoint.take(token) }.getOrElse {
             dropPeer(peer)
             return null
         } ?: return null
         val tag = token[0]
-        if (tag == null || !tag.startsWith("${peer.nonce}/") || activePeer() !== peer) {
+        if (tag == null || !peer.matchesTunSession(tag) || !validatePeer(peer)) {
             closeTunDescriptor(fd)
             return null
         }
@@ -140,16 +143,18 @@ internal class PrimaryProfileConnection(
     }
 
     override fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String? {
-        val peer = activePeer() ?: return null
         val sourceBytes = source.address?.address ?: return null
         val targetBytes = target.address?.address ?: return null
+        val mountedToken = coreTun
+        val peer = localPeer()?.takeIf { it.matchesTunSession(mountedToken) && validatePeer(it) } ?: return null
+        if (coreTun != mountedToken) return null
         val answer = runCatching {
-            peer.endpoint.resolve(protocol, sourceBytes, source.port, targetBytes, target.port)
+            peer.endpoint.resolve(mountedToken, protocol, sourceBytes, source.port, targetBytes, target.port)
         }.getOrElse {
             dropPeer(peer)
             return null
         }
-        return answer?.takeIf { activePeer() === peer }
+        return answer?.takeIf { validatePeer(peer) && coreTun == mountedToken }
     }
 
     private fun isConnectionActive(connectionId: String): Boolean = withLocalStatusIdentity {
@@ -180,7 +185,7 @@ internal class PrimaryProfileConnection(
             }
             if (fresh) {
                 if (accessibilityConnected != null) {
-                    mutableCompanionSession.value = CompanionSession(lastBoundAttempt, accessibilityConnected)
+                    mutableCompanionSession.value = CompanionSession(peer.sessionId, accessibilityConnected)
                 }
                 return true
             }
@@ -207,11 +212,14 @@ internal class PrimaryProfileConnection(
         val endpoint: ICompanionEndpoint,
         val connectionId: String,
         val nonce: String,
+        val sessionId: Long,
     ) : IBinder.DeathRecipient {
         val binder: IBinder get() = endpoint.asBinder()
         val deadline = ProfileSyncDeadline(SystemClock.elapsedRealtime())
         override fun binderDied() = dropPeer(this)
         fun unlink() { binder.unlinkToDeath(this, 0) }
+
+        fun matchesTunSession(token: String): Boolean = token.startsWith("$nonce/")
 
         fun isActive(): Boolean =
             runCatching { withLocalStatusIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)

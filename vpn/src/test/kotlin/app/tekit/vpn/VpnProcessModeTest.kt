@@ -3,6 +3,7 @@ package app.tekit.vpn
 import android.os.ParcelFileDescriptor
 import java.io.IOException
 import java.net.InetSocketAddress
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -81,8 +82,9 @@ class VpnProcessModeTest {
     }
 
     private object UnusedCoreBackhaul : CoreBackhaul {
+        override val companionSessionIds = flowOf<Long?>(null)
         override fun reportCoreTun(ready: Boolean, token: String?) = error("Unexpected report")
-        override fun take(): CompanionTunLease? = error("Unexpected take")
+        override fun take(sessionId: Long): CompanionTunLease? = error("Unexpected take")
         override fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String? =
             error("Unexpected owner lookup")
     }

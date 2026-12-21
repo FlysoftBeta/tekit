@@ -353,9 +353,12 @@ changes directly and shows a reminder to stay on the Boot Network while VPN is o
 
 Companion reads the switch from its live Primary preferences and receives core readiness through
 the same connection. With the switch on and core ready, Companion creates the Main User TUN
-and delivers a copy of its file descriptor. The core acknowledges the mount of its second
-inbound, and Companion answers Main User connection owner lookups. Session loss removes the second
-inbound. When the switch goes off, Primary saves and publishes that value, stops its local
+and delivers a copy of its file descriptor. Core acknowledges the mount of its second
+inbound. Companion answers owner lookups only for the TUN that Core has mounted. When the
+session ends, Core removes the second inbound. A replacement peer can supply a TUN while
+a read from the previous peer is pending.
+
+When the switch goes off, Primary saves and publishes that value, stops its local
 service and attempts to withdraw its local VPN policy. Companion withdraws its policy when
 live preferences report off. When those preferences are absent, Companion stops forwarding
 and Android's configured Lockdown can limit Main User networking.

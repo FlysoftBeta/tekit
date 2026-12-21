@@ -137,18 +137,19 @@ internal class CompanionProfileConnection(
         }
 
         override fun resolve(
+            token: String?,
             protocol: Int,
             source: ByteArray,
             sourcePort: Int,
             target: ByteArray,
             targetPort: Int,
         ): String? {
-            if (!authorizedCaller() || protocol !in SUPPORTED_PROTOCOLS ||
+            if (token == null || !authorizedCaller() || protocol !in SUPPORTED_PROTOCOLS ||
                 sourcePort !in 0..65535 || targetPort !in 0..65535 ||
                 source.size !in ADDRESS_SIZES || target.size !in ADDRESS_SIZES
             ) return null
             return withLocalStatusIdentity {
-                val publication = withBackhaul { lease.publication } ?: return@withLocalStatusIdentity null
+                val publication = withBackhaul { lease.publicationFor(token) } ?: return@withLocalStatusIdentity null
                 val lookup = runCatching { publication.ownerLookup() }.getOrNull()
                     ?: return@withLocalStatusIdentity null
                 val answer = runCatching {
@@ -159,7 +160,7 @@ internal class CompanionProfileConnection(
                     )
                 }.getOrNull()
                 answer?.takeIf {
-                    remote.hasOpenGrant() && withBackhaul { lease.publication === publication } == true
+                    remote.hasOpenGrant() && withBackhaul { lease.publicationFor(token) === publication } == true
                 }
             }
         }
@@ -224,7 +225,9 @@ internal class PublishedTun<T : Closeable, L : Any>(
     fun copy(duplicate: (T) -> T): Offer<T>? =
         publication?.offer?.let { Offer(duplicate(it.descriptor), it.token) }
 
-    fun withdraw(token: String): Publication<T, L>? = if (this.token == token) withdraw() else null
+    fun publicationFor(token: String): Publication<T, L>? = publication?.takeIf { it.offer.token == token }
+
+    fun withdraw(token: String): Publication<T, L>? = publicationFor(token)?.let { withdraw() }
 
     fun withdraw(): Publication<T, L>? = publication.also { publication = null }
 }

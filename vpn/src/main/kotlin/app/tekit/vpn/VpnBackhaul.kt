@@ -1,6 +1,7 @@
 package app.tekit.vpn
 
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.flow.Flow
 
 /** A duplicated companion TUN descriptor together with the token of the offer that produced it. */
 data class CompanionTunLease(
@@ -10,8 +11,11 @@ data class CompanionTunLease(
 
 /** The App's backhaul for the Core VPN service in the Managed Profile. */
 interface CoreBackhaul : CompanionOwnerBridge {
-    /** Returns a reader-owned duplicate and the publication's token when a TUN is available. */
-    fun take(): CompanionTunLease?
+    /** The current Companion session ID, or null when the peer is disconnected. */
+    val companionSessionIds: Flow<Long?>
+
+    /** Returns a reader-owned TUN lease only for the specified live Companion session. */
+    fun take(sessionId: Long): CompanionTunLease?
 
     /** Reports core readiness and the token of the mounted Companion TUN, when present. */
     fun reportCoreTun(ready: Boolean, token: String?)

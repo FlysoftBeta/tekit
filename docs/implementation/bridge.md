@@ -145,8 +145,10 @@ Each attempt to open the Provider has a six-second deadline. Companion checks th
 | `IPrimaryBridge.sync(nonce, companion, accessibilityConnected)` | `preferences` contains the same two-element `long[]` as `readPreferences(nonce)`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
 | `ICompanionEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
 | `ICompanionEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
-| `ICompanionEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |
+| `ICompanionEndpoint.resolve(token, protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. The token identifies the TUN mounted by Core. |
 
 ### Descriptor ownership and disconnection
 
-Companion's VPN service owns the original TUN. The session owns a published copy identified by a token formed from the session nonce and TUN UUID. Publishing the same token reuses the retained copy. Replacing or withdrawing the token closes that copy. Connection loss, a stopped core or a saved off value clears the publication. Primary's service owns any received copy it has yet to mount. The native listener owns the descriptor after transfer. Main User owner lookups require a published TUN lease for the current session. [VPN runtime](vpn-runtime.md)
+Companion's VPN service owns the original TUN. The session owns a published copy identified by a token formed from the session nonce and TUN UUID. Publishing the same token reuses the retained copy. Replacing or withdrawing the token closes that copy. Connection loss, a stopped core or a saved off value clears the publication. Primary's service owns any received copy it has yet to mount. The native listener owns the descriptor after transfer.
+
+Primary sends an owner lookup only when the mounted token belongs to the current Companion session. Companion checks the full token against its published TUN and discards the answer if the publication changes during the lookup. Primary accepts the answer only while the same peer and mounted token remain current. [VPN runtime](vpn-runtime.md)

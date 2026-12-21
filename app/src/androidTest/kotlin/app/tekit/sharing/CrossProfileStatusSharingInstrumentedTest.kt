@@ -1025,7 +1025,14 @@ class CrossProfileStatusSharingInstrumentedTest {
             }
 
             override fun take(token: Array<String?>): ParcelFileDescriptor? = null
-            override fun resolve(protocol: Int, source: ByteArray, sourcePort: Int, target: ByteArray, targetPort: Int): String? = null
+            override fun resolve(
+                token: String?,
+                protocol: Int,
+                source: ByteArray,
+                sourcePort: Int,
+                target: ByteArray,
+                targetPort: Int,
+            ): String? = null
         }
         val reply = checkNotNull(bridge.sync(nonce, endpoint, false)) { "Sync failed during the Primary save" }
         assertArrayEquals(longArrayOf(0, 0), reply.getLongArray(SYNC_PREFERENCES))
