@@ -49,10 +49,16 @@ A main process that fails these local checks has no runtime and reports `UNSUPPO
 shows read-only reinstall guidance for that Android user. A peer going offline leaves the local
 role intact. Primary keeps its local functions and Companion discards its live preferences.
 
+Each main App process observes Android owner changes. In the Managed Profile it also observes
+the work profile pointer. Each change prompts a fresh authority check, even with all windows
+closed. If the local role loses authority, the App drops its Daemon attachments and live peer
+connection. Primary rechecks the VPN core. Companion clears its synchronized preferences.
+Saved product settings, installation records and established Android URI grants survive this
+local cleanup.
+
 Product windows recheck authority on entry, foreground return, new requests, window focus and
-Android owner changes. Visible Primary windows also observe the work profile pointer. A pointer
-mismatch or loss of authority closes the affected window and opens the corresponding read-only
-status page. Primary enables device operations after the identity checks, policy submission and
+management changes. A mismatch closes the affected window and opens the read-only status page.
+Primary enables device operations after the identity checks, policy submission and
 permission reads succeed on the same Binder attachment. If a status refresh reports a different
 Daemon process or loses the Primary attachment, Primary withdraws access to Daemon operations
 and Dock tasks even while the Binder is alive.

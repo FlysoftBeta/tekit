@@ -6,7 +6,7 @@ Primary owns the product record and the main UX in the selected Managed Profile.
 
 ## Runtime selection and authority
 
-[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) asks [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) to select the local role. Android must report tekit as the only package for the process UID. On Android 11 and later, `UserManager.isManagedProfile` must agree with the role. If an identity or policy check fails, the process reports `UNSUPPORTED` and leaves VPN mode disabled.
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) starts [`ManagementChanges`](../../app/src/main/kotlin/app/tekit/ManagementChanges.kt) once in the main process, then asks [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) to select the local role. Android must report tekit as the only package for the process UID. On Android 11 and later, `UserManager.isManagedProfile` must agree with the role. If an identity or policy check fails, the process reports `UNSUPPORTED` and leaves VPN mode disabled.
 
 For a supported role, the app publishes one runtime before starting it. The runtime installs its [connection endpoint](bridge.md#grant-and-endpoint-exchange) for the local VPN service and starts monitoring the peer before starting its other services. Product windows require the current role to match the assembled runtime.
 
@@ -14,7 +14,7 @@ For a supported role, the app publishes one runtime before starting it. The runt
 | --- | --- | --- |
 | Managed Profile selected by the [work profile pointer](protocol.md#工作资料指针), in Main User's profile group, with Primary management authority | [`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) (`PRIMARY`) | Loads the product record, serves the Primary bridge and runs the VPN core. The application also assembles `PrimaryUx` for this role. |
 | Main User (Android user 0) with Companion management authority | [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) (`COMPANION`) | Connects to Primary. `CompanionRuntime` starts automatic Activation checks and the Main User VPN forwarding watcher. |
-| Missing management authority or invalid profile selection | `UNSUPPORTED` | The main process starts no product runtime. The launcher shows Companion reinstall guidance in Main User and work profile reinstall guidance elsewhere. |
+| Missing management authority, invalid profile selection or failed management observer registration | `UNSUPPORTED` | The main process starts no product runtime. The launcher shows Companion reinstall guidance in Main User and work profile reinstall guidance elsewhere. |
 
 The app role determines the local VPN mode. Primary runs `CORE` and Companion runs `FORWARDER`. A process without VPN assembly uses `DISABLED`. [UX entry points](ui.md) · [VPN runtime](vpn-runtime.md)
 
@@ -30,7 +30,9 @@ The [manifest](../../app/src/main/AndroidManifest.xml) declares `PrimaryAdminRec
 - **Companion** requires Device Owner or Profile Owner in Main User, the active admin and the same local VPN policy access. Both roles also check that Lockdown is readable on Android 10 and later. An unset VPN policy is valid.
 - **Companion connection** runs in the main App process on each side. Each side checks local management authority and that its UID belongs only to tekit. The bridge uses the current profile selection and an authorized URI. Companion can release a stored grant after the selection changes. [Companion bridge](bridge.md#profile-status-sharing)
 
-Product entry points recheck their local authority while open. The Companion grant receiver checks authority when it takes and accepts the persisted URI read grant. If acceptance fails, it releases the newly acquired grant. [Cross-profile handoff](bridge.md#cross-profile-handoff)
+Installing the APK in Main User establishes package presence. Companion startup also requires a Main User owner assignment. The [emulator fixture](../../tools/emulator/run.js) supplies a test Profile Owner in user 0. Bootstrap can create the Managed Profile independently of that assignment.
+
+The Application rechecks its role on Android owner changes and, outside Main User, work profile pointer changes. If authority fails, the Application withdraws [Daemon attachments](bridge.md#app-side-binder-replacement) and asks the runtime to release its [peer connection](bridge.md#endpoint-exchange). Product entry points recheck their local authority while open. The Companion grant receiver checks authority when it takes and accepts the persisted URI read grant. If acceptance fails, it releases the newly acquired grant. [Cross-profile handoff](bridge.md#cross-profile-handoff)
 
 <a id="产品运行时与业务操作"></a>
 
