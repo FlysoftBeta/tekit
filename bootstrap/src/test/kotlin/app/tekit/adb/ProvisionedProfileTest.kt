@@ -3,14 +3,21 @@ package app.tekit.adb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ProvisionedProfileTest {
+    @get:Rule
+    val files = TemporaryFolder()
+    private val staged by lazy { files.newFile("staged.apk").apply { writeText("staged APK contents") } }
+
     @Test
     fun createsRecordsInstallsAndRegistersThenReusesThePointerWithoutCreationPermission() {
         val android = FakeAndroid()
 
-        assertEquals(InstalledPrimary(10, "/data/app/app.tekit/base.apk"), install(android))
+        assertEquals(InstalledPrimary(10, staged.path), install(android))
         assertEquals(
             listOf("create", "pointer:10", "install:10:true", "register:10", "start:10"),
             android.operations,
@@ -195,11 +202,31 @@ class ProvisionedProfileTest {
     }
 
     @Test
+    fun rejectsAnApkMismatchBeforeRegisteringAnOwnerOrReturningTheInstalledProfile() {
+        val installed = files.newFile("base.apk").apply { writeText("different APK contents") }
+        for (freshProfile in listOf(true, false)) {
+            val android = if (freshProfile) FakeAndroid() else readyAndroid()
+            val failure = assertThrows(BootstrapFailure::class.java) {
+                install(android, installed.path)
+            }
+            assertTrue(failure.message.orEmpty().contains("does not match the staged APK"))
+            val expectedOperations = if (freshProfile) {
+                listOf("create", "pointer:10", "install:10:true")
+            } else {
+                listOf("install:10:false")
+            }
+            assertEquals(expectedOperations, android.operations)
+            assertEquals("10", android.pointer)
+        }
+    }
+
+    @Test
     fun wakeLockLossAfterCreationReportsTheUnrecordedProfileAndStops() {
         val android = FakeAndroid()
         val lost = BootstrapFailure("WakeLock expired")
         val failure = assertThrows(BootstrapFailure::class.java) {
             ProvisionedProfile(android).installPrimary(
+                expectedSha256 = apkSha256(staged),
                 requireWakeLock = { if ("create" in android.operations) throw lost },
                 preflightNewProfile = android::preflightNewProfile,
             ) { _, _ -> error("Unexpected install") }
@@ -238,14 +265,15 @@ class ProvisionedProfileTest {
         assertThrows(BootstrapFailure::class.java) { install(android) }
     }
 
-    private fun install(android: FakeAndroid): InstalledPrimary =
+    private fun install(android: FakeAndroid, sourceDir: String = staged.path): InstalledPrimary =
         ProvisionedProfile(android).installPrimary(
+            expectedSha256 = apkSha256(staged),
             requireWakeLock = {},
             preflightNewProfile = android::preflightNewProfile,
         ) { userId, fresh ->
             android.operations += "install:$userId:$fresh"
             android.installFailure?.let { throw it }
-            "/data/app/app.tekit/base.apk"
+            InstalledPrimaryApk(sourceDir, hasSplitApks = false)
         }
 
     private class FakeAndroid : ProfilePlatform {

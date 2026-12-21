@@ -118,12 +118,14 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
 1. Checks Main User and reads the metadata for the `app.tekit` base APK.
 2. Uses the stored user ID or asks Android to create a work profile and immediately stores the new
    user ID. The 14-package retention list applies to new profiles.
-3. Installs Primary, checks Profile Owner registration and applies the deployment permissions.
-   Calls Android 9's Activity Manager to open the Primary settings page with a startup request
-   and any installer appConfig. The launch and receipt check share a 30-second deadline.
+3. Installs Primary and verifies that the target user has a single base APK matching the staged
+   SHA-256. Bootstrap checks Profile Owner registration and applies the deployment permissions.
+   It opens Primary Settings through Android 9's Activity Manager with a request for the selected
+   user and compiled product version, plus any installer appConfig. The launch and receipt check
+   share a 30-second deadline.
    If Primary reports that it cannot prepare the product record, Bootstrap stops immediately.
    Settings displays the local error. The installer receives the affected user ID and failure category.
-   After Settings confirms startup, Bootstrap checks the installed base APK against the staged input.
+   After Settings confirms startup, Bootstrap rechecks the APK digest and requires the same path.
    It verifies the deployment grants, Main User unlock state, profile pointer, profile availability
    and owner authority before emitting a [deployment receipt](../docs/implementation/protocol.md#bootstrap-回执).
 4. Assists Daemon startup on the engineering-mode page and reports whether Primary observed a ready

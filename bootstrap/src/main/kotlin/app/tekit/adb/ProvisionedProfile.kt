@@ -28,15 +28,22 @@ internal data class InstalledPrimary(val userId: Int, val sourceDir: String)
 /** Installs Primary for the work profile named by the device's deployment pointer. */
 internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     fun installPrimary(
+        expectedSha256: String,
         requireWakeLock: () -> Unit,
         preflightNewProfile: () -> Unit,
-        install: (userId: Int, freshProfile: Boolean) -> String,
+        installAndRead: (userId: Int, freshProfile: Boolean) -> InstalledPrimaryApk,
     ): InstalledPrimary {
+        fun install(userId: Int, freshProfile: Boolean): InstalledPrimary {
+            val apk = installAndRead(userId, freshProfile)
+            apk.requireMatchingStagedApk(userId, expectedSha256)
+            return InstalledPrimary(userId, apk.sourceDir)
+        }
+
         val pointer = readPointer()
         if (pointer != null) {
             val userId = requireExistingProfile(pointer)
             requireWakeLock()
-            return InstalledPrimary(userId, install(userId, false))
+            return install(userId, false)
         }
 
         if (!platformStep("check Android work profile provisioning policy", platform::isProvisioningAllowed)) {
@@ -64,7 +71,7 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
             throw BootstrapFailure("Could not record work profile user $userId")
         }
         requireWakeLock()
-        val sourceDir = install(userId, true)
+        val primary = install(userId, true)
         if (readOwner(userId) != null) {
             throw BootstrapFailure("Work profile user $userId already has a Profile Owner")
         }
@@ -77,7 +84,7 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         if (!platformStep("start and wait for work profile user $userId") { platform.startAndAwaitReady(userId) }) {
             throw BootstrapFailure("Android did not start and unlock work profile user $userId")
         }
-        return InstalledPrimary(userId, sourceDir)
+        return primary
     }
 
     fun requireSelectedProfileReady(userId: Int) {

@@ -77,10 +77,6 @@ internal object ShellInstaller {
         if (status != INSTALL_SUCCEEDED) {
             throw BootstrapFailure("Android refused to install the existing $packageName in user $userId (status $status)")
         }
-        val installed = mapped("read the installed $packageName for work profile user $userId") {
-            packageManager.getPackageInfo(packageName, 0, userId)
-        } ?: throw BootstrapFailure("Android did not report $packageName installed in work profile user $userId")
-        requireMatchingApk(installed, packageName, expectedSha256)
     }
 
     private fun installSession(apk: File, packageName: String, userId: Int, installerPackage: String, replace: Boolean) {

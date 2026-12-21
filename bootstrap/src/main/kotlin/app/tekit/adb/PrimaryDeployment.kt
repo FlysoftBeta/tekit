@@ -42,6 +42,7 @@ internal class PrimaryDeployment(
                 requireMainUserUnlocked(shellContext)
                 val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
                 val primary = profiles.installPrimary(
+                    expectedSha256 = stagedApkSha256,
                     requireWakeLock = requireWakeLock,
                     preflightNewProfile = {
                         ShellInstaller.preflightNewProfile(Endpoints.APP_PACKAGE, stagedApkSha256)
@@ -56,14 +57,13 @@ internal class PrimaryDeployment(
                         ensureOemReinstallWhitelist()
                         ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
                     }
-                    val installedApk = verifyInstalledPrimary(userId)
-                    Log.i(
-                        TAG,
-                        "installed ${Endpoints.APP_PACKAGE} in user $userId versionCode=$versionCode at " +
-                            installedApk.sourceDir,
-                    )
-                    installedApk.sourceDir
+                    readInstalledPrimary(userId)
                 }
+                Log.i(
+                    TAG,
+                    "installed ${Endpoints.APP_PACKAGE} in user ${primary.userId} versionCode=$versionCode at " +
+                        primary.sourceDir,
+                )
                 requireWakeLock()
                 applyPrimaryPermissions(shellContext, primary)
                 requireMainUserUnlocked(shellContext)
@@ -73,7 +73,7 @@ internal class PrimaryDeployment(
                 }
                 PrimaryStartup(primary.userId).open(appConfigBase64)
                 requireWakeLock()
-                val installedApk = verifyInstalledPrimary(primary.userId)
+                val installedApk = readInstalledPrimary(primary.userId)
                 val receipt = installedApk.deploymentReceipt(primary, stagedApkSha256)
                 ShellPermissions.verifyPrimary(shellContext, primary)
                 requireMainUserUnlocked(shellContext)
@@ -130,7 +130,7 @@ internal class PrimaryDeployment(
         )
     }
 
-    private fun verifyInstalledPrimary(userId: Int): InstalledPrimaryApk {
+    private fun readInstalledPrimary(userId: Int): InstalledPrimaryApk {
         val info = installedPackageInfo(userId)
         requireTekitAndroidVersion("installed APK in user $userId", info.longVersionCode, info.versionName)
         val application = info.applicationInfo

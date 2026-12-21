@@ -51,8 +51,12 @@ class PrimaryDeploymentReceiptTest {
     }
 
     @Test
-    fun rejectsDifferentBytesWithTheExpectedVersionCode() {
-        val base = files.newFile("base.apk").apply { writeText("differs from staged bytes") }
+    fun rejectsBytesChangedAfterTheInstallCheck() {
+        val base = files.newFile("base.apk").apply { writeText("abc") }
+        val installed = InstalledPrimaryApk(base.path, hasSplitApks = false)
+        assertEquals(EXPECTED_SHA256, installed.requireMatchingStagedApk(10, EXPECTED_SHA256))
+
+        base.writeText("differs from staged bytes")
         val failure = assertThrows(BootstrapFailure::class.java) { receipt(base) }
         assertTrue(failure.message.orEmpty().contains("does not match the staged APK"))
     }
