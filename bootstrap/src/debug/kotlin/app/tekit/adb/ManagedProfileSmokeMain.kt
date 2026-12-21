@@ -2,10 +2,12 @@ package app.tekit.adb
 
 import android.app.AppOpsManager
 import android.app.KeyguardManager
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Looper
@@ -29,7 +31,7 @@ object ManagedProfileSmokeMain {
             val scenario = args.getOrNull(1)
             val validArguments = when (scenario) {
                 null -> args.size == 1
-                STATUS_SHARING, LOCKED_PREFLIGHT, UNREADABLE_STATE -> args.size == 2
+                STATUS_SHARING, LOCKED_PREFLIGHT, UNREADABLE_STATE, EXISTING_APK -> args.size == 2
                 else -> false
             }
             check(args.firstOrNull() == FIXTURE_PATH && validArguments) { "Use the emulator test runner" }
@@ -56,7 +58,7 @@ object ManagedProfileSmokeMain {
         check(!keyguard.isDeviceSecure) {
             "The test requires an emulator without a lock-screen credential"
         }
-        if (scenario != UNREADABLE_STATE) checkNoDeployment(platform, packages)
+        if (scenario != UNREADABLE_STATE && scenario != EXISTING_APK) checkNoDeployment(platform, packages)
 
         val fixture = checkNotNull(system.packageManager.getPackageArchiveInfo(apk.path, 0)) {
             "Cannot read the debug APK at ${apk.path}"
@@ -82,6 +84,18 @@ object ManagedProfileSmokeMain {
             return
         }
 
+        val mainInstallBefore = if (scenario == EXISTING_APK) {
+            check(platform.readPointer() == null) { "The emulator has a deployment pointer" }
+            checkNoTekitManagementInMainUser(shell, platform)
+            readMainUserInstall(packages).also { installed ->
+                check(installed.versionCode == fixture.longVersionCode && installed.versionName == fixture.versionName &&
+                    apkSha256(File(installed.sourceDir)) == apkSha256(apk)
+                ) { "The Main User base APK must match the staged APK" }
+            }
+        } else {
+            null
+        }
+
         var reinstallPreparations = 0
         val deployment = PrimaryDeployment(
             apk, system, shell,
@@ -103,12 +117,13 @@ object ManagedProfileSmokeMain {
         }
 
         val statusSharing = scenario == STATUS_SHARING
-        if (!statusSharing) interruptFirstStart(apk, system, shell, platform)
+        val singleDeployment = statusSharing || mainInstallBefore != null
+        if (!singleDeployment) interruptFirstStart(apk, system, shell, platform)
         val created = deployment.deploy(
             appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
         )
         check(reinstallPreparations == 0) { "Initial profile startup must not reinstall Primary" }
-        val targetUserId = if (statusSharing) {
+        val targetUserId = if (singleDeployment) {
             ProvisionedProfile(platform).requireExistingProfile().also { userId ->
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
             }
@@ -124,11 +139,23 @@ object ManagedProfileSmokeMain {
             reinstalled.userId
         }
         checkInstalledSystemPackages(packages, targetUserId, retained, expected)
-        check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
-            "tekit is unexpectedly installed for Main User"
+        if (mainInstallBefore != null) {
+            checkFailedSessionCleanup(shell, packages, targetUserId)
+            check(created.sourceDir == mainInstallBefore.sourceDir) {
+                "Primary must use the preinstalled Main User base APK"
+            }
+            check(readMainUserInstall(packages) == mainInstallBefore) {
+                "The Main User installation changed during Primary deployment"
+            }
+            checkNoTekitManagementInMainUser(shell, platform)
+            println("MANAGED_PROFILE_EXISTING_APK_OK user=$targetUserId")
+        } else {
+            check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
+                "tekit is unexpectedly installed for Main User"
+            }
+            checkProfileOnlyApk(apk)
+            if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=$targetUserId")
         }
-        checkProfileOnlyApk(apk)
-        if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=$targetUserId")
         println(
             "MANAGED_PROFILE_SMOKE_OK user=$targetUserId retained=${expected.size} " +
                 "primaryVersionCode=${deployment.versionCode}",
@@ -180,6 +207,64 @@ object ManagedProfileSmokeMain {
                 Endpoints.APP_PACKAGE, PackageManager.MATCH_UNINSTALLED_PACKAGES, Endpoints.USER_ID,
             ) == null,
         ) { "The emulator has tekit package state" }
+    }
+
+    private data class MainUserInstall(
+        val sourceDir: String,
+        val uid: Int,
+        val versionCode: Long,
+        val versionName: String?,
+        val firstInstallTime: Long,
+        val lastUpdateTime: Long,
+    )
+
+    private fun readMainUserInstall(packages: IPackageManager): MainUserInstall {
+        val info = checkNotNull(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID)) {
+            "tekit must be installed for Main User"
+        }
+        val app = checkNotNull(info.applicationInfo) { "Missing Main User application info" }
+        check(!info.hasSplitApks && app.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            "The Main User installation must be the tekit debug base APK"
+        }
+        val sourceDir = checkNotNull(app.sourceDir?.takeIf { it.isNotBlank() }) {
+            "Missing Main User base APK path"
+        }
+        return MainUserInstall(
+            sourceDir, app.uid, info.longVersionCode, info.versionName, info.firstInstallTime, info.lastUpdateTime,
+        )
+    }
+
+    /** Exercise cleanup on an empty profile session without submitting any package. */
+    private fun checkFailedSessionCleanup(shell: Context, packages: IPackageManager, userId: Int) {
+        val installer = checkNotNull(packages.packageInstaller)
+        val sessions = shell.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        val id = installer.createSession(params, shell.packageName, userId)
+        check(sessions.getSessionInfo(id)?.sessionId == id) { "Android did not expose the created session" }
+        val interrupted = BootstrapFailure("Fixture stopped before wrapping the session")
+        try {
+            openCreatedInstallSession(
+                id,
+                open = installer::openSession,
+                wrap = { throw interrupted },
+                close = { it.close() },
+                abandon = installer::abandonSession,
+            )
+        } catch (failure: BootstrapFailure) {
+            if (failure !== interrupted || failure.suppressed.isNotEmpty()) throw failure
+        }
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (sessions.getSessionInfo(id) != null) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Install session $id survived the failed open" }
+            SystemClock.sleep(100L)
+        }
+    }
+
+    private fun checkNoTekitManagementInMainUser(shell: Context, platform: AndroidProfilePlatform) {
+        val policy = checkNotNull(shell.getSystemService(DevicePolicyManager::class.java))
+        check(platform.profileOwner(Endpoints.USER_ID)?.substringBefore('/') != Endpoints.APP_PACKAGE)
+        check(!policy.isDeviceOwnerApp(Endpoints.APP_PACKAGE))
+        check(!platform.isTekitAdminActive(Endpoints.USER_ID))
     }
 
     private fun checkLockedPreflight(shell: Context, keyguard: KeyguardManager, deployment: PrimaryDeployment) {
@@ -254,6 +339,7 @@ object ManagedProfileSmokeMain {
 
     private const val FIXTURE_PATH = "/data/local/tmp/tekit-managed-profile-smoke.apk"
     private const val STATUS_SHARING = "--status-sharing"
+    private const val EXISTING_APK = "--existing-apk"
     private const val LOCKED_PREFLIGHT = "--locked-preflight"
     private const val UNREADABLE_STATE = "--unreadable-state"
     private const val LOCKED_READINESS_TIMEOUT_MS = 15_000L

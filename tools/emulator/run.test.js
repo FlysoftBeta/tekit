@@ -7,7 +7,7 @@ const test = require('node:test');
 const { apkSha256 } = require('../../boot/installer/primary-receipt');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    pinPrimaryUpdateApks, runCrossProfileSmoke, runPrimaryUpdateSmoke,
+    pinPrimaryUpdateApks, runCrossProfileSmoke, runManagedProfileSmoke, runPrimaryUpdateSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
@@ -97,16 +97,16 @@ test('requires the complete and exclusive Android 9 Primary update scenario', ()
     }
 });
 
-function primaryUpdateDirectory(context) {
+function runnerTestDirectory(context) {
     const root = path.resolve(__dirname, '../../develop/tmp');
     mkdirSync(root, { recursive: true });
-    const directory = mkdtempSync(path.join(root, 'primary-update-runner-test-'));
+    const directory = mkdtempSync(path.join(root, 'emulator-runner-test-'));
     context.after(() => rmSync(directory, { recursive: true }));
     return directory;
 }
 
 test('pins both Primary APK inputs and rejects identical bytes under different filenames', async (context) => {
-    const directory = primaryUpdateDirectory(context);
+    const directory = runnerTestDirectory(context);
     const baseline = path.join(directory, 'baseline.apk');
     const candidate = path.join(directory, 'candidate.apk');
     writeFileSync(baseline, 'baseline');
@@ -163,6 +163,26 @@ test('allows the locked deployment preflight only in Android 9 managed profile s
         ['--vpn-smoke'], ['--blocked-install-apk', 'fixture.apk'], ['--confirmed-install-apk', 'fixture.apk'],
     ]) {
         assert.throws(() => parseOptions([...args, ...variant]), new RegExp(`cannot be combined with ${variant[0]}`));
+    }
+});
+
+test('allows an existing APK only in the standalone Android 9 managed profile scenario', () => {
+    const flag = '--existing-apk';
+    const args = [...api28, ...managed, flag];
+    for (const image of [api28, aosp28]) {
+        assert.equal(parseOptions([...image, ...managed]).existingApk, false);
+        assert.equal(parseOptions([...image, ...managed, flag]).existingApk, true);
+    }
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed, flag]), /requires an Android 9 test AVD/);
+    assert.throws(() => parseOptions([...api28, ...instrumentation, flag]), /with --managed-profile-smoke/);
+    assert.throws(() => parseOptions([...api28, '--managed-profile-smoke', flag]), /and --target-apk/);
+    assert.throws(() => parseOptions([...args, 'other.apk']), /Unexpected argument/);
+    for (const conflict of [
+        ['--locked-preflight'], appTestApk, ['--runner', runner], ['--smoke'], ['--daemon-lock-smoke'],
+        ['--vpn-smoke'], ['--blocked-install-apk', 'fixture.apk'], ['--confirmed-install-apk', 'fixture.apk'],
+        ['--host-install'], updateArgs,
+    ]) {
+        assert.throws(() => parseOptions([...args, ...conflict]), new RegExp(`cannot be combined with ${conflict[0]}`));
     }
 });
 
@@ -502,7 +522,7 @@ test('requires ordered Primary deployment receipts and the same APK on reinstall
     const launch = 'MANAGED_PROFILE_RELAUNCH_OK user=10';
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
-    const check = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
+    const check = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, { verifyRelaunch: true });
     const verify = (...lines) => check(interrupted, ...lines);
     const done = [launch, ready, reinstall, report];
     assert.throws(() => check(ready, ...done), /interrupted first start/);
@@ -551,6 +571,24 @@ test('requires one verified managed profile, Primary version and APK digest from
     assert.throws(() => verify(report.replace(' primaryVersionCode=110', '')), /ready Primary/);
     assert.throws(() => verify(report.replace('=110', '=0')), /ready Primary/);
     assert.throws(() => verify(report.replace('=110', '=2147483648')), /ready Primary/);
+});
+
+test('requires the existing APK marker for the verified profile between readiness and completion', () => {
+    const marker = 'MANAGED_PROFILE_EXISTING_APK_OK user=10';
+    const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
+    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, { existingApk: true });
+    assert.equal(verify(primaryReady, marker, report), '10');
+    for (const output of [
+        [primaryReady, report],
+        [primaryReady, marker.replace('=10', '=11'), report],
+        [primaryReady, `${marker} unexpected`, report],
+        [primaryReady, marker, marker, report],
+        [marker, primaryReady, report],
+        [primaryReady, report, marker],
+    ]) {
+        assert.throws(() => verify(...output), /existing APK verification after Primary readiness/);
+    }
+    assert.throws(() => verify(primaryReady, primaryReady, marker, report), /deployment receipts/);
 });
 
 test('accepts only bounded positive integer deadlines', () => {
@@ -636,8 +674,60 @@ function status(code, name = 'executes') {
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
 
+test('preinstalls only the target APK for Main User before running the existing APK fixture', async (context) => {
+    const directory = runnerTestDirectory(context);
+    const target = path.join(directory, 'target.apk');
+    writeFileSync(target, 'target');
+    const sha256 = await apkSha256(target);
+    const options = parseOptions([...aosp28, '--managed-profile-smoke', '--target-apk', target, '--existing-apk']);
+    const fixture = '/data/local/tmp/tekit-managed-profile-smoke.apk';
+    const deployment = [
+        primaryReady.replace(targetSha256, sha256), 'MANAGED_PROFILE_EXISTING_APK_OK user=10',
+        'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110', '',
+    ].join('\r\r\n');
+
+    async function exercise({
+        users = 'Users:\nUserInfo{0:Owner:13} running', inventory = 'package:android',
+        install = 'Performing Streamed Install\nSuccess', installCode = 0, failure, expectedCalls = 7,
+    } = {}) {
+        const commands = [
+            [['shell', 'pm', 'list', 'users'], users],
+            [['shell', 'pm', 'list', 'packages', '-u', '--user', '0'], inventory],
+            [['install', '--user', '0', target], install, 120_000, installCode],
+            [['push', target, fixture], '', 120_000],
+            [['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], ''],
+            [['shell', 'input', 'keyevent', 'KEYCODE_MENU'], ''],
+            [['shell', 'env', `CLASSPATH=${fixture}`, '/system/bin/app_process', '/system/bin',
+                'app.tekit.adb.ManagedProfileSmokeMain', fixture, '--existing-apk'], deployment, options.testTimeout],
+        ];
+        let calls = 0;
+        const adb = async (args, deadline) => {
+            assert.ok(calls < commands.length, `Unexpected ADB command ${args.join(' ')}`);
+            const [expected, stdout, timeout, code = 0] = commands[calls++];
+            assert.deepEqual(args, expected);
+            assert.equal(deadline, timeout);
+            return { code, stdout, stderr: '' };
+        };
+        const result = runManagedProfileSmoke(adb, target, options.testApk, options);
+        if (failure) await assert.rejects(result, failure);
+        else assert.equal(await result, '10');
+        assert.equal(calls, expectedCalls);
+    }
+
+    await exercise();
+    await exercise({ users: 'Users:\nUserInfo{0:Owner:13} running\nUserInfo{10:Work:30}',
+        failure: /only Android user 0/, expectedCalls: 1 });
+    for (const name of ['app.tekit', 'app.tekit.fixture', 'app.tekit.test', 'app.tekit.daemon.test']) {
+        await exercise({ inventory: `package:android\npackage:${name}`,
+            failure: { message: `${name} is installed for Main User` }, expectedCalls: 2 });
+    }
+    await exercise({ install: 'Failure [INSTALL_FAILED_INVALID_APK]',
+        failure: /Could not install the target APK for Main User/, expectedCalls: 3 });
+    await exercise({ installCode: 1, failure: /install --user 0 .* failed/, expectedCalls: 3 });
+});
+
 test('stages and verifies the pinned Primary update around a profile-scoped replacement', async (context) => {
-    const directory = primaryUpdateDirectory(context);
+    const directory = runnerTestDirectory(context);
     const target = path.join(directory, 'primary-baseline.apk');
     const updateApk = path.join(directory, 'primary-update.apk');
     writeFileSync(target, 'baseline');

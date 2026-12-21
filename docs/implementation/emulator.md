@@ -67,7 +67,7 @@ On Android 9, the [instance lock test](../../daemon/src/androidTest/kotlin/app/t
 
 ## Android 9 Managed Profile deployment
 
-`--managed-profile-smoke` uses a fresh temporary data partition on either API 28 AVD. The runner requires Main User to be Android's only user at entry. The [Debug device fixture](../../bootstrap/src/debug/kotlin/app/tekit/adb/ManagedProfileSmokeMain.kt) requires the ADB shell UID, an Android 9 `x86_64` emulator, no lock-screen credential, an empty work profile pointer and no tekit package state.
+`--managed-profile-smoke` uses a fresh temporary data partition on either API 28 AVD. The runner requires Main User to be Android's only user at entry. The [Debug device fixture](../../bootstrap/src/debug/kotlin/app/tekit/adb/ManagedProfileSmokeMain.kt) requires the ADB shell UID, an Android 9 `x86_64` emulator, no lock-screen credential, an empty work profile pointer and a clean package inventory. The [existing APK scenario](#android-9-existing-apk) preinstalls the debug APK in Main User before invoking the fixture.
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
@@ -79,13 +79,24 @@ The fixture invokes the shared Bootstrap deployment code. It exercises the deplo
 
 With tekit installed only in the Managed Profile, the fixture runs Bootstrap's package preflight from Main User. It requires the shared base APK to pass with its actual SHA-256 and fail with one changed digit. This checks package visibility across users even when Android reports no local installation.
 
-For deployment-only and in-profile install scenarios, the Debug fixture interrupts Bootstrap at the first profile start. It checks the saved pointer, tekit Profile Owner, active admin and uninitialized profile. A new deployment then uses the installed Primary APK in the same user. The fixture checks three Settings launches.
+For the default deployment-only and in-profile install scenarios, the Debug fixture interrupts Bootstrap at the first profile start. It checks the saved pointer, tekit Profile Owner, active admin and uninitialized profile. A new deployment then uses the installed Primary APK in the same user. The fixture checks three Settings launches.
 
 1. Finish starting the profile, pass the Base64-encoded config `{"autoActivation":false}` and wait for Settings readiness.
 2. Relaunch Settings while it is in the foreground and wait for the new request's receipt.
 3. Read back the profile pointer, reinstall the same APK with config `{}`, verify the version and deployment grants, and wait for the new readiness receipt.
 
-The runner requires one `MANAGED_PROFILE_START_INTERRUPTED` marker for the selected user before the initial `primary-ready` receipt, followed by `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. Each receipt requires Android version code `110` and name `tekit`. The runner matches the user and version code to `MANAGED_PROFILE_SMOKE_OK`, requires matching product versions across receipts, and checks each receipt's SHA-256 against the target APK. The cross-profile scenarios deploy once, then check the original profile's pointer, authority and availability. Deployment checks that the tekit package is absent from Main User before any instrumentation setup.
+The runner requires one `MANAGED_PROFILE_START_INTERRUPTED` marker for the selected user before the initial `primary-ready` receipt, followed by `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. Each receipt requires Android version code `110` and name `tekit`. The runner matches the user and version code to `MANAGED_PROFILE_SMOKE_OK`, requires matching product versions across receipts, and checks each receipt's SHA-256 against the target APK. The cross-profile scenarios deploy once, then check the original profile's pointer, authority and availability. Cross-profile and in-profile install scenarios check that tekit is absent from Main User before instrumentation setup.
+
+## Android 9 existing APK
+
+Use `--existing-apk` with the deployment APK alone to test [shared package code](bootstrap-helper.md#资料指针).
+
+```powershell
+node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke --existing-apk `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk
+```
+
+The runner installs the test APK in Main User on the disposable image. The fixture checks its digest against the staged APK, then starts a single deployment with automatic Activation off. Bootstrap uses Android's existing package for the new profile. Primary must report the same base APK path. The fixture checks that Main User keeps its UID, package version, install and update timestamps, and has no tekit management role. The fixture also opens an empty profile install session and simulates a failure before wrapping its Binder. It checks that Android removes the session without a commit. The runner requires `MANAGED_PROFILE_EXISTING_APK_OK` for the target profile after the deployment receipt and before `MANAGED_PROFILE_SMOKE_OK`.
 
 ## Android 9 locked-screen deployment check
 
