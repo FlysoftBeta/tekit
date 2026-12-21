@@ -143,6 +143,8 @@ commands, and all Product State writes go through `PrimaryState`. `MainUserApps`
 package changes and can settle install claims by reading Android's installed version through Daemon.
 `PrimaryCatalogue` manages Outside Apps registration and its tracked scope. The services serialize
 package changes, catalogue mutations and claim reconciliation with reviewed catalogue updates.
+Primary interprets each operation's result for Apps and Maintenance. If a request may have
+taken effect, the UI reports the uncertainty and offers the recovery action for that operation.
 [Primary commands](../implementation/app.md#primary-commands)
 
 | State | Authority and write boundary |
