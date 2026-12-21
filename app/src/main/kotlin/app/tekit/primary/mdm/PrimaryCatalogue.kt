@@ -2,6 +2,7 @@ package app.tekit.primary.mdm
 
 import app.tekit.primary.PrimaryDaemonSession
 import app.tekit.primary.PrimaryState
+import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.PackageOperations
 import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.observeOutsideInstall
@@ -54,4 +55,18 @@ internal class PrimaryCatalogue(
             }
         }
     }
+}
+
+internal sealed interface OutsideRegistrationDeletionFailure {
+    data class Failed(val detail: String) : OutsideRegistrationDeletionFailure
+    data class Unconfirmed(val detail: String) : OutsideRegistrationDeletionFailure
+    data class RecordWriteFailed(val detail: String) : OutsideRegistrationDeletionFailure
+}
+
+internal fun outsideRegistrationDeletionFailure(failure: Exception): OutsideRegistrationDeletionFailure = when {
+    failure is InstallPackageException ->
+        OutsideRegistrationDeletionFailure.RecordWriteFailed(failure.message ?: failure.describe())
+    failure is RpcException && failure.code.mayHaveExecuted ->
+        OutsideRegistrationDeletionFailure.Unconfirmed(failure.describe())
+    else -> OutsideRegistrationDeletionFailure.Failed(failure.describe())
 }

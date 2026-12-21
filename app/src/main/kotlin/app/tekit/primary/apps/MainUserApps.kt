@@ -304,16 +304,39 @@ internal fun installRpcTimeout(daemonTimeoutMs: Long): Long =
 
 private const val RPC_DEADLINE_GRACE_MS = 30_000L
 
-/**
- * Whether an install claim must survive a failure. Only a code whose request definitely did not run
- * may drop the claim; a possibly executed request keeps it for the next reconcile.
- */
+/** Keeps an install claim when reconciliation may be needed to settle it. */
 internal object InstallClaimPolicy {
     fun survives(code: ErrorCode): Boolean = code.mayHaveExecuted
 
-    fun survives(failure: Throwable): Boolean = when (failure) {
-        is RpcException -> survives(failure.code)
-        is DaemonStreamWriteException -> !failure.inputRejected && survives(failure.callFailure)
+    fun survives(failure: Throwable): Boolean = when (val callFailure = failure.installCallFailure()) {
+        null -> false
+        is RpcException -> survives(callFailure.code)
+        is DaemonStreamWriteException -> survives(callFailure)
         else -> true
     }
+}
+
+/** Rejected input prevents the install regardless of the call failure. */
+private fun Throwable.installCallFailure(): Throwable? = when (this) {
+    is DaemonStreamWriteException -> if (inputRejected) null else callFailure
+    else -> this
+}
+
+internal fun isSystemAppInstallUnconfirmed(failure: Exception): Boolean =
+    (failure.installCallFailure() as? RpcException)?.code?.mayHaveExecuted == true
+
+internal fun isPackageUninstallUnconfirmed(failure: Exception): Boolean =
+    failure is RpcException && failure.code.mayHaveExecuted
+
+internal sealed interface OutsideUninstallFailure {
+    data class Failed(val detail: String) : OutsideUninstallFailure
+    data class Unconfirmed(val detail: String) : OutsideUninstallFailure
+    data class RecordWriteFailed(val detail: String) : OutsideUninstallFailure
+}
+
+internal fun outsideUninstallFailure(failure: Exception): OutsideUninstallFailure = when {
+    failure is InstallPackageException ->
+        OutsideUninstallFailure.RecordWriteFailed(failure.message ?: failure.describe())
+    isPackageUninstallUnconfirmed(failure) -> OutsideUninstallFailure.Unconfirmed(failure.describe())
+    else -> OutsideUninstallFailure.Failed(failure.describe())
 }

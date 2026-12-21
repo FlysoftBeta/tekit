@@ -8,14 +8,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
-import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.primary.NEEDS_DAEMON
-import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.MainUserApps
 import app.tekit.primary.apps.MainUserCatalogue
+import app.tekit.primary.apps.OutsideUninstallFailure
 import app.tekit.primary.apps.SystemApp
+import app.tekit.primary.apps.isPackageUninstallUnconfirmed
+import app.tekit.primary.apps.isSystemAppInstallUnconfirmed
+import app.tekit.primary.apps.outsideUninstallFailure
+import app.tekit.primary.mdm.OutsideRegistrationDeletionFailure
 import app.tekit.primary.mdm.PrimaryCatalogue
-import app.tekit.protocol.RpcException
+import app.tekit.primary.mdm.outsideRegistrationDeletionFailure
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -48,15 +51,7 @@ internal enum class SystemAppOperation(
     );
 
     @StringRes
-    fun failureMessage(failure: Exception): Int {
-        val rpc = when (failure) {
-            is RpcException -> failure
-            is DaemonStreamWriteException ->
-                if (failure.inputRejected) null else failure.callFailure as? RpcException
-            else -> null
-        }
-        return if (rpc?.code?.mayHaveExecuted == true) unconfirmed else failed
-    }
+    fun failureMessage(resultUnconfirmed: Boolean): Int = if (resultUnconfirmed) unconfirmed else failed
 }
 
 /**
@@ -107,22 +102,35 @@ internal class AppsUiState(
     fun uninstallOutside(packageName: String) = runOutsideOperation(
         packageName,
         success = R.string.msg_outside_uninstall_done,
-        failureMessage = R.string.msg_outside_uninstall_failed,
-        uncertain = R.string.msg_outside_uninstall_unknown,
+        failureMessage = { failure ->
+            when (val result = outsideUninstallFailure(failure)) {
+                is OutsideUninstallFailure.Failed ->
+                    context.getString(R.string.msg_outside_uninstall_failed, result.detail)
+                is OutsideUninstallFailure.Unconfirmed ->
+                    context.getString(R.string.msg_outside_uninstall_unknown, result.detail)
+                is OutsideUninstallFailure.RecordWriteFailed -> result.detail
+            }
+        },
     ) { mainUserApps.uninstallOutside(packageName) }
 
     fun deleteOutsideRegistration(packageName: String) = runOutsideOperation(
         packageName,
         success = R.string.msg_outside_delete_done,
-        failureMessage = R.string.msg_outside_delete_failed,
-        uncertain = R.string.msg_outside_delete_unknown,
+        failureMessage = { failure ->
+            when (val result = outsideRegistrationDeletionFailure(failure)) {
+                is OutsideRegistrationDeletionFailure.Failed ->
+                    context.getString(R.string.msg_outside_delete_failed, result.detail)
+                is OutsideRegistrationDeletionFailure.Unconfirmed ->
+                    context.getString(R.string.msg_outside_delete_unknown, result.detail)
+                is OutsideRegistrationDeletionFailure.RecordWriteFailed -> result.detail
+            }
+        },
     ) { primaryCatalogue.deleteOutsideRegistration(packageName) }
 
     private fun runOutsideOperation(
         packageName: String,
         @StringRes success: Int,
-        @StringRes failureMessage: Int,
-        @StringRes uncertain: Int,
+        failureMessage: (Exception) -> String,
         operation: suspend () -> Unit,
     ) {
         if (readback?.catalogue == null || busy || busySystemPackages.isNotEmpty()) return
@@ -133,15 +141,8 @@ internal class AppsUiState(
                 showMessage(context.getString(success, packageName))
             } catch (failure: CancellationException) {
                 throw failure
-            } catch (failure: InstallPackageException) {
-                showMessage(failure.message ?: failure.describe())
             } catch (failure: Exception) {
-                val message = if (failure is RpcException && failure.code.mayHaveExecuted) {
-                    uncertain
-                } else {
-                    failureMessage
-                }
-                showMessage(context.getString(message, failure.describe()))
+                showMessage(failureMessage(failure))
             } finally {
                 busy = false
                 loadCatalogue()
@@ -182,21 +183,22 @@ internal class AppsUiState(
         }
     }
 
-    fun installSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.INSTALL) {
-        mainUserApps.installSystemApp(app)
-    }
+    fun installSystemApp(app: SystemApp) = runSystemAppInstall(app, SystemAppOperation.INSTALL)
 
-    fun updateSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UPDATE) {
-        mainUserApps.installSystemApp(app)
-    }
+    fun updateSystemApp(app: SystemApp) = runSystemAppInstall(app, SystemAppOperation.UPDATE)
 
-    fun uninstallSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UNINSTALL) {
-        mainUserApps.uninstallSystemApp(app.row.packageName)
-    }
+    private fun runSystemAppInstall(app: SystemApp, operation: SystemAppOperation) =
+        runSystemAppOperation(app, operation, ::isSystemAppInstallUnconfirmed) { mainUserApps.installSystemApp(app) }
+
+    fun uninstallSystemApp(app: SystemApp) =
+        runSystemAppOperation(app, SystemAppOperation.UNINSTALL, ::isPackageUninstallUnconfirmed) {
+            mainUserApps.uninstallSystemApp(app.row.packageName)
+        }
 
     private fun runSystemAppOperation(
         app: SystemApp,
         operation: SystemAppOperation,
+        isResultUnconfirmed: (Exception) -> Boolean,
         run: suspend () -> Unit,
     ) {
         val packageName = app.row.packageName
@@ -216,7 +218,7 @@ internal class AppsUiState(
             } catch (failure: Exception) {
                 showMessage(
                     context.getString(
-                        operation.failureMessage(failure),
+                        operation.failureMessage(isResultUnconfirmed(failure)),
                         app.displayName(),
                         failure.describe(),
                     ),

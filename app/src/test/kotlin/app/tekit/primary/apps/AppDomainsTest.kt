@@ -234,16 +234,26 @@ class AppDomainsTest {
     }
 
     @Test
-    fun outsideInstallClaimsOnlySurviveAnUnconfirmedRequest() {
+    fun installStreamFailuresUseTheCallFailureUnlessTheInputWasRejected() {
         val source = IOException("could not read APK")
         val timeout = RpcException(ErrorCode.TIMEOUT, "no reply")
         val noRequest = RpcException(ErrorCode.UNAVAILABLE, "pipe setup failed")
 
-        assertFalse(InstallClaimPolicy.survives(noRequest))
-        assertFalse(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = true, timeout)))
-        assertFalse(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = false, noRequest)))
-        assertTrue(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = false, timeout)))
-        assertTrue(InstallClaimPolicy.survives(timeout))
+        val rejected = DaemonStreamWriteException(source, inputRejected = true, callFailure = timeout)
+        val undispatched = DaemonStreamWriteException(source, inputRejected = false, callFailure = noRequest)
+        val unconfirmed = DaemonStreamWriteException(source, inputRejected = false, callFailure = timeout)
+
+        for (failure in listOf(noRequest, rejected, undispatched)) {
+            assertFalse(InstallClaimPolicy.survives(failure))
+            assertFalse(isSystemAppInstallUnconfirmed(failure))
+        }
+        for (failure in listOf(timeout, unconfirmed)) {
+            assertTrue(InstallClaimPolicy.survives(failure))
+            assertTrue(isSystemAppInstallUnconfirmed(failure))
+        }
+
+        assertTrue(InstallClaimPolicy.survives(source))
+        assertFalse(isSystemAppInstallUnconfirmed(source))
     }
 
     @Test
