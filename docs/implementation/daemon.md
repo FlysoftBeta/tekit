@@ -15,7 +15,7 @@
 
 Bootstrap records the selected profile. Android owns profile membership. [DaemonTarget](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonTarget.kt) reads both at startup, immediately before a takeover request and again under the lock before serving. If either check fails before the yield request, the current holder keeps serving. If the target changes while the successor waits for the lock, the successor exits with code 1 and releases the lock without serving. [Work profile pointer](protocol.md#工作资料指针) · [Bootstrap ownership](bootstrap-helper.md#work-profile-pointer-and-installation) · [System Context primitive](../primitives/09-system-context.md)
 
-The runtime creates its system service wrappers, RPC server, bridges, lifecycle, and exit hooks. Once it holds the lock, it enters `SERVING` and starts accepting lock connections. It handles any required Primary process recovery before starting the Primary connection loop. The first valid Primary attachment publishes the session and package services, completes `firstSession`, and starts the Companion connection loop. Opening either App's Provider can start that App's process. [Bridge primitive](../primitives/10-bridge.md)
+The runtime creates its system service wrappers, RPC server, App sessions, lifecycle and exit hooks. Once it holds the lock, it enters `SERVING` and starts accepting lock connections. It handles any required Primary process recovery before starting the Primary connection loop. Opening either App's Provider can start that App's process. [Bridge primitive](../primitives/10-bridge.md)
 
 ## Instance lock and handoff
 
@@ -52,7 +52,7 @@ Cleanup restores an open display density trial first, while the App sessions can
 
 ## App sessions and Main User scope
 
-The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. `DaemonRuntime` publishes the session and both users' package and installer services together in one [Primary binding](../../daemon/src/main/kotlin/app/tekit/daemon/PrimaryBinding.kt). Detach withdraws the entire binding.
+[`DaemonAppSessions`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonAppSessions.kt) owns both App bridges. The Primary bridge opens the Provider in the target Managed Profile and expects a reply from that user. After initializing the Ensure engine, the session owner publishes the session and both users' package and installer services together in one [Primary binding](../../daemon/src/main/kotlin/app/tekit/daemon/PrimaryBinding.kt). It then releases RPCs waiting for the first Primary and starts the Companion connection loop. Detaching Primary withdraws the entire binding.
 
 Package operations capture one binding for installation, removal and readback. A replacement during preparation fails the attachment check with `UNAVAILABLE`. Updating Primary can itself disconnect the session, so confirmation after dispatch reads the installed APK through the captured package service.
 

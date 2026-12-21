@@ -40,25 +40,23 @@ import kotlinx.coroutines.launch
 
 /**
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
- * package services, the lifecycle, the RPC surface and the App bridge.
+ * package services, the lifecycle, the RPC surface and the App sessions.
  *
- * The runtime publishes at most one [session] for the managed target user [targetUserId] and one
- * main-user [companionSession]. The [primaryBinding] publishes the Primary session and both users'
- * package services together. [lastError] is the most recent unexpected handler failure and is
- * reported by `system.status`.
+ * [lastError] is the most recent unexpected handler failure and is reported by `system.status`.
  */
 internal class DaemonRuntime {
     @Volatile
-    var primaryBinding: PrimaryBinding? = null
-        private set
+    private var appSessions: DaemonAppSessions? = null
+
+    val primaryBinding: PrimaryBinding?
+        get() = appSessions?.primaryBinding
 
     val session: AppSession?
         get() = primaryBinding?.session
 
     /** The main-user companion App session. */
-    @Volatile
-    var companionSession: AppSession? = null
-        private set
+    val companionSession: AppSession?
+        get() = appSessions?.companionSession
 
     /** The managed user the Primary App runs as. Set before the instance lock is claimed. */
     @Volatile
@@ -78,15 +76,10 @@ internal class DaemonRuntime {
     }
 
     @Volatile
-    var cgroupDetached: Boolean = false
-        private set
-
-    @Volatile
     var lastError: String? = null
         private set
 
-    lateinit var lifecycle: Lifecycle
-        private set
+    private lateinit var lifecycle: Lifecycle
 
     lateinit var system: Context
         private set
@@ -94,8 +87,7 @@ internal class DaemonRuntime {
     lateinit var providers: ProviderClient
         private set
 
-    lateinit var settings: SettingsStore
-        private set
+    private lateinit var settings: SettingsStore
 
     /** The fixed main-user scope every main-scope operation uses. */
     lateinit var mainScope: MainScope
@@ -113,21 +105,6 @@ internal class DaemonRuntime {
     lateinit var iflyLogin: IflyLogin
         private set
 
-    lateinit var handlers: Handlers
-        private set
-
-    lateinit var fileHandlers: FileHandlers
-        private set
-
-    lateinit var server: DaemonServer
-        private set
-
-    lateinit var bridge: AppBridge
-        private set
-
-    /** The bridge for the main-user companion. */
-    private lateinit var companionBridge: AppBridge
-
     lateinit var scope: CoroutineScope
         private set
 
@@ -136,14 +113,11 @@ internal class DaemonRuntime {
 
     private val handoff = Handoff()
 
-    /** Completed when the first [session] is published. */
-    private val firstSession = Job()
-
     /** Verifies the target, claims the instance and starts serving. */
     fun start(targetUserId: Int) {
         val bridgeTargets = daemonBridgeTargets(targetUserId)
         this.targetUserId = bridgeTargets.primaryUserId
-        cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
+        val cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
         if (!cgroupDetached) {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
@@ -170,20 +144,20 @@ internal class DaemonRuntime {
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
-        handlers = Handlers { method, failure ->
+        val handlers = Handlers { method, failure ->
             lastError = "$method: ${failure.describe()}"
             Log.e(TAG, "unexpected failure in $method", failure)
         }
-        fileHandlers = FileHandlers()
-        server = DaemonServer(
+        val firstPrimary = Job()
+        val server = DaemonServer(
             scope = scope,
             handlers = handlers,
-            fileHandlers = fileHandlers,
+            fileHandlers = FileHandlers(),
             openSnapshot = tasks::openSnapshot,
             logs = LogStreams(),
             session = { session },
             companionSession = { companionSession },
-            firstSession = firstSession,
+            firstSession = firstPrimary,
         ) { method ->
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
         }
@@ -199,22 +173,16 @@ internal class DaemonRuntime {
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
-        bridge = AppBridge(
+        val sessions = DaemonAppSessions(
             providers = providers,
             daemon = server.asBinder(),
             scope = scope,
-            appUserId = bridgeTargets.primaryUserId,
-            onAttached = ::onAppAttached,
-            onDetached = ::onAppDetached,
+            targets = bridgeTargets,
+            firstPrimary = firstPrimary,
+            initializePrimary = mainScope::initializeEnsure,
+            onCompanionAttached = { measureDisplayBaseline() },
         )
-        companionBridge = AppBridge(
-            providers = providers,
-            daemon = server.asBinder(),
-            scope = scope,
-            appUserId = bridgeTargets.companionUserId,
-            onAttached = ::onCompanionAttached,
-            onDetached = ::onCompanionDetached,
-        )
+        appSessions = sessions
         handlers.registerDaemonQueries(
             state = { lifecycle.state },
             session = { session },
@@ -225,11 +193,11 @@ internal class DaemonRuntime {
         SystemHandlers(this).register(handlers)
         // Restoring an open trial needs the window manager from a live App session.
         lifecycle.onExit("main display density", display::close)
-        lifecycle.onExit("App bridge") { bridge.stop() }
-        lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
+        lifecycle.onExit("App bridge", sessions::stopPrimary)
+        lifecycle.onExit("Companion App bridge", sessions::stopCompanion)
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
         // Announce the replacement before asking the holder to leave so the App can switch to it.
-        val announcement = if (acquired == null) bridge.announce(ANNOUNCE_TIMEOUT_MS) else null
+        val announcement = if (acquired == null) sessions.announce(ANNOUNCE_TIMEOUT_MS) else null
         if (announcement == Announcement.NO_ANSWER) {
             Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms")
         }
@@ -245,7 +213,7 @@ internal class DaemonRuntime {
         if (announcement == Announcement.PERSISTENT) {
             rebuildAppProcess()
         }
-        bridge.start()
+        sessions.start()
         Log.i(
             TAG,
             "tekit-daemon ${DaemonVersion.productVersion} (versionCode ${DaemonVersion.code}) " +
@@ -325,37 +293,7 @@ internal class DaemonRuntime {
         lastError = message
     }
 
-    private fun onAppAttached(session: AppSession) {
-        val binding = PrimaryBinding(session)
-        mainScope.initializeEnsure()
-        primaryBinding = binding
-        firstSession.complete()
-        // The companion is offered only after the target App attached, so a companion session
-        // proves the daemon serves a live Primary rather than merely running for its target.
-        companionBridge.start()
-        Log.i(
-            TAG,
-            "Primary ${session.packageName} ${DaemonVersion.productVersion} (versionCode ${session.versionCode}) " +
-                "attached as uid ${session.appUid}",
-        )
-    }
-
-    private fun onAppDetached() {
-        val detached = primaryBinding
-        primaryBinding = null
-        if (detached != null) {
-            Log.i(TAG, "the App session is gone")
-        }
-    }
-
-    /** Publishes the Main User Companion session and requests a display baseline measurement. */
-    private fun onCompanionAttached(session: AppSession) {
-        companionSession = session
-        Log.i(
-            TAG,
-            "Companion ${session.packageName} ${DaemonVersion.productVersion} " +
-                "(versionCode ${session.versionCode}) attached as uid ${session.appUid}",
-        )
+    private fun measureDisplayBaseline() {
         scope.launch {
             try {
                 mainScope.display.baseline(measure = true)
@@ -367,13 +305,6 @@ internal class DaemonRuntime {
                 Log.e(TAG, "could not measure the display baseline: $detail", failure)
             }
         }
-    }
-
-    private fun onCompanionDetached() {
-        if (companionSession != null) {
-            Log.i(TAG, "the main-user companion App session is gone")
-        }
-        companionSession = null
     }
 
     /**

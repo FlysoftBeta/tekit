@@ -11,7 +11,7 @@ import app.tekit.daemon.system.SystemContext
 import app.tekit.protocol.Endpoints
 import kotlin.system.exitProcess
 
-/** Checks daemon target selection, Primary Bridge version rejection and readiness on a disposable emulator. */
+/** Checks daemon target selection, Primary bridge version rejection, and App sessions on a disposable emulator. */
 object BridgeVersionSmokeMain {
     /** Holds the production instance lock until the fixture process exits. */
     private lateinit var lock: DaemonLock

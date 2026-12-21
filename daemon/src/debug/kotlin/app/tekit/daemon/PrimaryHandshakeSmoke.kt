@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -30,16 +31,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object PrimaryHandshakeSmoke {
     fun verify(client: ProviderClient, userId: Int, bothUsers: Boolean) {
         val targets = daemonBridgeTargets(userId)
-        val primaryBinding = AtomicReference<PrimaryBinding?>()
-        val firstSession = CompletableDeferred<PrimaryBinding>()
-        fun session() = primaryBinding.get()?.session
-        val companionSession = AtomicReference<AppSession?>()
+        lateinit var sessions: DaemonAppSessions
+        fun session() = sessions.primaryBinding?.session
+        fun companionSession() = sessions.companionSession
+        val firstPrimary = Job()
+        val primaryInitialized = CompletableDeferred<Unit>()
+        val primaryPublished = CompletableDeferred<PrimaryBinding>()
         val firstCompanion = CompletableDeferred<AppSession>()
         val handshakeObserved = CompletableDeferred<Unit>()
         val handlerFailure = AtomicReference<IllegalStateException?>()
         val calls = CopyOnWriteArrayList<String>()
         fun recordQuery(call: String) {
-            // Both users can query the same server once the Primary handshake is complete.
+            // Queries after the Primary handshake can also come from Companion.
             if (!bothUsers || !handshakeObserved.isCompleted) calls += call
         }
         val lifecycle = Lifecycle().apply { startServing() }
@@ -98,41 +101,48 @@ internal object PrimaryHandshakeSmoke {
                 }
             },
             session = ::session,
-            companionSession = companionSession::get,
-            firstSession = firstSession,
+            companionSession = ::companionSession,
+            firstSession = firstPrimary,
             exclusive = { method -> lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS) },
         )
         val bridgeScope = CoroutineScope(Dispatchers.IO)
-        val bridge = AppBridge(
+        sessions = DaemonAppSessions(
             providers = client,
             daemon = server.asBinder(),
             scope = bridgeScope,
-            appUserId = targets.primaryUserId,
-            onAttached = { attached ->
-                val binding = PrimaryBinding(attached)
-                primaryBinding.set(binding)
-                firstSession.complete(binding)
+            targets = targets,
+            firstPrimary = firstPrimary,
+            initializePrimary = {
+                primaryInitialized.completeWith(runCatching {
+                    check(sessions.primaryBinding == null) { "Primary binding was published before initialization" }
+                })
             },
-            onDetached = { primaryBinding.set(null) },
+            onCompanionAttached = { attached ->
+                firstCompanion.completeWith(runCatching {
+                    check(firstPrimary.isCompleted && !firstPrimary.isCancelled) {
+                        "Companion attached before the first Primary gate opened"
+                    }
+                    check(session() != null && companionSession() === attached) {
+                        "The server did not have both current sessions on Companion attach"
+                    }
+                    attached
+                })
+            },
         )
-        val companionBridge = if (bothUsers) {
-            AppBridge(
-                providers = client,
-                daemon = server.asBinder(),
-                scope = bridgeScope,
-                appUserId = targets.companionUserId,
-                onAttached = { attached ->
-                    companionSession.set(attached)
-                    firstCompanion.complete(attached)
-                },
-                onDetached = { companionSession.set(null) },
-            )
-        } else null
+        firstPrimary.invokeOnCompletion { failure ->
+            primaryPublished.completeWith(runCatching {
+                if (failure != null) throw failure
+                check(primaryInitialized.isCompleted) { "The first Primary gate opened before initialization" }
+                checkNotNull(sessions.primaryBinding) { "The first Primary gate opened before the binding was published" }
+            })
+        }
         try {
-            bridge.start()
+            sessions.start()
             val completed = runBlocking {
                 withTimeoutOrNull(HANDSHAKE_TIMEOUT_MS) {
-                    val binding = firstSession.await()
+                    firstPrimary.join()
+                    val binding = primaryPublished.await()
+                    primaryInitialized.await()
                     val attached = binding.session
                     check(
                         attached.userId == userId && attached.appUid / Endpoints.USER_ID_RANGE == userId &&
@@ -140,15 +150,14 @@ internal object PrimaryHandshakeSmoke {
                             attached.versionName == DaemonVersion.name,
                     ) { "Unexpected Primary identity in the bridge reply for user $userId" }
                     handshakeObserved.await()
-                    if (companionBridge != null) {
-                        companionBridge.start()
+                    if (bothUsers) {
                         val companion = firstCompanion.await()
-                        check(primaryBinding.get() === binding && companionSession.get() === companion) {
+                        check(sessions.primaryBinding === binding && companionSession() === companion) {
                             "An App attachment changed before both sessions were published"
                         }
                         verifyUsers(attached, companion)
-                        companionBridge.stop()
-                        check(companionSession.get() == null && primaryBinding.get() === binding) {
+                        sessions.stopCompanion()
+                        check(companionSession() == null && sessions.primaryBinding === binding) {
                             "Stopping the Companion bridge did not leave only the Primary binding"
                         }
                     }
@@ -160,8 +169,11 @@ internal object PrimaryHandshakeSmoke {
                     check(calls == expectedCalls || (bothUsers && calls == handshakeCalls)) {
                         "Unexpected Primary handshake order $calls"
                     }
-                    check(primaryBinding.get() === binding && lifecycle.state == DaemonState.SERVING) {
+                    check(sessions.primaryBinding === binding && lifecycle.state == DaemonState.SERVING) {
                         "Primary attachment or lifecycle changed during the handshake"
+                    }
+                    if (!bothUsers) {
+                        check(companionSession() == null) { "The server has a Companion session before installation" }
                     }
                     true
                 }
@@ -169,13 +181,16 @@ internal object PrimaryHandshakeSmoke {
             val target = if (bothUsers) "both App bridges" else "Primary readiness in user $userId"
             check(completed == true) { "Timed out waiting for $target after calls $calls" }
         } finally {
-            companionBridge?.stop()
-            bridge.stop()
+            sessions.stopCompanion()
+            sessions.stopPrimary()
             bridgeScope.cancel()
             serverJob.cancel()
         }
-        check(primaryBinding.get() == null) { "Stopping the Primary bridge did not withdraw the binding" }
-        check(companionSession.get() == null) { "Stopping the Companion bridge did not withdraw the session" }
+        check(sessions.primaryBinding == null) { "Stopping the Primary bridge did not withdraw the binding" }
+        check(companionSession() == null) { "Stopping the Companion bridge did not withdraw the session" }
+        if (!bothUsers) {
+            check(!firstCompanion.isCompleted) { "Companion attached before installation" }
+        }
     }
 
     private fun verifyUsers(primary: AppSession, companion: AppSession) {

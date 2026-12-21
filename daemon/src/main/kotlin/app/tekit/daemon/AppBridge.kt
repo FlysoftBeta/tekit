@@ -31,7 +31,7 @@ import kotlinx.coroutines.isActive
  * arrives it retries every [RETRY_MS]. Once attached it waits for the provider binder to die and
  * then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
- * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The bridge opens the
+ * [DaemonAppSessions]. [onAttached] publishes a reply and [onDetached] withdraws it. The bridge opens the
  * provider in [appUserId] and verifies the reply identifies the App in that same user. Primary
  * uses the configured Managed Profile and Companion uses Main User.
  */
