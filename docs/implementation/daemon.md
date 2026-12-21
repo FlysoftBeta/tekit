@@ -95,6 +95,8 @@ Companion checks Main User management authority when it accepts an attachment. S
 
 Daemon then verifies the catalogue self row's version and digest. A failed stage skips the remaining stages and returns a `CompanionSetupFailure(error: RpcError)` for each failure. Completed installs and recorded self rows are retained.
 
+Daemon checks the Main User package after installation or registration. If setup fails during that operation or later, Daemon checks the package after cleanup. This covers a catalogue refresh that fails after Android has installed the APK. A positive read sets `installationConfirmed=true` alongside the original failures. An absent package, an unavailable read or a detached Primary leaves installation unconfirmed. Primary uses the observation to choose the recovery action.
+
 Cleanup uses the captured services to restore the resources changed during the attempt and clears the journal after successful restoration. Setup can resume Ensure for an installed Companion and confirm success only while the original Primary binding is current. If Primary disconnects or is replaced, cleanup leaves the live service references under `DaemonRuntime`'s control. A fresh policy from Primary can resume reconciliation.
 
 `Settings.Global.tekit_companion_setup_journal` uses the header `tekit.companion.setup.journal/2` and one `key=value` line per field. The fields are `private_dns_mode`, `private_dns_specifier`, and `mdmservice_uid`. Text uses canonical UTF-8 percent encoding, integers use canonical decimal, and `~` represents null. The reader accepts only the complete version 2 format. An unsupported header or invalid field leaves the journal untouched and returns `INTERNAL` before restoration or installation begins.

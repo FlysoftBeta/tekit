@@ -251,14 +251,16 @@ class DaemonRegistryInstrumentedTest {
                 vpnWanted = false,
                 dockOpenMode = DockOpenMode.OVERLAY,
             )
+            val confirmedPending = pending.copy(companionInstalled = true)
             store.loadOrSeed(pending)
             var published = AppState()
             val temp = directory.resolve("${file.name}.tmp")
+            var blockResultWrite = false
             var stagedWriteFailure = false
-            val record = PrimaryState(store, scope, { published }, { state, initial ->
+            val record = PrimaryState(store, scope, { published }, { state, _ ->
                 published = state
-                if (!initial && state == pending && !stagedWriteFailure) {
-                    // After retry saves PENDING, block the first result write. Store cleanup removes the empty directory.
+                if (blockResultWrite && state == confirmedPending && !stagedWriteFailure) {
+                    // Block the first result write after retry saves PENDING. Store cleanup removes the directory.
                     check(temp.mkdir())
                     stagedWriteFailure = true
                 }
@@ -309,15 +311,38 @@ class DaemonRegistryInstrumentedTest {
                 assertEquals(rehandshakeCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
                 assertRecord(pending)
 
-                val installed = pending.copy(companionSetupIntent = CompanionSetupIntent.DONE, companionInstalled = true)
                 val handoffs = mutableListOf<PrimarySharingView>()
+                var partialError: String? = null
+                withTimeout(WAIT_MS) {
+                    runCompanionSetupAndConnect(
+                        retry = setup::retry,
+                        showSetupResult = {
+                            assertRecord(confirmedPending)
+                            partialError = it
+                        },
+                        canConnect = { setup.canConnectAfterSetup },
+                        readSharing = { error("Incomplete setup must not read the sharing grant") },
+                        connect = { handoffs += it },
+                    )
+                }
+                assertEquals("域外 Companion 设置未完成，1 项失败：IO_ERROR：fixture post-install write failed", partialError)
+                assertTrue("Incomplete setup must leave the handoff idle", handoffs.isEmpty())
+                // The confirmed record, ready Daemon and idle operation allow Settings to offer reinstall.
+                assertTrue(session.hasLiveReadyAttachment())
+                assertNull(setup.operation.value)
+                assertFalse(setup.canConnectAfterAutomaticSetup(attachment.generation))
+                val partialSetupCalls = rehandshakeCalls + Methods.CompanionSetup.name
+                assertEquals(partialSetupCalls, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
+
+                val completed = confirmedPending.copy(companionSetupIntent = CompanionSetupIntent.DONE)
+                blockResultWrite = true
                 withTimeout(WAIT_MS) {
                     runCompanionSetupAndConnect(
                         retry = setup::retry,
                         showSetupResult = { assertNull(it) },
-                        canConnect = { record.state.companionInstalled && setup.operation.value == null },
+                        canConnect = { setup.canConnectAfterSetup },
                         readSharing = {
-                            assertRecord(installed)
+                            assertRecord(completed)
                             PrimarySharingView.Inactive
                         },
                         connect = { handoffs += it },
@@ -326,9 +351,9 @@ class DaemonRegistryInstrumentedTest {
                 assertEquals(listOf(PrimarySharingView.Inactive), handoffs)
                 assertTrue("The setup result must encounter a blocked temporary file", stagedWriteFailure)
                 assertFalse("The recovered save must leave no temporary file", temp.exists())
-                assertRecord(installed)
+                assertRecord(completed)
                 assertEquals(
-                    rehandshakeCalls + Methods.CompanionSetup.name,
+                    partialSetupCalls + Methods.CompanionSetup.name,
                     client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
                 )
             }
@@ -343,6 +368,7 @@ class DaemonRegistryInstrumentedTest {
 
         InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
             putString("tekitCompanionSetupReply", "passed")
+            putString("tekitCompanionPartialSetup", "passed")
         })
     }
 

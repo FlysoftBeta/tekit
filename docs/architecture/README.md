@@ -219,9 +219,10 @@ setup controller and an inactive grant with no live session. Background completi
 installation result without queuing a launch. An automatic setup for an already confirmed
 installation leaves the connection choice intact.
 
-Primary separately records confirmed Companion installation after successful setup or an
-authenticated live connection. Losing the connection leaves the record available for Dock
-settings. Confirmed removal clears the record and changes Home mode to Off.
+Primary records Companion installation from Daemon's Main User package readback or an
+authenticated live connection. If the package is present but setup fails, Primary keeps the
+setup intent pending and offers reinstall. Losing the connection leaves the record available
+for Dock settings. Confirmed removal clears the record and changes Home mode to Off.
 [Companion idea](../idea/companion.md) · [App implementation](../implementation/app.md) · [State implementation](../implementation/state.md)
 
 <a id="companion-setup"></a>

@@ -541,10 +541,16 @@ class PrimaryDaemonSessionTest {
             val missingManagement = RpcError(ErrorCode.UNAVAILABLE, "management is unavailable")
             firstCall.success(
                 Methods.CompanionSetup,
-                CompanionSetupResult(listOf(CompanionSetupFailure(missingManagement))),
+                CompanionSetupResult(
+                    listOf(CompanionSetupFailure(missingManagement)),
+                    installationConfirmed = true,
+                ),
             )
             assertEquals("域外 Companion 设置未完成，1 项失败：UNAVAILABLE：management is unavailable", failed.await())
-            assertEquals(CompanionSetupIntent.PENDING, record.state.companionSetupIntent)
+            val partial = AppStateCodec.decode(file.readText())
+            assertEquals(CompanionSetupIntent.PENDING, partial.companionSetupIntent)
+            assertTrue(partial.companionInstalled)
+            assertFalse(setup.canConnectAfterAutomaticSetup(1))
 
             val replacement = FakeDaemon()
             val attachment = fixture.attach(replacement, 2)
@@ -555,7 +561,10 @@ class PrimaryDaemonSessionTest {
             val completed = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
             replacement.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
             assertNull(completed.await())
-            assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
+            assertEquals(
+                partial.copy(companionSetupIntent = CompanionSetupIntent.DONE),
+                AppStateCodec.decode(file.readText()),
+            )
             assertTrue(replacement.calls.tryReceive().isFailure)
         }
     }

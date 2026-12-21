@@ -4,10 +4,24 @@ import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelsTest {
+    @Test
+    fun companionSetupRequiresAnExplicitInstallationObservationConsistentWithSuccess() {
+        for (reply in listOf(
+            """{"failures":[]}""",
+            """{"failures":[],"installationConfirmed":false}""",
+        )) {
+            val error = assertThrows(RpcException::class.java) {
+                Methods.CompanionSetup.decodeResult(WireJson.json.parseToJsonElement(reply))
+            }
+            assertEquals(ErrorCode.PROTOCOL, error.code)
+        }
+    }
+
     @Test
     fun devicePolicyRejectsUnknownField() {
         val result = runCatching {

@@ -232,23 +232,30 @@ internal class PrimaryCompanionSetup(
         } catch (failure: Exception) {
             return "域外 Companion 设置失败：${failure.describe()}"
         }
-        CompanionSetupTrigger.resultMessage(result)?.let { return it }
+        val setupFailure = CompanionSetupTrigger.resultMessage(result)
+        if (!result.installationConfirmed) return setupFailure
         return try {
             retryConfirmedRecordWrite {
                 record.withStateLock {
                     if (daemonSession.readyAttachment() !== attachment) {
-                        return@withStateLock "daemon 连接已变化，无法确认域外 Companion 设置"
+                        return@withStateLock setupFailure ?: "daemon 连接已变化，无法确认域外 Companion 设置"
                     }
-                    val onConfirmed = onFirstInstallation?.takeIf { awaitsFirstInstallation() }
-                    record.persist { CompanionSetupTrigger.afterResult(it, result) }
+                    val onConfirmed = onFirstInstallation?.takeIf { setupFailure == null && awaitsFirstInstallation() }
+                    if (setupFailure == null || !record.state.companionInstalled) {
+                        record.persist { CompanionSetupTrigger.afterResult(it, result) }
+                    }
                     onConfirmed?.invoke()
-                    null
+                    setupFailure
                 }
             }
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: RuntimeException) {
-            "保存已确认的域外 Companion 设置结果失败：${failure.describe()}"
+            if (setupFailure == null) {
+                "保存已确认的域外 Companion 设置结果失败：${failure.describe()}"
+            } else {
+                "$setupFailure；保存域外 Companion 安装状态失败：${failure.describe()}"
+            }
         }
     }
 
@@ -309,9 +316,9 @@ internal object CompanionSetupTrigger {
             current
         }
 
-    /** The record after a setup reply; see [afterResult]. */
+    /** A positive installation observation updates the record independently of setup completion. */
     fun afterResult(state: AppState, result: CompanionSetupResult?): AppState =
-        if (result != null && result.failures.isEmpty()) {
+        if (result?.installationConfirmed == true) {
             state.copy(
                 companionSetupIntent = afterResult(state.companionSetupIntent, result),
                 companionInstalled = true,

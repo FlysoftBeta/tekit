@@ -227,7 +227,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 - `packages.versions` accepts 1 to 128 distinct, nonblank names in `packageNames`, excluding `app.tekit`. The `versions` map contains each requested name. Its value is either an `InstalledPackageVersion` with a 64-bit `versionCode` and `versionName`, or `null` when Android confirms absence. A failed read leaves the result unknown.
 - `mdm.apps` reports `MdmApp.installedVersionCode` as a nullable 64-bit integer. `mdm.install` reports `MdmInstalled.versionCode` as a 64-bit integer. Both carry Android's full installed version. Catalogue and request targets use 32-bit integers. [Catalogue readback](mdm.md#catalogue-readback-and-app-lists)
 - `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
-- Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
+- Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed and requires `installationConfirmed=true`. With failures, `true` confirms only the installed package and `false` leaves its presence unconfirmed. Primary preserves the saved installation record on an unconfirmed result. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
 - Primary supplies a component to `system.startActivity`, which targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
 
@@ -246,7 +246,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `UpdateInstallParams` | `packageName: String`, `versionCode: Int`, `versionName: String`, `signature: String`, `md5: String`, `size: Long`, `timeoutMs: Long` |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
 | `UpdateStatus` | `phase: UpdatePhase`, `targetVersionCode: Int`, `detail: String? = null` |
-| `CompanionSetupResult` | `failures: List<CompanionSetupFailure>` |
+| `CompanionSetupResult` | `failures: List<CompanionSetupFailure>`, `installationConfirmed: Boolean` |
 | `CompanionRemoveResult` | `failures: List<CompanionRemoveFailure>` |
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
 | `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |

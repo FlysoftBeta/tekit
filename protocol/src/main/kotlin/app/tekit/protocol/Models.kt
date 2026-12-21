@@ -1,6 +1,8 @@
 package app.tekit.protocol
 
+import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 
 /**
  * The strict wire DTOs. They are decoded with [WireJson], so every field is required unless the
@@ -304,11 +306,20 @@ data class CompanionRemoveResult(val failures: List<CompanionRemoveFailure>)
 data class CompanionSetupFailure(val error: RpcError)
 
 /**
- * The result of `companion.setup`; an empty failure list means the main Companion is installed and
- * configured. The operation's internal stages are not part of the result.
+ * An empty failure list means setup completed. A positive Main User package readback can
+ * confirm installation even if setup fails. An unconfirmed installation leaves the record intact.
  */
 @Serializable
-data class CompanionSetupResult(val failures: List<CompanionSetupFailure>)
+data class CompanionSetupResult(
+    val failures: List<CompanionSetupFailure>,
+    @Required val installationConfirmed: Boolean = failures.isEmpty(),
+) {
+    init {
+        if (!installationConfirmed && failures.isEmpty()) {
+            throw SerializationException("Completed setup requires a confirmed installation")
+        }
+    }
+}
 
 /** One failed item of `managedProfile.delete`; the message names the profile operation that failed. */
 @Serializable

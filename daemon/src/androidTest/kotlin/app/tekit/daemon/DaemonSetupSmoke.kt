@@ -93,7 +93,9 @@ internal object DaemonSetupSmoke {
         check(gateCalls == 1 && setupCalls == 0) { "The replaced Primary call reached the setup handler" }
 
         rotatePrimary = false
-        val missing = callSetup().setupResult().failures.single().error
+        val partial = callSetup().setupResult()
+        check(partial.installationConfirmed) { "Missing Companion attachment lost the package readback" }
+        val missing = partial.failures.single().error
         check(missing == RpcError(ErrorCode.INTERNAL, "apply the main ensure policy: $ATTACHMENT_UNAVAILABLE")) {
             "Expected a setup failure for the missing Companion attachment, got $missing"
         }
@@ -103,7 +105,7 @@ internal object DaemonSetupSmoke {
 
         steps.companionIdentity = EXPECTED_COMPANION
         val retry = callSetup().setupResult()
-        check(retry.failures.isEmpty()) { "Setup retry failed with ${retry.failures}" }
+        check(retry.installationConfirmed && retry.failures.isEmpty()) { "Setup retry failed with ${retry.failures}" }
         check(setupCalls == 2 && steps.journalWrites == 2 && steps.journal == null && steps.verifiedRows == 1) {
             "The setup retry must verify the row and clear its journal"
         }

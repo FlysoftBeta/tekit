@@ -132,11 +132,12 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         val token = binding.token
         val isAttached = { runtime.primaryBinding?.token === token }
         val result = CompanionSetupFlow(HandlerSteps(binding, runtime, isAttached)).run()
-        if (result.failures.isEmpty() && !isAttached()) {
-            val error = RpcError(ErrorCode.UNAVAILABLE, PRIMARY_DETACHED)
-            return CompanionSetupResult(listOf(CompanionSetupFailure(error)))
+        if (isAttached()) return result
+        if (result.failures.isNotEmpty()) {
+            return result.copy(installationConfirmed = false)
         }
-        return result
+        val error = RpcError(ErrorCode.UNAVAILABLE, PRIMARY_DETACHED)
+        return CompanionSetupResult(listOf(CompanionSetupFailure(error)), installationConfirmed = false)
     }
 
     /**

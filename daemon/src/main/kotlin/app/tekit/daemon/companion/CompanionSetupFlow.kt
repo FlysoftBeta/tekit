@@ -88,6 +88,7 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
         var journalWritten = false
         var dnsAttempted = false
         var mdmserviceAttempted = false
+        var attemptedInstallOrRegistration = false
         var failed = false
 
         fun stage(what: String, block: () -> Unit) {
@@ -169,6 +170,7 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
         }
         stage("write tekit's main-user MDM row") { steps.writeSelfRow() }
         stage("install or register the main Companion") {
+            attemptedInstallOrRegistration = true
             if (steps.mainCompanionInstalled()) {
                 steps.ensureExistingInstallRegistration()
             } else {
@@ -201,7 +203,18 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             cleanup("clear the setup journal") { steps.clearJournal() }
         }
         cleanup("restart the main ensure") { steps.restartEnsureIfInstalled() }
-        return report.result()
+        val installationConfirmed = when {
+            report.succeeded -> true
+            !attemptedInstallOrRegistration -> false
+            // The package may have been installed before a refresh failed, or lost before cleanup.
+            // An unavailable readback leaves the installation unknown and preserves the stage errors.
+            else -> try {
+                steps.mainCompanionInstalled()
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return CompanionSetupResult(report.failures, installationConfirmed)
     }
 
     private companion object {
@@ -218,8 +231,6 @@ internal class CompanionSetupReport {
 
     val succeeded: Boolean
         get() = entries.isEmpty()
-
-    fun result(): CompanionSetupResult = CompanionSetupResult(failures)
 
     fun record(what: String, failure: Exception) {
         entries += CompanionSetupFailure(companionSetupError(what, failure))

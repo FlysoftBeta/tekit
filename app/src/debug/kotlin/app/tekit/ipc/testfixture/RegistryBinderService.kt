@@ -98,16 +98,22 @@ abstract class RegistryBinderService(
             on(Methods.SystemRepair) { PermissionSnapshot(accessibility = true) }
             if (simulateCompanionSetup) {
                 on(Methods.CompanionSetup) {
-                    val firstAttempt = synchronized(calls) { calls.count { it == Methods.CompanionSetup.name } == 1 }
-                    val failures = if (firstAttempt) {
-                        listOf(
-                            CompanionSetupFailure(RpcError(ErrorCode.UNAVAILABLE, "fixture prerequisite unavailable")),
-                            CompanionSetupFailure(RpcError(ErrorCode.IO_ERROR, "fixture write failed")),
+                    val attempt = synchronized(calls) { calls.count { it == Methods.CompanionSetup.name } }
+                    when (attempt) {
+                        1 -> CompanionSetupResult(
+                            failures = listOf(
+                                CompanionSetupFailure(RpcError(ErrorCode.UNAVAILABLE, "fixture prerequisite unavailable")),
+                                CompanionSetupFailure(RpcError(ErrorCode.IO_ERROR, "fixture write failed")),
+                            ),
                         )
-                    } else {
-                        emptyList()
+                        2 -> CompanionSetupResult(
+                            failures = listOf(
+                                CompanionSetupFailure(RpcError(ErrorCode.IO_ERROR, "fixture post-install write failed")),
+                            ),
+                            installationConfirmed = true,
+                        )
+                        else -> CompanionSetupResult(emptyList())
                     }
-                    CompanionSetupResult(failures)
                 }
             }
             on(RegistryHandshakeFixture.calls) { synchronized(calls) { calls.toList() } }

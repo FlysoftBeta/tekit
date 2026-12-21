@@ -1084,13 +1084,17 @@ test('single-user App instrumentation requires the remote handshake, setup reply
     const passed = `${status(0)}\r\n${summary}`;
     const handshake = 'INSTRUMENTATION_STATUS: tekitDaemonHandshake=passed';
     const setup = 'INSTRUMENTATION_STATUS: tekitCompanionSetupReply=passed';
+    const partial = 'INSTRUMENTATION_STATUS: tekitCompanionPartialSetup=passed';
     const dispatch = 'INSTRUMENTATION_STATUS: tekitDaemonDispatch=passed';
     assert.equal(standaloneInstrumentationCount(passed, runner), 1);
     assert.throws(() => standaloneInstrumentationCount(`${setup}\n${passed}`, appRunner), /tekitDaemonHandshake/);
     assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${passed}`, appRunner), /tekitCompanionSetupReply/);
     assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${setup}\n${summary}`, appRunner), /at least one/);
-    assert.throws(() => standaloneInstrumentationCount(`${handshake}\n${setup}\n${passed}`, appRunner), /tekitDaemonDispatch/);
-    assert.equal(standaloneInstrumentationCount(`${handshake}\r\r\n${setup}\n${dispatch}\n${passed}`, appRunner), 1);
+    const replies = `${handshake}\r\r\n${setup}`;
+    assert.throws(() => standaloneInstrumentationCount(`${replies}\n${dispatch}\n${passed}`, appRunner),
+        /tekitCompanionPartialSetup/);
+    assert.throws(() => standaloneInstrumentationCount(`${replies}\n${partial}\n${passed}`, appRunner), /tekitDaemonDispatch/);
+    assert.equal(standaloneInstrumentationCount(`${replies}\n${partial}\n${dispatch}\n${passed}`, appRunner), 1);
 });
 
 test('counts actual passing test completions alongside ignored tests', () => {

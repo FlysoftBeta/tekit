@@ -24,7 +24,7 @@ Successful loading enables product writes. Primary publishes the VPN configurati
 | `config` | `AppConfig` | Required object. A saved record must contain `autoActivation`. See [Configuration](#configuration) for fresh-install defaults. |
 | `installerConfigPending` | `Boolean` | Optional JSON boolean. Defaults to `false` when omitted. Primary seeds `true` for a new record. Controls eligibility for [installer configuration](#installer-configuration). |
 | `companionSetupIntent` | `CompanionSetupIntent` | `DONE` on decode if omitted. A new record is seeded with `PENDING`. The other value is `MANUAL_ONLY`. |
-| `companionInstalled` | `Boolean` | `false`. Records whether Primary last confirmed Companion installation in Main User. |
+| `companionInstalled` | `Boolean` | `false`. Primary saves a positive Main User package readback from the current Daemon session even if setup is incomplete. A live Companion connection also confirms installation. Only confirmed removal clears the record. |
 | `dockOpenMode` | `DockOpenMode` | `OFF`. The other modes are `HOME` and `OVERLAY`. |
 | `vpnWanted` | `Boolean` | Required. A fresh install saves `true` for Primary's Network switch. |
 | `managedApps` | `List<String>` | `[]`. Package names for confirmed Main User file installs. |

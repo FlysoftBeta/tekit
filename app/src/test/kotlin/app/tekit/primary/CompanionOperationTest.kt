@@ -2,9 +2,11 @@ package app.tekit.primary
 
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon
 import app.tekit.protocol.CompanionRemoveResult
+import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.sharing.CompanionSession
 import app.tekit.state.AppState
@@ -218,6 +220,76 @@ class CompanionOperationTest {
             assertNull(controller.operation.value)
             assertTrue(daemon.calls.tryReceive().isFailure)
         }
+
+    @Test
+    fun `partial setup records installation after a write retry and preserves manual only intent`() =
+        withController { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val call = daemon.next(Methods.CompanionSetup)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionSetup, failedSetup(installationConfirmed = true))
+            runCurrent()
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+            assertFalse(savedState().companionInstalled)
+
+            unblockRecordWrites(blocker)
+            val removal = runCatching { controller.remove() }.exceptionOrNull() as RpcException
+            assertEquals(ErrorCode.UNAVAILABLE, removal.code)
+            advanceTimeBy(1_000)
+            runCurrent()
+
+            assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+            assertTrue(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+        }
+
+    @Test
+    fun `partial setup keeps its failure when a replacement attachment prevents the record retry`() =
+        withController { fixture, controller ->
+            val original = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val call = original.next(Methods.CompanionSetup)
+            val blocker = blockRecordWrites()
+            call.success(Methods.CompanionSetup, failedSetup(installationConfirmed = true))
+            runCurrent()
+            assertEquals(CompanionOperation.SETUP, controller.operation.value)
+
+            unblockRecordWrites(blocker)
+            val replacement = fixture.attachReady(2)
+            advanceTimeBy(1_000)
+            runCurrent()
+
+            assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+            assertEquals(CompanionSetupIntent.PENDING, savedIntent())
+            assertFalse(savedState().companionInstalled)
+            assertNull(controller.operation.value)
+            assertTrue(replacement.calls.tryReceive().isFailure)
+        }
+
+    @Test
+    fun `partial setup leaves a known installation record untouched regardless of readback`() {
+        val initial = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
+        val published = mutableListOf<AppState>()
+        withController(initial, onPublish = { published += it }) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val pending = initial.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
+            for (installationConfirmed in listOf(true, false)) {
+                val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+                val call = daemon.next(Methods.CompanionSetup)
+                val publicationsBeforeReply = published.size
+                call.success(Methods.CompanionSetup, failedSetup(installationConfirmed))
+
+                assertEquals(SETUP_FAILURE_MESSAGE, setup.await())
+                assertEquals(publicationsBeforeReply, published.size)
+                assertEquals(pending, savedState())
+                assertNull(controller.operation.value)
+                assertTrue(daemon.calls.tryReceive().isFailure)
+            }
+        }
+    }
 
     @Test
     fun `removal outlives its page and excludes setup and a second removal`() = withController { fixture, controller ->
@@ -611,6 +683,11 @@ class CompanionOperationTest {
 
     private fun savedIntent(): CompanionSetupIntent = savedState().companionSetupIntent
 
+    private fun failedSetup(installationConfirmed: Boolean) = CompanionSetupResult(
+        listOf(CompanionSetupFailure(RpcError(ErrorCode.INTERNAL, "post-install write failed"))),
+        installationConfirmed,
+    )
+
     private fun TestScope.observeConnectionOffers(controller: PrimaryCompanionSetup): List<Long> {
         val offers = mutableListOf<Long>()
         backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -628,5 +705,9 @@ class CompanionOperationTest {
         assertTrue(removal.await().failures.isEmpty())
         assertNull(operation.value)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+    }
+
+    private companion object {
+        const val SETUP_FAILURE_MESSAGE = "域外 Companion 设置未完成，1 项失败：INTERNAL：post-install write failed"
     }
 }
