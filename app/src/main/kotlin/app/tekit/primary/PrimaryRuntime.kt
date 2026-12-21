@@ -22,13 +22,10 @@ import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.DockOpenMode
-import app.tekit.state.InstallerAppConfig
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
-import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,8 +33,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -73,6 +68,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         readPublished = { snapshot.state },
         publish = ::publishState,
         clearLoadError = { error -> publish { if (it.lastError == error) it.copy(lastError = null) else it } },
+        log = { priority, message -> Log.println(priority, TAG, message) },
         reportError = { reportError(it) },
     )
     private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
@@ -116,8 +112,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     val configLoaded: Boolean get() = record.loaded
 
     val state: AppState get() = snapshot.state
-    val sharedPrimaryPreferences: SharedPrimaryPreferences?
-        get() = if (record.loaded) state.toSharedPrimaryPreferences() else null
+    val sharedPrimaryPreferences: SharedPrimaryPreferences? get() = record.sharedPrimaryPreferences
     internal val daemonGeneration: Long? get() = daemonSession.readyAttachment()?.generation
     val daemonReady: Boolean get() = daemonSession.hasLiveReadyAttachment()
     val lastError: String? get() = snapshot.lastError
@@ -130,7 +125,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     fun start(onConfigured: () -> Unit) {
         VpnProcessMode.installCore(profileConnection, ManagementAuthority(application)::primaryAllowed)
         profileConnection.monitor()
-        record.startWhenConfigured(snapshotFlow.map { it.state }) {
+        record.start {
             companionSetup.observeConnection()
             onConfigured()
             vpn.observeStops()
@@ -144,28 +139,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
 
     /** Loads the record and settles installer preferences before displaying settings. */
     internal suspend fun prepareSettings(encoded: String?, installCompanion: Boolean): String? =
-        withContext(Dispatchers.IO) {
-            record.awaitSettingsLoad()?.let { return@withContext it }
-            val applied = try {
-                record.settleInstallerConfig(installCompanion) {
-                    if (encoded.isNullOrEmpty()) return@settleInstallerConfig null
-                    try {
-                        InstallerAppConfig.decode(encoded)
-                    } catch (_: IllegalArgumentException) {
-                        Log.e(TAG, "invalid installer appConfig")
-                        null
-                    }
-                }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: RuntimeException) {
-                val message = "保存安装配置失败：${failure.describe()}"
-                reportError(message)
-                return@withContext message
-            }
-            if (applied) Log.i(TAG, "applied the installer appConfig")
-            null
-        }
+        withContext(Dispatchers.IO) { record.prepareSettings(encoded, installCompanion) }
 
     /** Persists and publishes the config, queuing any affected runtime work. */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState =
@@ -201,7 +175,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     /** Republishes the VPN configuration after the process-local pending install set changes. */
     private fun refreshVpnConfig() {
         synchronized(publishLock) {
-            if (record.loaded) vpn.refreshConfig(state)
+            record.loadedState?.let(vpn::refreshConfig)
         }
     }
 
@@ -311,25 +285,4 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         private const val TAG = "PrimaryRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
     }
-}
-
-/** Starts services once after loading and publishing a settled configuration. */
-internal fun PrimaryState.startWhenConfigured(states: Flow<AppState>, onReady: () -> Unit) {
-    start {
-        states.first { !it.installerConfigPending }
-        onReady()
-    }
-}
-
-internal data class PrimaryStateChanges(
-    val devicePolicy: Boolean = false,
-    val logCollection: Boolean = false,
-)
-
-internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Boolean): PrimaryStateChanges {
-    if (initial || previous.installerConfigPending || next.installerConfigPending) return PrimaryStateChanges()
-    return PrimaryStateChanges(
-        devicePolicy = previous.toDevicePolicy() != next.toDevicePolicy(),
-        logCollection = previous.config.logCollect != next.config.logCollect,
-    )
 }

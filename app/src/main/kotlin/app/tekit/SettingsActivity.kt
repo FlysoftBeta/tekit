@@ -35,8 +35,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Hosts the Primary's Compose shell after the management gate checks access.
- * Bootstrap can pass installer preferences to [PrimaryRuntime] through this activity.
+ * Hosts the Primary's Compose shell and acknowledges Bootstrap startup requests after the
+ * management gate checks access and Primary has prepared the product record.
  * [MainActivity] opens it from the launcher.
  */
 class SettingsActivity : ManagementGatedActivity() {

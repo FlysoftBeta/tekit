@@ -5,14 +5,13 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
-import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
+import app.tekit.state.SharedPrimaryPreferences
+import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -22,7 +21,6 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -72,7 +70,7 @@ class PrimaryStateTest {
             )
 
             val ready = CompletableDeferred<Unit>()
-            record.startWhenConfigured(published) {
+            record.start {
                 assertTrue(record.loaded)
                 assertEquals(saved, record.state)
                 ready.complete(Unit)
@@ -84,9 +82,7 @@ class PrimaryStateTest {
 
             assertTrue(record.loaded)
             assertEquals(saved, record.state)
-            assertFalse(record.settleInstallerConfig(installCompanion) {
-                error("decoded installer config for a settled record")
-            })
+            assertNull(record.prepareSettings(payload(AppConfig(usbDebugging = true)), installCompanion))
             assertEquals(original, stateFile.readText())
         }
     }
@@ -122,10 +118,8 @@ class PrimaryStateTest {
         val failure = record.awaitLoad()
 
         assertFalse(record.loaded)
-        assertEquals(failure, record.awaitSettingsLoad())
-        assertFalse(record.settleInstallerConfig(installCompanion = false) {
-            error("decoded installer config for an unreadable record")
-        })
+        assertNull(record.sharedPrimaryPreferences)
+        assertEquals(failure, record.prepareSettings(payload(AppConfig(usbDebugging = true)), installCompanion = false))
         assertEquals(errors.single(), failure)
         assertTrue(errors.single().contains("app-state.json"))
         assertFalse("The startup page must not include record contents", errors.single().contains("private.fixture.app"))
@@ -153,16 +147,20 @@ class PrimaryStateTest {
             clearLoadError = { clearedErrors.add(it) },
             reportError = { errors.add(it) },
         )
-        record.startWhenConfigured(published) { assertTrue(configured.complete(published.value)) }
-        val first = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
+        record.start { assertTrue(configured.complete(published.value)) }
+        val config = AppConfig(usbDebugging = true, autoActivation = false)
+        val encoded = payload(config)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { record.prepareSettings(encoded, installCompanion = true) }
         assertFalse(first.isCompleted)
         val failure = checkNotNull(first.await())
         assertTrue(failure.contains("cannot write app state"))
         assertEquals(listOf(failure), errors)
         assertFalse(stateFile.exists())
 
-        val retry = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
-        val concurrentRetry = async(start = CoroutineStart.UNDISPATCHED) { record.awaitSettingsLoad() }
+        val retry = async(start = CoroutineStart.UNDISPATCHED) { record.prepareSettings(encoded, installCompanion = true) }
+        val concurrentRetry = async(start = CoroutineStart.UNDISPATCHED) {
+            record.prepareSettings(encoded, installCompanion = true)
+        }
         assertFalse(retry.isCompleted)
         assertFalse(concurrentRetry.isCompleted)
         assertEquals(failure, retry.await())
@@ -177,29 +175,21 @@ class PrimaryStateTest {
         assertTrue(blockedWrite.delete())
         assertEquals(failure, record.awaitLoad())
         record.start { error("started again after the seed failed") }
-        val config = AppConfig(usbDebugging = true)
-        var decoded = 0
         val settings = List(2) {
-            async(start = CoroutineStart.UNDISPATCHED) {
-                assertNull(record.awaitSettingsLoad())
-                record.settleInstallerConfig(installCompanion = true) {
-                    decoded++
-                    config
-                }
-            }
+            async(start = CoroutineStart.UNDISPATCHED) { record.prepareSettings(encoded, installCompanion = true) }
         }
         assertTrue(settings.none { it.isCompleted })
         assertFalse(record.loaded)
         assertFalse(configured.isCompleted)
-        assertEquals(1, settings.count { it.await() })
-        assertEquals(1, decoded)
+        settings.forEach { assertNull(it.await()) }
         assertEquals(listOf(failure), clearedErrors)
         val seeded = AppState(companionSetupIntent = CompanionSetupIntent.PENDING, installerConfigPending = true)
         val expected = seeded.copy(config = config, installerConfigPending = false)
         assertEquals(listOf(seeded, expected), publications)
         assertEquals(expected, configured.await())
         assertTrue(record.loaded)
-        assertNull(record.awaitSettingsLoad())
+        assertEquals(SharedPrimaryPreferences(autoActivation = false, vpnWanted = true), record.sharedPrimaryPreferences)
+        assertNull(record.prepareSettings(encoded, installCompanion = true))
     }
 
     @Test(timeout = 5_000)
@@ -219,9 +209,9 @@ class PrimaryStateTest {
             },
             reportError = { error(it) },
         )
-        record.startWhenConfigured(published) { configured.complete(published.value) }
+        record.start { configured.complete(published.value) }
         val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
-            record.settleInstallerConfig(installCompanion = false) { error("cancelled request reached config decoding") }
+            record.prepareSettings(payload(AppConfig(autoActivation = false)), installCompanion = false)
         }
 
         assertFalse(cancelled.isCompleted)
@@ -229,18 +219,13 @@ class PrimaryStateTest {
         cancelled.cancel()
         assertNull(record.awaitLoad())
         assertFalse(configured.isCompleted)
+        assertNull(record.sharedPrimaryPreferences)
         val config = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
-        val applied = record.settleInstallerConfig(installCompanion = true) {
-            val initial = AppState(
-                companionSetupIntent = CompanionSetupIntent.PENDING,
-                installerConfigPending = true,
-            )
-            assertEquals(initial, record.state)
-            assertEquals(initial, AppStateCodec.decode(file.readText()))
-            config
-        }
+        val initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING, installerConfigPending = true)
+        assertEquals(initial, record.state)
+        assertEquals(initial, AppStateCodec.decode(file.readText()))
+        assertNull(record.prepareSettings(payload(config), installCompanion = true))
 
-        assertTrue(applied)
         assertTrue(cancelled.isCancelled)
         assertEquals(listOf(PrimaryStateChanges(), PrimaryStateChanges()), changes)
         val expected = AppState(config = config, companionSetupIntent = CompanionSetupIntent.PENDING)
@@ -259,7 +244,7 @@ class PrimaryStateTest {
         val restarted = startRecord()
         val config = AppConfig(usbDebugging = true)
         assertEquals(seeded, restarted.state)
-        assertTrue(restarted.settleInstallerConfig(installCompanion = false) { config })
+        assertNull(restarted.prepareSettings(payload(config), installCompanion = false))
         val expected = seeded.copy(
             config = config,
             companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
@@ -270,26 +255,19 @@ class PrimaryStateTest {
     }
 
     @Test(timeout = 5_000)
-    fun nonConfigSaveAndCancellationDuringPreparationLeaveInstallerConfigPending() = runBlocking {
+    fun nonConfigSaveLeavesInstallerConfigPending() = runBlocking {
         val first = startRecord()
         val saved = first.persist { it.copy(vpnWanted = false) }
         assertTrue(saved.installerConfigPending)
-        val config = AppConfig(usbDebugging = true)
-        val cancelled = async {
-            first.settleInstallerConfig(installCompanion = false) {
-                coroutineContext.cancel()
-                config
-            }
-        }
-        cancelled.join()
-        assertTrue(cancelled.isCancelled)
+        assertNull(first.sharedPrimaryPreferences)
         assertEquals(saved, first.state)
         assertEquals(saved, AppStateCodec.decode(stateFile.readText()))
 
         val configured = CompletableDeferred<AppState>()
         val restarted = startRecord(onConfigured = { configured.complete(it) })
         assertFalse(configured.isCompleted)
-        assertTrue(restarted.settleInstallerConfig(installCompanion = true) { config })
+        val config = AppConfig(usbDebugging = true)
+        assertNull(restarted.prepareSettings(payload(config), installCompanion = true))
         assertEquals(saved.copy(config = config, installerConfigPending = false), restarted.state)
         assertEquals(restarted.state, configured.await())
     }
@@ -368,7 +346,7 @@ class PrimaryStateTest {
         val first = startRecord(onConfigured = { configured.complete(it) })
         assertFalse(configured.isCompleted)
 
-        assertFalse(first.settleInstallerConfig(installCompanion = true) { null })
+        assertNull(first.prepareSettings(null, installCompanion = true))
         assertEquals(AppConfig(), first.state.config)
         assertEquals(CompanionSetupIntent.PENDING, first.state.companionSetupIntent)
         assertEquals(first.state, configured.await())
@@ -379,7 +357,7 @@ class PrimaryStateTest {
     fun firstSettingsCanSkipCompanionWithoutConfigPayload() = runBlocking {
         val first = startRecord()
 
-        assertFalse(first.settleInstallerConfig(installCompanion = false) { null })
+        assertNull(first.prepareSettings(null, installCompanion = false))
         assertEquals(AppConfig(), first.state.config)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, first.state.companionSetupIntent)
         assertFalse(first.state.companionInstalled)
@@ -390,10 +368,7 @@ class PrimaryStateTest {
     fun firstSettingsCanSkipCompanionWithIgnoredInvalidConfigPayload() = runBlocking {
         val first = startRecord()
 
-        assertFalse(first.settleInstallerConfig(installCompanion = false) {
-            assertThrows(IllegalArgumentException::class.java) { InstallerAppConfig.decode("invalid Base64!") }
-            null
-        })
+        assertNull(first.prepareSettings("invalid Base64!", installCompanion = false))
         assertEquals(AppConfig(), first.state.config)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, first.state.companionSetupIntent)
         assertSettledAfterRestart(first.state)
@@ -406,30 +381,31 @@ class PrimaryStateTest {
         val config = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))
         val initial = coroutineScope {
             val configured = CompletableDeferred<AppState>()
-            val record = startRecord(onConfigured = { configured.complete(it) }) { published.add(it) }
+            val errors = mutableListOf<String>()
+            val record = startRecord(onConfigured = { configured.complete(it) }, onError = { errors.add(it) }) {
+                published.add(it)
+            }
             val seeded = published.single()
             val original = file.readText()
 
             // A directory at the sibling temp-file path prevents the actual store write.
             val blockedWrite = temp.newFolder("${file.name}.tmp")
             val blocker = blockedWrite.resolve("blocker").apply { writeText("occupied") }
-            val failure = runCatching {
-                record.settleInstallerConfig(installCompanion = false) { config }
-            }.exceptionOrNull()
-            assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("cannot write app state"))
+            val failure = checkNotNull(record.prepareSettings(payload(config), installCompanion = false))
+            assertTrue(failure.contains("cannot write app state"))
+            assertEquals(listOf(failure), errors)
             assertEquals(original, file.readText())
             assertEquals(listOf(seeded), published)
             assertFalse(configured.isCompleted)
 
             assertTrue(blocker.delete())
             assertTrue(blockedWrite.delete())
-            coroutineContext.cancelChildren()
             seeded
         }
         val configured = CompletableDeferred<AppState>()
         val restarted = startRecord(onConfigured = { configured.complete(it) }) { published.add(it) }
         assertFalse(configured.isCompleted)
-        assertTrue(restarted.settleInstallerConfig(installCompanion = false) { config })
+        assertNull(restarted.prepareSettings(payload(config), installCompanion = false))
         val expected = initial.copy(
             config = config,
             companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
@@ -445,12 +421,14 @@ class PrimaryStateTest {
         assertFalse(expected.installerConfigPending)
         val restarted = startRecord()
         assertEquals(expected, restarted.state)
-        assertFalse(restarted.settleInstallerConfig(installCompanion) { error("decoded installer config after settlement") })
+        val changedConfig = expected.config.copy(autoActivation = !expected.config.autoActivation)
+        assertNull(restarted.prepareSettings(payload(changedConfig), installCompanion))
         assertEquals(expected, AppStateCodec.decode(stateFile.readText()))
     }
 
     private suspend fun CoroutineScope.startRecord(
-        onConfigured: ((AppState) -> Unit)? = null,
+        onConfigured: (AppState) -> Unit = {},
+        onError: (String) -> Unit = { error(it) },
         onPublish: (AppState) -> Unit = {},
     ): PrimaryState {
         val published = MutableStateFlow(AppState())
@@ -463,14 +441,14 @@ class PrimaryStateTest {
                 published.value = next
                 onPublish(next)
             },
-            reportError = { error(it) },
+            reportError = onError,
         )
-        if (onConfigured == null) {
-            record.start {}
-        } else {
-            record.startWhenConfigured(published) { onConfigured(published.value) }
-        }
+        record.start { onConfigured(published.value) }
         assertNull(record.awaitLoad())
         return record
     }
+
+    private fun payload(config: AppConfig): String = Base64.getEncoder().encodeToString(
+        AppStateCodec.json.encodeToString(AppConfig.serializer(), config).toByteArray(Charsets.UTF_8),
+    )
 }
