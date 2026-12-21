@@ -383,7 +383,9 @@ class PrimaryPreferenceSyncTest {
     fun `a blocked refresh allows a replacement once its connection expires`() = runBlocking {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+        val refreshes = CompanionRefreshes(
+            CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
+        ) { now }
         val grant = StatusGrant(10, "grant")
         val previous = live.connect("grant", grant, bridge()) { true }
         val old = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
@@ -393,18 +395,18 @@ class PrimaryPreferenceSyncTest {
         assertTrue(previous.accept(old))
 
         try {
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 assertTrue(attempt.tryBind(previous))
                 blockedReply.await()
                 lateAccepted.complete(previous.accept(old))
                 previous.close()
             }
             now = 5_999L
-            refreshes.tick { error("Only one refresh can run on a live connection") }
+            refreshes.tick(true) { error("Only one refresh can run on a live connection") }
             assertEquals(old, live.preferences.value)
 
             now = 6_000L
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 assertNull(live.preferences.value)
                 val replacement = checkNotNull(live.openForTest(grant, attempt))
                 assertTrue(replacement.accept(current))
@@ -418,34 +420,58 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
-    fun `only two stalled refreshes can remain in flight and releasing one allows recovery`() = runBlocking {
+    fun `the monitor expires a live snapshot while both refresh slots are stalled`() = runBlocking {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+        val refreshes = CompanionRefreshes(
+            CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
+        ) { now }
         val grant = StatusGrant(10, "grant")
+        val stale = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
         val firstReply = CompletableDeferred<Unit>()
         val secondReply = CompletableDeferred<Unit>()
+        val lateAccepted = CompletableDeferred<Boolean>()
+        val callbacks = BinderCallbacks()
+        val endpoint = SimulatedEndpoint()
+        val descriptor = SimulatedResource()
 
         try {
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 checkNotNull(live.openForTest(grant, attempt))
                 firstReply.await()
             }
 
             now = 6_000L
             lateinit var second: PrimaryPreferenceSync.Connection
-            refreshes.tick { attempt ->
-                second = checkNotNull(live.openForTest(grant, attempt))
-                secondReply.await()
+            refreshes.tick(true) { attempt ->
+                second = checkNotNull(live.open(
+                    grant.token, grant, bridge(callbacks = callbacks), { endpoint }, attempt::tryBind,
+                    selectWithGrant = { it() },
+                ) { throw AssertionError("The monitor must not query the URI grant") })
+                assertTrue(second.accept(stale))
             }
-            assertTrue(second.isOpen())
-            now = 12_000L
-            assertNull(live.liveConnection())
-            repeat(3) { refreshes.tick { error("Both refresh slots are occupied") } }
+            val lookup = endpoint.publish(descriptor)
 
-            firstReply.complete(Unit)
+            now = 8_000L
+            refreshes.tick(true) { attempt ->
+                assertTrue(attempt.tryBind(second))
+                secondReply.await()
+                lateAccepted.complete(second.accept(stale))
+            }
+            now = 11_999L
+            refreshes.tick(true) { error("Both refresh slots are occupied") }
+            assertEquals(stale, live.preferences.value)
+
+            now = 12_000L
+            refreshes.tick(true) { error("Both refresh slots are occupied") }
+            assertNull(live.preferences.value)
+            assertReleased(endpoint, descriptor, lookup, callbacks)
+
+            secondReply.complete(Unit)
+            assertFalse(lateAccepted.await())
+            assertNull(live.preferences.value)
             val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 val replacement = checkNotNull(live.openForTest(grant, attempt))
                 assertTrue(replacement.accept(current))
             }
@@ -461,20 +487,22 @@ class PrimaryPreferenceSyncTest {
         for (finishedAt in listOf(5_999L, 6_000L)) {
             var now = 0L
             val live = PrimaryPreferenceSync { now }
-            val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+            val refreshes = CompanionRefreshes(
+                CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
+            ) { now }
             val grant = StatusGrant(10, "grant")
             val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
             val blockedQuery = CompletableDeferred<Unit>()
 
             try {
-                refreshes.tick { attempt ->
+                refreshes.tick(true) { attempt ->
                     blockedQuery.await()
                     live.openForTest(grant, attempt)?.let {
                         assertTrue(it.accept(preferences))
                     }
                 }
                 now = 5_999L
-                refreshes.tick { error("The first open is still within its deadline") }
+                refreshes.tick(true) { error("The first open is still within its deadline") }
                 assertNull(live.preferences.value)
 
                 now = finishedAt
@@ -490,31 +518,33 @@ class PrimaryPreferenceSyncTest {
     fun `two stalled opens wait for a free slot and their late results leave the replacement intact`() = runBlocking {
         var now = 0L
         val live = PrimaryPreferenceSync { now }
-        val refreshes = CompanionRefreshes(CoroutineScope(coroutineContext + Dispatchers.Unconfined)) { now }
+        val refreshes = CompanionRefreshes(
+            CoroutineScope(coroutineContext + Dispatchers.Unconfined), live::currentConnection,
+        ) { now }
         val grant = StatusGrant(10, "grant")
         val firstQuery = CompletableDeferred<Unit>()
         val secondStarted = CompletableDeferred<Unit>()
         val secondQuery = CompletableDeferred<Unit>()
 
         try {
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 firstQuery.await()
                 assertNull(live.openForTest(grant, attempt))
             }
             now = 6_000L
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 secondStarted.complete(Unit)
                 secondQuery.await()
                 assertNull(live.openForTest(grant, attempt))
             }
             assertTrue(secondStarted.isCompleted)
             now = 12_000L
-            repeat(3) { refreshes.tick { error("Both query slots are occupied") } }
+            repeat(3) { refreshes.tick(true) { error("Both query slots are occupied") } }
 
             firstQuery.complete(Unit)
             val current = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
             lateinit var replacement: PrimaryPreferenceSync.Connection
-            refreshes.tick { attempt ->
+            refreshes.tick(true) { attempt ->
                 replacement = checkNotNull(live.openForTest(grant, attempt))
                 assertTrue(replacement.accept(current))
             }

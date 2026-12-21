@@ -65,6 +65,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         }
     }
 
+    /** Checks the selected connection's Binder and deadline without querying the URI grant. */
     fun currentConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isOpen() }
 
     fun liveConnection(): Connection? = synchronized(lock) { current }?.takeIf { it.isLive() }
@@ -207,17 +208,27 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 
 internal data class PrimarySyncReply(val preferences: SharedPrimaryPreferences, val coreTun: String)
 
-/** Allows a replacement while an expired attempt is still in flight. Used only by the monitor. */
-internal class CompanionRefreshes(private val scope: CoroutineScope, private val now: () -> Long) {
+/** Advances local expiry and allows a replacement while an expired attempt is in flight. */
+internal class CompanionRefreshes(
+    private val scope: CoroutineScope,
+    private val currentConnection: () -> PrimaryPreferenceSync.Connection?,
+    private val now: () -> Long,
+) {
     private val attempts = mutableListOf<Attempt>()
 
-    fun tick(refresh: suspend (Attempt) -> Unit) {
+    /** Returns whether the monitor should wait for another tick. */
+    fun tick(grantPresent: Boolean, refresh: suspend (Attempt) -> Unit): Boolean {
+        // Run the local expiry check even when both refresh slots are occupied.
+        val connection = currentConnection()
+        if (!grantPresent) return connection != null
+
         attempts.removeAll { it.job.isCompleted }
-        if (attempts.size >= 2 || attempts.any { it.isActive() }) return
+        if (attempts.size >= 2 || attempts.any { it.isActive() }) return true
 
         val attempt = Attempt(now)
         attempt.job = scope.launch { refresh(attempt) }
         attempts += attempt
+        return true
     }
 
     class Attempt(private val now: () -> Long) {

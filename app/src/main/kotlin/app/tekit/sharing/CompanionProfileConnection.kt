@@ -33,14 +33,10 @@ internal class CompanionProfileConnection(
 
     fun monitor() {
         worker.launch {
-            val refreshes = CompanionRefreshes(worker, SystemClock::elapsedRealtime)
+            val refreshes = CompanionRefreshes(worker, sharing::currentConnection, SystemClock::elapsedRealtime)
             sharing.savedGrantPresence().collectLatest { present ->
-                activePeer()
-                if (!present) return@collectLatest
-                while (true) {
-                    refreshes.tick { refreshPeer(it) }
+                while (refreshes.tick(present, ::refreshPeer)) {
                     delay(PROFILE_REFRESH_INTERVAL_MS)
-                    activePeer()
                 }
             }
         }

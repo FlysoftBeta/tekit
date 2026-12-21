@@ -11,12 +11,15 @@ import java.net.InetSocketAddress
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class CompanionSession(val id: Long, val accessibilityConnected: Boolean)
 
@@ -29,7 +32,7 @@ internal class PrimaryProfileConnection(
     /** Identifies the live Companion peer and its latest accessibility binding. */
     val companionSession: StateFlow<CompanionSession?> = mutableCompanionSession.asStateFlow()
 
-    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
     private var currentPeer: CompanionPeer? = null
     private var bindAttempt = 0L
@@ -44,9 +47,8 @@ internal class PrimaryProfileConnection(
 
     fun monitor() {
         worker.launch {
-            while (true) {
-                activePeer()
-                delay(PROFILE_REFRESH_INTERVAL_MS)
+            monitorPrimaryProfile(::localPeer) { peer ->
+                withContext(Dispatchers.IO) { validatePeer(peer) }
             }
         }
     }
@@ -154,9 +156,17 @@ internal class PrimaryProfileConnection(
         profileConnectionActive(connectionId) { sharing.connectionId() }
     }
 
-    private fun activePeer(): CompanionPeer? {
-        val peer = synchronized(lock) { currentPeer } ?: return null
-        return peer.takeIf { validatePeer(it) }
+    private fun activePeer(): CompanionPeer? = localPeer()?.takeIf { validatePeer(it) }
+
+    private fun localPeer(): CompanionPeer? {
+        val expired = synchronized(lock) {
+            val peer = currentPeer ?: return null
+            if (peer.deadline.isFresh(SystemClock.elapsedRealtime())) return peer
+            clearPeer()
+            peer
+        }
+        expired.unlink()
+        return null
     }
 
     private fun validatePeer(peer: CompanionPeer, accessibilityConnected: Boolean? = null): Boolean {
@@ -205,6 +215,21 @@ internal class PrimaryProfileConnection(
 
         fun isActive(): Boolean =
             runCatching { withLocalStatusIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)
+    }
+}
+
+/** Checks the peer's local deadline while at most one Android grant read is in flight. */
+internal suspend fun <Peer : Any> monitorPrimaryProfile(
+    localPeer: () -> Peer?,
+    checkGrant: suspend (Peer) -> Unit,
+) = coroutineScope {
+    var grantCheck: Job? = null
+    while (true) {
+        val peer = localPeer()
+        if (peer != null && grantCheck?.isCompleted != false) {
+            grantCheck = launch { checkGrant(peer) }
+        }
+        delay(PROFILE_REFRESH_INTERVAL_MS)
     }
 }
 

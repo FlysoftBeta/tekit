@@ -3,6 +3,12 @@ package app.tekit.sharing
 import app.tekit.vpn.VpnProcessMode
 import java.io.Closeable
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -69,6 +75,48 @@ class ProfileConnectionTest {
         assertFalse(deadline.isFresh(12_999L))
         assertFalse(deadline.refresh(12_999L))
         assertFalse(deadline.isFresh(13_000L))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun primaryMonitorExpiresThePeerWhileItsGrantReadIsBlocked() = runTest {
+        val original = ProfileSyncDeadline(0L)
+        var peer: ProfileSyncDeadline? = original
+        val grantChecks = mutableListOf<ProfileSyncDeadline>()
+        val blockedGrantRead = CompletableDeferred<Unit>()
+        backgroundScope.launch {
+            monitorPrimaryProfile(
+                localPeer = {
+                    peer = peer?.takeIf { it.isFresh(testScheduler.currentTime) }
+                    peer
+                },
+                checkGrant = {
+                    grantChecks += it
+                    if (it === original) blockedGrantRead.await()
+                },
+            )
+        }
+
+        advanceTimeBy(5_999)
+        runCurrent()
+        assertSame(original, peer)
+        assertEquals(listOf(original), grantChecks)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(peer)
+
+        val replacement = ProfileSyncDeadline(testScheduler.currentTime)
+        peer = replacement
+        advanceTimeBy(PROFILE_REFRESH_INTERVAL_MS)
+        runCurrent()
+        assertEquals(listOf(original), grantChecks)
+
+        blockedGrantRead.complete(Unit)
+        runCurrent()
+        advanceTimeBy(PROFILE_REFRESH_INTERVAL_MS)
+        runCurrent()
+        assertEquals(listOf(original, replacement), grantChecks)
     }
 
     @Test
