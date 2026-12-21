@@ -10,7 +10,7 @@ Android reports the installed version as a 64-bit `longVersionCode`. The OEM cat
 
 | List | Scope and source |
 | --- | --- |
-| **My Apps** | `ProfileApps` reads installed apps from the Managed Profile package service. It excludes Android system packages and tekit. The list works independently of Daemon and the Main User catalogue. |
+| **My Apps** | `ProfileApps` reads installed apps from the Managed Profile package service. It excludes Android system packages and tekit. The list works independently of Daemon and the Main User catalogue. Installation uses Daemon's Managed Profile installer when a ready session exists and Primary's local system-installer path otherwise. |
 | **Outside Apps** | Primary tracks the union of `mdmScope`, `managedApps` and packages with unresolved `installClaims`. The catalogue supplies registration. Android supplies installed versions. A claim supplies the pending-install indication. |
 | **System Apps** | The OEM catalogue supplies the list, excluding packages tracked in Outside Apps and `app.tekit`. For a usable row, comparison of the installed and catalogue version codes determines whether the package is absent, an update is available, the versions match or the installed version is ahead. Install and update use the download metadata from the row. |
 

@@ -14,7 +14,6 @@ internal data class ProfileUser(
 internal interface ProfilePlatform {
     fun readPointer(): String?
     fun writePointer(userId: Int)
-    fun isProvisioningAllowed(): Boolean
     fun createProfile(): Int?
     fun userInfo(userId: Int): ProfileUser?
     fun profileOwner(userId: Int): String?
@@ -62,9 +61,6 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
             return primary
         }
 
-        if (!platformStep("check Android work profile provisioning policy", platform::isProvisioningAllowed)) {
-            throw BootstrapFailure("Android does not allow work profile provisioning")
-        }
         requireWakeLock()
         preflightNewProfile()
         requireWakeLock()

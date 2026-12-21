@@ -17,7 +17,6 @@ import app.tekit.primary.apps.OutsideFileInstallResult
 import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PreparedInstall
-import app.tekit.primary.apps.ProfileInstall
 import app.tekit.primary.apps.ProfileInstallException
 import app.tekit.primary.apps.ProfileInstallFailure
 import app.tekit.primary.apps.ProfileInstallUnconfirmedException
@@ -171,7 +170,7 @@ internal class InstallViewModel(application: Application, val target: InstallTar
         val context = getApplication<Application>()
         runWithPrepared(InstallUiState.Installing(facts)) { files ->
             try {
-                val result = ProfileInstall.install(context, files, splits) { intent ->
+                val result = runtime.profileInstall.install(files, splits) { intent ->
                     withContext(Dispatchers.Main.immediate) { confirmation.awaitLaunch(intent) }
                 }
                 InstallUiState.Done(

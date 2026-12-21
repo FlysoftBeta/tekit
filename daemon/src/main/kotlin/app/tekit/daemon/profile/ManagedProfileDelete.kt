@@ -1,6 +1,5 @@
 package app.tekit.daemon.profile
 
-import app.tekit.daemon.ensure.clearAutoActivationMirror
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteFailure
@@ -29,14 +28,12 @@ internal interface ManagedProfileDeleteDevices {
     fun deleteProfile(userId: Int): Boolean
 }
 
-/** Deletes the confirmed target, settles its marker and mirror on evidence of absence, and stops. */
+/** Deletes the confirmed target, settles its marker on evidence of absence, and stops. */
 internal class ManagedProfileDelete(
     private val targetUserId: Int,
     private val devices: ManagedProfileDeleteDevices,
     private val readMarker: () -> String?,
     private val writeMarker: (String?) -> Unit,
-    private val readAutoActivation: () -> String?,
-    private val writeAutoActivation: (String?) -> Unit,
     private val stopMainEnsure: () -> Unit,
     private val scheduleShutdown: () -> Unit,
     private val recordError: (String) -> Unit,
@@ -90,13 +87,6 @@ internal class ManagedProfileDelete(
         } catch (failure: Exception) {
             failures += ManagedProfileDeleteFailure(
                 managedProfileDeleteError("clear ${Endpoints.MANAGED_PROFILE_USER_KEY}", failure),
-            )
-        }
-        try {
-            clearAutoActivationMirror(readAutoActivation, writeAutoActivation)
-        } catch (failure: Exception) {
-            failures += ManagedProfileDeleteFailure(
-                managedProfileDeleteError("clear ${Endpoints.AUTO_ACTIVATION_ENABLED_KEY}", failure),
             )
         }
         val cleanupFailures = failures.map {

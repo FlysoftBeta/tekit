@@ -31,7 +31,7 @@ private const val PRIMARY_UID = 1010001
 internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
     private val attachments = MutableStateFlow<Attachment?>(null)
     val ready = mutableListOf<Attachment>()
-    var policy: DevicePolicy? = DevicePolicy(false, false, false, false, emptyList())
+    var policy: DevicePolicy? = DevicePolicy(false, false, false, emptyList())
     var onReady: (Attachment) -> Unit = {}
     val session = PrimaryDaemonSession(
         scope,

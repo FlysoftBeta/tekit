@@ -18,7 +18,7 @@ class EnsureGateTest {
     fun aPolicyBeforeTheMainCompanionIsInstalledIsOnlyRecorded() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { false })
-        val policy = policy(autoActivation = true)
+        val policy = policy()
 
         val snapshot = engine.apply(policy)
 
@@ -31,7 +31,7 @@ class EnsureGateTest {
     fun aPolicyWritesOnceTheMainCompanionIsInstalled() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { true })
-        val policy = policy(autoActivation = true)
+        val policy = policy()
 
         engine.apply(policy)
 
@@ -42,7 +42,7 @@ class EnsureGateTest {
     fun aRepairBeforeTheMainCompanionIsInstalledOnlyReadsTheSnapshot() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { false })
-        engine.record(policy(autoActivation = true))
+        engine.record(policy())
 
         val snapshot = engine.repair()
 
@@ -54,7 +54,7 @@ class EnsureGateTest {
     fun aRepairWritesWhenTheMainCompanionIsInstalled() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { true })
-        val policy = policy(autoActivation = true)
+        val policy = policy()
         engine.record(policy)
 
         engine.repair()
@@ -67,11 +67,11 @@ class EnsureGateTest {
         var installed = true
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { installed })
-        engine.apply(policy(autoActivation = true))
+        engine.apply(policy())
         assertEquals(1, ensurer.policies.size)
 
         installed = false
-        engine.apply(policy(autoActivation = false))
+        engine.apply(policy())
         engine.repair()
 
         assertEquals(1, ensurer.policies.size)
@@ -91,7 +91,7 @@ class EnsureGateTest {
         )
         val engine = engine(ensurer, installed = { installed })
 
-        engine.apply(policy(autoActivation = false).copy(dockAssistant = true))
+        engine.apply(policy().copy(dockAssistant = true))
         assertTrue(writes.isEmpty())
 
         installed = true
@@ -110,7 +110,7 @@ class EnsureGateTest {
             val writes = mutableListOf<String?>()
             val ensurer = AssistantEnsurer(read = { assistant }, write = { writes += it })
 
-            engine(ensurer, installed = { true }).apply(policy(autoActivation = false))
+            engine(ensurer, installed = { true }).apply(policy())
 
             assertEquals(listOf<String?>(null), writes)
         }
@@ -122,7 +122,7 @@ class EnsureGateTest {
             val writes = mutableListOf<String?>()
             val ensurer = AssistantEnsurer(read = { assistant }, write = { writes += it })
 
-            engine(ensurer, installed = { true }).apply(policy(autoActivation = false))
+            engine(ensurer, installed = { true }).apply(policy())
 
             assertTrue("Unexpected write for assistant $assistant", writes.isEmpty())
         }
@@ -139,7 +139,7 @@ class EnsureGateTest {
             assertFalse(engine.isRunning)
 
             installed = true
-            engine.record(policy(autoActivation = true))
+            engine.record(policy())
             engine.start(scope)
             assertTrue(engine.isRunning)
         } finally {
@@ -173,7 +173,7 @@ class EnsureGateTest {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { true })
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val policy = policy(autoActivation = true)
+        val policy = policy()
         try {
             engine.record(policy)
             engine.stopForSetup { true }
@@ -197,9 +197,9 @@ class EnsureGateTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val requestingPrimary = Any()
         var primary = requestingPrimary
-        val replacementPolicy = policy(autoActivation = false)
+        val replacementPolicy = policy().copy(usbDebugging = true)
         try {
-            engine.record(policy(autoActivation = true))
+            engine.record(policy())
             engine.stopForSetup { primary === requestingPrimary }
             primary = Any()
 
@@ -228,7 +228,7 @@ class EnsureGateTest {
         })
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            engine.record(policy(autoActivation = true))
+            engine.record(policy())
             engine.stopForSetup { attached }
 
             engine.restartAfterSetup(scope)
@@ -248,11 +248,10 @@ class EnsureGateTest {
             installed = installed,
         )
 
-    private fun policy(autoActivation: Boolean): DevicePolicy = DevicePolicy(
+    private fun policy(): DevicePolicy = DevicePolicy(
         usbDebugging = false,
         allowDocumentsUi = false,
         allowBluetooth = false,
-        autoActivation = autoActivation,
         alwaysRunApps = emptyList(),
     )
 

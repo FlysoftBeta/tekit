@@ -62,7 +62,7 @@ class MdmInstallOperationTest {
     }
 
     private companion object {
-        const val VERSION_CODE = 7
+        const val VERSION_CODE = 7L
         const val SIZE = 1_024L
         const val TIMEOUT_MS = 60_000L
         const val MD5 = "0123456789abcdef0123456789abcdef"

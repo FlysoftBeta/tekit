@@ -28,23 +28,15 @@ class QueuedAutomaticActivationTest {
         assertFalse(authorized(selectedProfile = null))
     }
 
-    @Test
-    fun aDisabledOrUnreadableMirrorCancelsQueuedActivation() {
-        assertFalse(authorized(mirror = "0"))
-        assertFalse(authorized(mirror = null))
-    }
-
     private fun authorized(
         companionAllowed: Boolean = true,
         selectedProfile: Int? = 10,
-        mirror: String? = "1",
         primaryAutoActivation: Boolean? = true,
         primaryConnectionIsLive: Boolean = true,
     ): Boolean = queuedActivationStillAuthorized(
         companionAllowed = companionAllowed,
         requestedProfile = 10,
         selectedProfile = selectedProfile,
-        mirror = mirror,
         primaryAutoActivation = primaryAutoActivation,
         primaryConnectionIsLive = primaryConnectionIsLive,
     )

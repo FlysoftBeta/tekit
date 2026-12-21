@@ -8,6 +8,7 @@ import app.tekit.RuntimeRole
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.apps.MainUserApps
+import app.tekit.primary.apps.PrimaryProfileInstall
 import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.primary.update.SelfUpdate
@@ -114,6 +115,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         reportError = { reportError(it) },
     )
     val mainUserApps = MainUserApps(record, daemonSession, ::refreshVpnConfig)
+    val profileInstall = PrimaryProfileInstall(application, daemonSession)
     val catalogue = PrimaryCatalogue(record, daemonSession)
     val logs = PrimaryLogs(
         appContext = appContext,
@@ -225,8 +227,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     }
 
     /**
-     * Opens [component] through the daemon, which starts it as uid 1000 with `am start -W`. A
-     * process without an ActivityManager ProcessRecord cannot start an activity itself.
+     * Opens [component] through the daemon, which calls Activity Manager as uid 1000 to start it
+     * in the Managed Profile.
      *
      * A missing daemon or a daemon without `system.startActivity` becomes [NEEDS_DAEMON].
      */

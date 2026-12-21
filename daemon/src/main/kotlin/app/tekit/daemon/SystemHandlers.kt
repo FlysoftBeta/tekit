@@ -1,22 +1,25 @@
 package app.tekit.daemon
 
+import android.app.IActivityManager
+import android.content.ComponentName
+import android.content.Intent
 import android.os.PowerManager
+import android.os.RemoteException
+import android.os.ServiceManager
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /**
- * The system actions that have no service call the daemon can make itself: starting an activity and
- * rebooting.
+ * The system actions the daemon provides for Primary: starting an activity in the Managed Profile
+ * and rebooting.
  *
- * A process without an ActivityManager ProcessRecord cannot start an activity itself, so
- * `system.startActivity` runs `/system/bin/am start -W` and maps its exit code and output; this is
- * the daemon's only `am` use. `system.reboot` goes through the system Context's PowerManager, which
+ * `system.startActivity` calls `IActivityManager.startActivityAsUser` directly with the daemon's
+ * uid 1000 identity and a null calling package. The result describes dispatch, not whether the
+ * target window is focused. `system.reboot` goes through the system Context's PowerManager, which
  * uid 1000 may call because it holds REBOOT. The server authorizes both calls against the Primary
  * attachment before dispatch.
  */
@@ -27,55 +30,48 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Starts [StartActivityParams.component] as uid 1000 and waits for `am -W` to report that it is
-     * in the foreground. A nonzero exit carries the tail of the combined output, which names the
-     * failure (`Error: Activity class ... does not exist`, a security exception, ...).
+     * Starts [StartActivityParams.component] in the daemon's Managed Profile as uid 1000. The
+     * component is validated before it becomes an explicit Intent. Activity Manager's dispatch
+     * result must be one of the accepted codes in [requireActivityStartAccepted].
      */
     private fun startActivity(params: StartActivityParams) {
         val component = requireActivityComponent(params.component)
-        val process = try {
-            ProcessBuilder(startActivityArguments(component, runtime.targetUserId))
-                .redirectErrorStream(true)
-                .start()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not run $AM: ${failure.describe()}", failure)
+        val target = ComponentName.unflattenFromString(component)
+            ?: throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "invalid activity component '$component': expected package/activity",
+            )
+        val intent = Intent().apply {
+            setComponent(target)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val activityManager = IActivityManager.Stub.asInterface(
+            ServiceManager.getService(ACTIVITY_SERVICE),
+        ) ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
+        val result = try {
+            activityManager.startActivityAsUser(
+                null, null, intent, null, null, null, 0, 0, null, null, runtime.targetUserId,
+            )
+        } catch (failure: RemoteException) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "could not start $component: ${failure.describe()}",
+                failure,
+            )
         } catch (failure: SecurityException) {
             throw RpcException(
                 ErrorCode.PERMISSION_DENIED,
-                "not allowed to run $AM: ${failure.describe()}",
+                "not allowed to start $component: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not start $component: ${failure.describe()}",
                 failure,
             )
         }
-        val finished = try {
-            process.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (failure: InterruptedException) {
-            Thread.currentThread().interrupt()
-            process.destroy()
-            throw RpcException(ErrorCode.INTERNAL, "interrupted while starting $component", failure)
-        }
-        if (!finished) {
-            process.destroy()
-            throw RpcException(
-                ErrorCode.TIMEOUT,
-                "am did not start $component in ${AM_TIMEOUT_SECONDS}s",
-            )
-        }
-        val output = try {
-            process.inputStream.bufferedReader().use { it.readText() }
-        } catch (failure: IOException) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "could not read the am output for $component: ${failure.describe()}",
-                failure,
-            )
-        }
-        val exitCode = process.exitValue()
-        if (exitCode != 0) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "am failed for $component: ${outputTail(output)} (exit $exitCode)",
-            )
-        }
+        requireActivityStartAccepted(component, result)
     }
 
     /**
@@ -103,23 +99,19 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val AM_TIMEOUT_SECONDS = 30L
+        const val ACTIVITY_SERVICE = "activity"
     }
 }
 
-private const val AM = "/system/bin/am"
+/** Android 9 ActivityManager start result codes that describe a dispatched start. */
+private const val START_SUCCESS = 0
+private const val START_TASK_TO_FRONT = 2
+private const val START_DELIVERED_TO_TOP = 3
+private const val START_SWITCHES_CANCELED = 100
 
 /**
- * The `am start -W` argv for one activity in [userId]. The component has already passed
- * [requireActivityComponent], so every element stays a single argv element.
- */
-internal fun startActivityArguments(component: String, userId: Int): List<String> =
-    listOf(AM, "start", "-W", "-n", component, "--user", userId.toString())
-
-/**
- * The flattened `package/activity` pair `am -n` accepts. The component travels as one argv element,
- * so it must have exactly one separator, a non-empty package and activity, and no whitespace that
- * `am` would otherwise split on.
+ * The flattened `package/activity` pair an explicit Intent accepts. It must have exactly one
+ * separator, a non-empty package and activity, and no whitespace.
  */
 internal fun requireActivityComponent(component: String): String {
     val parts = component.split('/')
@@ -137,14 +129,18 @@ internal fun requireActivityComponent(component: String): String {
     return component
 }
 
-/** The end of `am`'s combined output, which carries the failure and comes last. */
-private fun outputTail(output: String): String {
-    val text = output.trim()
-    return when {
-        text.isEmpty() -> "(no output)"
-        text.length <= MAX_OUTPUT_TAIL -> text
-        else -> text.takeLast(MAX_OUTPUT_TAIL)
+/**
+ * Rejects an Activity Manager result that did not dispatch the explicit Intent. The server's
+ * negative failure codes describe a missing activity, a denied caller or an unresolved Intent.
+ */
+internal fun requireActivityStartAccepted(component: String, result: Int) {
+    if (result == START_SUCCESS || result == START_TASK_TO_FRONT ||
+        result == START_DELIVERED_TO_TOP || result == START_SWITCHES_CANCELED
+    ) {
+        return
     }
+    throw RpcException(
+        ErrorCode.INTERNAL,
+        "could not start $component: Activity Manager result $result",
+    )
 }
-
-private const val MAX_OUTPUT_TAIL = 1_000

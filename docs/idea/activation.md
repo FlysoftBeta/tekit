@@ -4,9 +4,7 @@ Activation starts Daemon for the selected Managed Profile. Companion can do this
 
 ```mermaid
 flowchart LR
-  primary["Primary saves the automatic Activation preference"] --> mirror["Daemon updates the Main User mirror"]
-  primary -->|"Live preferences through the Companion connection"| auto["Companion checks that both values are on"]
-  mirror --> auto
+  primary["Primary saves the automatic Activation preference"] -->|"Live preferences through the Companion connection"| auto["Companion checks that the live preference is on"]
   auto --> daemon["Start Daemon for the selected Managed Profile"]
   manual["Manual Activation in Primary"] --> daemon
   first["Bootstrap"] --> daemon
@@ -20,9 +18,9 @@ flowchart LR
 
 ## Automatic and manual Activation
 
-Primary owns the **Automatic Activation** (自动激活) setting. You can turn it off while Daemon is offline. Turning it on requires a ready Daemon. Daemon updates the Main User mirror alongside its other device policy.
+Primary owns the **Automatic Activation** (自动激活) setting. You can turn it on or off while Daemon is offline. Companion receives the saved value through its live connection to Primary.
 
-Before each automatic attempt, Companion requires an enabled Main User mirror and a live snapshot with Primary's automatic Activation preference set to on. Companion skips the attempt if either value is off or unavailable. [Saved preferences](companion.md#view-saved-preferences-from-main-user)
+Before each automatic attempt, Companion requires a live snapshot with Primary's automatic Activation preference set to on. Companion skips the attempt if the preference is off or the snapshot is unavailable. [Saved preferences](companion.md#view-saved-preferences-from-main-user)
 
 Companion can check after unlock, when Android connects its accessibility service, when Daemon disconnects or when the user opens Companion. Automatic Activation requires an unlocked screen, a connected accessibility service, a selected Managed Profile and confirmation that Daemon is absent. A reboot or app replacement starts a new cycle with at most one automatic attempt.
 

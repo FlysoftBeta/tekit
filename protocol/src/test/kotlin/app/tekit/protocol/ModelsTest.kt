@@ -27,7 +27,7 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"autoActivation":true,"alwaysRunApps":[],"extra":true}""",
+                    """"alwaysRunApps":[],"extra":true}""",
             )
         }
 
@@ -35,46 +35,19 @@ class ModelsTest {
     }
 
     @Test
-    fun devicePolicyCarriesAutoActivation() {
-        val policy = decodeDevicePolicy(
-            """{"usbDebugging":true,"allowDocumentsUi":false,"allowBluetooth":true,""" +
-                """"autoActivation":false,"alwaysRunApps":["com.example.app"]}""",
-        )
-
-        assertTrue(policy.usbDebugging)
-        assertFalse(policy.autoActivation)
-        assertEquals(listOf("com.example.app"), policy.alwaysRunApps)
-    }
-
-    @Test
-    fun devicePolicyRequiresAutoActivation() {
-        val result = runCatching {
-            decodeDevicePolicy(
-                """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"alwaysRunApps":[]}""",
-            )
-        }
-
-        assertTrue(
-            "a missing autoActivation was accepted",
-            result.exceptionOrNull() is SerializationException,
-        )
-    }
-
-    @Test
-    fun devicePolicyRoundTripsAutoActivation() {
+    fun devicePolicyRoundTripsItsFields() {
         val policy = DevicePolicy(
-            usbDebugging = false,
+            usbDebugging = true,
             allowDocumentsUi = true,
             allowBluetooth = false,
-            autoActivation = false,
             alwaysRunApps = listOf("com.example.app"),
+            dockAssistant = true,
         )
 
         val text = WireJson.json.encodeToString(DevicePolicy.serializer(), policy)
 
-        assertTrue(text, text.contains(""""autoActivation":false"""))
         assertEquals(policy, decodeDevicePolicy(text))
+        assertTrue(text, text.contains(""""dockAssistant":true"""))
     }
 
     @Test

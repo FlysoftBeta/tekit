@@ -8,10 +8,12 @@ import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
+import app.tekit.protocol.ProfileInstallParams
 import app.tekit.protocol.RpcException
 
 /**
@@ -56,10 +58,10 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
             versionName = installed.installedVersionName(),
         )
     }
-
-    private fun PackageInfo.installedVersionName(): String =
-        versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
 }
+
+internal fun PackageInfo.installedVersionName(): String =
+    versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
 
 /**
  * The validated part of an `mdm.install` call. Everything is checked before the catalogue is read, so
@@ -69,7 +71,7 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
  */
 internal data class InstallRequest(
     val packageName: String,
-    val versionCode: Int,
+    val versionCode: Long,
     val files: List<ExpectedFile>,
     val timeoutMs: Long,
 ) {
@@ -77,36 +79,48 @@ internal data class InstallRequest(
         const val MAX_FILES = 64
         private val MD5 = Regex("[0-9a-f]{32}")
 
-        fun validate(params: MdmInstallParams, fileCount: Int): InstallRequest {
-            if (params.packageName == Endpoints.APP_PACKAGE) {
+        fun validate(params: MdmInstallParams, fileCount: Int): InstallRequest =
+            validate(params.packageName, params.versionCode.toLong(), params.files, params.timeoutMs, fileCount)
+
+        fun validate(params: ProfileInstallParams, fileCount: Int): InstallRequest =
+            validate(params.packageName, params.versionCode, params.files, params.timeoutMs, fileCount)
+
+        private fun validate(
+            packageName: String,
+            versionCode: Long,
+            files: List<InstallFile>,
+            timeoutMs: Long,
+            fileCount: Int,
+        ): InstallRequest {
+            if (packageName == Endpoints.APP_PACKAGE) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
                     "app.tekit is installed by update.install or companion.setup, " +
-                        "not by mdm.install",
+                        "not by a package install method",
                 )
             }
-            if (params.packageName.isBlank()) {
+            if (packageName.isBlank()) {
                 throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
             }
-            if (params.versionCode <= 0) {
+            if (versionCode <= 0L) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "version code ${params.versionCode} is not positive",
+                    "version code $versionCode is not positive",
                 )
             }
             if (fileCount !in 1..MAX_FILES) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "mdm.install takes 1 to $MAX_FILES APK files, got $fileCount",
+                    "an install takes 1 to $MAX_FILES APK files, got $fileCount",
                 )
             }
-            if (params.files.size != fileCount) {
+            if (files.size != fileCount) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "mdm.install got $fileCount APK files but ${params.files.size} file descriptions",
+                    "the install got $fileCount APK files but ${files.size} file descriptions",
                 )
             }
-            params.files.forEach { file ->
+            files.forEach { file ->
                 if (file.size < 0) {
                     throw RpcException(ErrorCode.BAD_REQUEST, "APK size ${file.size} is negative")
                 }
@@ -117,17 +131,17 @@ internal data class InstallRequest(
                     )
                 }
             }
-            if (params.timeoutMs <= 0) {
+            if (timeoutMs <= 0) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "install timeout ${params.timeoutMs} is not positive",
+                    "install timeout $timeoutMs is not positive",
                 )
             }
             return InstallRequest(
-                packageName = params.packageName,
-                versionCode = params.versionCode,
-                files = params.files.map { ExpectedFile(it.size, it.md5) },
-                timeoutMs = params.timeoutMs,
+                packageName = packageName,
+                versionCode = versionCode,
+                files = files.map { ExpectedFile(it.size, it.md5) },
+                timeoutMs = timeoutMs,
             )
         }
     }
@@ -168,7 +182,7 @@ internal object InstallRow {
                     "write it with mdm.rowWrite first",
             )
         }
-        if (row.versionCode != request.versionCode) {
+        if (row.versionCode.toLong() != request.versionCode) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
                 "the catalogue row for ${request.packageName} has version code " +

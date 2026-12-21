@@ -7,7 +7,6 @@ import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.PrimaryBinding
 import app.tekit.daemon.ensure.EnsureTargets
-import app.tekit.daemon.ensure.autoActivationMirrorValue
 import app.tekit.daemon.ensure.isAccessibilityEnabled
 import app.tekit.daemon.ensure.mainPackageInstalled
 import app.tekit.daemon.install.FrameworkInstall
@@ -48,7 +47,6 @@ internal data class PostInstallReadings(
     val installedVersion: Long?,
     val accessibility: Boolean,
     val assistant: String?,
-    val autoActivation: String?,
     val companionSession: CompanionSessionIdentity?,
 )
 
@@ -76,13 +74,6 @@ internal fun postInstallProblems(
         )
     } else if (!policy.dockAssistant && isDockAssistant) {
         add("tekit's Dock is selected as the main user's assistant while the preference is off")
-    }
-    val expectedAutoActivation = autoActivationMirrorValue(policy.autoActivation)
-    if (readings.autoActivation != expectedAutoActivation) {
-        add(
-            "the main user's auto activation mirror is " +
-                "${readings.autoActivation ?: "unset"}, expected $expectedAutoActivation",
-        )
     }
     if (readings.companionSession != expectedCompanion) {
         add("the expected Main User Companion attachment is unavailable")
@@ -360,7 +351,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 enabled = settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
             ),
             assistant = settings.secure(EnsureTargets.ASSISTANT),
-            autoActivation = settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY),
             companionSession = runtime.companionSession?.let {
                 CompanionSessionIdentity(it.packageName, it.userId, it.versionCode, it.md5)
             },
@@ -424,7 +414,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         private fun metadata(): InstallMetadata =
-            InstallMetadata(Endpoints.APP_PACKAGE, primary.versionCode)
+            InstallMetadata(Endpoints.APP_PACKAGE, primary.versionCode.toLong())
 
         private fun expected(): List<ExpectedFile> =
             listOf(ExpectedFile(primary.size, primary.md5))

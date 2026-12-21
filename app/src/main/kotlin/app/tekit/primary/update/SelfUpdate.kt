@@ -10,6 +10,7 @@ import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.DaemonStreams
 import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.ApkStream
+import app.tekit.primary.apps.InstallAllowlist
 import app.tekit.primary.apps.MalformedApkException
 import app.tekit.primary.apps.StreamedApk
 import app.tekit.primary.apps.installRpcTimeout
@@ -259,6 +260,7 @@ internal class SelfUpdate(
         pending: UpdateState,
     ): SelfUpdateCompletion {
         try {
+            InstallAllowlist.ensure(context, Endpoints.APP_PACKAGE)
             val receipt = callInstall(daemon, apk) { sink ->
                 UpdatePackage.readApk(
                     packageFile,

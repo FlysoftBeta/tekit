@@ -19,19 +19,18 @@ class SystemHandlersTest {
     }
 
     @Test
-    fun startsActivitiesAsTheTargetUser() {
-        assertEquals(
-            listOf(
-                "/system/bin/am",
-                "start",
-                "-W",
-                "-n",
-                "com.example/.Main",
-                "--user",
-                "10",
-            ),
-            startActivityArguments("com.example/.Main", 10),
-        )
+    fun acceptsDispatchedActivityResultsAndRejectsFailures() {
+        for (result in listOf(0, 2, 3, 100)) {
+            requireActivityStartAccepted("com.example/.Main", result)
+        }
+        for (result in listOf(-1, -2, -5, -6, 1, 4)) {
+            try {
+                requireActivityStartAccepted("com.example/.Main", result)
+                fail("result $result should be rejected")
+            } catch (failure: RpcException) {
+                assertEquals(ErrorCode.INTERNAL, failure.code)
+            }
+        }
     }
 
     @Test

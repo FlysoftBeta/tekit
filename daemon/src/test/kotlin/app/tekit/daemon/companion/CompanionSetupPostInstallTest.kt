@@ -123,69 +123,6 @@ class CompanionSetupPostInstallTest {
     }
 
     @Test
-    fun anEnabledPolicyRequiresTheMirrorToBeOne() {
-        val satisfied = postInstallProblems(
-            policy = POLICY,
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = "1"),
-        )
-        val mismatched = postInstallProblems(
-            policy = POLICY,
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = "0"),
-        )
-
-        assertTrue(satisfied.isEmpty())
-        assertEquals(
-            listOf("the main user's auto activation mirror is 0, expected 1"),
-            mismatched,
-        )
-    }
-
-    @Test
-    fun aDisabledPolicyRequiresTheMirrorToBeZero() {
-        val satisfied = postInstallProblems(
-            policy = POLICY.copy(autoActivation = false),
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = "0"),
-        )
-        val mismatched = postInstallProblems(
-            policy = POLICY.copy(autoActivation = false),
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = "1"),
-        )
-
-        assertTrue(satisfied.isEmpty())
-        assertEquals(
-            listOf("the main user's auto activation mirror is 1, expected 0"),
-            mismatched,
-        )
-    }
-
-    @Test
-    fun aMissingAutoActivationMirrorIsAProblemForEitherPolicy() {
-        val forEnabled = postInstallProblems(
-            policy = POLICY,
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = null),
-        )
-        val forDisabled = postInstallProblems(
-            policy = POLICY.copy(autoActivation = false),
-            expectedCompanion = EXPECTED_COMPANION,
-            readings = complete().copy(autoActivation = null),
-        )
-
-        assertEquals(
-            listOf("the main user's auto activation mirror is unset, expected 1"),
-            forEnabled,
-        )
-        assertEquals(
-            listOf("the main user's auto activation mirror is unset, expected 0"),
-            forDisabled,
-        )
-    }
-
-    @Test
     fun theReadBackRetriesUntilAnAsynchronousWriteIsVisible() {
         val sequence = listOf(complete(), complete().copy(assistant = EnsureTargets.ASSISTANT_COMPONENT))
         val sleeps = mutableListOf<Long>()
@@ -205,65 +142,6 @@ class CompanionSetupPostInstallTest {
         assertTrue(problems.isEmpty())
         assertEquals(2, reads)
         assertEquals(listOf(200L), sleeps)
-    }
-
-    @Test
-    fun theAutoActivationMirrorReadBackRetriesUntilTheWriteIsVisible() {
-        val sequence = listOf(complete().copy(autoActivation = null), complete())
-        val sleeps = mutableListOf<Long>()
-        var reads = 0
-
-        val problems = awaitPostInstallProblems(
-            timeoutMs = 1_000,
-            pollMs = 200,
-            sleep = { sleeps += it },
-            read = {
-                reads += 1
-                sequence[reads - 1]
-            },
-            problems = {
-                postInstallProblems(
-                    policy = POLICY,
-                    expectedCompanion = EXPECTED_COMPANION,
-                    readings = it,
-                )
-            },
-        )
-
-        assertTrue(problems.isEmpty())
-        assertEquals(2, reads)
-        assertEquals(listOf(200L), sleeps)
-    }
-
-    @Test
-    fun theAutoActivationMirrorReadBackStaysBoundedWhenTheWriteNeverAppears() {
-        val sleeps = mutableListOf<Long>()
-        var reads = 0
-
-        val problems = awaitPostInstallProblems(
-            timeoutMs = 600,
-            pollMs = 200,
-            sleep = { sleeps += it },
-            read = {
-                reads += 1
-                complete().copy(autoActivation = null)
-            },
-            problems = {
-                postInstallProblems(
-                    policy = POLICY,
-                    expectedCompanion = EXPECTED_COMPANION,
-                    readings = it,
-                )
-            },
-        )
-
-        assertEquals(
-            listOf("the main user's auto activation mirror is unset, expected 1"),
-            problems,
-        )
-        // 600ms / 200ms poll: the first read plus three bounded retries.
-        assertEquals(4, reads)
-        assertEquals(listOf(200L, 200L, 200L), sleeps)
     }
 
     @Test
@@ -357,7 +235,6 @@ class CompanionSetupPostInstallTest {
         installedVersion = EXPECTED_VERSION.toLong(),
         accessibility = true,
         assistant = null,
-        autoActivation = "1",
         companionSession = EXPECTED_COMPANION,
     )
 
@@ -368,7 +245,6 @@ class CompanionSetupPostInstallTest {
             usbDebugging = false,
             allowDocumentsUi = false,
             allowBluetooth = false,
-            autoActivation = true,
             alwaysRunApps = emptyList(),
         )
         val DOCK_ASSISTANT_POLICY = POLICY.copy(dockAssistant = true)

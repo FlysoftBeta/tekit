@@ -16,7 +16,6 @@ class EnsurePlanTest {
                 EnsureKind.BLUETOOTH,
                 EnsureKind.DOCUMENTS_UI,
                 EnsureKind.PERSISTENT_APPS,
-                EnsureKind.AUTO_ACTIVATION,
             ),
             ensureKinds(includeAssistant = true),
         )
@@ -31,12 +30,6 @@ class EnsurePlanTest {
     @Test
     fun anEngineWithoutTheAssistantOmitsIt() {
         assertFalse(EnsureKind.ASSISTANT in ensureKinds(includeAssistant = false))
-    }
-
-    @Test
-    fun theAutoActivationMirrorRunsInBothEngines() {
-        assertTrue(EnsureKind.AUTO_ACTIVATION in ensureKinds(includeAssistant = true))
-        assertTrue(EnsureKind.AUTO_ACTIVATION in ensureKinds(includeAssistant = false))
     }
 
     @Test

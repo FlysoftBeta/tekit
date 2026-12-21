@@ -74,13 +74,6 @@ object Endpoints {
      * suppressed for that boot. The daemon writes it before `system.stop` shuts down.
      */
     const val AUTO_ACTIVATION_SUPPRESSION_KEY = "tekit_auto_activation_suppressed_boot"
-
-    /**
-     * `Settings.Global` key of the main user that mirrors `DevicePolicy.autoActivation` from the
-     * managed App's policy. The main-scope ensure pass writes `1` or `0`; the Companion automatic
-     * activation reads it. A missing value means disabled.
-     */
-    const val AUTO_ACTIVATION_ENABLED_KEY = "tekit_auto_activation_enabled"
     const val SELF_APP_ID = 1922656L
     const val SELF_DOWNLOAD_PREFIX = "https://api.changyan.com/tekit/apk/"
 

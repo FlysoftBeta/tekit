@@ -1,8 +1,11 @@
 package app.tekit.adb
 
+import android.app.IActivityManager
 import android.content.ComponentName
+import android.content.Intent
 import android.os.Looper
 import android.os.Process
+import android.os.ServiceManager
 import android.util.Base64
 import android.util.Log
 import app.tekit.activation.EngineerModeAutomator
@@ -17,7 +20,6 @@ import java.io.IOException
 import kotlin.system.exitProcess
 
 private const val TAG = "tekit-adb"
-private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
 private const val DAEMON_WAIT_FLAG = "--daemon-wait-ms"
@@ -251,23 +253,36 @@ private object Bootstrap {
             false
         }
 
-    /** Opens the OEM engineering-mode page for optional Daemon assistance. */
+    /** Opens the OEM engineering-mode page in Main User for optional Daemon assistance. */
+    @Suppress("DEPRECATION")
     private fun openEngineeringMode() {
         val component = ComponentName(
             Endpoints.ENGINEER_MODE_PACKAGE,
             Endpoints.ENGINEER_MODE_ACTIVITY,
-        ).flattenToShortString()
-        val result = ShellCommands.am(
-            listOf("start", "-W", "-n", component),
-            ENGINEER_MODE_START_TIMEOUT_MS,
         )
-        if (!result.succeeded) {
-            throw BootstrapFailure("could not open the engineering mode: ${result.describe()}")
+        val intent = Intent().apply {
+            setComponent(component)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (result.output.contains("Error:")) {
-            throw BootstrapFailure("am start did not open the engineering mode: ${result.output}")
+        val activityManager = IActivityManager.Stub.asInterface(
+            ServiceManager.getService("activity"),
+        ) ?: throw BootstrapFailure("the activity manager is unavailable")
+        val result = try {
+            activityManager.startActivityAsUser(
+                null, null, intent, null, null, null, 0, 0, null, null, Endpoints.USER_ID,
+            )
+        } catch (failure: Exception) {
+            throw BootstrapFailure(
+                "could not open the engineering mode: ${failure.describe()}",
+                failure,
+            )
         }
-        Log.i(TAG, "engineering mode started")
+        requireActivityLaunchAccepted(
+            result,
+            component.flattenToShortString(),
+            Endpoints.USER_ID,
+        )
+        Log.i(TAG, "engineering mode launch accepted")
     }
 
     /** Runs the page command on the main thread that owns the UiAutomation connection. */

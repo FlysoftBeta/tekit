@@ -26,6 +26,7 @@ internal object MutatingMethods {
         Methods.MdmRowDelete.name,
         Methods.MdmInstall.name,
         Methods.MdmUninstall.name,
+        Methods.ProfileInstall.name,
         Methods.SystemdAppListApply.name,
         Methods.UpdateInstall.name,
         Methods.CompanionSetup.name,

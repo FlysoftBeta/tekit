@@ -96,7 +96,6 @@ class PersistentAppsPlanTest {
             usbDebugging = false,
             allowDocumentsUi = false,
             allowBluetooth = false,
-            autoActivation = true,
             alwaysRunApps = listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
         )
 

@@ -56,7 +56,21 @@ internal object ProfileInstall {
         val base = prepared.base
         val splitNames = prepared.plan.splits.map { it.name }.intersect(selected)
         submitAndAwaitSuccess(context, packageManager, base.packageName, prepared.files(splitNames), confirm)
+        return completeProfileInstall(context, prepared, splitNames)
+    }
 
+    /**
+     * Verifies the package and selected splits in Primary's own package service, writes the
+     * expansion files and resolves the optional Open action. Both installation paths use this
+     * after the session or Daemon has reported success.
+     */
+    internal suspend fun completeProfileInstall(
+        context: Context,
+        prepared: PreparedInstall,
+        splitNames: Set<String>,
+    ): ProfileInstallResult {
+        val packageManager = context.packageManager
+        val base = prepared.base
         coroutineContext.ensureActive()
         base.confirmProfileInstall(splitNames) {
             val installed = packageManager.getPackageInfo(base.packageName, 0)

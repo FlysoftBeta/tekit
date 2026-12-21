@@ -90,7 +90,6 @@ The `protocol` module defines the identifiers, request and reply shapes, and err
 | `INSTALL_WHITELIST_KEY` | `install_whitelist` |
 | `MANAGED_PROFILE_USER_KEY` | `tekit_managed_profile_user` |
 | `AUTO_ACTIVATION_SUPPRESSION_KEY` | `tekit_auto_activation_suppressed_boot` |
-| `AUTO_ACTIVATION_ENABLED_KEY` | `tekit_auto_activation_enabled` |
 
 <a id="工作资料指针"></a>
 
@@ -209,9 +208,10 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `mdm.rowDelete` | `PackageParams` | `Unit` | `call` | Catalogue | Yes | Primary |
 | `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles` | Main User package services | Yes | Primary |
 | `mdm.uninstall` | `PackageParams` | `Unit` | `call` | Main User package services | Yes | Primary |
+| `profile.install` | `ProfileInstallParams` | `ProfileInstalled` | `callWithFiles` | Managed Profile package services | Yes | Primary |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | Catalogue | No | Primary |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | Catalogue | Yes | Primary |
-| `update.install` | `UpdateInstallParams` | `UpdateInstallReceipt` | `callWithFile` | Managed Profile package services and install allowlist | Yes | Primary |
+| `update.install` | `UpdateInstallParams` | `UpdateInstallReceipt` | `callWithFile` | Managed Profile package services | Yes | Primary |
 | `companion.installed` | `Unit` | `Boolean` | `call` | Main User package service | No | Primary |
 | `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | Main User | Yes | Primary |
 | `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | Main User | Yes | Primary |
@@ -227,6 +227,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 - `packages.versions` accepts 1 to 128 distinct, nonblank names in `packageNames`, excluding `app.tekit`. The `versions` map contains each requested name. Its value is either an `InstalledPackageVersion` with a 64-bit `versionCode` and `versionName`, or `null` when Android confirms absence. A failed read leaves the result unknown.
 - `mdm.apps` reports `MdmApp.installedVersionCode` as a nullable 64-bit integer. `mdm.install` reports `MdmInstalled.versionCode` as a 64-bit integer. Both carry Android's full installed version. Catalogue and request targets use 32-bit integers. [Catalogue readback](mdm.md#catalogue-readback-and-app-lists)
+- `profile.install` accepts a positive 64-bit `versionCode` and the same base-first descriptor set as `mdm.install`, without a catalogue row. Primary writes the install allowlist before dispatch and verifies the package, full version and selected splits in its own package service after the reply. [Managed Profile installation](installation.md#域内安装与卸载)
 - `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns the installed version code and digest. Primary owns the update phases. [Update order and recovery](installation.md#installation-order-and-recovery)
 - `companion.installed` reads the installed bit of `app.tekit` in Main User, including hidden installations. An unavailable package service or a replaced Primary binding yields an error.
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed and requires `installationConfirmed=true`. With failures, `true` confirms only the installed package and `false` leaves its presence unconfirmed. Primary preserves the saved installation record on an unconfirmed result. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
@@ -242,9 +243,11 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `HelloResult` | `daemonVersion: String`, `pid: Int`, `uid: Int`, `state: DaemonState` |
 | `DaemonStatus` | `pid: Int`, `uid: Int`, `state: DaemonState`, `daemonVersion: String`, `appUid: Int`, `appConnected: Boolean`, `cgroupDetached: Boolean`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
-| `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi`, `allowBluetooth` and `autoActivation`, `alwaysRunApps: List<String>`, and `dockAssistant: Boolean = false` |
+| `DevicePolicy` | Boolean fields `usbDebugging`, `allowDocumentsUi` and `allowBluetooth`, `alwaysRunApps: List<String>`, and `dockAssistant: Boolean = false` |
 | `PermissionSnapshot` | Required Boolean `accessibility` for tekit’s Main User accessibility service |
 | `IflyLoginState` | String fields `userId`, `schoolId`, `classId` and `grantType`. The derived `loggedIn` is true for a nonempty `userId` other than `"0"`. |
+| `ProfileInstallParams` | `packageName: String`, `versionCode: Long`, `files: List<InstallFile>`, `timeoutMs: Long` |
+| `ProfileInstalled` | `packageName: String`, `versionCode: Long`, `versionName: String` |
 | `UpdateInstallParams` | `packageName: String`, `versionCode: Int`, `versionName: String`, `signature: String`, `md5: String`, `size: Long`, `timeoutMs: Long` |
 | `UpdateInstallReceipt` | `versionCode: Int`, `md5: String` from the verified installed APK |
 | `CompanionSetupResult` | `failures: List<CompanionSetupFailure>`, `installationConfirmed: Boolean` |
@@ -252,7 +255,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
 | `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |
 
-Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary sets `DevicePolicy.dockAssistant` when Home mode is selected and Companion installation is confirmed. Daemon uses it to manage tekit's Main User Assistant assignment. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Preference sync and VPN forwarding](bridge.md#preference-sync-and-vpn-forwarding)
+Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Primary sets `DevicePolicy.dockAssistant` when Home mode is selected and Companion installation is confirmed. Daemon uses it to manage tekit's Main User Assistant assignment. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Preference sync and VPN forwarding](bridge.md#preference-sync-and-vpn-forwarding)
 
 `MdmRow` has `appId: Long`, `name`, `iconUrl: String? = null`, `packageName`, `downloadUrl`, `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5` and `rating: Float`. Fields without an explicit type in this list are strings. [Catalogue and application list](mdm.md) · [Main User install result](installation.md#main-user-install-result)
 

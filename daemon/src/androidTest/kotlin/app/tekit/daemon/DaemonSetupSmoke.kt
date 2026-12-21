@@ -159,7 +159,6 @@ internal object DaemonSetupSmoke {
                 installedVersion = EXPECTED_COMPANION.versionCode.toLong(),
                 accessibility = true,
                 assistant = null,
-                autoActivation = "0",
                 companionSession = companionIdentity,
             )
             val problems = postInstallProblems(POLICY, EXPECTED_COMPANION, readings)
@@ -188,7 +187,6 @@ internal object DaemonSetupSmoke {
         usbDebugging = false,
         allowDocumentsUi = false,
         allowBluetooth = false,
-        autoActivation = false,
         alwaysRunApps = emptyList(),
     )
 }

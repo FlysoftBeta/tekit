@@ -62,8 +62,6 @@ data class DevicePolicy(
     val usbDebugging: Boolean,
     val allowDocumentsUi: Boolean,
     val allowBluetooth: Boolean,
-    /** The managed App's automatic activation intent, mirrored to the main user by the daemon. */
-    val autoActivation: Boolean,
     val alwaysRunApps: List<String>,
     /** Whether the user selected Companion as the Home long-press handler. */
     val dockAssistant: Boolean = false,
@@ -158,6 +156,27 @@ data class MdmInstallParams(
 /** The full Android version PackageManager reports after an install. */
 @Serializable
 data class MdmInstalled(
+    val packageName: String,
+    val versionCode: Long,
+    val versionName: String,
+)
+
+/**
+ * The APK set for one install into the daemon's Managed Profile. [files] describes the
+ * descriptors in order: base first, then the splits. Primary owns the install allowlist entry and
+ * the local verification after the reply.
+ */
+@Serializable
+data class ProfileInstallParams(
+    val packageName: String,
+    val versionCode: Long,
+    val files: List<InstallFile>,
+    val timeoutMs: Long,
+)
+
+/** The full Android version the Managed Profile package service reports after an install. */
+@Serializable
+data class ProfileInstalled(
     val packageName: String,
     val versionCode: Long,
     val versionName: String,

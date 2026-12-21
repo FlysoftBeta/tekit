@@ -32,7 +32,6 @@ class AppStateTest {
                 usbDebugging = false,
                 allowDocumentsUi = false,
                 allowBluetooth = false,
-                autoActivation = true,
                 alwaysRunApps = emptyList(),
             )
 
@@ -57,7 +56,6 @@ class AppStateTest {
                 allowDocumentsUi = true,
                 allowBluetooth = true,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
-                autoActivation = false,
                 findProcess = true,
                 logCollect =
                     LogCollectConfig(
@@ -74,23 +72,10 @@ class AppStateTest {
                 usbDebugging = true,
                 allowDocumentsUi = true,
                 allowBluetooth = true,
-                autoActivation = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
         assertEquals(expected, AppState(config = config).toDevicePolicy())
-    }
-
-    @Test
-    fun autoActivationFollowsTheConfig() {
-        assertEquals(
-            true,
-            AppState(config = AppConfig(autoActivation = true)).toDevicePolicy().autoActivation,
-        )
-        assertEquals(
-            false,
-            AppState(config = AppConfig(autoActivation = false)).toDevicePolicy().autoActivation,
-        )
     }
 
     @Test

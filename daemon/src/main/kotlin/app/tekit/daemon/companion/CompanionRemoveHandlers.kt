@@ -7,7 +7,6 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
-import app.tekit.daemon.ensure.clearAutoActivationMirror
 import app.tekit.daemon.system.ListCodec
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.requireVpnProviderRemovable
@@ -87,7 +86,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     ) {
         removeAccessibility(scope, report)
         clearAssistant(scope, report)
-        clearAutoActivation(scope, report)
         restoreDocumentsUi(packages, report)
         removePersistentApps(scope, report)
         attempt(report, "revert the main-user display density trial") {
@@ -120,20 +118,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
             if (EnsureTargets.isDockAssistant(scope.settings.secure(EnsureTargets.ASSISTANT))) {
                 scope.settings.putSecure(EnsureTargets.ASSISTANT, null)
             }
-        }
-    }
-
-    private fun clearAutoActivation(
-        scope: MainCompanionRemoveScope,
-        report: CompanionRemoveReport,
-    ) {
-        attempt(report, "clear the main-user auto activation setting") {
-            clearAutoActivationMirror(
-                read = { scope.settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY) },
-                write = { value ->
-                    scope.settings.putGlobal(Endpoints.AUTO_ACTIVATION_ENABLED_KEY, value)
-                },
-            )
         }
     }
 

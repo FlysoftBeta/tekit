@@ -20,7 +20,7 @@ flowchart LR
 
 ## Set up Companion in Main User
 
-Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or configures Companion and checks its Main User accessibility configuration, tekit Assistant assignment and automatic Activation setting. Removing Companion through Maintenance makes setup manual until you request it again.
+Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or configures Companion and checks its Main User accessibility configuration and tekit Assistant assignment. Removing Companion through Maintenance makes setup manual until you request it again.
 
 Companion requires an active tekit Device Owner or Profile Owner in Main User with access to the local VPN policy. Android assigns that role separately from package installation. Setup requires a matching Daemon session for Companion, so installing the package alone can leave setup pending. If management access is missing, Companion shows read-only reinstall guidance. [Setup in Maintenance](../implementation/ui.md#update-tekit-set-up-companion-or-remove-an-installation)
 
@@ -40,6 +40,6 @@ Main User forwarding follows Primary's saved VPN switch and requires a ready Pri
 
 Open the preference view from Companion's Main User VPN page to read Primary's saved automatic Activation and VPN switch values. If the connection or selected work profile is unavailable, Companion reports that it cannot read the values.
 
-Before an automatic Activation attempt, Companion checks the Main User mirror and the live automatic Activation preference from Primary. This check also runs with the page closed. [Preference view](../implementation/ui.md#profile-status-sharing-ui) · [Activation](activation.md)
+Before an automatic Activation attempt, Companion checks the live automatic Activation preference from Primary. This check also runs with the page closed. [Preference view](../implementation/ui.md#profile-status-sharing-ui) · [Activation](activation.md)
 
 Companion's local status shows whether Android has configured and bound its accessibility service. Primary can see the binding through the same connection even when Daemon is offline. If the connection drops, Primary shows the binding as unknown and keeps its installation record.

@@ -9,6 +9,7 @@ import app.tekit.daemon.companion.CompanionSetupHandlers
 import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
+import app.tekit.daemon.install.ProfileInstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.HelperPolicyStore
@@ -164,6 +165,7 @@ internal class DaemonRuntime {
         MdmAppHandlers(this).register(handlers)
         AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)
+        ProfileInstallHandlers(this).register(server)
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)

@@ -84,7 +84,7 @@ internal class PrimaryStartup(private val userId: Int) {
         val result = activityManager.startActivityAsUser(
             null, null, intent, null, null, null, 0, 0, null, null, userId,
         )
-        requirePrimaryLaunchAccepted(result, component.flattenToShortString(), userId)
+        requireActivityLaunchAccepted(result, component.flattenToShortString(), userId)
     }
 
     private companion object {
@@ -112,7 +112,7 @@ internal fun requirePrimaryStartupReady(
     }
 }
 
-internal fun requirePrimaryLaunchAccepted(result: Int, component: String, userId: Int) {
+internal fun requireActivityLaunchAccepted(result: Int, component: String, userId: Int) {
     // Android queues the launch when app switches are temporarily suspended.
     when (result) {
         START_SUCCESS, START_TASK_TO_FRONT, START_DELIVERED_TO_TOP, START_SWITCHES_CANCELED -> return

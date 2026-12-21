@@ -69,7 +69,6 @@ data class AppState(
             usbDebugging = config.usbDebugging,
             allowDocumentsUi = config.allowDocumentsUi,
             allowBluetooth = config.allowBluetooth,
-            autoActivation = config.autoActivation,
             alwaysRunApps = config.alwaysRunApps,
             dockAssistant = homeDockEnabled,
         )

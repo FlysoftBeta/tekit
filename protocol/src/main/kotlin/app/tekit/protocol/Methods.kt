@@ -54,6 +54,14 @@ object Methods {
     val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), MdmInstalled.serializer())
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
 
+    /**
+     * Installs an APK set into the daemon's Managed Profile without a catalogue row. Primary
+     * writes the install allowlist before dispatch; the descriptors are base first and may be
+     * pipes.
+     */
+    val ProfileInstall =
+        Method("profile.install", ProfileInstallParams.serializer(), ProfileInstalled.serializer())
+
     /** The gzip application list travels as the `IDaemonService.callWithFile` descriptor. */
     val SystemdAppListPlan = Method("mdm.appListPlan", Unit.serializer(), AppListPlan.serializer())
     val SystemdAppListApply = Method("mdm.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())

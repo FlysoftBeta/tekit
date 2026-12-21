@@ -108,16 +108,10 @@ internal fun StatusScreen(
         SettingsSection(stringResource(R.string.activation_title)) {
             SwitchItem(
                 title = stringResource(R.string.activation_auto),
-                summary = stringResource(
-                    if (connected) {
-                        R.string.activation_auto_summary
-                    } else {
-                        R.string.activation_auto_offline
-                    },
-                ),
+                summary = stringResource(R.string.activation_auto_summary),
                 icon = TekitIcons.Bolt,
                 checked = snapshot.state.config.autoActivation,
-                enabled = !busy && (connected || snapshot.state.config.autoActivation),
+                enabled = !busy,
                 onCheckedChange = { checked ->
                     onUpdateConfig { it.copy(autoActivation = checked) }
                 },

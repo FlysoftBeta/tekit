@@ -13,7 +13,7 @@ class PrimaryStartupTest {
     @Test
     fun acceptsDispatchOrADeferredAppSwitch() {
         for (result in listOf(0, 2, 3, 100)) {
-            requirePrimaryLaunchAccepted(result, component, userId)
+            requireActivityLaunchAccepted(result, component, userId)
         }
     }
 
@@ -21,7 +21,7 @@ class PrimaryStartupTest {
     fun rejectsOtherActivityManagerResults() {
         for (result in listOf(-96, -1, 1, 4, 99, 101)) {
             val failure = assertThrows(BootstrapFailure::class.java) {
-                requirePrimaryLaunchAccepted(result, component, userId)
+                requireActivityLaunchAccepted(result, component, userId)
             }
             assertEquals(
                 "could not start $component as user $userId: Activity Manager result $result",

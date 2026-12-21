@@ -12,8 +12,6 @@ public interface IDevicePolicyManager extends IInterface {
 
     boolean isAdminActive(ComponentName admin, int userId) throws RemoteException;
 
-    boolean isProvisioningAllowed(String action, String packageName) throws RemoteException;
-
     void setActiveAdmin(ComponentName admin, boolean refreshing, int userId) throws RemoteException;
 
     boolean setProfileOwner(ComponentName admin, String ownerName, int userId) throws RemoteException;

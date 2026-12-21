@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import app.tekit.EngineerModeActivationService
 import app.tekit.ManagedProfilePointer
@@ -13,7 +12,6 @@ import app.tekit.TekitApplication
 import app.tekit.UnlockState
 import app.tekit.ipc.DaemonPresence
 import app.tekit.ipc.DaemonRegistry
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import app.tekit.sharing.PrimaryPreferenceSync
 import kotlin.concurrent.thread
@@ -21,9 +19,9 @@ import kotlin.concurrent.thread
 /**
  * Entry point for starting tekit-daemon through automatic activation.
  *
- * Automatic activation requires an enabled Main User mirror and a fresh, authorized read of
- * Primary's enabled preference through the live connection. At dispatch, the same connection,
- * service and selected profile must still be current and Companion must have management authority.
+ * Automatic activation requires a fresh, authorized read of Primary's enabled preference through
+ * the live connection. At dispatch, the same connection, service and selected profile must still
+ * be current and Companion must have management authority.
  *
  * [started] and [finished] record the activation service's progress and outcome.
  */
@@ -56,12 +54,10 @@ object ActivationController {
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
-                if (!autoActivationEnabled(connection) || readMirror(service) != "1" ||
-                    !confirmAbsent(connection)
-                ) return@thread
+                if (!autoActivationEnabled(connection) || !confirmAbsent(connection)) return@thread
                 if (!autoActivationEnabled(connection)) return@thread
                 val primaryAutoActivation = connection.readPreferences()?.autoActivation
-                if (automaticActivationAllowedByPreferences(readMirror(service), primaryAutoActivation) &&
+                if (automaticActivationAllowedByPreferences(primaryAutoActivation) &&
                     autoActivationEnabled(connection)
                 ) {
                     main.post { startAutoActivation(service, profile, connection) }
@@ -93,18 +89,6 @@ object ActivationController {
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service) &&
             !CompanionSuppression.suppressedForBoot(service)
-
-    /** Reads the main-user auto-activation mirror written by the daemon's main-scope ensure. */
-    private fun readMirror(service: EngineerModeActivationService): String? =
-        try {
-            Settings.Global.getString(
-                service.contentResolver,
-                Endpoints.AUTO_ACTIVATION_ENABLED_KEY,
-            )
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not read the auto activation setting: ${failure.describe()}", failure)
-            null
-        }
 
     /**
      * Whether no daemon exists for [ABSENT_CONFIRM_MS] on end. One look is not enough: the lock is
@@ -138,7 +122,6 @@ object ActivationController {
             companionAllowed = ManagementAuthority(service).companionAllowed(),
             requestedProfile = profile,
             selectedProfile = ManagedProfilePointer.read(service),
-            mirror = readMirror(service),
             primaryAutoActivation = companionRuntime?.livePrimaryPreferences?.value?.autoActivation,
             primaryConnectionIsLive = connection.isLive(),
         )
@@ -171,16 +154,15 @@ object ActivationController {
     private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
 }
 
-internal fun automaticActivationAllowedByPreferences(mirror: String?, primaryAutoActivation: Boolean?): Boolean =
-    mirror == "1" && primaryAutoActivation == true
+internal fun automaticActivationAllowedByPreferences(primaryAutoActivation: Boolean?): Boolean =
+    primaryAutoActivation == true
 
 internal fun queuedActivationStillAuthorized(
     companionAllowed: Boolean,
     requestedProfile: Int,
     selectedProfile: Int?,
-    mirror: String?,
     primaryAutoActivation: Boolean?,
     primaryConnectionIsLive: Boolean,
 ): Boolean =
     primaryConnectionIsLive && companionAllowed && selectedProfile == requestedProfile &&
-        automaticActivationAllowedByPreferences(mirror, primaryAutoActivation)
+        automaticActivationAllowedByPreferences(primaryAutoActivation)

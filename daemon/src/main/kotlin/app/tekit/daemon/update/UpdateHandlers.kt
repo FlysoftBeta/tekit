@@ -7,7 +7,6 @@ import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.DaemonVersion
-import app.tekit.daemon.install.frameworkInstall
 import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Packages
@@ -44,17 +43,9 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
             override fun installManagedFromStream() {
                 runtime.requireCurrentPrimary(binding)
                 val expected = listOf(ExpectedFile(request.size, request.md5))
-                val metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode)
-                frameworkInstall(runtime.mainScope.settings).install(
-                    metadata = metadata,
-                    expected = expected,
-                    fileCount = files.size,
-                    timeoutMs = request.timeoutMs,
-                ) {
-                    runtime.requireCurrentPrimary(binding)
-                    installStarted = true
-                    binding.installer.installFromFds(files, expected, metadata, request.timeoutMs)
-                }
+                val metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode.toLong())
+                installStarted = true
+                binding.installer.installFromFds(files, expected, metadata, request.timeoutMs)
             }
 
             override fun readManagedInstalled(): InstalledUpdateApp {

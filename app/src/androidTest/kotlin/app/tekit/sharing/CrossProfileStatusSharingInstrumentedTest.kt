@@ -217,7 +217,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             if (vpnSmokeEnabled) {
                 launchPrimarySettings(profileUser)
                 openStatusFromPrimarySettings()
-                findText(R.string.activation_auto_offline)
+                findText(R.string.activation_auto_summary)
                 assertPreferencesHidden()
                 clickPageLink(R.string.activation_auto)
             } else {

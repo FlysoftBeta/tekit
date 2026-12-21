@@ -24,10 +24,9 @@ class ProvisionedProfileTest {
         )
         assertEquals("10", android.pointer)
         assertEquals(3, android.pointerReads)
-        assertEquals(1, android.policyQueries)
         assertEquals(1, android.preflightChecks)
 
-        android.allowCreation = false
+        android.refuseCreation = true
         android.preflightFailure = BootstrapFailure("The device already has a different APK")
         android.operations.clear()
         android.owners[11] = EXPECTED_PROFILE_OWNER
@@ -35,7 +34,6 @@ class ProvisionedProfileTest {
         assertEquals(10, install(android).userId)
         assertEquals(listOf("install:10:false"), android.operations)
         assertEquals(4, android.pointerReads)
-        assertEquals(1, android.policyQueries)
         assertEquals(1, android.preflightChecks)
     }
 
@@ -47,7 +45,6 @@ class ProvisionedProfileTest {
             refusesInstall(android)
             assertEquals(pointer, android.pointer)
             assertEquals(emptyList<String>(), android.operations)
-            assertEquals(0, android.policyQueries)
         }
     }
 
@@ -67,7 +64,6 @@ class ProvisionedProfileTest {
                 refusesInstall(android)
                 assertEquals(emptyList<String>(), android.operations)
                 assertEquals(emptyList<Int>(), android.installedPrimaryReads)
-                assertEquals(0, android.policyQueries)
             }
         }
     }
@@ -95,7 +91,6 @@ class ProvisionedProfileTest {
         assertThrows(BootstrapFailure::class.java) { profiles.requireExistingProfile() }
 
         assertEquals(emptyList<String>(), android.operations)
-        assertEquals(0, android.policyQueries)
     }
 
     @Test
@@ -131,22 +126,27 @@ class ProvisionedProfileTest {
             assertThrows(BootstrapFailure::class.java) { profiles.requireSelectedProfileReady(primary.userId) }
             assertEquals("10", android.pointer)
             assertEquals(listOf("install:10:false"), android.operations)
-            assertEquals(0, android.policyQueries)
         }
     }
 
     @Test
-    fun creationPolicyDenialAndInaccessibleServicesDoNotWriteAnything() {
-        listOf<FakeAndroid.() -> Unit>(
-            { allowCreation = false },
-            { policyFailure = SecurityException("permission denied") },
-            { pointerFailure = IllegalStateException("settings service unavailable") },
-        ).forEach { change ->
-            val android = FakeAndroid().apply(change)
-            refusesInstall(android)
-            assertNull(android.pointer)
-            assertEquals(emptyList<String>(), android.operations)
+    fun creationDenialAndInaccessibleServicesDoNotWriteAnything() {
+        val refused = FakeAndroid().apply { refuseCreation = true }
+        refusesInstall(refused)
+        assertNull(refused.pointer)
+        assertEquals(listOf("create"), refused.operations)
+
+        val denied = FakeAndroid().apply { createFailure = SecurityException("permission denied") }
+        refusesInstall(denied)
+        assertNull(denied.pointer)
+        assertEquals(emptyList<String>(), denied.operations)
+
+        val inaccessible = FakeAndroid().apply {
+            pointerFailure = IllegalStateException("settings service unavailable")
         }
+        refusesInstall(inaccessible)
+        assertNull(inaccessible.pointer)
+        assertEquals(emptyList<String>(), inaccessible.operations)
     }
 
     @Test
@@ -212,7 +212,6 @@ class ProvisionedProfileTest {
         android.installFailure = null
         refusesInstall(android)
         assertEquals(emptyList<String>(), android.operations)
-        assertEquals(1, android.policyQueries)
     }
 
     @Test
@@ -291,7 +290,6 @@ class ProvisionedProfileTest {
         assertEquals(beforeRetry + "start:10", android.operations)
         assertEquals(listOf(10, 10), android.installedPrimaryReads)
         assertEquals(1, android.preflightChecks)
-        assertEquals(1, android.policyQueries)
         assertEquals(10, ProvisionedProfile(android).requireExistingProfile())
     }
 
@@ -393,16 +391,14 @@ class ProvisionedProfileTest {
         val installedPrimaryReads = mutableListOf<Int>()
         var created = ProfileUser(10, enabledWorkProfileOfMain = true, initialized = false, quietModeEnabled = false)
         var pointer: String? = null
-        var policyQueries = 0
         var pointerReads = 0
         var preflightChecks = 0
-        var allowCreation = true
         var refuseCreation = false
+        var createFailure: Exception? = null
         var rejectPointerWrite = false
         var adminActive = true
         var runningAndUnlocked = true
         var registeredOwner = EXPECTED_PROFILE_OWNER
-        var policyFailure: Exception? = null
         var pointerFailure: Exception? = null
         var preflightFailure: BootstrapFailure? = null
         var ownerRegistrationFailure: SecurityException? = null
@@ -433,13 +429,8 @@ class ProvisionedProfileTest {
             if (!rejectPointerWrite) pointer = userId.toString()
         }
 
-        override fun isProvisioningAllowed(): Boolean {
-            policyQueries++
-            policyFailure?.let { throw it }
-            return allowCreation
-        }
-
         override fun createProfile(): Int? {
+            createFailure?.let { throw it }
             operations += "create"
             if (refuseCreation) return null
             users[created.userId] = created

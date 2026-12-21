@@ -1,7 +1,6 @@
 package app.tekit.adb
 
 import android.app.IActivityManager
-import android.app.admin.DevicePolicyManager
 import android.app.admin.IDevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -40,9 +39,6 @@ internal class AndroidProfilePlatform(private val context: Context) : ProfilePla
     override fun writePointer(userId: Int) =
         ShellSettings.putGlobal(Endpoints.MANAGED_PROFILE_USER_KEY, userId.toString())
 
-    override fun isProvisioningAllowed(): Boolean =
-        policy.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE, context.packageName)
-
     override fun profileOwner(userId: Int): String? = policy.getProfileOwner(userId)?.flattenToString()
 
     override fun isTekitAdminActive(userId: Int): Boolean = policy.isAdminActive(admin, userId)
@@ -65,7 +61,7 @@ internal class AndroidProfilePlatform(private val context: Context) : ProfilePla
     override fun createProfile(): Int? {
         val disallowed = ManagedProfilePackagePolicy.disallowedPackages(systemPackageInventory())
         val profile = UserManager::class.java.getMethod(
-            "createProfileForUser", String::class.java, Int::class.javaPrimitiveType,
+            "createProfileForUserEvenWhenDisallowed", String::class.java, Int::class.javaPrimitiveType,
             Int::class.javaPrimitiveType, Array<String>::class.java,
         ).invoke(users, "tekit", FLAG_MANAGED_PROFILE, Endpoints.USER_ID, disallowed.toTypedArray())
         return profile?.javaClass?.getField("id")?.getInt(profile)

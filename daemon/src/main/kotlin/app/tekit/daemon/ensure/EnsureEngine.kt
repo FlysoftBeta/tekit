@@ -22,7 +22,6 @@ internal enum class EnsureKind {
     BLUETOOTH,
     DOCUMENTS_UI,
     PERSISTENT_APPS,
-    AUTO_ACTIVATION,
 }
 
 /**
@@ -42,7 +41,6 @@ internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildLis
     add(EnsureKind.BLUETOOTH)
     add(EnsureKind.DOCUMENTS_UI)
     add(EnsureKind.PERSISTENT_APPS)
-    add(EnsureKind.AUTO_ACTIVATION)
 }
 
 /** A running ensure loop that can be stopped. */
@@ -71,9 +69,7 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  * and the loop does not start. `system.policy` and `system.repair` therefore keep the settings
  * untouched before the main Companion is installed and after it is removed.
  *
- * The engine reconciles one [PolicyScope]. The main-user engine includes [AssistantEnsurer];
- * [AutoActivationEnsurer] runs regardless of [includeAssistant] and writes the main user's
- * auto-activation mirror.
+ * The engine reconciles one [PolicyScope]. The main-user engine includes [AssistantEnsurer].
  *
  * The engine is alive for the daemon instance, not for one App attachment. A pass runs only while
  * [installed] is true; when the main Companion's package/session is unavailable the gate is false
@@ -254,7 +250,6 @@ internal class EnsureEngine(
             EnsureKind.BLUETOOTH -> BluetoothEnsurer(scope.helperPolicy)
             EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(scope)
             EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(scope.settings)
-            EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(scope.settings)
         }
     }
 }

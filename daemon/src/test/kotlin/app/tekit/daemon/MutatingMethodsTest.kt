@@ -29,6 +29,7 @@ class MutatingMethodsTest {
             Methods.MdmRowDelete.name to true,
             Methods.MdmInstall.name to true,
             Methods.MdmUninstall.name to true,
+            Methods.ProfileInstall.name to true,
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to true,
             Methods.UpdateInstall.name to true,

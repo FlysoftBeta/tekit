@@ -32,12 +32,6 @@ internal class ManagedProfileDeleteHandlers(private val runtime: DaemonRuntime) 
             writeMarker = { value ->
                 runtime.mainScope.settings.putGlobal(Endpoints.MANAGED_PROFILE_USER_KEY, value)
             },
-            readAutoActivation = {
-                runtime.mainScope.settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY)
-            },
-            writeAutoActivation = { value ->
-                runtime.mainScope.settings.putGlobal(Endpoints.AUTO_ACTIVATION_ENABLED_KEY, value)
-            },
             stopMainEnsure = { runtime.mainScope.ensureEngine?.stop() },
             scheduleShutdown = runtime::scheduleShutdown,
             recordError = { message ->

@@ -39,7 +39,6 @@ internal object RegistryHandshakeFixture {
         usbDebugging = false,
         allowDocumentsUi = true,
         allowBluetooth = false,
-        autoActivation = false,
         alwaysRunApps = emptyList(),
     )
     val permissions = PermissionSnapshot(accessibility = false)

@@ -252,7 +252,7 @@ internal fun LocalApk.toMdmRow(): MdmRow =
         rating = 0f,
     )
 
-private const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
+internal const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
 
 /** A successful RPC settles the claim only when its installed facts match the requested package and version. */
 internal fun PrimaryState.settleOutsideInstall(claim: InstallClaim, installed: MdmInstalled) {

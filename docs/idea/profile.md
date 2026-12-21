@@ -21,6 +21,6 @@ Primary Settings, app installation and Dock require the selected Managed Profile
 
 ## Delete the work profile
 
-In Primary's Maintenance page, confirm **Delete work profile** (删除工作资料) to ask Android to remove the profile, Primary and its data. Once Android confirms deletion, Daemon clears the matching work profile pointer and automatic Activation mirror, then exits. An installed Companion remains in Main User. To perform both operations from Maintenance, remove Companion first.
+In Primary's Maintenance page, confirm **Delete work profile** (删除工作资料) to ask Android to remove the profile, Primary and its data. Once Android confirms deletion, Daemon clears the matching work profile pointer, then exits. An installed Companion remains in Main User. To perform both operations from Maintenance, remove Companion first.
 
 [First install](first-install.md) · [Removal](removal.md) · [Runtime roles and access](../architecture/README.md#installation-and-roles)

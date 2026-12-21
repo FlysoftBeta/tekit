@@ -7,7 +7,7 @@
 | App | The `app.tekit` application. The Managed Profile and Main User share the package identity and code, and Android tracks installation state per user. |
 | UX | Primary provides settings, app management, Dock and status pages. Companion provides the Assistant entry point, the Main User VPN page and a read-only view of Primary's saved preferences. |
 | Bootstrap (首次安装引导) | The host-initiated deployment entry point. It installs Primary in the selected work profile. If the pointer is absent, Bootstrap asks Android to create a profile and saves its ID before installing Primary. Bootstrap reports the Daemon startup attempt separately. |
-| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path requires an enabled Main User mirror and a live snapshot with Primary's “自动激活” preference set to on. |
+| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path requires a live snapshot with Primary's “自动激活” preference set to on. |
 
 ## Android users and management identities
 
@@ -57,6 +57,6 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | App list blocklist | Primary's saved `appListBlocklist`. Review leaves catalogue changes for these packages unchecked by default. The user can still select them. |
 | Catalogue sync keep set | Package names Primary derives from managed apps, MDM scope and unresolved install claims. Daemon preserves their catalogue rows when planning a sync. |
 | Companion removal (移除域外 Companion) | Clears Companion's Main User settings and registration and uninstalls it. Success requires cleanup and confirmation that the package is absent. Primary and the work profile remain. |
-| Managed Profile deletion (删除工作资料) | Removes the selected work profile, including Primary and its data. After confirming absence, Daemon clears the matching pointer and automatic Activation mirror. An installed Companion remains in Main User. |
+| Managed Profile deletion (删除工作资料) | Removes the selected work profile, including Primary and its data. After confirming absence, Daemon clears the matching pointer. An installed Companion remains in Main User. |
 
 [State implementation](implementation/state.md) · [Companion removal and Managed Profile deletion](implementation/removal.md)

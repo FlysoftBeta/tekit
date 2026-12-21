@@ -62,8 +62,7 @@ internal object PrimaryHandshakeSmoke {
                 cgroupDetached = { false },
                 lastError = { null },
             )
-            on(Methods.SystemPolicy) { policy ->
-                check(!policy.autoActivation) { "Expected the host to disable Primary automatic activation" }
+            on(Methods.SystemPolicy) {
                 calls += Methods.SystemPolicy.name
             }
             on(Methods.SystemPermissions) {

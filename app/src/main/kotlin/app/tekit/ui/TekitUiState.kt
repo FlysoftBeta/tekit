@@ -89,8 +89,9 @@ internal class TekitUiState(
     /**
      * Opens the OEM admin login through the daemon for a five-minute local-admin window.
      *
-     * The login must be started by uid 1000 with `am start -W`, so a connected daemon is required.
-     * The window opens first because the login's initial requests have to be answered locally.
+     * The login must be started by uid 1000 through Activity Manager, so a connected daemon is
+     * required. The window opens first because the login's initial requests have to be answered
+     * locally.
      */
     fun startLocalAdmin(vpnRunning: Boolean) {
         if (!vpnRunning) {

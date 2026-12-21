@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 /** The minimum install metadata needed by the session; the protocol rows carry the rest. */
 internal data class InstallMetadata(
     val packageName: String,
-    val versionCode: Int,
+    val versionCode: Long,
 )
 
 /** What one descriptor must deliver: bytes with the lowercase hex [md5], exactly [size] unless 0. */
@@ -48,7 +48,7 @@ internal fun requireInstallRequest(
     if (metadata.packageName.isBlank()) {
         throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
     }
-    if (metadata.versionCode < 0) {
+    if (metadata.versionCode < 0L) {
         throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
     }
     if (timeoutMs <= 0) {
@@ -210,7 +210,7 @@ internal class Installer(
     }
 
     /** commit's success only means queued; PackageManager must also report the target version. */
-    private fun confirmInstalled(packageName: String, targetVersion: Int) {
+    private fun confirmInstalled(packageName: String, targetVersion: Long) {
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
         while (true) {
             val installed = try {

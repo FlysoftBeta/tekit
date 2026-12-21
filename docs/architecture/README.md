@@ -111,7 +111,7 @@ flowchart LR
 | Save VPN process lookup, Rewriter preferences or log collection settings | No | Primary saves the record locally. A log settings change refreshes capture configuration. Log streams that read from Daemon require a ready session. |
 | Load Dock's recent tasks, usage history and snapshots, or act on tasks | Yes | Primary binds task operations to its ready session. The local app grid stays usable when that session ends. |
 | List, launch and uninstall apps in the Managed Profile | No | Primary uses the profile's package service and Android's uninstall UI. It checks for package absence after a successful uninstall receipt. |
-| Install an app in the Managed Profile | No | Primary submits a local `PackageInstaller` session in either Daemon state. Android decides whether user confirmation is required. Primary checks the receipt and verifies the installed package name, version and selected splits in the profile. |
+| Install an app in the Managed Profile | No | Primary writes the install allowlist and owns the result. With a ready Daemon session, Daemon runs the profile's system-installer session; when Daemon is offline, Primary submits a local `PackageInstaller` session and handles Android's confirmation. Primary checks the receipt and verifies the installed package name, full version and selected splits in the profile. |
 | Read a Main User package's installed version | Yes | Daemon queries the Main User package service. Primary can check a package even when it has no catalogue row. |
 | Install or uninstall an app in Main User | Yes | Daemon uses Main User package services. Installation requires an OEM catalogue row matching package name and version. Uninstall leaves the row in place. |
 | Read, register or delete OEM MDM catalogue rows, apply reviewed changes and refresh the catalogue | Yes | Daemon uses the Main User OEM Provider and refresh interface. Registration writes catalogue metadata. Primary owns the scope and approves changes. |
@@ -125,13 +125,13 @@ flowchart LR
 | Check the Main User accessibility service binding | No | Companion reports its local binding to Primary over the live connection. Primary shows an unknown binding when the connection is unavailable. |
 | Read or repair Main User accessibility configuration from Primary | Yes | Daemon checks Android's enabled service list and accessibility switch. Android controls when the service binds. |
 | Open Primary Dock from the Main User launcher or Assistant | No | Companion checks local authority and requests Dock on its live Primary connection. Primary requires Home mode and confirmed Companion installation before opening Dock. |
-| Update tekit | Yes | Daemon installs the selected signed APK in Primary's Managed Profile and confirms the exact installed APK before requesting a restart. |
+| Update tekit | Yes | Primary writes the install allowlist and sends the selected signed APK. Daemon installs it in Primary's Managed Profile and confirms the exact installed APK before requesting a restart. |
 | Remove Companion | Yes | Daemon handles Main User cleanup and verifies Companion's absence. The requesting UI receives the removal result directly. |
 | Delete the Managed Profile | Yes | Daemon asks Android to delete its fixed profile target and verifies absence. The requesting UI receives the deletion result if the Primary process survives long enough. |
 | Deploy Primary or activate Daemon manually or automatically | No | Bootstrap verifies deployment through the Primary Settings receipt and reports Daemon assistance separately. Activation starts Daemon and confirms success through its connection back to the App. |
-| Turn automatic Activation off | No | Primary saves the preference. Companion can read the off value before Daemon updates the Main User mirror. |
-| Turn automatic Activation on | Yes | Primary saves the preference when its Daemon session is ready. Daemon applies the Main User mirror separately. |
-| Check whether automatic Activation is permitted | No | Companion requires an enabled Main User mirror and a live snapshot with the selected Primary's saved preference set to on. |
+| Turn automatic Activation off | No | Primary saves the preference. Companion reads the off value through its live connection. |
+| Turn automatic Activation on | No | Primary saves the preference. Companion reads the on value through its live connection. An automatic attempt still requires the local Activation conditions. |
+| Check whether automatic Activation is permitted | No | Companion requires a live snapshot with the selected Primary's saved preference set to on. |
 | View Primary's saved automatic Activation and VPN preferences from Companion | No | Companion reads through the same bridge. The source must match the work profile pointer and be available and unlocked. |
 
 <a id="ownership"></a>
@@ -151,8 +151,9 @@ taken effect, the UI reports the uncertainty and offers the recovery action for 
 | --- | --- |
 | Product State | Primary is the only writer. It saves configuration, Companion setup intent and confirmed installation, Dock mode, VPN intent, managed apps and outstanding install claims, catalogue scope, the app list blocklist, display trials, update records and log filters. |
 | Companion connection | Primary owns the outgoing connection and supplies saved preferences and core TUN status. Companion uses Android's persisted URI permission to open the Binder. Its in-memory preference snapshot exists only while connected. Either app can disconnect. |
-| Main User device policy outputs | Primary derives policy from saved intent and its Companion installation record. Daemon applies Main User device settings, including the automatic Activation mirror and Dock's Assistant assignment. Companion manages Main User VPN policy from Primary's live switch. |
+| Main User device policy outputs | Primary derives policy from saved intent and its Companion installation record. Daemon applies Main User device settings, including Dock's Assistant assignment. Companion manages Main User VPN policy from Primary's live switch. |
 | Android users, owner authority and package installation | Android user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon handles profile deletion and clears the matching pointer. |
+| Install allowlist | Primary writes the entry before a Managed Profile app install through the Daemon path and before a tekit update. Daemon writes entries for its Main User installation operations, where Companion has no profile-owner or MDM write authority. |
 | MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary chooses the scope and approves changes. Daemon performs reads and writes. |
 | Display | Daemon owns the Main User density baseline, trial timer and rollback. Primary saves the product's trial record. |
 | VPN | Primary owns the switch, core and rule configuration. Android owns VPN policy and permission in each user. Companion creates the Main User TUN and passes a file descriptor copy to Primary over the Companion connection. |
@@ -172,7 +173,7 @@ policy reconciliation, the OEM catalogue, the install allowlist and helper polic
 
 | Product capability | Composition | Primitive |
 | --- | --- | --- |
-| Package installation | Primary uses its local PackageInstaller. For Main User, Daemon coordinates the catalogue, install allowlist and PackageInstaller. | [Installation](../primitives/03-install.md) |
+| Package installation | Primary installs Managed Profile apps locally when Daemon is offline and uses Daemon's system-installer path when it is ready. For Main User, Daemon coordinates the catalogue, install allowlist and PackageInstaller. | [Installation](../primitives/03-install.md) |
 | App catalogue | Daemon reads and writes the OEM Provider and requests refreshes. Catalogue sync applies the entries Primary approves. | [MDM Provider](../primitives/02-mdmservice.md) · [OEM API](../primitives/04-api-server.md) |
 | Device policy | Primary supplies intent. Daemon reconciles policy against actual Main User installation state. | [System state](../primitives/05-state.md) |
 | VPN rewriting | Primary publishes configuration. The device core applies rules and local policy to requests. | [Rules](../primitives/08-rules.md) · [Rewriter](../primitives/11-rewriter.md) |
@@ -259,8 +260,8 @@ flowchart LR
 
 > Primary tracks package installation separately from setup completion so a failed attachment can offer reinstall.
 
-Daemon checks the Main User package and version, the tekit catalogue row, accessibility,
-the Assistant entry point and the automatic Activation mirror. Regular policy reconciliation
+Daemon checks the Main User package and version, the tekit catalogue row, accessibility
+and the Assistant entry point. Regular policy reconciliation
 handles the USB debugging and Bluetooth helper policy rows, DocumentsUI and persistent app
 entries. Completed package installs and row writes persist on setup failure. A user can retry
 setup once the Primary session is ready. Companion verifies local management authority when
@@ -291,13 +292,12 @@ handoff. A replacement rechecks the profile and pointer after announcing itself,
 asking the holder to exit. Every instance checks both again under the lock before serving.
 Each App session independently checks the compiled product version.
 
-Daemon confirms Activation by connecting back to the App. Companion checks for an enabled
-Main User mirror, a valid selected Managed Profile, a connected accessibility service, an
-unlocked screen and confirmed Daemon absence. The current boot must be unsuppressed, and
-Companion must have made no attempt in the current boot and installation period. Before
-recording an attempt, Companion checks that its live snapshot says automatic Activation is on.
-It skips the attempt if the preference is off or the snapshot is absent, even when the Main User
-mirror is enabled.
+Daemon confirms Activation by connecting back to the App. Companion checks for a valid selected
+Managed Profile, a connected accessibility service, an unlocked screen and confirmed Daemon
+absence. The current boot must be unsuppressed, and Companion must have made no attempt in the
+current boot and installation period. Before recording an attempt, Companion checks that its live
+snapshot says automatic Activation is on. It skips the attempt if the preference is off or the
+snapshot is absent.
 
 Boot and unlock, accessibility connection, Daemon disconnect and the Companion launcher can
 trigger these checks. Primary's boot path watches the VPN core. Daemon can wake either app
@@ -318,7 +318,7 @@ records automatic attempts.
 
 Primary derives device policy from the saved configuration. Daemon retains the policy for the
 current process and reconciles it when Companion is installed in Main User. The loop maintains
-accessibility, the Assistant entry point, the automatic Activation mirror, USB debugging and
+accessibility, the Assistant entry point, USB debugging and
 Bluetooth helper policy rows, DocumentsUI and persistent app entries. Primary requests the
 Assistant assignment when Dock is set to Home and Companion installation is confirmed. Daemon
 clears tekit's assignment when the policy disables it. Failures are logged per item, and the
@@ -430,9 +430,11 @@ sync excludes `app.tekit` from planning and applies only the selected changes. P
 leave the registration intact. The Provider reports registration and the Main User package
 service reports the installed version.
 
-The install allowlist belongs to the installation operation, including Primary's update.
-Operations that make MDM-visible changes explicitly request catalogue refresh.
-Framework and Bootstrap installers own their package operations. Refresh provides no completion
+The install allowlist belongs to the installation operation. Primary writes the entry for its
+Managed Profile app installations through Daemon and for tekit updates. Daemon writes entries for
+its Main User installation operations. Operations that make MDM-visible changes explicitly request
+catalogue refresh. Framework and Bootstrap installers own their package operations; the Managed
+Profile app install handler relies on Primary's allowlist entry. Refresh provides no completion
 signal, so later Provider reads establish the observed catalogue state.
 [MDM implementation](../implementation/mdm.md) · [Installation implementation](../implementation/installation.md)
 
@@ -496,7 +498,7 @@ Android settings before retrying.
 
 Primary asks Daemon to delete its fixed target. Daemon performs target preflight, calls Android
 and uses bounded user-state reads to verify absence. After confirming absence, it clears the
-matching work profile pointer and Main User automatic Activation mirror and starts shutdown. An
+matching work profile pointer and starts shutdown. An
 already absent target takes the same cleanup and shutdown path when allowed by the pointer check.
 Failed preflight or an unconfirmed deletion leaves Daemon serving. Android can end Primary with
 the profile before the reply arrives.

@@ -104,7 +104,7 @@ Each runtime owns one `statusSharing` instance for its Android user. On Primary,
 
 ### Fresh preference reads for automatic Activation
 
-Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences(nonce)` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation)
+Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences(nonce)` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot and the current activation prerequisites at dispatch. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation)
 
 ### Dock command
 

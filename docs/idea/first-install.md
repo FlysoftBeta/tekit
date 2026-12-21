@@ -21,7 +21,7 @@ flowchart LR
 
 Choose whether to install Companion in Main User when preparing the [installer config](../../boot/README.md#installer-config). Set `installCompanion` to `false` to start with Primary alone. You can request Companion later in Network or Maintenance.
 
-Bootstrap uses the saved work profile pointer. If there is no pointer, Android creates the work profile when its provisioning policy allows it. Bootstrap saves the new profile's ID before installing Primary and registering tekit as its Profile Owner.
+Bootstrap uses the saved work profile pointer. If there is no pointer, Bootstrap asks Android to create the work profile through its EvenWhenDisallowed profile creation path, which bypasses the Main User's managed-profile creation restriction. Android still applies its remaining user policy and permission checks. Bootstrap saves the new profile's ID before installing Primary and registering tekit as its Profile Owner.
 
 Primary loads its settings and confirms readiness when its Settings page has focus in the unlocked profile and its Android management checks pass. The status and Network pages, work profile app management and the Dock app grid are available with Daemon offline. Open Dock through Android Files or choose Overlay and grant Android overlay permission to use the floating shortcut. Primary can also configure and run the work profile VPN under Android's local VPN policy.
 

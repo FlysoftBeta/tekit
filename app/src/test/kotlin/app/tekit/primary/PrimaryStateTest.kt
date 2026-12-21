@@ -315,7 +315,7 @@ class PrimaryStateTest {
         assertEquals(PrimaryStateChanges(logCollection = true), changes)
         record.persistConfig { AppConfig() }
         assertEquals(PrimaryStateChanges(logCollection = true), changes)
-        record.persistConfig { it.copy(autoActivation = false, logCollect = it.logCollect.copy(enabled = true)) }
+        record.persistConfig { it.copy(allowDocumentsUi = true, logCollect = it.logCollect.copy(enabled = true)) }
         assertEquals(PrimaryStateChanges(devicePolicy = true, logCollection = true), changes)
     }
 

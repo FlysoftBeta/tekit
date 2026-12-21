@@ -5,6 +5,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
+import app.tekit.protocol.ProfileInstallParams
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -14,6 +15,18 @@ class InstallRequestTest {
     @Test
     fun acceptsABaseApkAlone() {
         assertEquals(listOf(ExpectedFile(SIZE, MD5)), InstallRequest.validate(params(), 1).files)
+    }
+
+    @Test
+    fun acceptsAProfileInstallVersionCodeBeyondInt() {
+        val versionCode = 0x1_0000_0002L
+        val request = InstallRequest.validate(
+            ProfileInstallParams(PACKAGE, versionCode, listOf(InstallFile(SIZE, MD5)), TIMEOUT_MS),
+            1,
+        )
+
+        assertEquals(versionCode, request.versionCode)
+        assertEquals(listOf(ExpectedFile(SIZE, MD5)), request.files)
     }
 
     @Test

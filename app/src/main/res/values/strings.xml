@@ -259,7 +259,6 @@
     <string name="activation_title">激活</string>
     <string name="activation_auto">自动激活</string>
     <string name="activation_auto_summary">开启后，域外需要同步设置并通过状态共享读取此开关。每次开机或更新后最多尝试一次。</string>
-    <string name="activation_auto_offline">Daemon 未就绪时可以关闭自动激活。重新开启需要 Daemon 就绪。域外无法读取共享偏好时不会尝试激活。</string>
     <string name="activation_manual">手动激活</string>
     <string name="activation_manual_summary">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会复制该命令</string>
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>

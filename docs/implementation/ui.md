@@ -66,7 +66,7 @@ Primary shows the accessibility warning and the Status permission section only w
 
 The 域外无障碍服务 row pairs Android configuration from Daemon with the service binding from Companion. Each reading is unknown when its connection is unavailable. A connected service takes priority over a stale disabled reading. If Android reports disabled and Companion has no confirmed binding, 修复无障碍设置 calls `system.repair` through Primary and displays the returned configuration. If Companion reports an unbound service and configuration is enabled or unknown, Overview directs the user to check the service in Companion.
 
-The 自动激活 switch shows Primary's saved preference. An idle page allows turning it off while Daemon is offline. Turning it on requires a ready Primary session. Primary saves the preference, and Daemon applies the separate Main User mirror. Companion requires the enabled mirror and a fresh authorized read of the saved preference set to on before an automatic attempt, along with the other [Activation conditions](app.md#automatic-activation).
+The 自动激活 switch shows Primary's saved preference. An idle page allows changing it while Daemon is offline. Primary saves the preference. Companion requires a fresh authorized read of the saved preference set to on before an automatic attempt, along with the other [Activation conditions](app.md#automatic-activation).
 
 <a id="profile-status-sharing-ui"></a>
 <a id="share-or-read-saved-preferences"></a>
