@@ -85,6 +85,24 @@ test('leaves appConfig out when the key is absent', (t) => {
     assert.equal(Object.prototype.hasOwnProperty.call(config, 'appConfigRaw'), false);
 });
 
+test('reads the top-level installCompanion boolean and defaults to true', (t) => {
+    for (const [text, expected] of [
+        ['{"appConfig":{"installCompanion":false}}', true],
+        ['{"installCompanion":true}', true],
+        ['{"installCompanion":false}', false],
+    ]) {
+        const { file } = writeConfig(t, text);
+        assert.equal(loadConfig(file).installCompanion, expected, text);
+    }
+});
+
+test('rejects non-boolean installCompanion values', (t) => {
+    for (const value of ['null', '"false"', '0', '[]', '{}']) {
+        const { file } = writeConfig(t, `{"installCompanion":${value}}`);
+        assert.throws(() => loadConfig(file), /"installCompanion" to be a boolean/);
+    }
+});
+
 test('tolerates a UTF-8 BOM', (t) => {
     const directory = makeTempDir(t);
     const file = path.join(directory, 'installer.json');

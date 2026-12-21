@@ -35,7 +35,7 @@ the release package.
 ## Configuration
 
 Both tools read JSON; the only switches are `--config <path>` and `--help`. The installer takes the
-APK path, serial, timeouts and appConfig from its config; the rewriter takes the listen ports,
+APK path, serial, timeouts, Companion setup choice and appConfig from its config. The rewriter takes the listen ports,
 certificate, mock toggles and upstream switch from its config.
 
 - Installer default: `boot/config/installer.json`, resolved from this directory. The file is not
@@ -77,12 +77,13 @@ phase, the error and a filtered logcat tail to stderr.
 | --- | --- |
 | `apk` | Optional APK path, absolute or relative to the config file, the project root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<project>/update/tekit.apk`. The source tree has no such file by default, so set `apk` there. |
 | `serial` | Optional adb serial. Required when more than one device is online; `null` or omitted means no serial, and a blank or non-string value is rejected. |
+| `installCompanion` | Optional boolean, default `true`. Set it to `false` on first install to leave Companion setup to the user. Primary saves this choice once. Reinstalling Primary preserves the saved setup intent and any installed Companion. |
 | `appConfig` | Optional opaque JSON value passed unchanged to the managed Primary's `SettingsActivity` by the helper. The installer never decodes it. |
 | `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (300) and `daemonSec` (120). Unknown keys and non-positive values are rejected. The example config sets `bootstrapSec` to 300. |
 
 The installer accepts UTF-8 with or without a byte order mark (BOM), and UTF-16LE or UTF-16BE
 with a BOM. Invalid byte sequences stop installation before device selection.
-The loader reads `apk`, `serial`, `timeouts` and `appConfig` and ignores other top-level members.
+The loader reads `apk`, `serial`, `timeouts`, `installCompanion` and `appConfig` and ignores other top-level members.
 Relative `apk` paths are tried against the config directory, the project root and the working
 directory, and the first existing file wins.
 
@@ -121,7 +122,7 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
 3. Installs Primary and verifies that the target user has a single base APK matching the staged
    SHA-256. Bootstrap checks Profile Owner registration and applies the deployment permissions.
    It opens Primary Settings through Android 9's Activity Manager with a request for the selected
-   user and compiled product version, plus any installer appConfig. The launch and receipt check
+   user and compiled product version, the Companion setup choice and any installer appConfig. The launch and receipt check
    share a 30-second deadline.
    If Primary reports that it cannot prepare the product record, Bootstrap stops immediately.
    Settings displays the local error. The installer receives the affected user ID and failure category.
@@ -134,7 +135,9 @@ The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed
 Android owns the profile and its management state. If Android refuses creation or an operation on
 the stored target fails, Bootstrap reports a deployment failure. On retry, a saved user ID is used
 again.
-The app's Companion setup is available after Primary establishes a Daemon session.
+With `installCompanion: false` in the top-level installer config, the host passes `--no-companion` to Bootstrap.
+Primary saves the manual setup choice before starting its Daemon connection. To install Companion
+later, open Network or Maintenance in Primary while Daemon is connected.
 
 ### Engineering-mode page
 

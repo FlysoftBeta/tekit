@@ -34,16 +34,24 @@ import app.tekit.state.AppStateStore
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 /** Runs only in the disposable work profile with the verified no-code APK. */
-internal fun assertOutsideAppsActions(app: TekitApplication, device: UiDevice, uri: Uri, fixture: LocalApk) {
+internal fun assertOutsideAppsActions(
+    app: TekitApplication,
+    device: UiDevice,
+    uri: Uri,
+    fixture: LocalApk,
+    expectAutomaticCompanionSetup: Boolean,
+) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val storage = app.createDeviceProtectedStorageContext()
     val record = File(storage.filesDir, AppStateStore.FILE_NAME)
@@ -121,6 +129,18 @@ internal fun assertOutsideAppsActions(app: TekitApplication, device: UiDevice, u
         } finally {
             instrumentation.runOnMainSync { settings.finish() }
         }
+
+        if (expectAutomaticCompanionSetup) {
+            assertTrue(
+                "The default Companion choice must request automatic setup on the ready Daemon",
+                runBlocking { withTimeoutOrNull(WAIT_MS) { daemon.firstCompanionSetup.await() } } != null,
+            )
+        }
+        assertEquals(
+            "Automatic Companion setup requests during the connected smoke",
+            if (expectAutomaticCompanionSetup) 1 else 0,
+            daemon.companionSetupCalls.get(),
+        )
     }
 }
 
@@ -130,14 +150,18 @@ private class OutsideActionsDaemon(private val fixture: LocalApk, private val ap
     @Volatile var registration: MdmRow? = null
     @Volatile private var installed: InstalledPackageVersion? = null
     val versionReads = AtomicInteger()
+    val companionSetupCalls = AtomicInteger()
+    val firstCompanionSetup = CompletableDeferred<Unit>()
     private val mutationCalls = CopyOnWriteArrayList<String>()
     val mutations: List<String> get() = mutationCalls.toList()
 
     override fun call(method: String, paramsJson: String, callback: IDaemonCallback) {
         when (method) {
             Methods.CompanionSetup.name -> {
+                companionSetupCalls.incrementAndGet()
                 val skipped = CompanionSetupFailure(RpcError(ErrorCode.UNAVAILABLE, "Companion setup is outside this fixture"))
                 reply(callback, Methods.CompanionSetup, CompanionSetupResult(listOf(skipped)))
+                firstCompanionSetup.complete(Unit)
             }
             Methods.PackageVersions.name -> {
                 val params = Methods.PackageVersions.decodeParams(Json.parseToJsonElement(paramsJson))

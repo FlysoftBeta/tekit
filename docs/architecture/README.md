@@ -201,8 +201,10 @@ the ready session when the saved intent calls for it.
 
 ### Companion setup intent
 
-Primary owns the persisted setup intent. New records start as `PENDING`, including when they
-receive installer configuration. Records with the field absent are read as `DONE`.
+Primary owns the persisted setup intent. New records start as `PENDING`. When the installer
+specifies `installCompanion: false`, Primary saves `MANUAL_ONLY` before starting its Daemon
+session. A settled record keeps its intent across redeployment. Records with the field absent
+are read as `DONE`.
 
 | Intent | Behavior |
 | --- | --- |

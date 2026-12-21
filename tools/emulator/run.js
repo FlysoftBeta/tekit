@@ -602,12 +602,12 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall
     ]);
 }
 
-function profileInstallInstrumentationArguments(profileUser, systemInstaller, stageUnreadable = false) {
+function profileInstallInstrumentationArguments(profileUser, systemInstaller, hostInstall = false) {
     return [
         'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r', '-e', 'managedProfileUser', profileUser,
         '-e', 'profileInstallSmoke', systemInstaller ? 'confirmed' : 'true',
         ...(systemInstaller ? ['-e', 'systemInstaller', systemInstaller] : []),
-        ...(stageUnreadable ? ['-e', 'unreadablePrimary', 'stage'] : []),
+        ...(hostInstall ? ['-e', 'installCompanion', 'false', '-e', 'unreadablePrimary', 'stage'] : []),
         '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
         appInstrumentationRunner,
     ];
@@ -624,11 +624,12 @@ async function prepareProfileSystemInstaller(requireAdb, profileUser, { systemIn
     return systemInstaller;
 }
 
-function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
+function requireProfileInstallInstrumentationSuccess(output, confirmedInstall, hostInstall = false) {
     requireInstrumentationReports(output, 'Profile install', confirmedInstall
         ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed', 'tekitInstallRecreation=passed']
         : ['tekitProfileInstall=blockedByPolicy', 'tekitOfflineUi=passed', 'tekitFilesDock=passed',
-            'tekitFloatingDock=passed', 'tekitOutsideActions=passed']);
+            'tekitFloatingDock=passed', 'tekitOutsideActions=passed',
+            ...(hostInstall ? ['tekitCompanionOptOut=passed', 'tekitUnreadablePrimary=staged'] : [])]);
 }
 
 function requireNoMainUserTestPackages(output, additionalPackages = []) {
@@ -736,10 +737,12 @@ async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }
     await observe('WITHDRAWN');
 }
 
-async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }) {
+async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }, installCompanion) {
     const initialPackages = await requireHostInstallPreflight(requireAdb);
     const config = path.join(userdataDirectory, 'installer.json');
-    writeFileSync(config, JSON.stringify({ apk: target, serial, appConfig: { autoActivation: false } }), 'utf8');
+    writeFileSync(config, JSON.stringify({
+        apk: target, serial, installCompanion, appConfig: { autoActivation: false },
+    }), 'utf8');
     const installer = path.join(__dirname, '../../boot/installer/index.js');
     // Keep even unbound ADB diagnostics on the reserved emulator before the CLI selects its device.
     const invokeInstaller = () => command(process.execPath, [installer, '--config', config], testTimeout,
@@ -889,7 +892,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     let profileUser;
     let deployment;
     if (hostInstall) {
-        deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+        deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext, !installFixture);
         profileUser = deployment.profileUser;
         if (vpnSmoke) {
             await checkPrimaryHandshake(requireAdb, deployment);
@@ -918,9 +921,8 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         process.stdout.write(test.stdout);
         process.stderr.write(test.stderr);
         if (test.code !== 0) throw new Error(`Profile install instrumentation exited with ${test.code}`);
-        requireProfileInstallInstrumentationSuccess(test.stdout, confirmedInstall);
+        requireProfileInstallInstrumentationSuccess(test.stdout, confirmedInstall, hostInstall);
         if (hostInstall) {
-            requireInstrumentationReports(test.stdout, 'Primary record', ['tekitUnreadablePrimary=staged']);
             await requireAdb(['push', target, managedProfileFixture], installTimeout);
             await requireAdb(['shell', 'am', 'force-stop', '--user', profileUser, 'app.tekit']);
             const rejected = await runFixture('Unreadable Primary record', '--unreadable-state');

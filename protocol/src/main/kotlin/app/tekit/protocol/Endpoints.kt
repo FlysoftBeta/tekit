@@ -37,6 +37,7 @@ object Endpoints {
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"
     const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
+    const val EXTRA_INSTALL_COMPANION = "app.tekit.installer.INSTALL_COMPANION"
     const val EXTRA_PRIMARY_STARTUP_REQUEST = "app.tekit.installer.PRIMARY_STARTUP_REQUEST"
     const val PRIMARY_STARTUP_AUTHORITY = "app.tekit.primary-startup"
     const val PRIMARY_STARTUP_METHOD = "receipt"

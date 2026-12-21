@@ -147,12 +147,12 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         )
     }
 
-    /** Loads the record and processes the optional installer appConfig before displaying settings. */
-    internal suspend fun prepareSettings(encoded: String?): String? =
+    /** Loads the record and settles installer preferences before displaying settings. */
+    internal suspend fun prepareSettings(encoded: String?, installCompanion: Boolean): String? =
         withContext(Dispatchers.IO) {
             record.awaitSettingsLoad()?.let { return@withContext it }
             val applied = try {
-                record.settleInstallerConfig {
+                record.settleInstallerConfig(installCompanion) {
                     if (encoded.isNullOrEmpty()) return@settleInstallerConfig null
                     try {
                         InstallerAppConfig.decode(encoded)

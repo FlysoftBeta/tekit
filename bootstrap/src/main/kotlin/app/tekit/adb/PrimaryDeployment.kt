@@ -37,7 +37,7 @@ internal class PrimaryDeployment(
         )
     }
 
-    fun deploy(appConfigBase64: String? = null): InstalledPrimary =
+    fun deploy(appConfigBase64: String? = null, installCompanion: Boolean = true): InstalledPrimary =
         deploymentLock().use {
             val (installed, receipt) = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
@@ -72,7 +72,7 @@ internal class PrimaryDeployment(
                 appConfigBase64?.let {
                     Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
                 }
-                PrimaryStartup(primary.userId).open(appConfigBase64)
+                PrimaryStartup(primary.userId).open(appConfigBase64, installCompanion)
                 requireWakeLock()
                 val installedApk = readInstalledPrimary(primary.userId)
                 val receipt = installedApk.deploymentReceipt(primary, stagedApkSha256)

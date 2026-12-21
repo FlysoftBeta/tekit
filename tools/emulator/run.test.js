@@ -439,7 +439,8 @@ test('runs the selected install instrumentation in the verified profile user', (
         ...start, '-e', 'profileInstallSmoke', 'true', ...target,
     ]);
     assert.deepEqual(profileInstallInstrumentationArguments('11', undefined, true), [
-        ...start, '-e', 'profileInstallSmoke', 'true', '-e', 'unreadablePrimary', 'stage', ...target,
+        ...start, '-e', 'profileInstallSmoke', 'true', '-e', 'installCompanion', 'false',
+        '-e', 'unreadablePrimary', 'stage', ...target,
     ]);
     for (const installer of ['com.android.packageinstaller', 'com.google.android.packageinstaller']) {
         assert.deepEqual(profileInstallInstrumentationArguments('11', installer), [
@@ -1065,6 +1066,13 @@ test('requires the install result and the corresponding uninstall or offline UI 
             complete = `INSTRUMENTATION_STATUS: tekitFloatingDock=passed\r\n${complete}`;
             assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, false), /tekitOutsideActions/);
             complete = `INSTRUMENTATION_STATUS: tekitOutsideActions=passed\r\n${complete}`;
+            const host = `INSTRUMENTATION_STATUS: tekitUnreadablePrimary=staged\r\n${complete}`;
+            assert.throws(() => requireProfileInstallInstrumentationSuccess(host, false, true), /tekitCompanionOptOut/);
+            const optOut = 'INSTRUMENTATION_STATUS: tekitCompanionOptOut=passed';
+            assert.throws(() => requireProfileInstallInstrumentationSuccess(
+                `${optOut}\r\n${complete}`, false, true), /tekitUnreadablePrimary/);
+            assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(
+                `${optOut}\r\n${host}`, false, true));
         }
         assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(complete, confirmed));
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);

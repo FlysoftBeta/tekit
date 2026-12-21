@@ -18,7 +18,7 @@ import java.util.concurrent.TimeoutException
 
 /** Starts Primary Settings in the work profile and awaits this launch's outcome. */
 internal class PrimaryStartup(private val userId: Int) {
-    fun open(appConfigBase64: String? = null) {
+    fun open(appConfigBase64: String? = null, installCompanion: Boolean = true) {
         val request = PrimaryStartupRequest.newToken(userId, BuildConfig.PRODUCT_VERSION)
         val provider = ShellProvider(Endpoints.PRIMARY_STARTUP_AUTHORITY, userId)
         val worker = Executors.newSingleThreadExecutor { task ->
@@ -32,7 +32,7 @@ internal class PrimaryStartup(private val userId: Int) {
                 val activityManager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
                     ?: throw BootstrapFailure("the activity manager is unavailable")
                 if (SystemClock.elapsedRealtime() >= deadline) throw BootstrapFailure(timeoutMessage)
-                startActivity(activityManager, request, appConfigBase64)
+                startActivity(activityManager, request, appConfigBase64, installCompanion)
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val reply = provider.call(Endpoints.PRIMARY_STARTUP_METHOD, request)
                     if (reply != null) {
@@ -67,12 +67,18 @@ internal class PrimaryStartup(private val userId: Int) {
         }
     }
 
-    private fun startActivity(activityManager: IActivityManager, request: String, appConfigBase64: String?) {
+    private fun startActivity(
+        activityManager: IActivityManager,
+        request: String,
+        appConfigBase64: String?,
+        installCompanion: Boolean,
+    ) {
         val component = ComponentName(Endpoints.APP_PACKAGE, "${Endpoints.APP_PACKAGE}.SettingsActivity")
         val intent = Intent().apply {
             setComponent(component)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
+            putExtra(Endpoints.EXTRA_INSTALL_COMPANION, installCompanion)
             if (appConfigBase64 != null) putExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG, appConfigBase64)
         }
         val result = activityManager.startActivityAsUser(

@@ -23,6 +23,7 @@ private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
 private const val DAEMON_WAIT_FLAG = "--daemon-wait-ms"
 private const val DEFAULT_DAEMON_WAIT_MS = 120_000
 private const val APP_CONFIG_FLAG = "--app-config"
+private const val NO_COMPANION_FLAG = "--no-companion"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
 
 /** An expected bootstrap failure; the message is written for the host operator. */
@@ -50,6 +51,7 @@ object BootstrapMain {
                 resolveApkPath(options.apkArgument),
                 readAppConfig(options.appConfigPath),
                 options.daemonWaitMs,
+                installCompanion = options.installCompanion,
             )
         } catch (failure: BootstrapFailure) {
             fail(failure.message ?: "bootstrap failed", failure)
@@ -70,16 +72,18 @@ object BootstrapMain {
         val apkArgument: String?,
         val appConfigPath: String?,
         val daemonWaitMs: Int,
+        val installCompanion: Boolean,
     )
 
     /**
-     * `BootstrapMain [<apk>] [--app-config <path>] [--daemon-wait-ms <milliseconds>]`.
+     * `BootstrapMain [<apk>] [--app-config <path>] [--daemon-wait-ms <milliseconds>] [--no-companion]`.
      * Omitting the APK selects the `CLASSPATH` entry.
      */
     internal fun parseOptions(args: Array<String>): BootstrapOptions {
         var apkArgument: String? = null
         var appConfigPath: String? = null
         var daemonWaitMs: Int? = null
+        var installCompanion = true
         var index = 0
         while (index < args.size) {
             val argument = args[index]
@@ -88,7 +92,7 @@ object BootstrapMain {
                     throw BootstrapFailure("$APP_CONFIG_FLAG is given more than once")
                 }
                 val value = args.getOrNull(index + 1)
-                if (value.isNullOrBlank()) {
+                if (value.isNullOrBlank() || value == NO_COMPANION_FLAG) {
                     throw BootstrapFailure("$APP_CONFIG_FLAG needs a file path")
                 }
                 appConfigPath = value
@@ -107,6 +111,14 @@ object BootstrapMain {
                 index += 2
                 continue
             }
+            if (argument == NO_COMPANION_FLAG) {
+                if (!installCompanion) {
+                    throw BootstrapFailure("$NO_COMPANION_FLAG is given more than once")
+                }
+                installCompanion = false
+                index += 1
+                continue
+            }
             if (argument.startsWith("--")) {
                 throw BootstrapFailure("unknown bootstrap option: $argument")
             }
@@ -116,7 +128,12 @@ object BootstrapMain {
             apkArgument = argument
             index += 1
         }
-        return BootstrapOptions(apkArgument, appConfigPath, daemonWaitMs ?: DEFAULT_DAEMON_WAIT_MS)
+        return BootstrapOptions(
+            apkArgument,
+            appConfigPath,
+            daemonWaitMs ?: DEFAULT_DAEMON_WAIT_MS,
+            installCompanion,
+        )
     }
 
     /** The product version on the deployment receipt comes from this APK's Bootstrap code. */
@@ -194,7 +211,7 @@ object BootstrapMain {
 
 /** Runs Primary deployment and reports the separate Daemon assistance outcome. */
 private object Bootstrap {
-    fun run(apkPath: String, appConfigBase64: String?, daemonWaitMs: Int) {
+    fun run(apkPath: String, appConfigBase64: String?, daemonWaitMs: Int, installCompanion: Boolean) {
         if (Process.myUid() != Endpoints.SHELL_UID) {
             throw BootstrapFailure("Bootstrap requires the Android ADB shell identity")
         }
@@ -204,7 +221,7 @@ private object Bootstrap {
             File(apkPath), systemContext, shellContext,
             ensureOemReinstallWhitelist = ::ensureInstallWhitelist,
         )
-        val (managedUserId, managedSourceDir) = deployment.deploy(appConfigBase64)
+        val (managedUserId, managedSourceDir) = deployment.deploy(appConfigBase64, installCompanion)
         reportDaemonAssistance(managedUserId, managedSourceDir, daemonWaitMs)
     }
 

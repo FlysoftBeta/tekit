@@ -227,6 +227,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     const config = {
         apk,
         serial: 'SER1',
+        installCompanion: true,
         appConfig: { allowBluetooth: false, nested: { list: [1, 2] } },
         timeouts: TIMEOUTS,
     };
@@ -404,9 +405,10 @@ test('passes non-object appConfig values unchanged', async (t) => {
     }
 });
 
-test('writes the appConfig source text without normalizing it', async (t) => {
+test('passes the Companion opt-out separately from the exact appConfig source text', async (t) => {
     const { directory, apk } = fixture(t);
-    const text = `{"apk":${JSON.stringify(apk)},"appConfig": { "z": 1, "list": [1, 2] }}`;
+    const appConfig = '{ "installCompanion": true, "z": 1, "list": [1, 2] }';
+    const text = `{"apk":${JSON.stringify(apk)},"installCompanion":false,"appConfig": ${appConfig}}`;
     const config = normalizeConfig(JSON.parse(text), {
         source: 'test',
         text,
@@ -414,11 +416,15 @@ test('writes the appConfig source text without normalizing it', async (t) => {
         repoRoot: directory,
         cwd: directory,
     });
-    assert.equal(config.appConfigRaw, '{ "z": 1, "list": [1, 2] }');
-
     const adb = createFakeAdb();
-    await runInstaller({ config: { ...config, serial: 'SER1', timeouts: TIMEOUTS }, adb, log: () => {} });
-    assert.equal(adb.calls.push[1].content, '{ "z": 1, "list": [1, 2] }');
+    const run = await runInstaller({ config: { ...config, timeouts: TIMEOUTS }, adb, log: () => {} });
+    const [remoteApk, remoteAppConfig] = adb.calls.push.map((call) => call.dst);
+    const bootstrap = adb.calls.shell.find((call) => call.args.includes(BOOTSTRAP_CLASS));
+    assert.deepEqual(bootstrap.args.slice(5), [
+        remoteApk, '--daemon-wait-ms', '1000', '--app-config', remoteAppConfig, '--no-companion',
+    ]);
+    assert.equal(adb.calls.push[1].content, appConfig);
+    assert.equal(run.daemonAssist, 'session-ready');
 });
 
 test('verifies the deployment from the receipt without shell settings or package queries', async (t) => {

@@ -36,7 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Hosts the Primary's Compose shell after the management gate checks access.
- * The bootstrap can pass an installer appConfig to [PrimaryRuntime] through this activity.
+ * Bootstrap can pass installer preferences to [PrimaryRuntime] through this activity.
  * [MainActivity] opens it from the launcher.
  */
 class SettingsActivity : ManagementGatedActivity() {
@@ -126,11 +126,13 @@ class SettingsActivity : ManagementGatedActivity() {
         preparation?.cancel()
         readyRequest = null
         preparationError = null
-        val installerConfig = token?.let { intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
+        val installerIntent = intent?.takeIf { token != null }
+        val installerConfig = installerIntent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG)
+        val installCompanion = installerIntent?.getBooleanExtra(Endpoints.EXTRA_INSTALL_COMPANION, true) ?: true
         // A new installer request can reach an already visible Settings window.
         if (token != null) settingsReady = false
         preparation = lifecycleScope.launch {
-            val error = runtime.prepareSettings(installerConfig)
+            val error = runtime.prepareSettings(installerConfig, installCompanion)
             if (error != null && request != null) {
                 PrimaryStartupReceipt.failPreparation(request, SystemClock.elapsedRealtime())
             }

@@ -26,6 +26,8 @@ Options:
 Config fields:
   "apk"             Optional APK path. Default: <package root>/update/tekit.apk.
   "serial"          Optional adb serial; required when more than one device is online.
+  "installCompanion" Optional boolean. Defaults to true. Set to false to skip automatic
+                    Companion setup on first install. Reinstalling preserves the saved choice.
   "appConfig"       Optional opaque JSON value passed to the App unchanged; the device helper
                     starts app.tekit/.SettingsActivity as the managed Primary and hands it the
                     value.

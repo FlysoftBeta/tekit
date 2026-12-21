@@ -85,7 +85,7 @@ function appConfigText(config) {
 }
 
 /** The `app_process` argv run through `adb shell`; no host shell is involved. */
-function bootstrapArgs(remoteApk, remoteAppConfig, daemonWaitMs) {
+function bootstrapArgs(remoteApk, remoteAppConfig, daemonWaitMs, installCompanion) {
     const args = [
         `CLASSPATH=${remoteApk}`,
         'app_process',
@@ -98,6 +98,9 @@ function bootstrapArgs(remoteApk, remoteAppConfig, daemonWaitMs) {
     ];
     if (remoteAppConfig !== null) {
         args.push('--app-config', remoteAppConfig);
+    }
+    if (installCompanion === false) {
+        args.push('--no-companion');
     }
     return args;
 }
@@ -507,7 +510,7 @@ async function bootstrapPhase(run, options) {
         MAX_DAEMON_WAIT_MS,
         Math.max(1, Math.ceil(timeoutOf(run.config, 'daemonSec') * 1000)),
     );
-    const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig, daemonWaitMs);
+    const args = bootstrapArgs(run.remoteApk, run.remoteAppConfig, daemonWaitMs, run.config.installCompanion);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
     run.bootstrapLog = bootstrapLogText(run, args, result);
     await checkInterruption(options.signal);

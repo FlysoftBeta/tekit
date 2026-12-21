@@ -1,8 +1,8 @@
 'use strict';
 
-// Installer configuration. The loader owns the envelope only: the outer JSON must be an object
-// with an `apk` string. `appConfig` is opaque — any JSON value, or absent — and is kept as the
-// exact source text when possible so the installer never re-shapes the payload it passes through.
+// Installer configuration. The loader validates the outer JSON object and its installer options.
+// `appConfig` is optional and accepts any JSON value. The installer passes it through using the
+// exact source text when possible.
 // The device helper hands the payload to the managed Primary it starts in app.tekit/.SettingsActivity.
 
 const fs = require('node:fs');
@@ -269,9 +269,14 @@ function normalizeConfig(raw, {
         }
         serial = raw.serial.trim();
     }
+    const installCompanion = hasOwn(raw, 'installCompanion') ? raw.installCompanion : true;
+    if (typeof installCompanion !== 'boolean') {
+        throw new ConfigError(`the installer config ${source} needs "installCompanion" to be a boolean`);
+    }
     const config = {
         apk,
         serial,
+        installCompanion,
         timeouts: normalizeTimeouts(raw.timeouts),
         configPath: source,
         configDir,

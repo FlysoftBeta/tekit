@@ -38,8 +38,9 @@ class PrimaryStartupTest {
     }
 
     @Test
-    fun keepsTheInstallerExtraNameStable() {
+    fun keepsTheInstallerExtraNamesStable() {
         assertEquals("app.tekit.installer.APP_CONFIG", Endpoints.EXTRA_INSTALLER_APP_CONFIG)
+        assertEquals("app.tekit.installer.INSTALL_COMPANION", Endpoints.EXTRA_INSTALL_COMPANION)
     }
 
     @Test

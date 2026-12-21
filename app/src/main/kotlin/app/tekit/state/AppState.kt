@@ -9,7 +9,8 @@ import kotlinx.serialization.Serializable
  * The main-user Companion setup intent owned by the App.
  *
  * [PENDING] requests automatic setup. [DONE] records a completed setup. [MANUAL_ONLY] disables
- * automatic setup after the user requests removal, whatever the Main User installation state.
+ * automatic setup when the user skips it during installation or requests removal, independent of
+ * the Main User installation state.
  */
 @Serializable
 enum class CompanionSetupIntent {

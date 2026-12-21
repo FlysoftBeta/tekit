@@ -43,6 +43,7 @@ import app.tekit.primary.bootstrap.UnreadablePrimaryFixture
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -117,6 +118,18 @@ class ProfileInstallInstrumentedTest {
         val saved = AppStateCodec.decodeCurrentRecord(File(storage.filesDir, AppStateStore.FILE_NAME).readBytes())
         assertFalse("Bootstrap must finish first-run configuration before reporting readiness", saved.installerConfigPending)
         assertEquals("The original Bootstrap preference must survive reinstall", false, saved.config.autoActivation)
+        val skipCompanion = arguments.getString("installCompanion") == "false"
+        val expectedCompanionSetup = if (skipCompanion) {
+            CompanionSetupIntent.MANUAL_ONLY
+        } else {
+            CompanionSetupIntent.PENDING
+        }
+        assertEquals(
+            "Primary must save the first-install Companion choice",
+            expectedCompanionSetup,
+            saved.companionSetupIntent,
+        )
+        assertFalse("The fixture must start without a confirmed Companion installation", saved.companionInstalled)
 
         val packages = app.packageManager
         val users = checkNotNull(app.getSystemService(UserManager::class.java))
@@ -198,7 +211,10 @@ class ProfileInstallInstrumentedTest {
             val filesDockSource = if (mode == "true") {
                 val device = UiDevice.getInstance(instrumentation)
                 val dockSource = assertOfflineUi(app, device)
-                assertOutsideAppsActions(app, device, fixtureUri, prepared.base)
+                assertOutsideAppsActions(
+                    app, device, fixtureUri, prepared.base,
+                    expectAutomaticCompanionSetup = expectedCompanionSetup == CompanionSetupIntent.PENDING,
+                )
                 dockSource
             } else null
 
@@ -216,6 +232,7 @@ class ProfileInstallInstrumentedTest {
                     putString("tekitFloatingDock", "passed")
                     putString("tekitOutsideActions", "passed")
                 }
+                if (skipCompanion && mode == "true") putString("tekitCompanionOptOut", "passed")
                 if (stageUnreadablePrimary) putString(UnreadablePrimaryFixture.STATUS, "staged")
             })
         } finally {

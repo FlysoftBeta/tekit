@@ -98,17 +98,25 @@ internal class PrimaryState(
     }
 
     /**
-     * On the caller's I/O context, settles a pending config and returns whether a payload was used.
-     * A missing or ignored payload settles with the current config.
+     * On the caller's I/O context, settles pending installer preferences and returns whether a config
+     * payload was used. A missing or ignored payload keeps the current config. Declining Companion
+     * setup is saved in the same update regardless of the config payload.
      */
-    suspend fun settleInstallerConfig(decode: () -> AppConfig?): Boolean {
+    suspend fun settleInstallerConfig(installCompanion: Boolean, decode: () -> AppConfig?): Boolean {
         if (awaitLoad() != null) return false
         val context = coroutineContext
         return synchronized(stateLock) {
             if (!state.installerConfigPending) return false
             val config = decode()
             context.ensureActive()
-            persistConfig { config ?: it }
+            persist { current ->
+                val setupIntent = if (installCompanion) current.companionSetupIntent else CompanionSetupIntent.MANUAL_ONLY
+                current.copy(
+                    config = config ?: current.config,
+                    companionSetupIntent = setupIntent,
+                    installerConfigPending = false,
+                )
+            }
             config != null
         }
     }
