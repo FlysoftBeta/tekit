@@ -15,32 +15,31 @@ import java.io.IOException
 /** Deploys the tekit APK to Primary and reports the verified deployment. */
 internal class PrimaryDeployment(
     private val apk: File,
-    systemContext: Context,
+    private val systemContext: Context,
     private val shellContext: Context,
     private val ensureOemReinstallWhitelist: () -> Unit,
     private val applyPrimaryPermissions: (Context, InstalledPrimary) -> Unit = ShellPermissions::applyToPrimary,
     private val profilePlatform: ProfilePlatform = AndroidProfilePlatform(shellContext),
 ) {
     val versionCode: Int = BuildConfig.VERSION_CODE
-    private val stagedApkSha256: String
-
-    init {
-        val metadata = ApkMetadata.read(systemContext.packageManager, apk.path)
-        if (metadata.packageName != Endpoints.APP_PACKAGE) {
-            throw BootstrapFailure("Expected an ${Endpoints.APP_PACKAGE} APK, got ${metadata.packageName}")
-        }
-        stagedApkSha256 = metadata.sha256
-        Log.i(
-            TAG,
-            "APK ${metadata.packageName} versionCode=$versionCode " +
-                "versionName=${BuildConfig.VERSION_NAME} size=${metadata.size}",
-        )
-    }
 
     fun deploy(appConfigBase64: String? = null, installCompanion: Boolean = true): InstalledPrimary =
         deploymentLock().use {
             val (installed, receipt) = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
+                requireWakeLock()
+                val metadata = ApkMetadata.read(systemContext.packageManager, apk.path)
+                if (metadata.packageName != Endpoints.APP_PACKAGE) {
+                    throw BootstrapFailure("Expected an ${Endpoints.APP_PACKAGE} APK, got ${metadata.packageName}")
+                }
+                val stagedApkSha256 = metadata.sha256
+                Log.i(
+                    TAG,
+                    "APK ${metadata.packageName} versionCode=$versionCode " +
+                        "versionName=${BuildConfig.VERSION_NAME} size=${metadata.size}",
+                )
+                requireMainUserUnlocked(shellContext)
+                requireWakeLock()
                 val profiles = ProvisionedProfile(profilePlatform)
                 val primary = profiles.installPrimary(
                     expectedSha256 = stagedApkSha256,

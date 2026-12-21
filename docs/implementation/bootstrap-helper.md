@@ -4,13 +4,13 @@ Bootstrap deploys Primary into the Managed Profile selected by the work profile 
 
 ## Preflight
 
-Bootstrap runs with the authorized ADB shell identity. It checks that Main User is in the foreground, running, and unlocked with the keyguard dismissed. It checks these conditions again before opening Primary.
+Bootstrap runs with the authorized ADB shell identity. It checks that Main User is in the foreground, running, and unlocked with the keyguard dismissed. It checks these conditions before reading the staged APK metadata, again after hashing the APK and before opening Primary.
 
 The [device entry point](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) uses the single `app.tekit` base APK on `CLASSPATH`. An optional APK argument must be nonblank and resolve to that same canonical path. Bootstrap accepts an optional `--app-config` path and a [session observation timeout](#deployment-and-daemon-assistance-results) in `--daemon-wait-ms`. Extra APK arguments, unknown or repeated options and invalid option values fail input validation.
 
 [APK validation](../../bootstrap/src/main/kotlin/app/tekit/adb/ApkMetadata.kt) requires the full Android `longVersionCode` to equal `110` and `versionName` to equal `tekit`. Bootstrap checks this identity before changing the profile and again on the installed package. The [deployment receipt](protocol.md#bootstrap-回执) reports the product version and APK digest separately.
 
-An exclusive device lock serializes Primary deployments. A partial WakeLock has a 180-second deadline. Bootstrap checks the deadline and `isHeld` at deployment checkpoints and again after it receives the matching receipt. If the WakeLock expires, is lost, or cannot be verified, Bootstrap fails the deployment and withholds `primary-ready`. [Deployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) · [Preflight checks](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapPreflight.kt)
+An exclusive device lock serializes Primary deployments. A partial WakeLock covers APK inspection, profile provisioning, grants and startup verification within a 180-second deadline. Bootstrap checks the deadline and `isHeld` at deployment checkpoints and again after it receives the matching receipt. If the WakeLock expires, is lost, or cannot be verified, Bootstrap fails the deployment and withholds `primary-ready`. [Deployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) · [Preflight checks](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapPreflight.kt)
 
 <a id="资料指针"></a>
 
