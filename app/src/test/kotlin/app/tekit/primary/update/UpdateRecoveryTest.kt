@@ -18,7 +18,13 @@ import org.junit.rules.TemporaryFolder
 class UpdateRecoveryTest {
     @get:Rule val temp = TemporaryFolder()
 
-    private val target = UpdateState(UpdatePhase.INSTALLING, 110, "900150983cd24fb0d6963f7d28e17f72", 1_000L)
+    private val target = UpdateState(
+        phase = UpdatePhase.INSTALLING,
+        targetVersionCode = 110,
+        targetMd5 = "900150983cd24fb0d6963f7d28e17f72",
+        startedAt = 1_000L,
+        targetProductVersion = "3.9.2",
+    )
 
     @Test
     fun theInstalledTargetCompletesAnOpenInstall() {
@@ -35,7 +41,7 @@ class UpdateRecoveryTest {
         val installed = installedApk("abc")
         val retry = target.copy(startedAt = target.startedAt + 1)
 
-        val settled = recover(target, publish = { error("unexpected recovery result: $it") }) { record ->
+        val settled = recover(target) { record ->
             record.persist { it.copy(update = retry) }
             installed
         }
@@ -60,7 +66,7 @@ class UpdateRecoveryTest {
         for (phase in listOf(UpdatePhase.INSTALLING, UpdatePhase.INSTALLED)) {
             val settled = recover(target.copy(phase = phase)) { installed }
             assertEquals(UpdatePhase.FAILED, settled.phase)
-            assertEquals("更新超时：域内 Tekit 版本 110 的 APK 与更新包不一致", settled.detail)
+            assertEquals("更新超时：域内 Tekit 产品版本 3.9.2 的 APK 与更新包不一致", settled.detail)
         }
     }
 
@@ -71,7 +77,7 @@ class UpdateRecoveryTest {
         val settled = recover(target) { installed }
 
         assertEquals(UpdatePhase.FAILED, settled.phase)
-        assertEquals("更新超时：无法读取域内 Tekit 版本 110 的 APK", settled.detail)
+        assertEquals("更新超时：无法读取域内 Tekit 产品版本 3.9.2 的 APK", settled.detail)
     }
 
     @Test
@@ -87,7 +93,35 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun differentInstalledVersionsStayOpenUntilTheDeadline() {
+    fun aDifferentRunningProductVersionCannotConfirmMatchingAndroidCodeAndBytes() {
+        val installed = installedApk("abc")
+        val current = target.copy(phase = UpdatePhase.INSTALLED, startedAt = System.currentTimeMillis())
+
+        for (runningVersion in listOf("3.9.1", "3.9.3")) {
+            assertEquals(current, recover(current, runningProductVersion = runningVersion) { installed })
+            val settled = recover(target, runningProductVersion = runningVersion) { installed }
+            assertEquals(UpdatePhase.FAILED, settled.phase)
+            assertEquals(
+                "更新超时：域内 Tekit 当前运行的产品版本 $runningVersion 与目标产品版本 3.9.2 不一致",
+                settled.detail,
+            )
+        }
+    }
+
+    @Test
+    fun aMissingOrMalformedTargetProductVersionCannotConfirmMatchingAndroidCodeAndBytes() {
+        val installed = installedApk("abc")
+
+        for (version in listOf("", "3.9.2-rc.1")) {
+            val settled = recover(target.copy(targetProductVersion = version)) { installed }
+
+            assertEquals(UpdatePhase.FAILED, settled.phase)
+            assertEquals("更新超时：更新记录缺少有效的 Tekit 目标产品版本", settled.detail)
+        }
+    }
+
+    @Test
+    fun differentInstalledAndroidVersionCodesStayOpenUntilTheDeadline() {
         val file = installedApk("abc").baseApk
         val current = target.copy(startedAt = System.currentTimeMillis())
 
@@ -145,7 +179,7 @@ class UpdateRecoveryTest {
 
     private fun recover(
         current: UpdateState,
-        publish: (String) -> Unit = {},
+        runningProductVersion: String = target.targetProductVersion,
         installedApk: (PrimaryState) -> UpdateRecovery.InstalledApk?,
     ): UpdateState = runBlocking {
         val store = AppStateStore(temp.newFolder().resolve(AppStateStore.FILE_NAME))
@@ -161,7 +195,7 @@ class UpdateRecoveryTest {
         record.start {}
         assertNull(record.awaitLoad())
 
-        val recovery = UpdateRecovery(record, this, { installedApk(record) }, publish) { error(it) }
+        val recovery = UpdateRecovery(record, this, runningProductVersion, { installedApk(record) }) { error(it) }
         try {
             recovery.recover()?.join()
             val update = published.get().update

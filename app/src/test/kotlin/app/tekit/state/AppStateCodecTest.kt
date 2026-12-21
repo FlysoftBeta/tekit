@@ -48,7 +48,13 @@ class AppStateCodecTest {
                         targetDensity = 440,
                         trial = DisplayTrialState(440, 99L),
                     ),
-                update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
+                update = UpdateState(
+                    phase = UpdatePhase.INSTALLING,
+                    targetVersionCode = 110,
+                    targetMd5 = "900150983cd24fb0d6963f7d28e17f72",
+                    startedAt = 77L,
+                    targetProductVersion = "3.9.2",
+                ),
                 logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
                 companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
                 installerConfigPending = true,
@@ -152,6 +158,15 @@ class AppStateCodecTest {
         val text = record().without("installerConfigPending").toString()
 
         assertEquals(AppState(), AppStateCodec.decode(text))
+    }
+
+    @Test
+    fun anUpdateRecordWithoutAProductVersionDecodesWithAnEmptyTarget() {
+        val update = UpdateState(UpdatePhase.INSTALLING, 110, "900150983cd24fb0d6963f7d28e17f72", 77L)
+        val record = Json.parseToJsonElement(AppStateCodec.encode(AppState(update = update))).jsonObject
+        val previousUpdate = record.getValue("update").jsonObject.without("targetProductVersion")
+
+        assertEquals(update, AppStateCodec.decode(record.with("update", previousUpdate).toString()).update)
     }
 
     @Test

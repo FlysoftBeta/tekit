@@ -2,7 +2,7 @@
 
 # Installing an update
 
-An update uses one signed APK to replace Primary in the selected Managed Profile. Primary requests the update from Maintenance, and its installed APK confirms completion.
+An update uses one signed APK to replace Primary in the selected Managed Profile. Maintenance shows the target product version while Primary checks the result.
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
   verify --> primary["Update Primary in the Managed Profile"]
   primary --> readback["Confirm the selected APK is installed"]
   readback --> restart["Request a Daemon restart from the installed APK"]
-  primary --> result["Primary settles the saved result from Android"]
+  primary --> result["Primary checks the running release and installed APK"]
 ```
 
 > **Intent** Update Primary from a signed release and confirm the result even if Android replaces Primary before it receives the reply.
@@ -27,6 +27,6 @@ Daemon verifies the installed APK and requests a restart using that APK for the 
 
 ## Confirm the result
 
-Primary keeps the requested Android version code and the selected APK's digest. It confirms the update when both match the installed APK, including after an interruption during replacement. If Daemon cannot start its replacement, the existing instance keeps running.
+Primary remembers the requested release across process replacement. It confirms completion when the running product version and installed APK match the target. If Daemon cannot start its replacement, the existing instance keeps running.
 
 [Release archive](release.md) · [Update implementation](../implementation/installation.md#tekit-self-update) · [Daemon Activation](activation.md)

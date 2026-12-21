@@ -14,12 +14,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Settles a persisted update by reading back the installed Primary APK. */
+/** Settles a persisted update from the running build and the installed Primary APK. */
 internal class UpdateRecovery(
     private val record: PrimaryState,
     private val scope: CoroutineScope,
+    private val runningProductVersion: String,
     private val installedApk: () -> InstalledApk?,
-    private val publish: (String) -> Unit,
     private val reportError: (String) -> Unit,
 ) {
     data class InstalledApk(val versionCode: Long, val baseApk: File?)
@@ -63,15 +63,21 @@ internal class UpdateRecovery(
             }
             settleJob?.cancel()
             settleJob = null
-            publish(settled.detail?.let { "Tekit $it" } ?: "已确认域内 Tekit 更新完成")
         }
     }
 
-    /** Requires an exact Android version code and base APK digest match. */
+    /** Requires exact matches for the running product version, Android version code and APK digest. */
     private fun readbackIssue(current: UpdateState): String? {
-        val target = current.targetVersionCode
-        if (target <= 0) return "更新的目标版本无效"
+        val targetProductVersion = current.targetProductVersion
+        val targetVersionCode = current.targetVersionCode
+        if (!SelfUpdatePolicy.isValidProductVersion(targetProductVersion)) {
+            return "更新记录缺少有效的 Tekit 目标产品版本"
+        }
+        if (targetVersionCode <= 0) return "更新记录缺少有效的目标 Android 版本代码"
         if (!APK_MD5.matches(current.targetMd5)) return "更新记录缺少有效的 APK 校验值"
+        if (runningProductVersion != targetProductVersion) {
+            return "域内 Tekit 当前运行的产品版本 $runningProductVersion 与目标产品版本 $targetProductVersion 不一致"
+        }
         val installed = try {
             installedApk()
         } catch (failure: CancellationException) {
@@ -84,8 +90,8 @@ internal class UpdateRecovery(
             return message
         } ?: return "无法读取域内 Tekit 的安装信息"
 
-        if (installed.versionCode != target.toLong()) {
-            return "域内 Tekit 的已安装 Android 版本代码 ${installed.versionCode} 与目标 $target 不一致"
+        if (installed.versionCode != targetVersionCode.toLong()) {
+            return "域内 Tekit 的已安装 Android 版本代码 ${installed.versionCode} 与目标 $targetVersionCode 不一致"
         }
         val md5 = try {
             installed.baseApk?.let(::md5Hex)
@@ -93,12 +99,12 @@ internal class UpdateRecovery(
             null
         } catch (_: SecurityException) {
             null
-        } ?: return "无法读取域内 Tekit 版本 $target 的 APK"
+        } ?: return "无法读取域内 Tekit 产品版本 $targetProductVersion 的 APK"
 
         return if (md5.equals(current.targetMd5, ignoreCase = true)) {
             null
         } else {
-            "域内 Tekit 版本 $target 的 APK 与更新包不一致"
+            "域内 Tekit 产品版本 $targetProductVersion 的 APK 与更新包不一致"
         }
     }
 

@@ -23,7 +23,6 @@ import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
 import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
@@ -51,18 +50,6 @@ internal fun kernelReloadLabel(context: Context, state: KernelReloadState): Stri
         is KernelReloadState.Failed -> context.getString(R.string.kernel_state_failed, state.message)
     }
 
-internal fun updatePhaseLabel(context: Context, phase: UpdatePhase): String =
-    context.getString(
-        when (phase) {
-            UpdatePhase.IDLE -> R.string.update_phase_idle
-            UpdatePhase.INSTALLING -> R.string.update_phase_installing
-            UpdatePhase.INSTALLED -> R.string.update_phase_installed
-            UpdatePhase.COMPLETE -> R.string.update_phase_complete
-            UpdatePhase.FAILED -> R.string.update_phase_failed
-        },
-    )
-
-/** The persisted update phase plus the message of the current or last run. */
 internal fun updateSummary(context: Context, snapshot: PrimarySnapshot): String {
     val update = snapshot.state.update
     val phase = context.getString(
@@ -73,25 +60,15 @@ internal fun updateSummary(context: Context, snapshot: PrimarySnapshot): String 
             UpdatePhase.COMPLETE -> R.string.update_complete
             UpdatePhase.FAILED -> R.string.update_failed
         },
-        update.targetVersionCode,
     )
-    val note = snapshot.lastUpdateMessage?.takeIf { it.isNotBlank() }
-        ?: update.detail?.takeIf { it.isNotBlank() }
-    return if (note == null) {
-        context.getString(R.string.update_summary, phase)
+    val targetVersion = update.targetProductVersion
+    val summary = if (targetVersion.isBlank()) {
+        phase
     } else {
-        context.getString(R.string.update_summary_note, phase, note)
+        context.getString(R.string.update_summary_target, phase, targetVersion)
     }
-}
-
-internal fun updateResultLabel(context: Context, status: UpdateStatus): String {
-    val phase = updatePhaseLabel(context, status.phase)
-    val detail = status.detail?.takeIf { it.isNotBlank() }
-    return if (detail == null) {
-        context.getString(R.string.update_result, phase, status.targetVersionCode)
-    } else {
-        context.getString(R.string.update_result_detail, phase, status.targetVersionCode, detail)
-    }
+    val detail = update.detail?.takeIf { it.isNotBlank() }
+    return if (detail == null) summary else context.getString(R.string.update_summary_note, summary, detail)
 }
 
 internal fun companionRemoveFailuresText(result: CompanionRemoveResult): String =

@@ -36,6 +36,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.UpdateState
+import app.tekit.ui.updateSummary
 import com.github.luben.zstd.ZstdOutputStream
 import java.io.File
 import java.io.InputStream
@@ -123,9 +124,11 @@ class PrimaryUpdateInstrumentedTest {
             "staged"
         } else {
             assertEquals(expectedSha256, installedBytes.sha256)
-            verify(app, installedBytes.md5)
+            verify(app, installedBytes.md5, expectedProductVersion)
             "verified"
         }
+        val summary = updateSummary(app, app.primaryRuntime.snapshot)
+        assertTrue("Maintenance must show target $expectedProductVersion in $summary", expectedProductVersion in summary)
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitPrimaryUpdate", result) })
     }
 
@@ -177,7 +180,7 @@ class PrimaryUpdateInstrumentedTest {
                     val params = Methods.UpdateInstall.decodeParams(WireJson.json.parseToJsonElement(paramsJson))
                     assertEquals(expectedRequest, params)
                     val pending = savedState(app).update
-                    assertTarget(pending, UpdatePhase.INSTALLING, candidate.md5)
+                    assertTarget(pending, UpdatePhase.INSTALLING, candidate.md5, expectedProductVersion)
                     assertEquals(pending, record.state.update)
                     ParcelFileDescriptor.AutoCloseInputStream(file).use { input ->
                         assertEquals(candidate, fingerprint(input))
@@ -190,7 +193,7 @@ class PrimaryUpdateInstrumentedTest {
             }
             val attachment = DaemonRegistry.Attachment(service, 1L)
             val daemon = DaemonClient({ attachment }, { attachment })
-            val update = SelfUpdate(app, record, updateScope, { daemon }, {}, { error(it) })
+            val update = SelfUpdate(app, record, updateScope, { daemon }, { error(it) })
             val failure = try {
                 update.update(archive) { error("Unexpected update volume $it") }
                 error("Primary received an install success despite the lost reply")
@@ -209,18 +212,19 @@ class PrimaryUpdateInstrumentedTest {
         }
     }
 
-    private fun verify(app: TekitApplication, installedMd5: String) = runBlocking {
+    private fun verify(app: TekitApplication, installedMd5: String, expectedProductVersion: String) = runBlocking {
         val snapshot = withTimeout(30_000) {
             app.primaryRuntime.snapshotFlow.first { it.state.update.phase == UpdatePhase.COMPLETE }
         }
-        assertTarget(snapshot.state.update, UpdatePhase.COMPLETE, installedMd5)
+        assertTarget(snapshot.state.update, UpdatePhase.COMPLETE, installedMd5, expectedProductVersion)
         val saved = savedState(app)
         assertEquals(snapshot.state.update, saved.update)
         assertSavedPreferences(saved)
     }
 
-    private fun assertTarget(update: UpdateState, phase: UpdatePhase, md5: String) {
+    private fun assertTarget(update: UpdateState, phase: UpdatePhase, md5: String, productVersion: String) {
         assertEquals(phase, update.phase)
+        assertEquals(productVersion, update.targetProductVersion)
         assertEquals(VERSION_CODE, update.targetVersionCode)
         assertEquals(md5, update.targetMd5)
         assertTrue(update.startedAt > 0L)

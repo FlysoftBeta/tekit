@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Log
 import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonClient
+import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.DaemonStreams
 import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.ApkStream
@@ -14,6 +15,7 @@ import app.tekit.primary.apps.MalformedApkException
 import app.tekit.primary.apps.StreamedApk
 import app.tekit.primary.apps.installRpcTimeout
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
@@ -54,6 +56,8 @@ internal data class InstalledSelf(
 
 /** Checks the package, Android version code, product version and signer against Primary. */
 internal object SelfUpdatePolicy {
+    fun isValidProductVersion(value: String): Boolean = STABLE_PRODUCT_VERSION.matches(value)
+
     fun validate(candidate: SelfApk, installed: InstalledSelf) {
         if (candidate.packageName != Endpoints.APP_PACKAGE) {
             throw IllegalArgumentException(
@@ -102,11 +106,26 @@ internal object SelfUpdatePolicy {
     private val STABLE_PRODUCT_VERSION = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)""")
 }
 
+internal fun UpdateStatus.requireInstalledTarget(targetVersionCode: Int) {
+    if (phase != UpdatePhase.INSTALLED || this.targetVersionCode != targetVersionCode) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "更新回执无效。守护进程返回状态 $phase、Android 版本代码 ${this.targetVersionCode}，" +
+                "预期状态 ${UpdatePhase.INSTALLED}、Android 版本代码 $targetVersionCode",
+        )
+    }
+}
+
+/** A response that cannot be decoded may arrive after installation takes effect. */
+internal val ErrorCode.updateInstallUnconfirmed: Boolean
+    get() = mayHaveExecuted || this == ErrorCode.PROTOCOL
+
 /**
  * Updates the existing Primary through one `update.install` call.
  * A successful update schedules a daemon restart from Primary's installed APK.
  * Primary records `INSTALLING` before the binder call, so the replacement of its own process still
- * leaves a recovery point. Primary confirms the target by reading the installed base APK digest.
+ * leaves a recovery point. Primary confirms the running product version, installed Android version
+ * code and base APK digest against the target.
  * A request that may have executed keeps `INSTALLING` for that recovery.
  *
  * The candidate comes from the composite release package, and no APK is written to a file.
@@ -119,12 +138,17 @@ internal class SelfUpdate(
     private val record: PrimaryState,
     scope: CoroutineScope,
     private val readyDaemonClient: () -> DaemonClient,
-    private val publish: (String) -> Unit,
     reportError: (String) -> Unit,
 ) {
     /** Serializes updates: the persisted phase belongs to one run. */
     private val operationLock = Mutex()
-    private val recovery = UpdateRecovery(record, scope, ::installedApk, publish, reportError)
+    private val recovery = UpdateRecovery(
+        record,
+        scope,
+        BuildConfig.PRODUCT_VERSION,
+        ::installedApk,
+        reportError,
+    )
 
     fun recover() {
         recovery.recover()
@@ -132,26 +156,17 @@ internal class SelfUpdate(
 
     /**
      * Installs [file], the composite update package or its first volume, and returns the Daemon's
-     * status. [nextVolume] supplies each additional volume when requested. Publishes a message
-     * for the current outcome and propagates failures to the caller.
+     * status. [nextVolume] supplies each additional volume when requested.
      */
     suspend fun update(
         file: File,
         nextVolume: suspend (number: Int) -> File,
     ): UpdateStatus = operationLock.withLock {
         val daemon = readyDaemonClient()
-        publish("正在安装 Tekit 更新…")
         try {
             installPackage(file, nextVolume, daemon)
-        } catch (failure: CancellationException) {
-            throw failure
         } catch (failure: RpcException) {
-            val prefix = if (failure.code.mayHaveExecuted) "Tekit 更新结果未知" else "Tekit 更新失败"
-            publish("$prefix：${failure.describe()}")
-            if (failure.code.mayHaveExecuted) recover()
-            throw failure
-        } catch (failure: Exception) {
-            publish("Tekit 更新失败：${failure.describe()}")
+            if (failure.code.updateInstallUnconfirmed) recover()
             throw failure
         }
     }
@@ -197,6 +212,7 @@ internal class SelfUpdate(
             targetVersionCode = apk.versionCode,
             targetMd5 = apk.md5,
             startedAt = System.currentTimeMillis(),
+            targetProductVersion = apk.productVersion,
         )
         record.persist { it.copy(update = pending) }
         val status = callInstall(daemon, apk, pending, timeoutMs) { sink ->
@@ -208,10 +224,10 @@ internal class SelfUpdate(
                 },
             ) { input -> input.copyTo(sink) }
         }
+        status.requireInstalledTarget(pending.targetVersionCode)
         record.withStateLock {
             if (record.state.update == pending) {
                 saveOutcome(pending.copy(phase = UpdatePhase.INSTALLED))
-                publish(updateStatusMessage(status, apk.productVersion))
             }
         }
         recover()
@@ -266,16 +282,21 @@ internal class SelfUpdate(
                     installRpcTimeout(timeoutMs),
                 )
             }
-        } catch (failure: RpcException) {
-            if (!failure.code.mayHaveExecuted) {
-                markFailed(pending, failure.describe())
-            }
-            throw failure
         } catch (failure: CancellationException) {
             // The daemon may still be installing; recovery checks the installed APK.
             recover()
             throw failure
         } catch (failure: Exception) {
+            val rpcFailure = when (failure) {
+                is RpcException -> failure
+                is DaemonStreamWriteException ->
+                    if (failure.inputRejected) null else failure.callFailure as? RpcException
+                else -> null
+            }
+            if (rpcFailure != null && rpcFailure.code.updateInstallUnconfirmed) {
+                if (rpcFailure === failure) throw failure
+                throw RpcException(rpcFailure.code, rpcFailure.describe(), failure)
+            }
             markFailed(pending, failure.describe())
             throw failure
         }
@@ -294,21 +315,6 @@ internal class SelfUpdate(
         } catch (failure: RuntimeException) {
             Log.e(TAG, "could not persist update phase ${update.phase}: ${failure.describe()}", failure)
         }
-    }
-
-    private fun updateStatusMessage(status: UpdateStatus, productVersion: String): String {
-        val phase =
-            when (status.phase) {
-                UpdatePhase.IDLE -> "Tekit 更新空闲"
-                UpdatePhase.INSTALLING ->
-                    "正在安装 Tekit 更新（目标版本 $productVersion）"
-                UpdatePhase.INSTALLED ->
-                    "正在确认 Tekit 更新（目标版本 $productVersion）"
-                UpdatePhase.COMPLETE -> "Tekit 更新已完成"
-                UpdatePhase.FAILED -> "Tekit 更新失败（目标版本 $productVersion）"
-            }
-        val detail = status.detail?.takeIf { it.isNotBlank() }
-        return if (detail == null) phase else "$phase：$detail"
     }
 
     /** Reads the version and base APK path from the current package manager record. */

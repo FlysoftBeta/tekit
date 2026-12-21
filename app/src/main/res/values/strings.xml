@@ -178,20 +178,13 @@
     <string name="update_volume_pick">更新包不完整，请选择第 %1$d 卷</string>
     <string name="msg_update_volume_cancelled">未选择第 %1$d 卷，更新已取消</string>
 
-    <string name="update_phase_idle">空闲</string>
-    <string name="update_phase_installing">正在安装 Tekit</string>
-    <string name="update_phase_installed">已安装 Tekit，等待 Daemon 重启</string>
-    <string name="update_phase_complete">Tekit 更新已完成</string>
-    <string name="update_phase_failed">更新失败</string>
-    <string name="update_idle">空闲</string>
-    <string name="update_installing">正在安装 Tekit（目标版本 %1$d）</string>
-    <string name="update_installed">已安装 Tekit（目标版本 %1$d），等待 Daemon 重启</string>
-    <string name="update_complete">Tekit 更新已完成（版本 %1$d）</string>
-    <string name="update_failed">失败（目标版本 %1$d）</string>
-    <string name="update_summary">更新：%1$s</string>
-    <string name="update_summary_note">更新：%1$s\n%2$s</string>
-    <string name="update_result">更新：%1$s（目标版本 %2$d）</string>
-    <string name="update_result_detail">更新：%1$s（目标版本 %2$d）：%3$s</string>
+    <string name="update_idle">更新：空闲</string>
+    <string name="update_installing">正在安装 Tekit 更新</string>
+    <string name="update_installed">等待确认 Tekit 更新</string>
+    <string name="update_complete">Tekit 更新已完成</string>
+    <string name="update_failed">Tekit 更新失败</string>
+    <string name="update_summary_target">%1$s（目标版本 %2$s）</string>
+    <string name="update_summary_note">%1$s\n%2$s</string>
     <string name="app_version">%1$s (%2$d)</string>
 
     <string name="log_triggers">触发条件</string>

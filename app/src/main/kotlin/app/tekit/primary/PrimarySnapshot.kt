@@ -12,7 +12,6 @@ internal data class PrimarySnapshot(
     val permissions: PermissionSnapshot?,
     val statusText: String,
     val lastError: String?,
-    val lastUpdateMessage: String? = null,
     val lastAppListMessage: String? = null,
 ) {
     val daemonReady: Boolean get() = daemonGeneration != null

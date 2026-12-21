@@ -1,5 +1,10 @@
 package app.tekit.primary.update
 
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.UpdatePhase
+import app.tekit.protocol.UpdateStatus
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,6 +84,20 @@ class SelfUpdateTest {
             }
 
         assertTrue(error.message!!.contains("signature"))
+    }
+
+    @Test
+    fun onlyAnInstalledReplyForTheRequestedAndroidVersionCodeConfirmsTheReceipt() {
+        UpdateStatus(UpdatePhase.INSTALLED, 110).requireInstalledTarget(110)
+
+        val wrongReplies = listOf(UpdateStatus(UpdatePhase.FAILED, 110), UpdateStatus(UpdatePhase.INSTALLED, 109))
+        for (reply in wrongReplies) {
+            val failure = assertThrows(RpcException::class.java) { reply.requireInstalledTarget(110) }
+
+            assertEquals(ErrorCode.PROTOCOL, failure.code)
+            assertTrue(failure.code.updateInstallUnconfirmed)
+            assertTrue(failure.message.orEmpty().contains("${reply.phase}、Android 版本代码 ${reply.targetVersionCode}"))
+        }
     }
 
     private fun candidate(

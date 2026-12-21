@@ -113,7 +113,6 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         record = record,
         scope = scope,
         readyDaemonClient = daemonSession::requireReadyClient,
-        publish = { message -> publish { it.copy(lastUpdateMessage = message) } },
         reportError = { reportError(it) },
     )
 

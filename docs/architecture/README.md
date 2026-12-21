@@ -420,15 +420,15 @@ visible when Main User comes to the foreground.
 ## Installation update
 
 Primary verifies the candidate against its installed signing identity and rejects a lower Android
-version code or product version. It records the target version code and APK digest. Daemon
+version code or product version. It records the target product version, Android version code and APK digest. Daemon
 requires the fixed Android metadata and installs the APK in the selected Managed Profile.
 It reads back the installed metadata and APK contents before scheduling a
 replacement from that APK for the same profile. Companion installation and its catalogue
 registration belong to their own operations.
 
-Primary settles its update record from the installed version code and base APK digest. Both must
-match the request, so it can confirm completion even if Android replaces the app process before
-the Daemon reply arrives. The App and Daemon use the product version for the new attachment and
+Primary compares its running product version, the installed Android version code and the base APK
+digest with the saved target. These checks work even if Android replaces the app process before
+the Daemon reply arrives. The App and Daemon check the product version during their next
 handshake.
 [Update idea](../idea/update.md) · [Installation implementation](../implementation/installation.md)
 

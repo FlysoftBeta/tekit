@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import app.tekit.R
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.PrimaryRuntime
+import app.tekit.primary.update.updateInstallUnconfirmed
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.File
@@ -77,19 +78,18 @@ internal class MaintenanceUiState(
             val updateJob = coroutineContext.job
             var volumeDirectory = file.parentFile
             try {
-                val status = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     runtime.selfUpdate.update(file) { number ->
                         val picked = awaitVolume(number, volumeDirectory, updateJob)
                         volumeDirectory = picked.parentFile
                         picked
                     }
                 }
-                showMessage(updateResultLabel(context, status))
+                showMessage(updateSummary(context, runtime.snapshot))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: RpcException) {
-                // An executed request keeps INSTALLING; the message must not claim it definitely failed.
-                val message = if (failure.code.mayHaveExecuted) {
+                val message = if (failure.code.updateInstallUnconfirmed) {
                     R.string.msg_update_unknown_reason
                 } else {
                     R.string.msg_update_failed_reason

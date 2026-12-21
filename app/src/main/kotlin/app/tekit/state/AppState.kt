@@ -148,4 +148,5 @@ data class UpdateState(
     val startedAt: Long = 0,
     /** Why a settled update did not complete; null while a run is open or after success. */
     val detail: String? = null,
+    val targetProductVersion: String = "",
 )
