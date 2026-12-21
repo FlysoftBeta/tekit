@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreamWriteException
@@ -31,9 +30,12 @@ import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** The candidate's metadata and the fingerprint of its exact bytes. */
@@ -120,11 +122,15 @@ internal fun UpdateInstallReceipt.requireInstalledTarget(targetVersionCode: Int,
 private val ErrorCode.updateInstallUnconfirmed: Boolean
     get() = mayHaveExecuted || this == ErrorCode.PROTOCOL
 
+private class UpdateOutcomeNotSaved(cause: RuntimeException) :
+    IOException("已安装更新，但无法保存 Tekit 更新状态", cause)
+
 internal sealed interface SelfUpdateCompletion {
     data object Completed : SelfUpdateCompletion
 
     data class Failed(val failure: Exception) : SelfUpdateCompletion {
-        val unconfirmed = failure is RpcException && failure.code.updateInstallUnconfirmed
+        val unconfirmed = failure is UpdateOutcomeNotSaved ||
+            failure is RpcException && failure.code.updateInstallUnconfirmed
     }
 }
 
@@ -137,25 +143,25 @@ internal sealed interface SelfUpdateCompletion {
  * A request that may have executed keeps `INSTALLING` for that recovery.
  *
  * The candidate comes from the composite release package, and no APK is written to a file.
- * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
+ * The operation reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
  * volumes twice. The first pass checks the APK's package, versions and signer against Primary.
  * The second pass streams the same entry to the daemon, which checks its MD5 and size.
  */
 internal class SelfUpdate(
     private val context: Context,
     private val record: PrimaryState,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val readyDaemonClient: () -> DaemonClient,
-    reportError: (String) -> Unit,
+    private val reportError: (String) -> Unit,
 ) {
-    /** Serializes updates: the persisted phase belongs to one run. */
+    /** Reserves inspection and dispatch. The persisted record also guards pending readback. */
     private val operationLock = Mutex()
     private val recovery = UpdateRecovery(
         record,
         scope,
         BuildConfig.PRODUCT_VERSION,
         ::installedApk,
-        reportError,
+        reportError = reportError,
     )
 
     fun recover() {
@@ -164,86 +170,119 @@ internal class SelfUpdate(
 
     /**
      * Installs from [file], the composite update package or its first volume.
-     * [nextVolume] supplies each additional volume when requested.
-     * The current update phase is published through Primary's product record.
+     * [nextVolume] supplies volumes during inspection. Once Primary saves `INSTALLING`, the
+     * transfer and outcome recording continue in its scope if the caller stops waiting.
      */
     suspend fun applyPackage(
         file: File,
         nextVolume: suspend (number: Int) -> File,
-    ): SelfUpdateCompletion = operationLock.withLock {
-        try {
-            val daemon = readyDaemonClient()
-            installPackage(file, nextVolume, daemon)
-            SelfUpdateCompletion.Completed
+    ): SelfUpdateCompletion {
+        if (!operationLock.tryLock()) {
+            return SelfUpdateCompletion.Failed(IllegalStateException("Tekit 正在处理更新包"))
+        }
+        var submitted = false
+        return try {
+            check(record.loaded) { "产品记录未就绪" }
+            if (record.state.update.awaitingConfirmation) {
+                recover()
+                return SelfUpdateCompletion.Failed(IllegalStateException("Tekit 正在等待上一项更新的安装结果"))
+            }
+            val install = withContext(Dispatchers.IO) {
+                val daemon = readyDaemonClient()
+                val volumes = mutableListOf<File>()
+                val apk = inspectPackage(file) { number -> nextVolume(number).also { volumes += it } }
+                val pending = UpdateState(
+                    phase = UpdatePhase.INSTALLING,
+                    targetVersionCode = apk.versionCode,
+                    targetMd5 = apk.md5,
+                    startedAt = System.currentTimeMillis(),
+                    targetProductVersion = apk.productVersion,
+                )
+                currentCoroutineContext().ensureActive()
+                record.persist { it.copy(update = pending) }
+                scope.async(Dispatchers.IO) {
+                    installPackage(file, volumes, daemon, apk, pending)
+                }.also { operation ->
+                    submitted = true
+                    operation.invokeOnCompletion {
+                        try {
+                            if (record.state.update.awaitingConfirmation) recover()
+                        } finally {
+                            operationLock.unlock()
+                        }
+                    }
+                }
+            }
+            install.await()
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            val result = SelfUpdateCompletion.Failed(failure)
-            if (result.unconfirmed) recover()
-            result
+            SelfUpdateCompletion.Failed(failure)
+        } finally {
+            if (!submitted) operationLock.unlock()
         }
     }
 
     /**
-     * Installs the APK of [packageFile] for Primary.
-     *
-     * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
-     * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
-     * read next (2 is `.01`) and must return the file the user picked for it; the second pass reads
-     * the same picked files again without asking.
-     *
-     * [timeoutMs] is the daemon's single install timeout. The record is saved before dispatch.
-     * A successful receipt moves it from `INSTALLING` to `INSTALLED` until readback confirms it.
+     * [nextVolume] supplies the file at the requested one-based volume number (2 is `.01`).
+     * The blocking reader waits for each picker in a child of the inspection coroutine.
      */
-    private suspend fun installPackage(
+    private suspend fun inspectPackage(
         packageFile: File,
         nextVolume: suspend (number: Int) -> File,
+    ): SelfApk {
+        val job = currentCoroutineContext().job
+        val streamed = UpdatePackage.readApk(
+            packageFile,
+            nextVolume = { number ->
+                // Propagate a declined pick as an inspection error without cancelling its parent.
+                runBlocking(job) { runCatching { nextVolume(number) } }.getOrThrow()
+            },
+        ) { input ->
+            try {
+                ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES, readTekitVersion = true)
+            } catch (failure: MalformedApkException) {
+                throw IllegalArgumentException(
+                    "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
+                    failure,
+                )
+            }
+        }
+        return candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
+    }
+
+    private suspend fun installPackage(
+        packageFile: File,
+        volumes: List<File>,
         daemon: DaemonClient,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ) {
-        val volumes = mutableListOf<File>()
-        val apk = withContext(Dispatchers.IO) {
-            val streamed = UpdatePackage.readApk(
-                packageFile,
-                nextVolume = { number ->
-                    runBlocking { nextVolume(number) }.also { volumes += it }
-                },
-            ) { input ->
-                try {
-                    ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES, readTekitVersion = true)
-                } catch (failure: MalformedApkException) {
-                    throw IllegalArgumentException(
-                        "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
-                        failure,
-                    )
-                }
+        apk: SelfApk,
+        pending: UpdateState,
+    ): SelfUpdateCompletion {
+        try {
+            val receipt = callInstall(daemon, apk) { sink ->
+                UpdatePackage.readApk(
+                    packageFile,
+                    nextVolume = { number ->
+                        volumes.getOrNull(number - 2)
+                            ?: throw IOException("volume $number was not picked in the first pass")
+                    },
+                ) { input -> input.copyTo(sink) }
             }
-            candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
-        }
-        val pending = UpdateState(
-            phase = UpdatePhase.INSTALLING,
-            targetVersionCode = apk.versionCode,
-            targetMd5 = apk.md5,
-            startedAt = System.currentTimeMillis(),
-            targetProductVersion = apk.productVersion,
-        )
-        record.persist { it.copy(update = pending) }
-        val receipt = callInstall(daemon, apk, pending, timeoutMs) { sink ->
-            UpdatePackage.readApk(
-                packageFile,
-                nextVolume = { number ->
-                    volumes.getOrNull(number - 2)
-                        ?: throw IOException("volume $number was not picked in the first pass")
-                },
-            ) { input -> input.copyTo(sink) }
-        }
-        receipt.requireInstalledTarget(pending.targetVersionCode, pending.targetMd5)
-        record.withStateLock {
-            if (record.state.update == pending) {
-                saveOutcome(pending.copy(phase = UpdatePhase.INSTALLED))
+            receipt.requireInstalledTarget(pending.targetVersionCode, pending.targetMd5)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            val result = SelfUpdateCompletion.Failed(failure)
+            if (!result.unconfirmed) {
+                saveOutcome(pending, pending.copy(phase = UpdatePhase.FAILED, detail = failure.describe()))
             }
+            return result
         }
-        recover()
+        val saveFailure = saveOutcome(pending, pending.copy(phase = UpdatePhase.INSTALLED))
+        if (saveFailure != null) {
+            return SelfUpdateCompletion.Failed(UpdateOutcomeNotSaved(saveFailure))
+        }
+        return SelfUpdateCompletion.Completed
     }
 
     /** The facts of the APK read from the package; any missing one refuses the candidate. */
@@ -273,8 +312,6 @@ internal class SelfUpdate(
     private suspend fun callInstall(
         daemon: DaemonClient,
         apk: SelfApk,
-        pending: UpdateState,
-        timeoutMs: Long,
         write: (OutputStream) -> Unit,
     ): UpdateInstallReceipt =
         try {
@@ -288,46 +325,31 @@ internal class SelfUpdate(
                         signature = apk.signature,
                         md5 = apk.md5,
                         size = apk.size,
-                        timeoutMs = timeoutMs,
+                        timeoutMs = DEFAULT_TIMEOUT_MS,
                     ),
                     descriptors.single(),
-                    installRpcTimeout(timeoutMs),
+                    installRpcTimeout(DEFAULT_TIMEOUT_MS),
                 )
             }
-        } catch (failure: CancellationException) {
-            // The daemon may still be installing; recovery checks the installed APK.
-            recover()
-            throw failure
-        } catch (failure: Exception) {
-            val rpcFailure = when (failure) {
-                is RpcException -> failure
-                is DaemonStreamWriteException ->
-                    if (failure.inputRejected) null else failure.callFailure as? RpcException
-                else -> null
-            }
-            if (rpcFailure != null && rpcFailure.code.updateInstallUnconfirmed) {
-                if (rpcFailure === failure) throw failure
+        } catch (failure: DaemonStreamWriteException) {
+            val rpcFailure = failure.callFailure as? RpcException
+            if (!failure.inputRejected && rpcFailure != null && rpcFailure.code.updateInstallUnconfirmed) {
                 throw RpcException(rpcFailure.code, rpcFailure.describe(), failure)
             }
-            markFailed(pending, failure.describe())
             throw failure
         }
 
-    private fun markFailed(pending: UpdateState, detail: String) {
+    private fun saveOutcome(pending: UpdateState, outcome: UpdateState): RuntimeException? =
         record.withStateLock {
-            if (record.state.update == pending) {
-                saveOutcome(pending.copy(phase = UpdatePhase.FAILED, detail = detail))
+            if (record.state.update != pending) return@withStateLock null
+            try {
+                record.persist { it.copy(update = outcome) }
+                null
+            } catch (failure: RuntimeException) {
+                reportError("保存 Tekit 更新状态失败：${failure.describe()}")
+                failure
             }
         }
-    }
-
-    private fun saveOutcome(update: UpdateState) {
-        try {
-            record.persist { it.copy(update = update) }
-        } catch (failure: RuntimeException) {
-            Log.e(TAG, "could not persist update phase ${update.phase}: ${failure.describe()}", failure)
-        }
-    }
 
     /** Reads the version and base APK path from the current package manager record. */
     private fun installedApk(): UpdateRecovery.InstalledApk? =
@@ -384,7 +406,5 @@ internal class SelfUpdate(
     companion object {
         /** The daemon's install budget for the Primary APK. */
         const val DEFAULT_TIMEOUT_MS = 600_000L
-
-        private const val TAG = "SelfUpdate"
     }
 }

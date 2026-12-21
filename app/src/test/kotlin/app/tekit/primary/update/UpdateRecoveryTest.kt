@@ -5,9 +5,16 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.UpdatePhase
 import app.tekit.state.UpdateState
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class UpdateRecoveryTest {
     @get:Rule val temp = TemporaryFolder()
 
@@ -150,6 +158,70 @@ class UpdateRecoveryTest {
     }
 
     @Test
+    fun pendingRecordsWithoutAStartTimeSettleFromTheAvailableReadback() {
+        val installed = installedApk("abc")
+        val current = target.copy(startedAt = 0)
+        assertEquals(UpdatePhase.COMPLETE, recover(current) { installed }.phase)
+
+        val settled = recover(current) { null }
+        assertEquals(UpdatePhase.FAILED, settled.phase)
+        assertEquals("更新记录缺少有效的开始时间：无法读取域内 Tekit 的安装信息", settled.detail)
+    }
+
+    @Test
+    fun repeatedReadbackDoesNotExtendTheDeadlineForAFutureTimestamp() = runTest {
+        val current = target.copy(startedAt = Long.MAX_VALUE)
+        val store = AppStateStore(temp.newFolder().resolve(AppStateStore.FILE_NAME))
+        val record = loadRecord(store, current)
+        val recovery = UpdateRecovery(
+            record,
+            backgroundScope,
+            current.targetProductVersion,
+            { null },
+            io = StandardTestDispatcher(testScheduler),
+        ) { error(it) }
+
+        recovery.recover()?.join()
+        val halfGrace = UpdateRecovery.SETTLE_GRACE_MS / 2
+        advanceTimeBy(halfGrace)
+        recovery.recover()?.join()
+        assertEquals(current, record.state.update)
+        advanceTimeBy(halfGrace)
+        runCurrent()
+
+        assertEquals(UpdatePhase.FAILED, record.state.update.phase)
+        assertEquals(record.state.update, store.loadOrSeed(AppState()).update)
+    }
+
+    @Test
+    fun recoveryReportsAWriteErrorAndSettlesAfterStorageRecovers() = runTest {
+        val stateFile = temp.newFolder().resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(stateFile)
+        val record = loadRecord(store, target)
+        val blockedTempFile = File(stateFile.parentFile, "${stateFile.name}.tmp")
+        assertTrue(blockedTempFile.mkdir())
+        val installed = installedApk("abc")
+        val errors = mutableListOf<String>()
+        val recovery = UpdateRecovery(
+            record,
+            backgroundScope,
+            target.targetProductVersion,
+            { installed },
+            io = StandardTestDispatcher(testScheduler),
+        ) { errors += it }
+
+        recovery.recover()?.join()
+        assertTrue(errors.single().startsWith("保存 Tekit 更新状态失败"))
+        assertEquals(target, record.state.update)
+        assertEquals(target, store.loadOrSeed(AppState()).update)
+        advanceTimeBy(UpdateRecovery.SETTLE_GRACE_MS)
+        runCurrent()
+
+        assertEquals(UpdatePhase.COMPLETE, record.state.update.phase)
+        assertEquals(record.state.update, store.loadOrSeed(AppState()).update)
+    }
+
+    @Test
     fun aLateReadbackClearsFailureWhenTheTargetBytesAreInstalled() {
         val installed = installedApk("def")
         val failed = target.copy(phase = UpdatePhase.FAILED, detail = "timeout")
@@ -183,6 +255,19 @@ class UpdateRecoveryTest {
         installedApk: (PrimaryState) -> UpdateRecovery.InstalledApk?,
     ): UpdateState = runBlocking {
         val store = AppStateStore(temp.newFolder().resolve(AppStateStore.FILE_NAME))
+        val record = loadRecord(store, current)
+        val recovery = UpdateRecovery(record, this, runningProductVersion, { installedApk(record) }) { error(it) }
+        try {
+            recovery.recover()?.join()
+            val update = record.state.update
+            assertEquals(update, store.loadOrSeed(AppState()).update)
+            update
+        } finally {
+            coroutineContext.cancelChildren()
+        }
+    }
+
+    private suspend fun CoroutineScope.loadRecord(store: AppStateStore, current: UpdateState): PrimaryState {
         store.loadOrSeed(AppState(update = current))
         val published = AtomicReference(AppState())
         val record = PrimaryState(
@@ -194,15 +279,6 @@ class UpdateRecoveryTest {
         )
         record.start {}
         assertNull(record.awaitLoad())
-
-        val recovery = UpdateRecovery(record, this, runningProductVersion, { installedApk(record) }) { error(it) }
-        try {
-            recovery.recover()?.join()
-            val update = published.get().update
-            assertEquals(update, store.loadOrSeed(AppState()).update)
-            update
-        } finally {
-            coroutineContext.cancelChildren()
-        }
+        return record
     }
 }

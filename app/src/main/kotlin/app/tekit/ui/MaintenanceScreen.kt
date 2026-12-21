@@ -51,7 +51,7 @@ internal fun MaintenanceScreen(
                     title = stringResource(R.string.maintenance_update_pick),
                     summary = stringResource(R.string.maintenance_update_hint),
                     icon = TekitIcons.Update,
-                    enabled = connected && !actionsBusy,
+                    enabled = connected && !actionsBusy && !snapshot.state.update.awaitingConfirmation,
                     onClick = onPickUpdate,
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }

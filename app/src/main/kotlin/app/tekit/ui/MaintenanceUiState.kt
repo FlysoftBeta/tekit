@@ -76,6 +76,11 @@ internal class MaintenanceUiState(
      */
     fun updatePackage(file: File) {
         if (actionsBusy) return
+        val snapshot = runtime.snapshot
+        if (snapshot.state.update.awaitingConfirmation) {
+            showMessage(updateSummary(context, snapshot))
+            return
+        }
         if (!runtime.daemonReady) {
             showMessage(NEEDS_DAEMON)
             return

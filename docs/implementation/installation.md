@@ -92,7 +92,7 @@ Primary reads `tekit/update/tekit.apk` from `tekit-<productVersion>-110.tar.zst`
 
 The candidate must be a signed `app.tekit` base APK with the installed Primary's signer. Primary rejects Android version code downgrades. It reads the product version from the APK's `assets/tekit-version.properties` and compares the three numeric components of its `major.minor.patch` value against `BuildConfig.PRODUCT_VERSION`. It accepts the current product version or a higher one. Daemon accepts the fixed Android version name `tekit` and code `110`. [SelfUpdate.kt](../../app/src/main/kotlin/app/tekit/primary/update/SelfUpdate.kt) · [UpdateHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt)
 
-`SelfUpdate` serializes requests. Before submitting one descriptor it saves `INSTALLING` with the candidate's product version, Android version code, APK digest and start time. The RPC deadline covers one 600-second installation window and 30 seconds for the reply. Primary records `INSTALLED` only when the receipt matches both the requested Android version code and the APK digest. A definite failure records `FAILED`. Cancellation, a protocol error, an uncertain RPC outcome or a failure to save `INSTALLED` leaves the record at `INSTALLING` for readback. [SelfUpdate.kt](../../app/src/main/kotlin/app/tekit/primary/update/SelfUpdate.kt)
+`SelfUpdate` rejects concurrent requests. It checks the saved phase before opening the archive. An `INSTALLING` or `INSTALLED` record reserves the target across process restarts while Primary checks the outcome. The Settings window owns volume selection and can cancel inspection. Before submitting the descriptor, Primary saves `INSTALLING` with the candidate's product version, Android version code, APK digest and start time. Primary's application scope then owns the transfer and outcome, even if Settings closes. The RPC deadline covers one 600-second installation window and 30 seconds for the reply. Primary records `INSTALLED` only when the receipt matches both the requested Android version code and the APK digest. A definite failure records `FAILED`. Cancellation, a protocol error, an uncertain RPC outcome or a failure to save `INSTALLED` leaves the record at `INSTALLING` for readback. [SelfUpdate.kt](../../app/src/main/kotlin/app/tekit/primary/update/SelfUpdate.kt)
 
 <a id="daemon-安装顺序与异常"></a>
 
@@ -104,8 +104,10 @@ Daemon requires an attached Primary session and its package and installer servic
 
 | Saved phase | Settlement |
 | --- | --- |
-| `INSTALLING` or `INSTALLED` | A confirmed target records `COMPLETE`. With a recorded start time, an unconfirmed target stays pending until the install window plus 60 seconds have elapsed. Recovery then records `FAILED` with the readback issue. |
+| `INSTALLING` or `INSTALLED` | A confirmed target records `COMPLETE`. An unconfirmed target stays pending for the install window plus 60 seconds from its recorded start time. A future start time allows at most one full window in the current process. When the deadline expires or the start time is missing, recovery records `FAILED` with the readback issue. |
 | `FAILED` | A later read confirming the target settles to `COMPLETE`. |
+
+If Primary cannot persist the readback result, it reports the error and retains the saved record. An I/O error while settling a pending target schedules one more check after five seconds. Process startup and Daemon attachment can also trigger recovery.
 
 <a id="升级与代码位置"></a>
 

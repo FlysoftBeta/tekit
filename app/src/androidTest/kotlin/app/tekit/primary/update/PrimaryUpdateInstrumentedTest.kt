@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import app.tekit.BuildConfig
+import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.bridge.IDaemonCallback
@@ -129,6 +130,8 @@ class PrimaryUpdateInstrumentedTest {
         }
         val summary = updateSummary(app, app.primaryRuntime.snapshot)
         assertTrue("Maintenance must show target $expectedProductVersion in $summary", expectedProductVersion in summary)
+        val expectedStatus = app.getString(if (mode == "stage") R.string.update_installing else R.string.update_complete)
+        assertTrue("Maintenance must show $expectedStatus in $summary", expectedStatus in summary)
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitPrimaryUpdate", result) })
     }
 
@@ -164,6 +167,7 @@ class PrimaryUpdateInstrumentedTest {
                 timeoutMs = SelfUpdate.DEFAULT_TIMEOUT_MS,
             )
             var pendingAtDispatch: UpdateState? = null
+            var dispatchCount = 0
             val service = object : IDaemonService.Default() {
                 private val binder = Binder()
 
@@ -175,7 +179,7 @@ class PrimaryUpdateInstrumentedTest {
                     file: ParcelFileDescriptor,
                     callback: IDaemonCallback,
                 ) {
-                    assertNull("Primary must dispatch once", pendingAtDispatch)
+                    dispatchCount++
                     assertEquals(Methods.UpdateInstall.name, method)
                     val params = Methods.UpdateInstall.decodeParams(WireJson.json.parseToJsonElement(paramsJson))
                     assertEquals(expectedRequest, params)
@@ -199,6 +203,10 @@ class PrimaryUpdateInstrumentedTest {
             assertTrue(result.unconfirmed)
             assertEquals(ErrorCode.DISCONNECTED, (result.failure as RpcException).code)
             val pending = checkNotNull(pendingAtDispatch) { "The receiver never consumed the update" }
+            val retry = update.applyPackage(archive) { error("Unexpected update volume $it") }
+            check(retry is SelfUpdateCompletion.Failed) { "Primary accepted a second update while verification was pending" }
+            assertFalse("Primary must reject the retry before dispatch", retry.unconfirmed)
+            assertEquals("Primary must dispatch only the original update", 1, dispatchCount)
             assertEquals(pending, record.state.update)
             val saved = savedState(app)
             assertEquals(pending, saved.update)

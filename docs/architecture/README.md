@@ -456,8 +456,10 @@ visible when Main User comes to the foreground.
 
 ## Installation update
 
-Primary verifies the candidate against its installed signing identity and rejects a lower Android
-version code or product version. It records the target product version, Android version code and APK digest. Daemon
+Primary accepts one update at a time. It verifies the candidate against its installed signing
+identity and rejects a lower Android version code or product version. It saves the target
+product version, Android version code and APK digest before dispatch. The saved target
+blocks a second submission until Primary confirms the result or records a failure. Daemon
 requires the fixed Android metadata and installs the APK in the selected Managed Profile.
 It reads back the installed metadata and APK contents before scheduling a
 replacement from that APK for the same profile. Companion installation and its catalogue

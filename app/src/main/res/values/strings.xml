@@ -179,8 +179,8 @@
     <string name="msg_update_volume_cancelled">未选择第 %1$d 卷，更新已取消</string>
 
     <string name="update_idle">更新：空闲</string>
-    <string name="update_installing">正在安装 Tekit 更新</string>
-    <string name="update_installed">等待确认 Tekit 更新</string>
+    <string name="update_installing">等待确认 Tekit 更新的安装结果</string>
+    <string name="update_installed">Tekit 更新已安装，等待验证</string>
     <string name="update_complete">Tekit 更新已完成</string>
     <string name="update_failed">Tekit 更新失败</string>
     <string name="update_summary_target">%1$s（目标版本 %2$s）</string>

@@ -163,4 +163,7 @@ data class UpdateState(
     /** Why a settled update did not complete; null while a run is open or after success. */
     val detail: String? = null,
     val targetProductVersion: String = "",
-)
+) {
+    val awaitingConfirmation: Boolean
+        get() = phase == UpdatePhase.INSTALLING || phase == UpdatePhase.INSTALLED
+}
