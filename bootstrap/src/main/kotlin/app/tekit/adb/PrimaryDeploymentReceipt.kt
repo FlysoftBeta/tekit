@@ -16,14 +16,25 @@ internal data class InstalledPrimaryApk(
         }
         return sha256
     }
+}
 
-    fun deploymentReceipt(primary: InstalledPrimary, expectedSha256: String): String {
-        val userId = primary.userId
-        if (sourceDir != primary.sourceDir) {
-            throw BootstrapFailure("The installed APK source directory changed for work profile user $userId")
-        }
-        val sha256 = requireMatchingStagedApk(userId, expectedSha256)
-        return "tekit-adb: primary-ready user=$userId versionCode=${BuildConfig.VERSION_CODE} sha256=$sha256 " +
-            "versionName=${BuildConfig.VERSION_NAME} productVersion=${BuildConfig.PRODUCT_VERSION}"
+internal fun primaryDeploymentReceipt(
+    primary: InstalledPrimary,
+    expectedSha256: String,
+    readInstalledPrimary: (Int) -> InstalledPrimaryApk,
+    verifyDeploymentGrantsAndProfile: () -> Unit,
+): String {
+    val userId = primary.userId
+    val installedApk = readInstalledPrimary(userId)
+    if (installedApk.sourceDir != primary.sourceDir) {
+        throw BootstrapFailure("The installed APK source directory changed for work profile user $userId")
     }
+    val sha256 = installedApk.requireMatchingStagedApk(userId, expectedSha256)
+    verifyDeploymentGrantsAndProfile()
+    // Android can replace the package while the grants and profile are being checked.
+    if (readInstalledPrimary(userId) != installedApk) {
+        throw BootstrapFailure("The installed APK changed during deployment verification for work profile user $userId")
+    }
+    return "tekit-adb: primary-ready user=$userId versionCode=${BuildConfig.VERSION_CODE} sha256=$sha256 " +
+        "versionName=${BuildConfig.VERSION_NAME} productVersion=${BuildConfig.PRODUCT_VERSION}"
 }

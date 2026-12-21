@@ -45,9 +45,23 @@ class PrimaryDeploymentReceiptTest {
         val replacement = files.newFile("replacement.apk").also { base.copyTo(it, overwrite = true) }
         val apk = InstalledPrimaryApk(replacement.path, hasSplitApks = false)
         val failure = assertThrows(BootstrapFailure::class.java) {
-            apk.deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
+            receipt(base, apk)
         }
         assertTrue(failure.message.orEmpty().contains("source directory changed"))
+    }
+
+    @Test
+    fun rejectsReplacementDuringGrantAndProfileChecks() {
+        val base = files.newFile("base.apk").apply { writeText("abc") }
+        val replacement = files.newFile("replacement.apk").also { base.copyTo(it, overwrite = true) }
+        var installed = InstalledPrimaryApk(base.path, hasSplitApks = false)
+
+        val failure = assertThrows(BootstrapFailure::class.java) {
+            primaryDeploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256, { installed }) {
+                installed = InstalledPrimaryApk(replacement.path, hasSplitApks = false)
+            }
+        }
+        assertTrue(failure.message.orEmpty().contains("installed APK changed during deployment verification"))
     }
 
     @Test
@@ -66,7 +80,7 @@ class PrimaryDeploymentReceiptTest {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         val failure = assertThrows(BootstrapFailure::class.java) {
             val apk = InstalledPrimaryApk(base.path, hasSplitApks = true)
-            apk.deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
+            receipt(base, apk)
         }
         assertTrue(failure.message.orEmpty().contains("single base APK"))
     }
@@ -78,9 +92,10 @@ class PrimaryDeploymentReceiptTest {
         assertTrue(failure.cause is IOException)
     }
 
-    private fun receipt(base: File): String =
-        InstalledPrimaryApk(base.path, hasSplitApks = false)
-            .deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
+    private fun receipt(
+        base: File,
+        installed: InstalledPrimaryApk = InstalledPrimaryApk(base.path, hasSplitApks = false),
+    ): String = primaryDeploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256, { installed }) {}
 
     private companion object {
         const val EXPECTED_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
