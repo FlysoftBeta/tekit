@@ -17,6 +17,8 @@ import app.tekit.R
 import app.tekit.primary.PrimaryCompanionConnection
 import app.tekit.protocol.describe
 import app.tekit.sharing.PrimarySharingView
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -46,6 +48,18 @@ internal fun rememberCompanionConnection(
         }
     }
     return connecting to connect
+}
+
+/** Checks the grant before opening the handoff while the requesting Settings window is eligible. */
+internal suspend fun connectAfterCompanionSetup(
+    canConnect: () -> Boolean,
+    readSharing: suspend () -> PrimarySharingView,
+    connect: (PrimarySharingView) -> Unit,
+) {
+    if (!canConnect()) return
+    val sharing = readSharing()
+    coroutineContext.ensureActive()
+    if (sharing == PrimarySharingView.Inactive && canConnect()) connect(sharing)
 }
 
 @get:StringRes

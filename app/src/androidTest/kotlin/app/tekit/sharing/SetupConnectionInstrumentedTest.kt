@@ -42,14 +42,17 @@ import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcError
 import app.tekit.sharing.SmokeDaemon.Companion.reply
+import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.DockOpenMode
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -67,6 +70,7 @@ import org.junit.rules.Timeout
 class SetupConnectionInstrumentedTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext.applicationContext as TekitApplication
+    private val runtime get() = app.primaryRuntime
     private val device by lazy { UiDevice.getInstance(instrumentation) }
 
     @get:Rule
@@ -76,20 +80,9 @@ class SetupConnectionInstrumentedTest {
     fun reinstallFromNetworkConnectsOnlyForTheForegroundRequest() = runBlocking {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("setupConnectionSmoke") == "true")
-        assertTrue("Setup connection smoke requires a debug Android 9 x86_64 emulator",
-            BuildConfig.DEBUG && Build.VERSION.SDK_INT == 28 && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" &&
-                (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"))
-        val profileUser = requireNotNull(arguments.getString("managedProfileUser")?.toIntOrNull())
-        assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
-        assertEquals(profileUser, currentUserId())
-        assertEquals(RuntimeRole.PRIMARY, app.role)
-        assertTrue(ManagementAuthority(app).primaryAllowed())
-        assertFalse(DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
+        val profileUser = requireDisposablePrimary(arguments)
 
-        val runtime = app.primaryRuntime
-        val intent = Intent(app, SettingsActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-        val settings = instrumentation.startActivitySync(intent) as SettingsActivity
+        val settings = openSettings()
         val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
         val handoffs = AtomicInteger()
         val launchedSettings = mutableListOf<SettingsActivity>()
@@ -169,12 +162,7 @@ class SetupConnectionInstrumentedTest {
                 assertEquals(expected, runtime.state)
                 assertEquals(expected, AppStateCodec.decode(file.readText()))
                 assertEquals(PrimarySharingView.Shared, runtime.statusSharing.view())
-                val grant = outgoingGrants().single()
-                assertTrue(grant.isReadPermission)
-                assertFalse(grant.isWritePermission)
-                val status = checkNotNull(parseStatusGrantPath(grant.uri.encodedPath.orEmpty()))
-                assertEquals(profileUser, status.userId)
-                assertEquals(status.token, runtime.statusSharing.connectionId())
+                assertReadOnlyGrant(profileUser)
                 assertEquals(VpnState.Stopped, VpnController.state.value)
                 verifyDockLosesDaemon(daemon)
             }
@@ -191,8 +179,170 @@ class SetupConnectionInstrumentedTest {
                 assertFalse(DaemonRegistry.isConnected())
             }
         }
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitSetupConnection", "passed") })
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitDockSessionLoss", "passed") })
+        reportPassed("tekitSetupConnection")
+        reportPassed("tekitDockSessionLoss")
+    }
+
+    @Test
+    fun rejectedRetryLeavesFirstSetupPending() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("prepareFirstSetupSmoke") == "true")
+        requireDisposablePrimary(arguments)
+
+        val settings = openSettings()
+        try {
+            awaitText(R.string.tab_network)
+            val removed = runtime.state
+            assertFalse(removed.companionInstalled)
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, removed.companionSetupIntent)
+            assertEquals(DockOpenMode.OFF, removed.dockOpenMode)
+            assertState(removed)
+            assertDisconnectedCompanion()
+
+            SetupDaemon(app.cacheDir, instrumentation.context.packageName).use { daemon ->
+                DaemonRegistry.attach(daemon)
+                withTimeout(WAIT_MS) { runtime.snapshotFlow.first { it.daemonReady } }
+                val attempt = async { runtime.companionSetup.retry() }
+                val response = daemon.nextSetup()
+                val pending = removed.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
+                assertState(pending)
+                reply(response, Methods.CompanionSetup, CompanionSetupResult(listOf(
+                    CompanionSetupFailure(RpcError(ErrorCode.UNAVAILABLE, REJECTED_FIRST_SETUP)),
+                )))
+                assertTrue(withTimeout(WAIT_MS) { attempt.await() }?.contains(REJECTED_FIRST_SETUP) == true)
+                withTimeout(WAIT_MS) { runtime.companionSetup.operation.first { it == null } }
+                assertEquals(1, daemon.setupCalls.get())
+                assertState(pending)
+                assertDisconnectedCompanion()
+            }
+            assertFalse(DaemonRegistry.isConnected())
+        } finally {
+            instrumentation.runOnMainSync { settings.finish() }
+        }
+        reportPassed("tekitFirstSetupPending")
+    }
+
+    @Test
+    fun firstAutomaticSetupConnectsFromResumedSettings() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("firstSetupConnectionSmoke") == "true")
+        val profileUser = requireDisposablePrimary(arguments)
+
+        val settings = openSettings()
+        val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
+        val connections = mutableListOf<PrimaryConnectionActivity>()
+        val handoffs = AtomicInteger()
+        val monitor = ActivityLifecycleCallback { activity, stage ->
+            if (activity is PrimaryConnectionActivity && stage == Stage.PRE_ON_CREATE) {
+                connections.add(activity)
+                if (activity.intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)) handoffs.incrementAndGet()
+            }
+        }
+        fun awaitSettingsResumed() = awaitActivityStage {
+            settings.hasWindowFocus() && lifecycle.getActivitiesInStage(Stage.RESUMED).any { it === settings }
+        }
+
+        var monitoring = false
+        try {
+            awaitText(R.string.tab_network)
+            awaitSettingsResumed()
+            val pending = runtime.state
+            assertFalse(pending.companionInstalled)
+            assertEquals(CompanionSetupIntent.PENDING, pending.companionSetupIntent)
+            assertState(pending)
+            assertDisconnectedCompanion()
+            instrumentation.runOnMainSync { lifecycle.addLifecycleCallback(monitor) }
+            monitoring = true
+
+            SetupDaemon(app.cacheDir, instrumentation.context.packageName).use { daemon ->
+                DaemonRegistry.attach(daemon)
+                val response = daemon.nextSetup()
+                assertEquals(CompanionOperation.SETUP, runtime.companionSetup.operation.value)
+                assertState(pending)
+                assertDisconnectedCompanion()
+                awaitSettingsResumed()
+                assertEquals(0, handoffs.get())
+                reply(response, Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+
+                val session = withTimeout(WAIT_MS) { runtime.companionSession.first { it != null } }
+                awaitSettingsResumed()
+                awaitText(R.string.tab_network).click()
+                awaitText(R.string.companion_connection_connected)
+                assertEquals(session, runtime.companionSession.value)
+                assertEquals(1, handoffs.get())
+                assertEquals(1, daemon.setupCalls.get())
+                val installed = pending.copy(companionInstalled = true, companionSetupIntent = CompanionSetupIntent.DONE)
+                assertState(installed)
+                assertEquals(PrimarySharingView.Shared, runtime.statusSharing.view())
+                assertReadOnlyGrant(profileUser)
+                assertEquals(VpnState.Stopped, VpnController.state.value)
+
+                awaitText(R.string.status_sharing_outgoing, enabledAction = true).click()
+                awaitText(R.string.status_sharing_revoke, enabledAction = true).click()
+                awaitText(R.string.status_sharing_unpaired)
+                withTimeout(WAIT_MS) { runtime.companionSession.first { it == null } }
+                assertDisconnectedCompanion()
+                assertState(installed)
+                assertEquals(1, handoffs.get())
+            }
+            assertFalse(DaemonRegistry.isConnected())
+        } finally {
+            instrumentation.runOnMainSync {
+                lifecycle.removeLifecycleCallback(monitor)
+                connections.forEach { it.finish() }
+                settings.finish()
+            }
+            if (monitoring) {
+                assertTrue("The smoke connection must be revoked", runtime.statusSharing.revoke())
+                withTimeout(WAIT_MS) { runtime.companionSession.first { it == null } }
+                assertDisconnectedCompanion()
+            }
+        }
+        reportPassed("tekitFirstSetupConnection")
+    }
+
+    private fun requireDisposablePrimary(arguments: Bundle): Int {
+        assertTrue("Setup connection smoke requires a debug Android 9 x86_64 emulator",
+            BuildConfig.DEBUG && Build.VERSION.SDK_INT == 28 && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" &&
+                (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"))
+        val profileUser = requireNotNull(arguments.getString("managedProfileUser")?.toIntOrNull())
+        assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
+        assertEquals(profileUser, currentUserId())
+        assertEquals(RuntimeRole.PRIMARY, app.role)
+        assertTrue(ManagementAuthority(app).primaryAllowed())
+        assertFalse(DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
+        return profileUser
+    }
+
+    private fun openSettings() = instrumentation.startActivitySync(
+        Intent(app, SettingsActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+    ) as SettingsActivity
+
+    private fun assertState(expected: AppState) {
+        val file = app.createDeviceProtectedStorageContext().filesDir.resolve(AppStateStore.FILE_NAME)
+        assertTrue(runtime.configLoaded)
+        assertEquals(expected, AppStateCodec.decode(file.readText()))
+        assertEquals(expected, runtime.state)
+    }
+
+    private fun assertDisconnectedCompanion() {
+        assertNull(runtime.companionSession.value)
+        assertEquals(PrimarySharingView.Inactive, runtime.statusSharing.view())
+        assertTrue(outgoingGrants().isEmpty())
+    }
+
+    private fun assertReadOnlyGrant(profileUser: Int) {
+        val grant = outgoingGrants().single()
+        assertTrue(grant.isReadPermission)
+        assertFalse(grant.isWritePermission)
+        val status = checkNotNull(parseStatusGrantPath(grant.uri.encodedPath.orEmpty()))
+        assertEquals(profileUser, status.userId)
+        assertEquals(status.token, runtime.statusSharing.connectionId())
+    }
+
+    private fun reportPassed(marker: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString(marker, "passed") })
     }
 
     private suspend fun verifyDockLosesDaemon(daemon: SetupDaemon) {
@@ -347,6 +497,7 @@ class SetupConnectionInstrumentedTest {
 
     private companion object {
         const val WAIT_MS = 15_000L
+        const val REJECTED_FIRST_SETUP = "Smoke fixture did not confirm Companion setup"
         const val DOCK_TASK_ID = 43
         const val DOCK_TASK_LABEL = "Dock smoke task"
         const val SNAPSHOT_WIDTH = 32

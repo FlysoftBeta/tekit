@@ -36,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -47,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.ipc.DaemonCommand
 import app.tekit.currentUserId
 import app.tekit.InstallActivity
@@ -59,8 +61,10 @@ import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
 import app.tekit.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
@@ -108,6 +112,21 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     }
 
     val (connectingCompanion, connectCompanion) = rememberCompanionConnection(snackbarHostState)
+    val currentConnectCompanion by rememberUpdatedState(connectCompanion)
+    LaunchedEffect(runtime, lifecycle, ui) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            runtime.companionSetup.automaticConnectionOffers.collect { generation ->
+                connectAfterCompanionSetup(
+                    canConnect = {
+                        !ui.busy && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                            runtime.companionSetup.canConnectAfterAutomaticSetup(generation)
+                    },
+                    readSharing = { withContext(Dispatchers.IO) { runtime.statusSharing.view() } },
+                    connect = { currentConnectCompanion(it) },
+                )
+            }
+        }
+    }
     val installAndConnectCompanion: () -> Unit = {
         ui.maintenance.installAndConnectCompanion(lifecycle, connectCompanion)
     }

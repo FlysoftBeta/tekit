@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 internal enum class CompanionOperation { SETUP, REMOVE }
@@ -46,6 +48,17 @@ internal class PrimaryCompanionSetup(
     private var companionObservedAfterRemoval = false
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
+    private val connectionOffers = Channel<Long>()
+
+    /** One offer to a waiting Settings window. Without a receiver the offer expires. */
+    val automaticConnectionOffers = connectionOffers.receiveAsFlow()
+
+    val canConnectAfterSetup: Boolean
+        get() = record.state.companionInstalled && companionSession.value == null && operation.value == null
+
+    fun canConnectAfterAutomaticSetup(generation: Long): Boolean =
+        canConnectAfterSetup && record.state.companionSetupIntent == CompanionSetupIntent.DONE &&
+            daemonSession.hasLiveReadyAttachment() && daemonSession.readyAttachment()?.generation == generation
 
     /** Called after Primary publishes its settled configuration. */
     fun observeConnection() {
@@ -84,11 +97,16 @@ internal class PrimaryCompanionSetup(
     }
 
     /** Reserves the operation under the record lock before the lazy job can start. */
-    private fun <T : Job> T.reserve(kind: CompanionOperation): T = apply {
+    private fun <T : Job> T.reserve(kind: CompanionOperation, onSuccess: () -> Unit = {}): T = apply {
         mutableOperation.value = kind
         // Only this completion handler releases the reservation. Until then, admission rejects
         // a replacement. The handler also runs if cancellation prevents the job from starting.
-        invokeOnCompletion { record.withStateLock { mutableOperation.value = null } }
+        invokeOnCompletion { failure ->
+            record.withStateLock {
+                mutableOperation.value = null
+                if (failure == null) onSuccess()
+            }
+        }
     }
 
     fun onDaemonReady(attachment: Attachment) {
@@ -100,12 +118,18 @@ internal class PrimaryCompanionSetup(
                 return@withStateLock null
             }
             requested = true
+            val firstInstallationAtAdmission = awaitsFirstInstallation()
+            var confirmedFirstInstallation = false
             scope.launch(start = CoroutineStart.LAZY) {
-                runSetup(attachment)?.let { message ->
+                runSetup(attachment) { confirmedFirstInstallation = firstInstallationAtAdmission }?.let { message ->
                     Log.w(TAG, message)
                     reportError(message, attachment)
                 }
-            }.reserve(CompanionOperation.SETUP)
+            }.reserve(CompanionOperation.SETUP) {
+                if (confirmedFirstInstallation && canConnectAfterAutomaticSetup(attachment.generation)) {
+                    connectionOffers.trySend(attachment.generation)
+                }
+            }
         }
         job?.start()
     }
@@ -196,7 +220,11 @@ internal class PrimaryCompanionSetup(
         }
     }
 
-    private suspend fun runSetup(attachment: Attachment): String? {
+    private fun awaitsFirstInstallation(): Boolean =
+        record.state.companionSetupIntent == CompanionSetupIntent.PENDING &&
+            !record.state.companionInstalled && companionSession.value == null
+
+    private suspend fun runSetup(attachment: Attachment, onFirstInstallation: (() -> Unit)? = null): String? {
         val result = try {
             daemonSession.clientFor(attachment).call(Methods.CompanionSetup, Unit, COMPANION_SETUP_TIMEOUT_MS)
         } catch (failure: CancellationException) {
@@ -211,7 +239,9 @@ internal class PrimaryCompanionSetup(
                     if (daemonSession.readyAttachment() !== attachment) {
                         return@withStateLock "daemon 连接已变化，无法确认域外 Companion 设置"
                     }
+                    val onConfirmed = onFirstInstallation?.takeIf { awaitsFirstInstallation() }
                     record.persist { CompanionSetupTrigger.afterResult(it, result) }
+                    onConfirmed?.invoke()
                     null
                 }
             }

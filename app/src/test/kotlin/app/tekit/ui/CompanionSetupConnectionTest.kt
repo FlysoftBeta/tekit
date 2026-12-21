@@ -1,11 +1,12 @@
 package app.tekit.ui
 
 import app.tekit.sharing.PrimarySharingView
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -65,9 +66,14 @@ class CompanionSetupConnectionTest {
     @Test
     fun cancellingTheRequestDuringTheGrantReadSkipsTheHandoff() = runBlocking {
         val attempt = SetupAttempt()
-        val request = launch(start = CoroutineStart.UNDISPATCHED) { attempt.run { awaitCancellation() } }
+        val read = CompletableDeferred<PrimarySharingView>()
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            attempt.run { withContext(NonCancellable) { read.await() } }
+        }
 
-        request.cancelAndJoin()
+        request.cancel()
+        read.complete(PrimarySharingView.Inactive)
+        request.join()
 
         assertEquals(listOf("retry", "setup complete", "read grant"), attempt.events)
     }

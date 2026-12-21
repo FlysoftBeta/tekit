@@ -836,12 +836,20 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         'LiveAccessibilityBinding', 'SingleHandoffQuery'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
     const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
-    const setupOnly = `${report('SetupConnection')}\r\n${passingTest.replace(testClass, setupClass)}`;
+    const setupTest = passingTest.replace(testClass, setupClass);
+    const setupOnly = `${report('SetupConnection')}\r\n${setupTest}`;
     const passingSetup = `${report('DockSessionLoss')}\r\n${setupOnly}`;
+    const passingPending = `${report('FirstSetupPending')}\r\n${setupTest}`;
+    const passingConnection = `${report('FirstSetupConnection')}\r\n${setupTest}`;
     const homeClass = 'app.tekit.sharing.DockHomeInstrumentedTest';
     const homeTest = passingTest.replace(testClass, homeClass);
     const passingRemoval = `${report('DockHomeRemoval')}\r\n${homeTest}`;
     const passingHomeRestart = `${report('DockHomeRestart')}\r\n${homeTest}`;
+    const primaryRun = (name, test, flag, reply) => [name, [
+        'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+        '-e', 'managedProfileUser', profileUser, '-e', flag, 'true',
+        '-e', 'class', test, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ], reply, testTimeout];
     const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
     const broadcast = (action) => [
         'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
@@ -855,6 +863,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         vpnSmoke = true, hostInstall = false, omitPrepared = false, delayedTransitions = false, onReply = on,
         disableReply = broadcastOk, offReply = off, restartReply = passingRestart, restartCode = 0, failure, stoppedAt,
         setupReply = passingSetup, removalReply = passingRemoval, homeRestartReply = passingHomeRestart,
+        pendingReply = passingPending, connectionReply = passingConnection,
     } = {}) {
         const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
             ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
@@ -878,18 +887,11 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
                 ['read stopped', broadcast('READ'), offReply],
                 ['restart', [...start, '-e', 'companionRestart', 'true', ...target], restartReply, testTimeout, restartCode],
             ] : [
-                ['setup', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-                    '-e', 'managedProfileUser', profileUser, '-e', 'setupConnectionSmoke', 'true',
-                    '-e', 'class', setupClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
-                setupReply, testTimeout],
-                ['home removal', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-                    '-e', 'managedProfileUser', profileUser, '-e', 'dockHomeSmoke', 'true',
-                    '-e', 'class', homeClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
-                removalReply, testTimeout],
-                ['home restart', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-                    '-e', 'managedProfileUser', profileUser, '-e', 'dockHomeRestart', 'true',
-                    '-e', 'class', homeClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
-                homeRestartReply, testTimeout],
+                primaryRun('setup', setupClass, 'setupConnectionSmoke', setupReply),
+                primaryRun('home removal', homeClass, 'dockHomeSmoke', removalReply),
+                primaryRun('home restart', homeClass, 'dockHomeRestart', homeRestartReply),
+                primaryRun('pending setup', setupClass, 'prepareFirstSetupSmoke', pendingReply),
+                primaryRun('first connection', setupClass, 'firstSetupConnectionSmoke', connectionReply),
             ]),
         ];
         let calls = 0;
@@ -923,6 +925,10 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         stoppedAt: 'home removal' });
     await exercise({ vpnSmoke: false, homeRestartReply: passingRemoval, failure: /tekitDockHomeRestart=passed/,
         stoppedAt: 'home restart' });
+    await exercise({ vpnSmoke: false, pendingReply: passingSetup, failure: /tekitFirstSetupPending=passed/,
+        stoppedAt: 'pending setup' });
+    await exercise({ vpnSmoke: false, connectionReply: passingPending, failure: /tekitFirstSetupConnection=passed/,
+        stoppedAt: 'first connection' });
     await exercise({ delayedTransitions: true });
     await exercise({ hostInstall: true });
     await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });

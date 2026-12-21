@@ -789,6 +789,8 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
         ]);
         await runPrimary('DockHomeInstrumentedTest', 'dockHomeSmoke', ['tekitDockHomeRemoval=passed']);
         await runPrimary('DockHomeInstrumentedTest', 'dockHomeRestart', ['tekitDockHomeRestart=passed']);
+        await runPrimary('SetupConnectionInstrumentedTest', 'prepareFirstSetupSmoke', ['tekitFirstSetupPending=passed']);
+        await runPrimary('SetupConnectionInstrumentedTest', 'firstSetupConnectionSmoke', ['tekitFirstSetupConnection=passed']);
         return;
     }
 

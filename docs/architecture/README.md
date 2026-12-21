@@ -60,8 +60,9 @@ and Dock tasks even while the Binder is alive.
 
 ### Companion connection
 
-**Connect Companion** on Primary's Network page sends one implicit activity intent through
-Android's parent-profile forwarder. Companion verifies the package and selected profile,
+Primary's foreground Settings window starts the connection after first setup or when the user
+chooses **Connect Companion**. Android's parent-profile forwarder delivers one implicit activity
+intent to Companion. Companion verifies the package and selected profile,
 persists URI read access and establishes the connection without another tekit prompt. Both
 sides check their management authority and the work profile pointer.
 
@@ -210,9 +211,12 @@ receive installer configuration. Records with the field absent are read as `DONE
 | `MANUAL_ONLY` | Setup requires an explicit user request. Primary persists this intent before requesting Companion removal, independently of the package's actual installation state. |
 
 When the user selects **Install and connect** on Network or Maintenance, Primary saves
-`PENDING` and runs setup on the ready Daemon session. After confirmed setup, the foreground
-request starts the direct connection if there is no live session or existing grant. Background
-setup ends with its installation result.
+`PENDING` and runs setup on the ready Daemon session. First-time automatic setup and explicit
+setup share the foreground connection handoff. Both require a confirmed installation, an idle
+setup controller and an inactive grant with no live session. Background completion saves the
+installation result without queuing a launch. An automatic setup for an already confirmed
+installation leaves the connection choice intact.
+
 Primary separately records confirmed Companion installation after successful setup or an
 authenticated live connection. Losing the connection leaves the record available for Dock
 settings. Confirmed removal clears the record and changes Home mode to Off.

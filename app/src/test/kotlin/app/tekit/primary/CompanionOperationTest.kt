@@ -29,6 +29,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -52,6 +53,7 @@ class CompanionOperationTest {
     @Test
     fun `automatic setup stays reserved until the confirmed result is saved after an IO failure`() =
         withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING)) { fixture, controller ->
+            val offers = observeConnectionOffers(controller)
             assertNull(controller.operation.value)
             val daemon = fixture.attachReady(1)
             val setup = daemon.next(Methods.CompanionSetup)
@@ -65,6 +67,7 @@ class CompanionOperationTest {
             assertEquals(CompanionOperation.SETUP, controller.operation.value)
             assertEquals(CompanionSetupIntent.PENDING, savedIntent())
             assertFalse(savedState().companionInstalled)
+            assertTrue(offers.isEmpty())
 
             unblockRecordWrites(blocker)
             advanceTimeBy(1)
@@ -73,7 +76,59 @@ class CompanionOperationTest {
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
             assertTrue(savedState().companionInstalled)
             assertTrue(daemon.calls.tryReceive().isFailure)
+            assertEquals(listOf(1L), offers)
+            assertTrue(controller.canConnectAfterAutomaticSetup(1))
+
+            fixture.attachReady(2)
+            runCurrent()
+            assertEquals(listOf(1L), offers)
+            assertFalse(controller.canConnectAfterAutomaticSetup(1))
         }
+
+    @Test
+    fun `automatic setup completed without a waiting window offers no connection on return`() =
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING)) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+
+            val offers = observeConnectionOffers(controller)
+            runCurrent()
+            assertTrue(offers.isEmpty())
+        }
+
+    @Test
+    fun `automatic setup for a known Companion installation offers no connection`() =
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING, companionInstalled = true)) { fixture, controller ->
+            val offers = observeConnectionOffers(controller)
+            val daemon = fixture.attachReady(1)
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertTrue(offers.isEmpty())
+        }
+
+    @Test
+    fun `a peer that connects then disconnects during automatic setup prevents the offer`() {
+        val sessions = MutableStateFlow<CompanionSession?>(null)
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING), sessions) { fixture, controller ->
+            controller.observeConnection()
+            val offers = observeConnectionOffers(controller)
+            val daemon = fixture.attachReady(1)
+            val setup = daemon.next(Methods.CompanionSetup)
+            sessions.value = CompanionSession(1L, false)
+            runCurrent()
+            assertTrue(savedState().companionInstalled)
+            sessions.value = null
+
+            setup.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertTrue(offers.isEmpty())
+        }
+    }
 
     @Test
     fun `manual setup is visible before dispatch and clears after an RPC failure`() = withController { fixture, controller ->
@@ -166,6 +221,7 @@ class CompanionOperationTest {
 
     @Test
     fun `removal outlives its page and excludes setup and a second removal`() = withController { fixture, controller ->
+        val offers = observeConnectionOffers(controller)
         val daemon = fixture.attachReady(1)
         val page = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
         assertEquals(CompanionOperation.REMOVE, controller.operation.value)
@@ -187,6 +243,8 @@ class CompanionOperationTest {
         assertNull(setup.await())
         assertNull(controller.operation.value)
         assertEquals(CompanionSetupIntent.DONE, savedIntent())
+        runCurrent()
+        assertTrue(offers.isEmpty())
     }
 
     @Test
@@ -552,6 +610,17 @@ class CompanionOperationTest {
     private fun savedState(): AppState = AppStateCodec.decode(stateFile.readText())
 
     private fun savedIntent(): CompanionSetupIntent = savedState().companionSetupIntent
+
+    private fun TestScope.observeConnectionOffers(controller: PrimaryCompanionSetup): List<Long> {
+        val offers = mutableListOf<Long>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.automaticConnectionOffers.collect { generation ->
+                assertNull(controller.operation.value)
+                offers += generation
+            }
+        }
+        return offers
+    }
 
     private suspend fun PrimaryCompanionSetup.completeRemoval(daemon: FakeDaemon) = coroutineScope {
         val removal = async(start = CoroutineStart.UNDISPATCHED) { remove() }

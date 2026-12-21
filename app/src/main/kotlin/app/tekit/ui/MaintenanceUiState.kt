@@ -186,10 +186,7 @@ internal class MaintenanceUiState(
                     showSetupResult = { error ->
                         showMessage(error ?: context.getString(R.string.companion_setup_complete))
                     },
-                    canConnect = {
-                        foregroundRequest && runtime.snapshot.state.companionInstalled &&
-                            runtime.companionSession.value == null && runtime.companionSetup.operation.value == null
-                    },
+                    canConnect = { foregroundRequest && runtime.companionSetup.canConnectAfterSetup },
                     readSharing = { withContext(Dispatchers.IO) { runtime.statusSharing.view() } },
                     connect = connect,
                 )
@@ -242,9 +239,5 @@ internal suspend fun runCompanionSetupAndConnect(
     val error = retry()
     coroutineContext.ensureActive()
     showSetupResult(error)
-    if (error != null || !canConnect()) return
-
-    val sharing = readSharing()
-    coroutineContext.ensureActive()
-    if (sharing == PrimarySharingView.Inactive && canConnect()) connect(sharing)
+    if (error == null) connectAfterCompanionSetup(canConnect, readSharing, connect)
 }

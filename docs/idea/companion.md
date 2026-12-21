@@ -26,7 +26,7 @@ Companion requires an active tekit Device Owner or Profile Owner in Main User wi
 
 ## Connect Companion
 
-On Primary's Network page, tap **Connect Companion** (连接 Companion). Android opens Companion in Main User. Companion accepts the handoff and reads Primary's saved preferences over the same connection without another tekit prompt. If the connection drops, Companion retries while it retains access.
+Keep Primary's Settings open during first setup so it can connect Companion as soon as installation succeeds. To connect later, tap **Connect Companion** (连接 Companion) on Primary's Network page. Android opens Companion in Main User. Companion accepts the handoff and reads Primary's saved preferences over the same connection without another tekit prompt. If the connection drops, Companion retries while it retains access.
 
 Network shows installation and connection separately. A disconnected Companion can still be installed. If Companion is missing or broken, choose **Install and connect** or **Reinstall and connect** on Network or Maintenance when Daemon is ready. Keep Settings in the foreground so it can open the connection after setup succeeds. If you leave Settings, use **Connect Companion** when you return.
 
