@@ -133,7 +133,25 @@ class CompanionOperationTest {
     }
 
     @Test
-    fun `automatic setup expires its handoff when Daemon changes during the grant read`() {
+    fun `automatic setup offers a connection when Daemon dies after the record is saved`() {
+        lateinit var daemon: FakeDaemon
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING),
+            onPublish = { if (it.companionSetupIntent == CompanionSetupIntent.DONE) daemon.binderAlive = false },
+        ) { fixture, controller ->
+            val offers = observeConnectionOffers(controller)
+            daemon = fixture.attachReady(1)
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            runCurrent()
+
+            assertTrue(savedState().companionInstalled)
+            assertFalse(daemon.binderAlive)
+            assertEquals(listOf(PrimarySharingView.Inactive), offers)
+        }
+    }
+
+    @Test
+    fun `automatic setup offers a connection when Daemon changes during the grant read`() {
         lateinit var replaceDaemon: () -> Unit
         var reads = 0
         withController(
@@ -152,7 +170,109 @@ class CompanionOperationTest {
 
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
             assertEquals(1, reads)
-            assertTrue(offers.isEmpty())
+            assertEquals(listOf(PrimarySharingView.Inactive), offers)
+        }
+    }
+
+    @Test
+    fun `explicit setup offers a connection after Daemon replacement before the grant read`() =
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) {
+                controller.retry(
+                    onInstalled = { fixture.attach(FakeDaemon(), 2) },
+                    windowEligible = { true },
+                )
+            }
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+
+            assertEquals(CompanionSetupCompletion.Completed(PrimarySharingView.Inactive), setup.await())
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertTrue(savedState().companionInstalled)
+        }
+
+    @Test
+    fun `a peer that connects then disconnects during explicit setup prevents the offer`() {
+        var lastPeer = 0L
+        val sessions = MutableStateFlow<CompanionSession?>(null)
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
+            sessions = sessions,
+            lastSessionId = { lastPeer },
+        ) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry(windowEligible = { true }) }
+            val call = daemon.next(Methods.CompanionSetup)
+
+            sessions.value = CompanionSession(++lastPeer, false)
+            sessions.value = null
+            call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+
+            assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
+            assertEquals(CompanionSetupIntent.DONE, savedIntent())
+        }
+    }
+
+    @Test
+    fun `a newer setup that settles during the grant read invalidates the older offer`() {
+        lateinit var completeNewerSetup: () -> Unit
+        var reads = 0
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
+            readSharing = {
+                reads++
+                completeNewerSetup()
+                PrimarySharingView.Inactive
+            },
+        ) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            completeNewerSetup = {
+                val laterSetup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+                runCurrent()
+                daemon.calls.tryReceive().getOrThrow().also { call ->
+                    assertEquals(Methods.CompanionSetup.name, call.name)
+                    call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+                }
+                runCurrent()
+                assertEquals(CompanionSetupCompletion.Completed(null), laterSetup.getCompleted())
+                assertNull(controller.operation.value)
+                assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            }
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry(windowEligible = { true }) }
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+
+            assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
+            assertEquals(1, reads)
+        }
+    }
+
+    @Test
+    fun `a new installation cannot inherit a previous installation's handoff`() {
+        lateinit var replaceInstallation: () -> Unit
+        withController(
+            initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
+            readSharing = {
+                replaceInstallation()
+                PrimarySharingView.Inactive
+            },
+        ) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            replaceInstallation = {
+                for (installed in listOf(false, true)) {
+                    controller.refreshInstallation()
+                    runCurrent()
+                    val call = daemon.calls.tryReceive().getOrThrow()
+                    assertEquals(Methods.CompanionInstalled.name, call.name)
+                    call.success(Methods.CompanionInstalled, installed)
+                    runCurrent()
+                    assertEquals(installed, savedState().companionInstalled)
+                }
+            }
+            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry(windowEligible = { true }) }
+            daemon.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+
+            assertEquals(CompanionSetupCompletion.Completed(null), setup.await())
+            assertTrue(savedState().companionInstalled)
         }
     }
 
@@ -387,9 +507,14 @@ class CompanionOperationTest {
 
     @Test
     fun `confirmed setup cannot save on a replacement ready attachment after a write failure`() =
-        withController { fixture, controller ->
+        withController(readSharing = { error("An unsettled setup must not read the grant") }) { fixture, controller ->
             val original = fixture.attachReady(1)
-            val setup = async(start = CoroutineStart.UNDISPATCHED) { controller.retry() }
+            val setup = async(start = CoroutineStart.UNDISPATCHED) {
+                controller.retry(
+                    onInstalled = { error("An unsettled setup must not report success") },
+                    windowEligible = { true },
+                )
+            }
             val call = original.next(Methods.CompanionSetup)
             val blocker = blockRecordWrites()
             call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))

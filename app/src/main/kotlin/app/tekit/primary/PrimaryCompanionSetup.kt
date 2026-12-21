@@ -70,34 +70,43 @@ internal class PrimaryCompanionSetup(
     private var requested = false
     private var removedCompanionSessionId: Long? = null
     private var companionObservedAfterRemoval = false
+    // The candidate's identity ties an offer to the operation that reserved it.
+    private class ConnectionCandidate(val lastSessionId: Long)
+    // The foreground window checks the published candidate without waiting for disk writes.
+    @Volatile
+    private var latestConnectionCandidate: ConnectionCandidate? = null
     private class InstallationRead(val attachment: Attachment, val lastSessionId: Long)
     private var installationRead: InstallationRead? = null
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
-    private val handoffCandidates = Channel<Attachment>()
+    private val handoffCandidates = Channel<ConnectionCandidate>()
     private val workerContext = scope.coroutineContext.minusKey(Job)
 
     /** One offer to a waiting Settings window. Without a receiver the offer expires. */
     fun automaticConnectionOffers(windowEligible: () -> Boolean): Flow<PrimarySharingView> =
         handoffCandidates.receiveAsFlow().mapNotNull { connectionAfterSetup(it, windowEligible) }
 
-    private fun canOfferConnection(attachment: Attachment): Boolean {
+    private fun connectionCandidate(): ConnectionCandidate? {
+        val lastPeer = lastSessionId()
+        return if (companionSession.value == null) ConnectionCandidate(lastPeer) else null
+    }
+
+    private fun canOfferConnection(candidate: ConnectionCandidate): Boolean {
         val state = record.state
         return state.companionInstalled && state.companionSetupIntent == CompanionSetupIntent.DONE &&
-            canReadInstallation(attachment)
+            operation.value == null && companionSession.value == null &&
+            lastSessionId() == candidate.lastSessionId && latestConnectionCandidate === candidate
     }
 
     private suspend fun connectionAfterSetup(
-        attachment: Attachment,
+        candidate: ConnectionCandidate,
         windowEligible: () -> Boolean,
     ): PrimarySharingView? {
-        val lastPeer = lastSessionId()
-        if (!windowEligible() || !canOfferConnection(attachment)) return null
+        if (!windowEligible() || !canOfferConnection(candidate)) return null
         val sharing = withContext(workerContext) { readSharing() }
         currentCoroutineContext().ensureActive()
         return sharing.takeIf {
-            it == PrimarySharingView.Inactive && windowEligible() && canOfferConnection(attachment) &&
-                lastPeer == lastSessionId()
+            it == PrimarySharingView.Inactive && windowEligible() && canOfferConnection(candidate)
         }
     }
 
@@ -134,6 +143,7 @@ internal class PrimaryCompanionSetup(
                     if (installationRead !== read || !canReadInstallation(read.attachment) ||
                         read.lastSessionId != lastSessionId()
                     ) return@withStateLock
+                    if (!installed) latestConnectionCandidate = null
                     val state = record.state
                     val dockMode = if (!installed && state.dockOpenMode == DockOpenMode.HOME) {
                         DockOpenMode.OFF
@@ -185,8 +195,13 @@ internal class PrimaryCompanionSetup(
     }
 
     /** Reserves the operation under the record lock before the lazy job can start. */
-    private fun <T : Job> T.reserve(kind: CompanionOperation, onSuccess: () -> Unit = {}): T = apply {
+    private fun <T : Job> T.reserve(
+        kind: CompanionOperation,
+        connectionCandidate: ConnectionCandidate? = null,
+        onSuccess: () -> Unit = {},
+    ): T = apply {
         installationRead = null
+        latestConnectionCandidate = connectionCandidate
         mutableOperation.value = kind
         // Only this completion handler releases the reservation. Until then, admission rejects
         // a replacement. The handler also runs if cancellation prevents the job from starting.
@@ -207,17 +222,16 @@ internal class PrimaryCompanionSetup(
                 return@withStateLock null
             }
             requested = true
-            val firstInstallationAtAdmission = awaitsFirstInstallation()
-            val previousPeer = lastSessionId()
+            val candidate = connectionCandidate()?.takeIf { awaitsFirstInstallation() }
             var confirmedFirstInstallation = false
             scope.launch(start = CoroutineStart.LAZY) {
-                runSetup(attachment) { confirmedFirstInstallation = firstInstallationAtAdmission }?.let { message ->
+                runSetup(attachment) { confirmedFirstInstallation = true }?.let { message ->
                     Log.w(TAG, message)
                     reportError(message, attachment)
                 }
-            }.reserve(CompanionOperation.SETUP) {
-                if (confirmedFirstInstallation && canOfferConnection(attachment) && lastSessionId() == previousPeer) {
-                    handoffCandidates.trySend(attachment)
+            }.reserve(CompanionOperation.SETUP, candidate) {
+                if (confirmedFirstInstallation && candidate != null && canOfferConnection(candidate)) {
+                    handoffCandidates.trySend(candidate)
                 }
             }
         }
@@ -229,7 +243,7 @@ internal class PrimaryCompanionSetup(
         onInstalled: () -> Unit = {},
         windowEligible: () -> Boolean = { false },
     ): CompanionSetupCompletion {
-        val (attachment, setup) = try {
+        val (setup, candidate) = try {
             withContext(workerContext) {
                 val admitted = record.withStateLock {
                     val attachment = daemonSession.requireReadyAttachment()
@@ -241,6 +255,7 @@ internal class PrimaryCompanionSetup(
                         )
                         null -> Unit
                     }
+                    val candidate = connectionCandidate()
                     try {
                         record.persist(CompanionSetupTrigger::retry)
                     } catch (failure: RuntimeException) {
@@ -248,11 +263,11 @@ internal class PrimaryCompanionSetup(
                     }
                     requested = true
                     val setup = scope.async(start = CoroutineStart.LAZY) { runSetup(attachment) }
-                        .reserve(CompanionOperation.SETUP)
-                    attachment to setup
+                        .reserve(CompanionOperation.SETUP, candidate)
+                    setup to candidate
                 }
                 // The accepted operation belongs to the App even if the UI stops waiting.
-                admitted.second.start()
+                admitted.first.start()
                 admitted
             }
         } catch (failure: RpcException) {
@@ -262,7 +277,7 @@ internal class PrimaryCompanionSetup(
         currentCoroutineContext().ensureActive()
         if (failure != null) return CompanionSetupCompletion.Failed(failure)
         onInstalled()
-        return CompanionSetupCompletion.Completed(connectionAfterSetup(attachment, windowEligible))
+        return CompanionSetupCompletion.Completed(candidate?.let { connectionAfterSetup(it, windowEligible) })
     }
 
     /** Saves manual-only setup before dispatch and records confirmed removal before returning. */
