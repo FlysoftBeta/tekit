@@ -14,14 +14,15 @@ enum class VpnProcessMode {
         internal val forwarder: ForwarderBackhaul? get() = installation.forwarder
 
         /** Installs the Core VPN capability once after the App verifies the Primary role. */
-        fun installCore(backhaul: CoreBackhaul, hasAuthority: () -> Boolean) =
-            installation.installCore(backhaul, hasAuthority)
-
-        /** Checks the installed Core's current authority. An unavailable read denies access. */
-        fun coreAllowed(): Boolean = installation.coreAllowed()
+        fun installCore(backhaul: CoreBackhaul, canRun: () -> Boolean) =
+            installation.installCore(backhaul, canRun)
 
         /** Installs the forwarder VPN capability once after the App verifies the Companion role. */
-        fun installForwarder(backhaul: ForwarderBackhaul) = installation.installForwarder(backhaul)
+        fun installForwarder(backhaul: ForwarderBackhaul, canRun: () -> Boolean) =
+            installation.installForwarder(backhaul, canRun)
+
+        /** Checks the local policy and any live connection required by the installed role. */
+        internal fun serviceAllowed(): Boolean = installation.serviceAllowed()
     }
 
     internal class Installation {
@@ -37,15 +38,16 @@ enum class VpnProcessMode {
         val core: CoreBackhaul? get() = (installed as? Installed.Core)?.backhaul
         val forwarder: ForwarderBackhaul? get() = (installed as? Installed.Forwarder)?.backhaul
 
-        fun installCore(backhaul: CoreBackhaul, hasAuthority: () -> Boolean) =
-            install(Installed.Core(backhaul, hasAuthority))
+        fun installCore(backhaul: CoreBackhaul, canRun: () -> Boolean) =
+            install(Installed.Core(backhaul, canRun))
 
-        fun installForwarder(backhaul: ForwarderBackhaul) = install(Installed.Forwarder(backhaul))
+        fun installForwarder(backhaul: ForwarderBackhaul, canRun: () -> Boolean) =
+            install(Installed.Forwarder(backhaul) { canRun() && backhaul.isReady() })
 
-        fun coreAllowed(): Boolean {
-            val core = installed as? Installed.Core ?: return false
+        fun serviceAllowed(): Boolean {
+            val capability = installed ?: return false
             return try {
-                core.hasAuthority()
+                capability.canRun()
             } catch (_: Exception) {
                 false
             }
@@ -58,8 +60,10 @@ enum class VpnProcessMode {
         }
 
         private sealed interface Installed {
-            class Core(val backhaul: CoreBackhaul, val hasAuthority: () -> Boolean) : Installed
-            class Forwarder(val backhaul: ForwarderBackhaul) : Installed
+            val canRun: () -> Boolean
+
+            class Core(val backhaul: CoreBackhaul, override val canRun: () -> Boolean) : Installed
+            class Forwarder(val backhaul: ForwarderBackhaul, override val canRun: () -> Boolean) : Installed
         }
     }
 }

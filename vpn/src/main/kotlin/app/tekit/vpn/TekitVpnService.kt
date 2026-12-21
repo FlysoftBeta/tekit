@@ -116,7 +116,7 @@ class TekitVpnService : VpnService() {
 
     private suspend fun bringUp(foregroundError: Exception?) {
         try {
-            if (VpnProcessMode.current == VpnProcessMode.CORE && stopCoreWithoutAuthority()) return
+            if (stopIfDisallowed()) return
             if (foregroundError != null) throw foregroundError
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
@@ -166,9 +166,9 @@ class TekitVpnService : VpnService() {
             val secret = randomSecret()
             val rewriterRules = MihomoRules.render(rules.hostPatterns)
             applyFindProcess(config.findProcess)
-            if (stopCoreWithoutAuthority()) return
+            if (stopIfDisallowed()) return
             establishTun().use { tun ->
-                if (stopCoreWithoutAuthority()) return
+                if (stopIfDisallowed()) return
                 val overrides = CoreOverrides(
                     tunFd = tun.detachFd(),
                     rewriterPort = rewriterPort,
@@ -182,7 +182,7 @@ class TekitVpnService : VpnService() {
                 coreProfile = profile
             }
 
-            if (stopCoreWithoutAuthority()) return
+            if (stopIfDisallowed()) return
             VpnController.running(VpnState.Running(CONTROLLER, secret, rewriterPort))
             backhaul.reportCoreTun(ready = true, token = null)
             startCompanionTunWatcher(backhaul)
@@ -193,11 +193,12 @@ class TekitVpnService : VpnService() {
         }
     }
 
-    private suspend fun stopCoreWithoutAuthority(): Boolean {
-        if (VpnProcessMode.coreAllowed()) return false
-        Log.i(TAG, "Stopping Core VPN without Primary management authority")
+    private suspend fun stopIfDisallowed(): Boolean {
+        if (VpnProcessMode.serviceAllowed()) return false
+        val startId = latestStartId
+        Log.i(TAG, "VPN start or reload declined")
         tearDown()
-        stopSelf(latestStartId)
+        stopSelf(startId)
         return true
     }
 
@@ -206,31 +207,14 @@ class TekitVpnService : VpnService() {
      * to the backhaul. The service keeps the descriptor and the VPN alive. The App duplicates the
      * descriptor for the core role.
      */
-    private fun bringUpForwarder(backhaul: ForwarderBackhaul) {
-        if (!backhaul.isReady()) {
-            Log.i(TAG, "not starting the forwarder without Companion backhaul")
-            declineForwarderStart()
-            return
-        }
+    private suspend fun bringUpForwarder(backhaul: ForwarderBackhaul) {
         val tun = establishTun()
-        if (!backhaul.isReady()) {
-            Log.i(TAG, "not keeping the forwarder TUN without Companion backhaul")
-            closeCompanionDescriptor(tun)
-            declineForwarderStart()
-            return
-        }
-        val token = UUID.randomUUID().toString()
         forwarderTun = tun
+        if (stopIfDisallowed()) return
+        val token = UUID.randomUUID().toString()
         forwarderToken = token
         VpnController.running(VpnState.Running(FORWARDER_CONTROLLER, "", 0))
         startForwarderOfferLoop(backhaul, tun, token)
-    }
-
-    /** Ends a forwarder start that has no Companion backhaul. */
-    private fun declineForwarderStart() {
-        VpnController.ended(null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(latestStartId)
     }
 
     /**
@@ -239,20 +223,20 @@ class TekitVpnService : VpnService() {
      * goes down and the controller endpoint survives a reload.
      */
     private suspend fun reloadKernel(startId: Int) {
-        if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
-            VpnController.dismissKernelReload()
-            return
-        }
         latestStartId = startId
-        if (stopCoreWithoutAuthority()) return
-        val running = coreOverrides
-        if (running == null) {
-            VpnController.reloadFailed("VPN is not running")
-            return
-        }
-        VpnController.reloading()
         var applying = false
         try {
+            if (stopIfDisallowed()) return
+            if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
+                VpnController.dismissKernelReload()
+                return
+            }
+            val running = coreOverrides
+            if (running == null) {
+                VpnController.reloadFailed("VPN is not running")
+                return
+            }
+            VpnController.reloading()
             val config = VpnStateSource.current()
                 ?: throw IllegalStateException("the App has not published VpnConfig")
             val store = ProfileStore(this)
@@ -260,13 +244,13 @@ class TekitVpnService : VpnService() {
             val overrides = running.copy(findProcess = config.findProcess)
             val profile = store.read()
             MihomoCore.validate(store.homeDir.absolutePath, profile)?.let { throw MihomoException(it) }
-            if (stopCoreWithoutAuthority()) return
+            if (stopIfDisallowed()) return
             applyFindProcess(config.findProcess)
             applying = true
             MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
             coreOverrides = overrides
             coreProfile = profile
-            if (stopCoreWithoutAuthority()) return
+            if (stopIfDisallowed()) return
             VpnController.reloadSucceeded()
             Log.i(TAG, "mihomo profile reloaded")
         } catch (error: MihomoException) {

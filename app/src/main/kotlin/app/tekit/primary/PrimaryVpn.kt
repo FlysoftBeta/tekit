@@ -5,7 +5,6 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +18,8 @@ import kotlinx.coroutines.withContext
 internal class PrimaryVpn(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
+    val hasManagementAuthority: () -> Boolean,
+    private val isPolicyReady: () -> Boolean,
     private val updateConfig: suspend ((AppConfig) -> AppConfig) -> AppState,
     private val requestReload: () -> Unit,
     private val reportError: (String) -> Unit,
@@ -28,9 +29,12 @@ internal class PrimaryVpn(
     val state get() = VpnController.state
     val kernelReload get() = VpnController.kernelReload
 
+    /** Checks Android policy and the current settled intent before the service can run. */
+    fun canRun(): Boolean = isPolicyReady() && canRecover()
+
     fun canRecover(): Boolean {
-        if (!VpnProcessMode.coreAllowed() || !record.loaded) return false
-        val current = record.state
+        if (!hasManagementAuthority()) return false
+        val current = record.loadedState ?: return false
         return !current.installerConfigPending && current.vpnWanted
     }
 

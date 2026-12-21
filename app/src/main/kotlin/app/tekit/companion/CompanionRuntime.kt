@@ -10,6 +10,7 @@ import app.tekit.sharing.CompanionProfileConnection
 import app.tekit.sharing.CompanionStatusSharing
 import app.tekit.sharing.PrimaryPreferenceSync
 import app.tekit.sharing.ProfileStatusAccess
+import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.VpnProcessMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,10 +27,11 @@ internal class CompanionRuntime(private val application: Application) : MainProc
     val livePrimaryPreferences get() = preferenceSync.preferences
     val statusSharing = CompanionStatusSharing(application, statusAccess, preferenceSync)
     val profileConnection = CompanionProfileConnection(application, statusAccess, statusSharing)
-    val vpnStartup = CompanionVpnStartup(preferenceSync)
+    private val vpnPolicy = ProfileVpnPolicy(application)
+    val vpnStartup = CompanionVpnStartup(preferenceSync, vpnPolicy)
 
     fun start() {
-        VpnProcessMode.installForwarder(profileConnection)
+        VpnProcessMode.installForwarder(profileConnection, vpnPolicy::isReady)
         profileConnection.monitor()
         ActivationController.start(application)
         vpnStartup.start(application)

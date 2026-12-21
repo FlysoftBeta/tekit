@@ -373,6 +373,12 @@ or VPN settings when recovery is needed. Primary can run its own TUN and core af
 local authorization. The core applies the rewrite and proxy rules to traffic. Primary saves switch
 changes directly and shows a reminder to stay on the Boot Network while VPN is off.
 
+Android can start the VPN service independently of the app's startup watcher. Each runtime
+supplies a live check for its local service. Primary requires a settled, enabled switch and
+current management authority. Companion requires an active connection reporting that VPN is
+enabled and the core is ready. Both services require the local Android policy to be ready.
+The watchers can restore policy while the services are stopped.
+
 Companion reads the switch from its live Primary preferences and receives core readiness through
 the same connection. With the switch on and core ready, Companion creates the Main User TUN
 and delivers a copy of its file descriptor. Core acknowledges the mount of its second

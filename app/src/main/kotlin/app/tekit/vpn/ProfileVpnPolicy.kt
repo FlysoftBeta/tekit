@@ -27,6 +27,8 @@ internal class ProfileVpnPolicy(private val context: Context) {
     private val manager get() = context.getSystemService(DevicePolicyManager::class.java)
     private val secure get() = context.contentResolver
 
+    fun isReady(): Boolean = readiness() == ProfileVpnReadiness.READY
+
     fun readiness(wanted: Boolean? = null): ProfileVpnReadiness = runCatching {
         val owner = manager?.takeIf(::ownsPolicy)
         val locked = isLockdownEnabled(owner)

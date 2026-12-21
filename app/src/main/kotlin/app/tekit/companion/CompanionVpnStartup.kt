@@ -26,7 +26,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Reconciles Main User VPN policy with the intent confirmed by the Primary. */
-internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreferenceSync) {
+internal class CompanionVpnStartup(
+    private val preferenceSync: PrimaryPreferenceSync,
+    private val policy: ProfileVpnPolicy,
+) {
     // Watcher ticks and foreground retries serialize their policy operations here.
     private val worker = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + worker)
@@ -45,7 +48,6 @@ internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreference
     }
 
     private suspend fun watchForwarder(context: Context) {
-        val policy = ProfileVpnPolicy(context)
         preferenceSync.preferences.map { it?.vpnWanted }.distinctUntilChanged().collectLatest { wanted ->
             if (wanted == null) {
                 stopDisconnectedForwarder(context)
@@ -53,7 +55,7 @@ internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreference
             }
             backoff.reset()
             while (true) {
-                reconcileSafely { reconcileForwarder(context, policy, wanted) }
+                reconcileSafely { reconcileForwarder(context, wanted) }
                 delay(VPN_RETRY_MS)
             }
         }
@@ -83,15 +85,15 @@ internal class CompanionVpnStartup(private val preferenceSync: PrimaryPreference
     suspend fun retryForwarder(context: Context) = withContext(worker) {
         if (preferenceSync.preferences.value?.vpnWanted != true) return@withContext
         backoff.reset()
-        reconcileForwarder(context, ProfileVpnPolicy(context), wanted = true)
+        reconcileForwarder(context, wanted = true)
     }
 
-    private fun reconcileForwarder(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
+    private fun reconcileForwarder(context: Context, wanted: Boolean) {
         val connection = preferenceSync.liveConnection() ?: return
         if (!connection.matchesVpnIntent(wanted)) return
         val stillCurrent = { connection.canApplyVpnIntent(wanted) }
         val state = VpnController.state.value
-        val ready = wanted && policy.readiness() == ProfileVpnReadiness.READY
+        val ready = wanted && policy.isReady()
         if (!stillCurrent()) return
         val action = VpnStartupPolicy.followForwarder(wanted, ready, state)
         if (!wanted) {

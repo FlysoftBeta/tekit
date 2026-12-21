@@ -23,6 +23,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.DockOpenMode
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
@@ -102,9 +103,12 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         lastSessionId = profileConnection::lastCompanionSessionId,
     )
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
+    private val vpnPolicy = ProfileVpnPolicy(application)
     val vpn = PrimaryVpn(
         scope = scope,
         record = record,
+        hasManagementAuthority = ManagementAuthority(application)::primaryAllowed,
+        isPolicyReady = vpnPolicy::isReady,
         updateConfig = ::updateConfig,
         requestReload = { VpnController.reload(appContext) },
         reportError = { reportError(it) },
@@ -149,7 +153,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
 
     /** Loads the product record and starts configuration-dependent services after settlement. */
     fun start(onConfigured: () -> Unit) {
-        VpnProcessMode.installCore(profileConnection, ManagementAuthority(application)::primaryAllowed)
+        VpnProcessMode.installCore(profileConnection, vpn::canRun)
         profileConnection.monitor()
         record.start {
             companionSetup.observeConnection()
@@ -159,7 +163,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
             observeDaemonSession()
             daemonSession.start()
             logs.start()
-            PrimaryVpnStartup.start(application, vpn)
+            PrimaryVpnStartup.start(application, vpn, vpnPolicy)
         }
     }
 

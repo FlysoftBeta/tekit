@@ -16,7 +16,7 @@ class VpnProcessModeTest {
     @Test
     fun vpnDefaultsToDisabledWithoutABackhaul() {
         assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
-        assertFalse(VpnProcessMode.coreAllowed())
+        assertFalse(VpnProcessMode.serviceAllowed())
         assertNull(VpnProcessMode.core)
         assertNull(VpnProcessMode.forwarder)
     }
@@ -29,54 +29,71 @@ class VpnProcessModeTest {
         assertThrows(IllegalStateException::class.java) {
             installation.installCore(UnusedCoreBackhaul) { true }
         }
-        assertThrows(IllegalStateException::class.java) { installation.installForwarder(UnusedForwarderBackhaul) }
+        assertThrows(IllegalStateException::class.java) {
+            installation.installForwarder(UnusedForwarderBackhaul) { true }
+        }
         assertEquals(VpnProcessMode.CORE, installation.mode)
         assertSame(UnusedCoreBackhaul, installation.core)
         assertNull(installation.forwarder)
     }
 
     @Test
-    fun coreAuthorityFollowsCurrentGrantAndRevocation() {
+    fun coreEligibilityFollowsTheCurrentAppDecision() {
         val installation = VpnProcessMode.Installation()
         var allowed = false
         installation.installCore(UnusedCoreBackhaul) { allowed }
 
-        assertFalse(installation.coreAllowed())
+        assertFalse(installation.serviceAllowed())
         allowed = true
-        assertTrue(installation.coreAllowed())
+        assertTrue(installation.serviceAllowed())
         allowed = false
-        assertFalse(installation.coreAllowed())
+        assertFalse(installation.serviceAllowed())
         assertEquals(VpnProcessMode.CORE, installation.mode)
         assertSame(UnusedCoreBackhaul, installation.core)
     }
 
     @Test
-    fun failedAuthorityReadDeniesCoreUntilTheReadRecovers() {
+    fun forwarderFollowsLocalPolicyAndTheLivePrimaryConnection() {
         val installation = VpnProcessMode.Installation()
+        var ready = false
         var failRead = false
-        installation.installCore(UnusedCoreBackhaul) {
-            if (failRead) throw IOException("authority unavailable")
-            true
+        var connected = false
+        val backhaul = object : ForwarderBackhaul by UnusedForwarderBackhaul {
+            override fun isReady(): Boolean = connected
+        }
+        installation.installForwarder(backhaul) {
+            if (failRead) throw IOException("policy unavailable")
+            ready
         }
 
-        assertTrue(installation.coreAllowed())
+        assertFalse(installation.serviceAllowed())
+        ready = true
+        assertFalse(installation.serviceAllowed())
+        connected = true
+        assertTrue(installation.serviceAllowed())
+        connected = false
+        assertFalse(installation.serviceAllowed())
+        connected = true
         failRead = true
-        assertFalse(installation.coreAllowed())
+        assertFalse(installation.serviceAllowed())
         failRead = false
-        assertTrue(installation.coreAllowed())
+        assertTrue(installation.serviceAllowed())
+        ready = false
+        assertFalse(installation.serviceAllowed())
     }
 
     @Test
     fun forwarderInstallationKeepsItsBackhaulForTheLifetimeOfTheProcess() {
         val installation = VpnProcessMode.Installation()
-        installation.installForwarder(UnusedForwarderBackhaul)
+        installation.installForwarder(UnusedForwarderBackhaul) { true }
 
-        assertThrows(IllegalStateException::class.java) { installation.installForwarder(UnusedForwarderBackhaul) }
+        assertThrows(IllegalStateException::class.java) {
+            installation.installForwarder(UnusedForwarderBackhaul) { false }
+        }
         assertThrows(IllegalStateException::class.java) {
             installation.installCore(UnusedCoreBackhaul) { true }
         }
         assertEquals(VpnProcessMode.FORWARDER, installation.mode)
-        assertFalse(installation.coreAllowed())
         assertSame(UnusedForwarderBackhaul, installation.forwarder)
         assertNull(installation.core)
     }
