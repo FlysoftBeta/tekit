@@ -124,18 +124,18 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
             return withOpen { mutablePreferences.value }
         }
 
-        fun readPreferences(): SharedPrimaryPreferences? {
-            if (!hasCurrentGrant()) return null
-            val preferences = companionStatusOperation(null) {
+        fun readPreferences(): SharedPrimaryPreferences? =
+            requestFromLiveBridge {
                 bridge.readPreferences(nonce)?.let(::decodeStatusValues)
-            }
-            if (preferences == null) close()
-            return preferences?.takeIf { hasCurrentGrant() }
-        }
+            }?.takeIf { hasCurrentGrant() }
 
-        fun openDock(): Boolean {
-            if (!hasCurrentGrant()) return false
-            return companionStatusOperation(false) { bridge.openDock(nonce) }
+        fun openDock(): Boolean = requestFromLiveBridge { bridge.openDock(nonce) } ?: false
+
+        private inline fun <T : Any> requestFromLiveBridge(request: () -> T?): T? {
+            if (!hasCurrentGrant()) return null
+            val result = companionStatusOperation(null, request)
+            if (result == null) close()
+            return result
         }
 
         private inline fun checkWithGrant(stillCurrent: () -> Boolean): Boolean {

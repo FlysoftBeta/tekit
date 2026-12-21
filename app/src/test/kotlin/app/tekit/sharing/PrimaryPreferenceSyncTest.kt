@@ -1,8 +1,10 @@
 package app.tekit.sharing
 
 import android.os.Bundle
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import app.tekit.state.SharedPrimaryPreferences
 import java.io.Closeable
 import java.lang.reflect.Proxy
@@ -706,6 +708,50 @@ class PrimaryPreferenceSyncTest {
     }
 
     @Test
+    fun `Dock refusal preserves the lease and a failed transaction closes it before a death callback`() {
+        val failures = listOf(RemoteException(), SecurityException("Grant revoked"), DeadObjectException())
+        for (failure in failures) {
+            val live = PrimaryPreferenceSync { 0L }
+            val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = true)
+            val callbacks = BinderCallbacks()
+            val endpoint = SimulatedEndpoint()
+            val requests = mutableListOf<String?>()
+            var alive = true
+            val remote = bridge(isAlive = { alive }, callbacks = callbacks, openDock = { nonce ->
+                requests += nonce
+                if (requests.size == 1) {
+                    false
+                } else {
+                    alive = failure !is DeadObjectException
+                    throw failure
+                }
+            })
+            val connection = live.connect("grant", StatusGrant(10, "grant"), remote, endpoint) { true }
+            assertTrue(connection.accept(preferences))
+            val descriptor = SimulatedResource()
+            val lookup = endpoint.publish(descriptor)
+            val delayedDeath = callbacks.recipients.single()
+
+            assertFalse(connection.openDock())
+            assertEquals(preferences, live.preferences.value)
+            assertSame(connection, live.liveConnection())
+            assertEquals(0, endpoint.closes)
+            assertEquals(0, descriptor.closes)
+            assertEquals(0, lookup.closes)
+            assertSame(delayedDeath, callbacks.recipients.single())
+
+            assertFalse(connection.openDock())
+            assertNull(live.preferences.value)
+            assertReleased(endpoint, descriptor, lookup, callbacks)
+            alive = false
+            delayedDeath.binderDied()
+            assertReleased(endpoint, descriptor, lookup, callbacks)
+            assertFalse(connection.openDock())
+            assertEquals(listOf(connection.nonce, connection.nonce), requests)
+        }
+    }
+
+    @Test
     fun `a live snapshot cannot authorize a settings link after local profile access is lost`() {
         val live = PrimaryPreferenceSync { 0L }
         var selected = true
@@ -761,6 +807,48 @@ class PrimaryPreferenceSyncTest {
         assertFalse(previous.nonce == replacement.nonce)
         assertTrue(replacement.openDock())
         assertEquals(listOf(replacement.nonce), requests)
+    }
+
+    @Test
+    fun `a Dock receipt or failure belongs to the connection that sent the call`() {
+        val failure = RemoteException()
+        for (dispatched in listOf(false, true)) {
+            val live = PrimaryPreferenceSync { 0L }
+            val grant = StatusGrant(10, "grant")
+            val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = true)
+            val previousEndpoint = SimulatedEndpoint()
+            val replacementEndpoint = SimulatedEndpoint()
+            val replacementDescriptor = SimulatedResource()
+            val callbacks = BinderCallbacks()
+            val requests = mutableListOf<String?>()
+            lateinit var replacement: PrimaryPreferenceSync.Connection
+            lateinit var replacementLookup: SimulatedResource
+            lateinit var sharedBridge: IPrimaryBridge
+            sharedBridge = bridge(callbacks = callbacks, openDock = { nonce ->
+                requests += nonce
+                replacement = live.connect("grant", grant, sharedBridge, replacementEndpoint) { true }
+                assertTrue(replacement.accept(preferences))
+                replacementLookup = replacementEndpoint.publish(replacementDescriptor)
+                if (!dispatched) throw failure
+                true
+            })
+            val previous = live.connect("grant", grant, sharedBridge, previousEndpoint) { true }
+            assertTrue(previous.accept(preferences.copy(autoActivation = false)))
+            val previousDescriptor = SimulatedResource()
+            val previousLookup = previousEndpoint.publish(previousDescriptor)
+
+            assertEquals(dispatched, previous.openDock())
+            assertEquals(listOf(previous.nonce), requests)
+            assertSame(replacement, live.liveConnection())
+            assertSame(replacement, callbacks.recipients.single())
+            assertEquals(preferences, live.preferences.value)
+            assertEquals(0, replacementEndpoint.closes)
+            assertEquals(0, replacementDescriptor.closes)
+            assertEquals(0, replacementLookup.closes)
+            assertEquals(1, previousEndpoint.closes)
+            assertEquals(1, previousDescriptor.closes)
+            assertEquals(1, previousLookup.closes)
+        }
     }
 
     private fun PrimaryPreferenceSync.connect(

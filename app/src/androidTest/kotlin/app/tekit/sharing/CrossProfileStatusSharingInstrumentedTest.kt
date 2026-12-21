@@ -357,7 +357,9 @@ class CrossProfileStatusSharingInstrumentedTest {
         val dockConnection = checkNotNull(companion.liveConnection())
         assertEquals(secondBridge.asBinder(), dockConnection.binder)
         val dockNonce = dockConnection.nonce
-        assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
+        assertFalse("Home must be off by default", dockConnection.openDock())
+        assertSame("A declined Dock request must preserve the session", dockConnection, companion.liveConnection())
+        assertEquals(savedPreferences, dockConnection.synchronizedPreferences())
         resumedActivity(profileUser, SettingsActivity::class.java)
         startLauncher()
         assertShownPreferences(savedPreferences)
@@ -406,7 +408,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertConnectionClosed(dockConnection)
         assertNull(companion.liveConnection())
         val companionForeground = resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
-        assertDockOpenDenied(secondBridge, dockNonce)
+        assertThrows(SecurityException::class.java) { secondBridge.openDock(dockNonce) }
         assertDockIdle(companionForeground)
 
         startAssistantDock()
@@ -623,17 +625,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         shell("dumpsys activity activities")
             .lineSequence().map(String::trim)
             .filter { it.startsWith("mResumedActivity: ActivityRecord{") }.toList()
-
-    private fun assertDockOpenDenied(bridge: IPrimaryBridge, nonce: String) {
-        val dispatched = try {
-            bridge.openDock(nonce)
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RemoteException) {
-            false
-        }
-        assertFalse("The revoked Primary bridge accepted a Dock request with its old nonce", dispatched)
-    }
 
     private fun assertConnectionClosed(connection: PrimaryPreferenceSync.Connection) {
         assertFalse("The old Companion connection is still open", connection.isOpen())

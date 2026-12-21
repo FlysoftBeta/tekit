@@ -106,7 +106,9 @@ Companion requires `autoActivation=true` in the live snapshot before checking fo
 
 ### Dock command
 
-Companion uses the current connection with a live preference snapshot and checks local management access and the grant before sending one `IPrimaryBridge.openDock(String nonce)` call. Primary checks the authorized caller, selected profile, management access, confirmed URI grant and availability of its saved preferences. The nonce must match the live Companion endpoint for that grant. Primary then uses its own context to start the fixed local `DockActivity` with `ACTION_ASSIST`. A `true` result means the activity start was dispatched. A missing live endpoint, unavailable preferences or a failed start returns `false`. Caller or grant rejection can raise `SecurityException`. [ProfileStatusProvider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [Dock entry](ui.md#open-dock-from-assistant)
+Companion checks its live preference snapshot, local management access and URI grant before sending one `IPrimaryBridge.openDock(String nonce)` call. Primary verifies the caller, selected profile, management authority, confirmed grant, saved preferences and live session nonce. With Companion installed and Home mode selected, Primary starts the local `DockActivity` with `ACTION_ASSIST`. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Dock entry](ui.md#open-dock-from-assistant)
+
+A `true` reply confirms dispatch. A `false` reply leaves the session intact, for example when Home mode is off. If the Binder transaction fails or Primary throws `SecurityException`, Companion closes the calling session immediately, clears its live preferences and releases its TUN publication. A replacement session keeps its own preferences and TUN. Companion never repeats the command on the replacement. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt)
 
 <a id="revocation"></a>
 
