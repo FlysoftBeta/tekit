@@ -3,7 +3,6 @@ package app.tekit.sharing
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
@@ -16,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
+import app.tekit.permissions.AndroidPermissionSettings
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.ui.AccessibilityHealth
 import app.tekit.ui.DetailRow
@@ -155,7 +155,7 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
                 !visible.matches(runtime.livePrimaryPreferences.value)
             ) return@launch
             try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                AndroidPermissionSettings.ACCESSIBILITY.open(this@CompanionConnectionActivity)
             } catch (failure: RuntimeException) {
                 Log.w("CompanionConnection", "Could not open Android Accessibility settings", failure)
                 Toast.makeText(

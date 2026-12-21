@@ -145,7 +145,8 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         binding: PrimaryBinding,
         private val runtime: DaemonRuntime,
         private val isAttached: () -> Boolean,
-    ) : CompanionSetupSteps {
+        private val recovery: MainCompanionSetupRecovery = MainCompanionSetupRecovery(runtime, binding),
+    ) : CompanionSetupSteps, CompanionSetupRecoverySteps by recovery {
         private val primary = binding.session
         private val mainScope: MainScope = runtime.mainScope
         private val settings: SettingsStore = mainScope.settings
@@ -166,32 +167,13 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
 
         override fun hasRecordedPolicy(): Boolean = engine.currentPolicy() != null
 
-        override fun readPreviousJournal(): String? = settings.global(COMPANION_SETUP_JOURNAL_KEY)
-
-        override fun clearJournal() {
-            if (settings.global(COMPANION_SETUP_JOURNAL_KEY) == null) {
-                return
-            }
-            putJournal(null, "cleared")
-        }
-
         override fun writeJournal(state: CompanionSetupState) {
             requirePrimaryAttached()
-            if (settings.global(COMPANION_SETUP_JOURNAL_KEY) != null) {
-                throw RpcException(
-                    ErrorCode.UNAVAILABLE,
-                    "a previous setup journal is still recorded; recover it before a new setup",
-                )
-            }
-            putJournal(CompanionSetupJournalCodec.encode(state), "written")
-        }
-
-        override fun checkRecoverySafety(state: CompanionSetupState) {
-            restartableMdmserviceUid(state.mdmserviceUid)
+            recovery.writeJournal(state)
         }
 
         override fun captureState(): CompanionSetupState {
-            val uid = restartableMdmserviceUid(mdmserviceUid())
+            val uid = recovery.restartableMdmserviceUid(recovery.mdmserviceUid())
             val state = CompanionSetupState(
                 privateDns = PrivateDnsState(
                     mode = settings.global(PRIVATE_DNS_MODE),
@@ -213,13 +195,13 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun killMdmservice() {
-            val uid = restartableMdmserviceUid(captured.mdmserviceUid) ?: return
+            val uid = recovery.restartableMdmserviceUid(captured.mdmserviceUid) ?: return
             providers.killUid(uid, KILL_REASON)
         }
 
         override fun awaitMdmserviceRestart() {
-            val uid = restartableMdmserviceUid(captured.mdmserviceUid) ?: return
-            awaitMdmservice(uid)
+            val uid = recovery.restartableMdmserviceUid(captured.mdmserviceUid) ?: return
+            recovery.awaitMdmservice(uid)
         }
 
         override fun writeSelfRow() {
@@ -315,21 +297,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             }
         }
 
-        override fun restorePrivateDns(state: PrivateDnsState) {
-            if (settings.global(PRIVATE_DNS_MODE) != state.mode) {
-                settings.putGlobal(PRIVATE_DNS_MODE, state.mode)
-            }
-            if (settings.global(PRIVATE_DNS_SPECIFIER) != state.specifier) {
-                settings.putGlobal(PRIVATE_DNS_SPECIFIER, state.specifier)
-            }
-        }
-
-        override fun restoreMdmservice(uid: Int?) {
-            val currentUid = restartableMdmserviceUid(uid) ?: return
-            providers.killUid(currentUid, KILL_REASON)
-            awaitMdmservice(currentUid)
-        }
-
         override fun restartEnsureIfInstalled() {
             if (!isAttached()) {
                 return
@@ -360,57 +327,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             packages.versionCode(Endpoints.APP_PACKAGE)
         } catch (failure: RpcException) {
             if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
-        }
-
-        private fun restartableMdmserviceUid(uid: Int?): Int? {
-            if (uid == null) return null
-            val currentUid = mdmserviceUid() ?: return null
-            if (currentUid != uid) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "the main mdmservice UID has changed")
-            }
-            if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) == Endpoints.MDM_SERVICE_PACKAGE) {
-                throw RpcException(
-                    ErrorCode.UNAVAILABLE,
-                    "the main profile's always-on VPN is provided by mdmservice",
-                )
-            }
-            return currentUid
-        }
-
-        private fun mdmserviceUid(): Int? = try {
-            packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
-        }
-
-        private fun awaitMdmservice(uid: Int) {
-            val deadline = SystemClock.uptimeMillis() + MDM_RESTART_TIMEOUT_MS
-            while (providers.isUidRunning(uid)) {
-                if (SystemClock.uptimeMillis() >= deadline) {
-                    throw RpcException(
-                        ErrorCode.TIMEOUT,
-                        "mdmservice uid $uid did not stop within ${MDM_RESTART_TIMEOUT_MS}ms",
-                    )
-                }
-                SystemClock.sleep(MDM_RESTART_POLL_MS)
-            }
-            while (true) {
-                try {
-                    // Opening the provider starts the process under the current Private DNS.
-                    catalog.queryByPackage(Endpoints.APP_PACKAGE)
-                    return
-                } catch (failure: Exception) {
-                    if (SystemClock.uptimeMillis() >= deadline) {
-                        throw RpcException(
-                            ErrorCode.TIMEOUT,
-                            "mdmservice uid $uid did not restart within " +
-                                "${MDM_RESTART_TIMEOUT_MS}ms: ${failure.describe()}",
-                            failure,
-                        )
-                    }
-                    SystemClock.sleep(MDM_RESTART_POLL_MS)
-                }
-            }
         }
 
         private fun metadata(): InstallMetadata =
@@ -452,42 +368,13 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             }
         }
 
-        /**
-         * Writes the journal value and reads it back within a bounded window. The setup must not
-         * start changing Private DNS before the journal is visible, and must not treat a
-         * journal as cleared while the old value still reads back.
-         */
-        private fun putJournal(value: String?, action: String) {
-            val deadline = SystemClock.uptimeMillis() + JOURNAL_READ_BACK_TIMEOUT_MS
-            while (true) {
-                settings.putGlobal(COMPANION_SETUP_JOURNAL_KEY, value)
-                if (settings.global(COMPANION_SETUP_JOURNAL_KEY) == value) {
-                    return
-                }
-                if (SystemClock.uptimeMillis() >= deadline) {
-                    throw RpcException(
-                        ErrorCode.INTERNAL,
-                        "the setup journal could not be $action within " +
-                            "${JOURNAL_READ_BACK_TIMEOUT_MS}ms",
-                    )
-                }
-                SystemClock.sleep(JOURNAL_READ_BACK_POLL_MS)
-            }
-        }
-
         private companion object {
-            const val PRIVATE_DNS_MODE = "private_dns_mode"
-            const val PRIVATE_DNS_SPECIFIER = "private_dns_specifier"
             const val FORCED_DNS_MODE = "hostname"
             const val FORCED_DNS = "127.0.0.1"
             const val KILL_REASON = "tekit: companion setup"
             const val INSTALL_TIMEOUT_MS = 120_000L
-            const val MDM_RESTART_TIMEOUT_MS = 20_000L
-            const val MDM_RESTART_POLL_MS = 200L
             const val POST_INSTALL_VERIFY_TIMEOUT_MS = 5_000L
             const val POST_INSTALL_VERIFY_POLL_MS = 200L
-            const val JOURNAL_READ_BACK_TIMEOUT_MS = 2_000L
-            const val JOURNAL_READ_BACK_POLL_MS = 200L
         }
     }
 }

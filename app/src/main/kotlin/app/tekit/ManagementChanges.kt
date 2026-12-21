@@ -22,15 +22,14 @@ internal class ManagementChanges(
 ) {
     constructor(application: Application) : this(
         registerOwner = register@ { onChanged ->
+            if (currentUserId() == Endpoints.USER_ID) return@register {}
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) = onChanged()
             }
             ContextCompat.registerReceiver(
                 application,
                 receiver,
-                IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED).apply {
-                    addAction(DevicePolicyManager.ACTION_DEVICE_OWNER_CHANGED)
-                },
+                IntentFilter(DevicePolicyManager.ACTION_PROFILE_OWNER_CHANGED),
                 ContextCompat.RECEIVER_EXPORTED,
             )
             return@register { application.unregisterReceiver(receiver) }

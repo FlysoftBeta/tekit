@@ -22,8 +22,10 @@ import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.PackageVersionHandlers
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
+import app.tekit.daemon.system.VpnPolicyHandlers
 import app.tekit.daemon.system.SystemContext
 import app.tekit.daemon.update.UpdateHandlers
+import app.tekit.daemon.update.UpdateHandoff
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -111,6 +113,8 @@ internal class DaemonRuntime {
     private lateinit var lock: DaemonLock
 
     private val handoff = Handoff()
+    /** Access is serialized by the exclusive lifecycle gate used by both restart paths. */
+    private var unansweredReplacement: java.lang.Process? = null
 
     /** Verifies the target, claims the instance and starts serving. */
     fun start(targetUserId: Int) {
@@ -166,7 +170,7 @@ internal class DaemonRuntime {
         AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)
         ProfileInstallHandlers(this).register(server)
-        UpdateHandlers(this).register(server)
+        val updates = UpdateHandlers(this).also { it.register(server) }
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
         CompanionSetupHandlers(this).register(handlers)
@@ -192,6 +196,7 @@ internal class DaemonRuntime {
         )
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
+        VpnPolicyHandlers(this, managedSettings).register(handlers)
         // Restore an open trial while the sessions can still supply a window manager.
         lifecycle.onExit("main display density", display::close)
         lifecycle.onExit("Primary bridge", sessions::stopPrimary)
@@ -210,6 +215,10 @@ internal class DaemonRuntime {
         // Start serving before the first Primary attachment so its policy push can run.
         lifecycle.startServing()
         lock.serve { handoff.onYieldRequested(lifecycle::stop) }
+        updates.startRecovery()
+        firstPrimary.invokeOnCompletion { failure ->
+            if (failure == null) primaryBinding?.let { updates.recover(it.packages) }
+        }
         if (announcement == Announcement.PERSISTENT) {
             rebuildAppProcess()
         }
@@ -224,37 +233,57 @@ internal class DaemonRuntime {
     /** Closes the exclusive gate now and gives the current RPC reply time to reach the App. */
     fun scheduleShutdown() = lifecycle.stopAfterReply(scope, REPLY_GRACE_MS)
 
-    /**
-     * Schedules a restart from [sourceDir] after the reply has had time to be sent. Used by
-     * `update.install`, whose reply must leave the daemon before the process is replaced. A failed
-     * restart keeps the current instance serving and records the reason in `system.status`. A
-     * `system.restart` that joined the same handoff still gets its reply before the exit.
-     */
-    fun scheduleRestartFrom(sourceDir: String) {
-        lifecycle.restartAfterReply(scope, REPLY_GRACE_MS) { restartFrom(sourceDir) }
+    /** Update recovery shares the exclusive gate with installation and manual restart. */
+    fun runUpdateRecoveryPass(pass: () -> Boolean): Boolean {
+        val gate = try {
+            lifecycle.exclusive("update.recover", timeoutMs = 0)
+        } catch (_: RpcException) {
+            return lifecycle.state != DaemonState.STOPPING
+        }
+        return gate.use { pass() }
     }
+
+    fun requireUpdatePrimary(binding: PrimaryBinding) {
+        requireCurrentPrimary(binding)
+        if (lifecycle.state == DaemonState.STOPPING) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "the daemon is stopping and cannot install the update")
+        }
+    }
+
+    /** Read under the exclusive gate, which serializes both successor launch paths. */
+    fun hasLiveReplacement(): Boolean = unansweredReplacement?.isAlive == true
+
+    fun handOffUpdatedApk(sourceDir: String): UpdateHandoff {
+        val outcome = handOffFrom(sourceDir)
+        if (outcome == UpdateHandoff.YIELDED) scheduleShutdown()
+        return outcome
+    }
+
+    fun restartFrom(sourceDir: String): Boolean = handOffFrom(sourceDir) == UpdateHandoff.YIELDED
 
     /**
      * Starts a new daemon process from [sourceDir] and waits until it asks for the instance.
      *
-     * The replacement runs `DaemonMain daemon <targetUserId>` with the managed target user as the
-     * last argument. [targetUserId] defaults to this instance's target, so `system.restart` keeps
-     * serving the same managed App after the handoff.
+     * The replacement runs `DaemonMain daemon <targetUserId>` for the current target.
      *
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
      * the lock holder to yield; that ends the wait with true and the caller exits, which frees the
      * lock for the new process. The lifecycle exit hooks (display trial rollback, Ensure stop,
-     * bridge stop) run on that exit. When the process dies or never asks, the reason is recorded in
-     * [lastError] and false is returned. A call during a running handoff returns its outcome.
+     * bridge stop) run on that exit. When the process dies or never asks, [lastError] records why
+     * the holder stayed up. A started process that is still alive prevents another launch.
      */
-    fun restartFrom(sourceDir: String, targetUserId: Int = this.targetUserId): Boolean {
+    private fun handOffFrom(sourceDir: String): UpdateHandoff {
         if (sourceDir.isBlank()) {
             return restartFailed("there is no App APK to restart from")
         }
         if (lifecycle.state == DaemonState.STOPPING) {
             return restartFailed("the daemon is stopping and cannot restart")
         }
+        if (hasLiveReplacement()) {
+            return restartFailed("a previously started daemon is still waiting to request the instance", live = true)
+        }
+        unansweredReplacement = null
         val builder = ProcessBuilder(daemonProcessArguments(targetUserId))
         builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
@@ -263,7 +292,10 @@ internal class DaemonRuntime {
             handoff.run(
                 HANDOFF_TIMEOUT_MS,
                 start = {
-                    builder.start().also { Log.i(TAG, "started the new daemon from $sourceDir") }
+                    builder.start().also { child ->
+                        unansweredReplacement = child
+                        Log.i(TAG, "started the new daemon from $sourceDir")
+                    }
                 },
                 isAlive = { process -> process.isAlive },
             )
@@ -276,16 +308,17 @@ internal class DaemonRuntime {
             return restartFailed(
                 "the new daemon from $sourceDir exited or did not ask for the instance " +
                     "within ${HANDOFF_TIMEOUT_MS}ms",
+                live = hasLiveReplacement(),
             )
         }
         Log.i(TAG, "the new daemon asked for the instance")
-        return true
+        return UpdateHandoff.YIELDED
     }
 
-    private fun restartFailed(message: String): Boolean {
+    private fun restartFailed(message: String, live: Boolean = false): UpdateHandoff {
         lastError = message
         Log.e(TAG, message)
-        return false
+        return if (live) UpdateHandoff.LIVE_SUCCESSOR else UpdateHandoff.FAILED
     }
 
     /** Records an operation failure for `system.status`. */

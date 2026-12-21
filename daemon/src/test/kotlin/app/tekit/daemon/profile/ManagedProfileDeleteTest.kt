@@ -1,5 +1,6 @@
 package app.tekit.daemon.profile
 
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
@@ -64,6 +65,8 @@ class ManagedProfileDeleteTest {
         val markerWrites = mutableListOf<String?>()
         var markerReadThrows: Exception? = null
         var markerWriteThrows: Exception? = null
+        var mainVpnProvider: String? = null
+        var recoverSetup: () -> Unit = {}
         var ensureStops = 0
         var stopHook: () -> Unit = {}
         var shutdowns = 0
@@ -75,6 +78,8 @@ class ManagedProfileDeleteTest {
         val operation = ManagedProfileDelete(
             targetUserId = targetUserId,
             devices = devices,
+            recoverCompanionSetup = { recoverSetup() },
+            readMainVpnProvider = { mainVpnProvider },
             readMarker = {
                 markerReadThrows?.let { throw it }
                 markerValue
@@ -101,6 +106,9 @@ class ManagedProfileDeleteTest {
     @Test
     fun deletesTheManagedProfileAndClearsItsMarkerWithinTheCall() {
         val harness = Harness(listOf(mainUser, managed()))
+        var recovered = false
+        harness.recoverSetup = { recovered = true }
+        harness.devices.onDelete = { assertTrue(recovered) }
 
         val result = harness.operation.run()
 
@@ -109,6 +117,35 @@ class ManagedProfileDeleteTest {
         assertEquals(listOf<String?>(null), harness.markerWrites)
         assertEquals(1, harness.shutdowns)
         assertTrue(harness.errors.isEmpty())
+    }
+
+    @Test
+    fun refusesToDeleteTheProfileWhileCompanionSuppliesMainUserAlwaysOnVpn() {
+        val harness = Harness(listOf(mainUser, managed())).apply {
+            mainVpnProvider = Endpoints.APP_PACKAGE
+        }
+
+        val result = harness.operation.run()
+
+        assertEquals(ErrorCode.UNAVAILABLE, result.failures.single().error.code)
+        assertEquals(0, harness.devices.deleteCalls)
+        assertTrue(harness.markerWrites.isEmpty())
+        assertEquals(0, harness.ensureStops)
+        assertEquals(0, harness.shutdowns)
+    }
+
+    @Test
+    fun keepsTheProfileWhenInterruptedCompanionSetupRecoveryFails() {
+        val harness = Harness(listOf(mainUser, managed())).apply {
+            recoverSetup = { throw RpcException(ErrorCode.PERMISSION_DENIED, "Private DNS could not be restored") }
+        }
+
+        val result = harness.operation.run()
+
+        assertEquals(ErrorCode.PERMISSION_DENIED, result.failures.single().error.code)
+        assertEquals(0, harness.devices.deleteCalls)
+        assertTrue(harness.markerWrites.isEmpty())
+        assertEquals(0, harness.shutdowns)
     }
 
     @Test
@@ -124,8 +161,10 @@ class ManagedProfileDeleteTest {
     }
 
     @Test
-    fun anAlreadyAbsentProfileIsIdempotentAndClearsItsOwnMarker() {
-        val harness = Harness(listOf(mainUser), marker = "10")
+    fun anAlreadyAbsentProfileClearsItsOwnMarkerEvenWithMainUserAlwaysOnVpn() {
+        val harness = Harness(listOf(mainUser), marker = "10").apply {
+            mainVpnProvider = Endpoints.APP_PACKAGE
+        }
 
         val result = harness.operation.run()
 

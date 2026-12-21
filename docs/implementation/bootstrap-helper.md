@@ -24,6 +24,7 @@ An exclusive device lock serializes Primary deployments. A partial WakeLock cove
 - **APK selection for a new profile.** Before creating a profile, Bootstrap checks for existing `app.tekit` code across users. The existing package must have a single base APK with the same SHA-256 as the input. A mismatch or a package query failure stops deployment before profile creation and pointer publication. Bootstrap repeats the check at installation to detect concurrent package changes. If the APK matches, Bootstrap calls `IPackageManager.installExistingPackageAsUser` for the Managed Profile and verifies the installed code. When Android has no existing package, Bootstrap submits a full installation session for that profile. [Shared APK check](emulator.md#android-9-existing-apk) · [Package installer](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellInstaller.kt)
 - **Interrupted first start.** If Android has yet to initialize the selected profile, Bootstrap checks that it is an enabled Managed Profile of Main User with quiet mode off, the expected tekit Profile Owner and active admin. It verifies the installed Primary APK against the staged APK and starts the profile. The pointer, owner, admin and profile availability must pass readback before grants. This path uses the existing installation and owner registration.
 - **Reinstall.** Bootstrap uses the saved user ID. The target must be an enabled, initialized Managed Profile of Main User, running and unlocked with quiet mode off, with the expected tekit Profile Owner and active admin. Bootstrap uses a replacement installation session for that user.
+- **Deploy after profile removal.** A valid pointer can name a user that Android confirms is absent. Bootstrap rechecks the user and pointer after preflight and uses the first-deployment path. It publishes the new pointer after validating the created profile and checking that the old pointer has not changed.
 
 Bootstrap owns each full install session from the moment Android returns its ID. If opening the session or wrapping its Binder fails, Bootstrap closes any raw handle it acquired, calls `abandonSession` with that ID and reports the original failure. After opening the session, Bootstrap hashes the bytes copied into `base.apk`. It abandons the session on a write error, a length mismatch or a SHA-256 mismatch with the staged APK checked at preflight.
 
@@ -35,16 +36,7 @@ Bootstrap reports an installation session timeout, rejection, or pending user co
 
 ## Deployment grants
 
-Bootstrap configures grants after verifying the target package and Profile Owner. It reads the package service's granted flags and checks each AppOp mode it sets. If a required write fails or readback disagrees, Bootstrap ends deployment before opening Settings.
-
-| Android 9 grant | Scope and behavior |
-| --- | --- |
-| `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` | Runtime permissions for Primary in the selected Managed Profile. [Package service implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellPermissions.kt) |
-| `WRITE_SECURE_SETTINGS` | Android 9 stores this development grant at package scope. It also affects installations of the same package in other users. [AOSP permission service](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/permission/PermissionManagerService.java#L1343-L1354) |
-| `android:write_settings` and `android:activate_vpn` | The operations are scoped to the installed Primary UID and package. Always-on VPN and Lockdown use each user's VPN policy. [AppOps implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/ShellAppOps.kt) · [VPN runtime](vpn-runtime.md) |
-| `android:request_install_packages` | On Android 9, Bootstrap checks `DISALLOW_INSTALL_UNKNOWN_SOURCES` and `DISALLOW_INSTALL_APPS` in the target profile. If either restriction applies, Bootstrap reports that policy blocks external app installation, leaves the current AppOp mode in place, and continues Primary startup. Otherwise, Bootstrap sets the AppOp and verifies its mode. [Managed Profile installation](installation.md#域内安装与卸载) |
-
-Install source authorization lets Primary request installation. Android decides whether its install session requires user confirmation. `INSTALL_PACKAGES` is a signature or privileged permission outside the shell runtime grant contract. [Android 9 platform manifest](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/res/AndroidManifest.xml#L2660-L2661)
+Bootstrap applies and verifies the [deployment grants](permissions.md#deployment-grants) before opening Primary Settings.
 
 <a id="primary-就绪"></a>
 
@@ -66,7 +58,7 @@ Management access loss or window destruction withdraws the result. A recreated w
 
 ## Management entry points
 
-Primary's Settings, installation, and Dock entry points require the current user to match the pointer, the tekit Profile Owner and admin component to be active in that Managed Profile, and the component to have access to the profile's Always-on VPN policy. Companion's Assistant and VPN entry points independently check Main User's Device Owner or Profile Owner, active admin, and local VPN policy access. If access fails, the corresponding read-only status page gives the reinstall or Main User management guidance. [Management authority](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) · [UX entry points](ui.md#界面入口与角色)
+Primary's entry points check that the deployed profile and owner are still valid. Companion starts under its Main User app identity. [Role and authority checks](app.md#management-checks)
 
 ## Deployment and Daemon assistance results
 

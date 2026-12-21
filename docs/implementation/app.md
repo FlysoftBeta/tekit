@@ -13,7 +13,7 @@ For a supported role, the app publishes one runtime before starting it. The runt
 | Placement | Runtime | Startup |
 | --- | --- | --- |
 | Managed Profile selected by the [work profile pointer](protocol.md#工作资料指针), in Main User's profile group, with Primary management authority | [`PrimaryRuntime`](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) (`PRIMARY`) | Loads the product record, serves the Primary bridge and runs the VPN core. The application also assembles `PrimaryUx` for this role. |
-| Main User (Android user 0) with Companion management authority | [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) (`COMPANION`) | Connects to Primary. `CompanionRuntime` starts automatic Activation checks and the Main User VPN forwarding watcher. |
+| Main User (Android user 0) with an exclusive tekit UID | [`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) (`COMPANION`) | Connects to Primary. `CompanionRuntime` starts automatic Activation checks and the Main User VPN forwarding watcher. |
 | Missing management authority, invalid profile selection or failed management observer registration | `UNSUPPORTED` | The main process starts no product runtime. The launcher shows Companion reinstall guidance in Main User and work profile reinstall guidance elsewhere. |
 
 The app role determines the local VPN mode. Primary runs `CORE` and Companion runs `FORWARDER`. A process without VPN assembly uses `DISABLED`. [UX entry points](ui.md) · [VPN runtime](vpn-runtime.md)
@@ -27,12 +27,10 @@ Android package metadata uses version name `tekit` and code `110`. The product v
 The [manifest](../../app/src/main/AndroidManifest.xml) declares `PrimaryAdminReceiver` in `:primary_admin` with the `android.permission.BIND_DEVICE_ADMIN` permission and an [empty Device Admin policy list](../../app/src/main/res/xml/primary_admin.xml). Bootstrap registers tekit as Profile Owner in the Managed Profile. [Deployment grants](bootstrap-helper.md#部署授权)
 
 - **Primary** requires the work profile pointer to select the current Managed Profile in Main User's profile group. tekit must be its Profile Owner, the designated admin must be active and local Always-on VPN policy must be readable.
-- **Companion** requires Device Owner or Profile Owner in Main User, the active admin and the same local VPN policy access. Both roles also check that Lockdown is readable on Android 10 and later. An unset VPN policy is valid.
-- **Companion connection** runs in the main App process on each side. Each side checks local management authority and that its UID belongs only to tekit. The bridge uses the current profile selection and an authorized URI. Companion can release a stored grant after the selection changes. [Companion bridge](bridge.md#profile-status-sharing)
+- **Companion** starts as an ordinary app in Main User. Its identity check is independent of its VPN policy and authorization.
+- **Companion connection** runs in the main App process on each side. Each side checks its identity and local role, and Primary verifies its management authority. The bridge uses the current profile selection and an authorized URI. Companion can release a stored grant after the selection changes. [Companion bridge](bridge.md#profile-status-sharing)
 
-Installing the APK in Main User establishes package presence. Companion startup also requires a Main User owner assignment. The [emulator fixture](../../tools/emulator/run.js) supplies a test Profile Owner in user 0. Bootstrap can create the Managed Profile independently of that assignment.
-
-The Application rechecks its role on Android owner changes and, outside Main User, work profile pointer changes. If authority fails, the Application withdraws [Daemon attachments](bridge.md#app-side-binder-replacement) and asks the runtime to release its [peer connection](bridge.md#endpoint-exchange). Product entry points recheck their local authority while open. The Companion grant receiver checks authority when it takes and accepts the persisted URI read grant. If acceptance fails, it releases the newly acquired grant. [Cross-profile handoff](bridge.md#cross-profile-handoff)
+Primary rechecks its role on Android owner or work profile pointer changes. If authority fails, the Application withdraws [Daemon attachments](bridge.md#app-side-binder-replacement) and releases its [peer connection](bridge.md#endpoint-exchange). Product entry points recheck their local role while open. The Companion grant receiver checks the calling app and selected profile when it takes and accepts a persisted URI read grant. If acceptance fails, it releases the newly acquired grant. [Cross-profile handoff](bridge.md#cross-profile-handoff)
 
 <a id="产品运行时与业务操作"></a>
 
@@ -53,9 +51,8 @@ Writes publish after persistence succeeds. Write errors propagate to the caller.
 | Owner | Responsibility |
 | --- | --- |
 | [`ProfileApps`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt) | Lists Managed Profile apps and builds uninstall Intents. |
-| [`PrimaryProfileInstall`](../../app/src/main/kotlin/app/tekit/primary/apps/PrimaryProfileInstall.kt), exposed as `PrimaryRuntime.profileInstall` | Chooses the Managed Profile installation path at dispatch. It sends an online install through Daemon after Primary writes the install allowlist, or uses the local system installer when Daemon is not ready. [Installation](installation.md) |
+| [`PrimaryProfileInstall`](../../app/src/main/kotlin/app/tekit/primary/apps/PrimaryProfileInstall.kt), exposed as `PrimaryRuntime.profileInstall` | Chooses the Managed Profile installation path at dispatch. It sends an online install through Daemon or uses the local system installer when Daemon is offline. [Installation](installation.md) |
 | [`ProfileInstall`](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileInstall.kt) | Owns the local Managed Profile PackageInstaller session, installation readback and expansion files. [Installation](installation.md) |
-| [`InstallAllowlist`](../../app/src/main/kotlin/app/tekit/primary/apps/InstallAllowlist.kt) | Ensures the device install allowlist entry for Primary's Managed Profile installation and tekit update paths. |
 | [`MainUserApps`](../../app/src/main/kotlin/app/tekit/primary/apps/MainUserApps.kt), exposed as `PrimaryRuntime.mainUserApps` | Installs and uninstalls Main User packages through Daemon. It reads the OEM catalogue and reconciles install claims against observed installed versions. It saves managed file installs and claims through `PrimaryState`. [Installation](installation.md) |
 | [`PrimaryCatalogue`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryCatalogue.kt), exposed as `PrimaryRuntime.catalogue` | Registers and deletes Outside Apps catalogue rows through Daemon and maintains their tracked scope through `PrimaryState`. [MDM catalogue](mdm.md) |
 | [`PrimaryAppList`](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryAppList.kt) | Uses `ifly.login` to obtain OEM login details, prepares the OEM app list, submits reviewed changes and saves the blocklist. Primary publishes operation messages and errors in its snapshot. [App list planning and submission](mdm.md#应用列表计划与提交) |
@@ -99,15 +96,11 @@ Removal saves `MANUAL_ONLY` before sending `companion.remove` on the selected re
 
 ### Permission maintenance
 
-Primary sends `system.repair` through the ready session and publishes the returned permission readings only to that session. Daemon runs a policy pass when Companion is installed in Main User and returns a read-only snapshot when Companion is absent. The repair pass and periodic policy application use the same accessibility ensurer to restore both the tekit accessibility service component and the enabled flag. [Daemon policy](daemon.md)
-
-Daemon reports Android's accessibility configuration. Companion tracks the service binding in its own process and reports it to Primary on each [sync](bridge.md#grant-and-endpoint-exchange). Android can leave the component enabled while the service is unbound. Primary's Status page and Companion's [connection page](ui.md#manage-the-connection-and-read-saved-preferences) can show the missing binding even when the configuration check passes.
+See [permission and policy recovery](permissions.md) for deployment grants, VPN recovery and the distinction between accessibility configuration and binding. Primary applies `system.repair` readback only to the session that issued the request.
 
 [The service](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt) reports a connection after receiver registration and service configuration succeed. If Android throws a runtime exception during setup, Companion logs the error and cleans up the partial connection. The failed connection cannot trigger activation.
 
 On setup failure, unbind or destruction, the service clears its own connection before releasing the receiver and overlay. It cancels pending work and stops the current attempt. Cleanup leaves a replacement's connection intact.
-
-Restore the Managed Profile's storage or install-source grants through [Bootstrap deployment grants](bootstrap-helper.md#部署授权). Authority checks at the product entry points determine when to open the read-only reinstall page. [UX entry points](ui.md)
 
 <a id="解锁vpn-与激活"></a>
 
@@ -124,7 +117,7 @@ Restore the Managed Profile's storage or install-source grants through [Bootstra
 - [`PrimaryVpnStartup`](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt) starts watching once the profile is unlocked and Primary has a configured record. When the switch is on, it reconciles VPN policy in the Managed Profile and starts Core when policy is ready, the mihomo configuration is valid and the service is idle. It checks every five seconds, with an immediate wakeup when the switch changes.
 - [`CompanionVpnStartup`](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt) watches after unlock. It reconciles Main User VPN policy when the live Primary preference snapshot reports the switch on. Before starting the forwarder it checks the current endpoint for Core readiness and the TUN retry deadline. An unavailable endpoint resets the service start backoff so the next five-second check can start forwarding once the endpoint and local policy are ready. An off value stops forwarding and clears tekit's local policy. Loss of the snapshot stops forwarding and preserves the local policy.
 
-Both watchers treat `Running` and `Starting` as live and back off failed starts from five seconds to one minute. VPN policy and service reconciliation run independently of the Daemon session. [`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) uses the local management identity to manage Android's Always-on VPN and Lockdown. It distinguishes policy owned by another VPN package from missing authority, configuration or Android VPN permission. Disabling tekit's VPN clears only its own Always-on policy. [VPN runtime](vpn-runtime.md) · [VPN exchange](bridge.md#preference-sync-and-vpn-forwarding)
+Both watchers treat `Running` and `Starting` as live and back off failed starts from five seconds to one minute. The service startup checks use the current Android policy and Primary intent. [VPN runtime](vpn-runtime.md) · [Permission and policy recovery](permissions.md)
 
 ### Automatic Activation
 

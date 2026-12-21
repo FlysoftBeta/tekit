@@ -1,23 +1,33 @@
 package app.tekit.sharing
 
 import android.app.Activity
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.net.VpnService
 import android.os.SystemClock
-import app.tekit.ManagementAuthority
+import android.provider.Settings
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import app.tekit.companion.CompanionRuntime
 import app.tekit.currentUserId
+import app.tekit.ipc.DaemonRegistry
+import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
+import app.tekit.sharing.testfixture.MainUserVpnConsentSmokeActivity
+import app.tekit.sharing.testfixture.MainUserVpnPolicySmokeMain
 import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_ADDRESS
 import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_TIMEOUT_MS
 import app.tekit.sharing.testfixture.VpnOwnerSmokeResult
 import app.tekit.sharing.testfixture.VpnPolicySmokeReceiver
 import app.tekit.sharing.testfixture.VpnPolicySmokeState
-import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
 import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
-import app.tekit.sharing.testfixture.readVpnPolicySmokeState
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.ProfileVpnReadiness
+import app.tekit.vpn.ALWAYS_ON_VPN_LOCKDOWN
+import app.tekit.vpn.ALWAYS_ON_VPN_PACKAGE
 import app.tekit.vpn.TekitVpnService
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -27,6 +37,7 @@ import java.net.Socket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 
@@ -43,6 +54,60 @@ internal class VpnPolicySmoke(
         Regex("""\* ServiceRecord\{\S+ u$profileUser ${Regex.escape(vpnServiceComponent)}\}""")
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
+
+    fun configureMainUserPolicy() {
+        assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
+        assertEquals("The fixture must configure only Main User", Endpoints.USER_ID, currentUserId())
+        assertMainUserPolicy(selected = null)
+        assertNotNull("Main User must start without VPN authorization", VpnService.prepare(app))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.startActivitySync(
+            Intent(app, MainUserVpnConsentSmokeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val device = UiDevice.getInstance(instrumentation)
+        val allow = checkNotNull(device.wait(Until.findObject(By.res("android", "button1").pkg(VPN_DIALOGS)), 10_000)) {
+            "Android did not offer the VPN confirmation for Companion"
+        }
+        allow.click()
+        check(device.wait(Until.gone(By.pkg(VPN_DIALOGS)), 10_000) == true) {
+            "Android VPN confirmation did not close"
+        }
+        assertNull("Android did not record VPN consent for Companion", VpnService.prepare(app))
+        assertMainUserPolicy(selected = null)
+        val provider = mainUserPolicy("enable")
+        assertEquals(policyReport(app.packageName), provider)
+        assertMainUserPolicyRetained()
+    }
+
+    fun clearMainUserPolicy() {
+        assertMainUserPolicyRetained()
+        assertEquals(policyReport(null), mainUserPolicy("clear"))
+        assertMainUserPolicy(selected = null)
+    }
+
+    private fun assertMainUserPolicyRetained() = assertMainUserPolicy(selected = app.packageName)
+
+    private fun assertMainUserPolicy(selected: String?) {
+        assertEquals("The live Always-on provider in Main User", policyReport(selected), mainUserPolicy("read"))
+        val lockdown = shell("settings --user 0 get secure always_on_vpn_lockdown").trim()
+        if (selected == null) {
+            assertTrue("An unconfigured Main User VPN must not hold Lockdown, found $lockdown",
+                lockdown == "null" || lockdown == "0")
+        } else {
+            assertEquals("Main User Lockdown", "1", lockdown)
+        }
+    }
+
+    private fun mainUserPolicy(action: String): String {
+        val base = app.applicationInfo.sourceDir
+        check(INSTALLED_BASE.matches(base)) { "Unexpected Companion base APK path: $base" }
+        return shell(
+            "su 1000 /system/bin/env CLASSPATH=$base /system/bin/app_process /system/bin " +
+                "${MainUserVpnPolicySmokeMain::class.java.name} $action",
+        ).trim()
+    }
+
+    private fun policyReport(selected: String?) = "TEKIT_MAIN_VPN_POLICY selected=$selected"
 
     fun disableBeforeConnecting() {
         val before = readPrimaryState()
@@ -68,8 +133,8 @@ internal class VpnPolicySmoke(
 
     fun verify(whileRunning: VpnPolicySmoke.() -> Unit = {}, assertSavedPreference: (Boolean) -> Unit = {}) {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
-        assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
-            ManagementAuthority(app).companionAllowed())
+        assertOwnerlessCompanion(app)
+        assertFalse("The ownerless forwarding smoke must run without Daemon", DaemonRegistry.isConnected())
         awaitBoth(wanted = false, phase = "before start")
         assertSavedPreference(false)
 
@@ -79,6 +144,29 @@ internal class VpnPolicySmoke(
             whileRunning()
         }
         assertSavedPreference(false)
+        assertMainUserPolicyRetained()
+    }
+
+    fun verifyDaemonPolicyRecovery() {
+        assertOwnerlessCompanion(app)
+        assertTrue("Companion must be attached to the real Daemon", DaemonRegistry.isConnected())
+        assertMainUserPolicy(selected = null)
+        awaitBoth(wanted = false, phase = "before Daemon VPN policy recovery")
+        withVpnDisable {
+            startBoth()
+            assertMainUserPolicyRetained()
+        }
+        // Companion stops forwarding before attempting to clear the policy through Daemon.
+        val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
+        val resolver = app.contentResolver
+        while (Settings.Secure.getString(resolver, ALWAYS_ON_VPN_PACKAGE) != null ||
+            Settings.Secure.getInt(resolver, ALWAYS_ON_VPN_LOCKDOWN, 0) != 0
+        ) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Daemon did not clear Main User VPN policy" }
+            Thread.sleep(POLL_INTERVAL_MS)
+        }
+        assertTrue("The Daemon must remain attached after clearing VPN policy", DaemonRegistry.isConnected())
+        assertMainUserPolicy(selected = null)
     }
 
     fun prepareForCompanionRestart(saveCheckpoint: () -> Unit) {
@@ -89,7 +177,7 @@ internal class VpnPolicySmoke(
         }
     }
 
-    private fun startBoth() {
+    fun startBoth() {
         requestPrimary(VpnPolicySmokeReceiver.START)
         awaitBoth(wanted = true, phase = "after start")
     }
@@ -130,13 +218,16 @@ internal class VpnPolicySmoke(
     }
 
     fun awaitProfileUnavailable(phase: String) {
-        val expected = VpnPolicySmokeState(
-            wanted = null,
-            readiness = ProfileVpnReadiness.READY,
-            service = "Stopped",
-            connected = false,
-        )
-        awaitState(phase, expected, expectedAttached = false)
+        awaitState(phase, wanted = null)
+        assertMainUserPolicyRetained()
+    }
+
+    fun finishAfterGrantRevocation() {
+        awaitProfileUnavailable("after revoking the live grant with VPN still wanted")
+        assertTrue("$primarySide must retain the on intent", readPrimaryState().startsWith("wanted=true "))
+        assertPrimaryCoreRunning("after Companion lost its grant")
+        requestPrimary(VpnPolicySmokeReceiver.DISABLE)
+        awaitPrimaryDisconnected(wanted = false)
     }
 
     fun assertPrimaryCoreRunning(phase: String) {
@@ -170,7 +261,7 @@ internal class VpnPolicySmoke(
     fun awaitProfileRestartRecovery() {
         val phase = "after restarting the profile"
         // The debug READ broadcast can bring Primary up. Require a live TUN before using it.
-        awaitState(phase, VpnPolicySmokeState.expected(true), expectedAttached = true)
+        awaitState(phase, wanted = true)
         awaitBoth(wanted = true, phase = phase)
     }
 
@@ -214,21 +305,21 @@ internal class VpnPolicySmoke(
 
     private fun awaitBoth(wanted: Boolean, phase: String) {
         val expected = VpnPolicySmokeState.expected(wanted)
-        awaitState(phase, expected, expectedAttached = wanted, primaryExpected = expected.report())
+        awaitState(phase, wanted, primaryExpected = expected.report())
     }
 
     private fun awaitState(
         phase: String,
-        expected: VpnPolicySmokeState,
-        expectedAttached: Boolean,
+        wanted: Boolean?,
         primaryExpected: String? = null,
     ) {
-        val expectedPreferences = expected.wanted?.let { wanted ->
-            SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
+        val expectedAttached = wanted == true
+        val expectedPreferences = wanted?.let {
+            SharedPrimaryPreferences(autoActivation = false, vpnWanted = it)
         }
         val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
         var primary: String? = null
-        var companion: VpnPolicySmokeState
+        var service: VpnState
         var preferences: SharedPrimaryPreferences?
         var attached: Boolean
         do {
@@ -236,22 +327,23 @@ internal class VpnPolicySmoke(
                 primary = readPrimaryState()
             }
             preferences = companionRuntime.livePrimaryPreferences.value
-            companion = readVpnPolicySmokeState(app, preferences?.vpnWanted)
+            service = VpnController.state.value
             attached = isForwarderTunAttachedForSmoke()
-            if (expected.wanted == null) {
-                assertNotEquals("VPN $phase published a disable intent", false, companion.wanted)
+            if (wanted == null) {
+                assertNotEquals("VPN $phase published a disable intent", false, preferences?.vpnWanted)
             }
-            if (primary == primaryExpected && companion == expected && attached == expectedAttached &&
+            val serviceMatches = if (expectedAttached) service is VpnState.Running else service == VpnState.Stopped
+            if (primary == primaryExpected && serviceMatches && attached == expectedAttached &&
                 preferences == expectedPreferences
             ) return
             Thread.sleep(POLL_INTERVAL_MS)
         } while (SystemClock.elapsedRealtime() < deadline)
 
         throw AssertionError(
-            "VPN $phase expected ${expected.report()}, preferences=$expectedPreferences " +
+            "VPN $phase expected Primary=$primaryExpected, preferences=$expectedPreferences " +
                 "and TUN attached=$expectedAttached. " +
                 (if (primary != null) "$primarySide $primary. " else "") +
-                "$companionSide ${companion.report()} preferences=$preferences attached=$attached.",
+                "$companionSide service=$service preferences=$preferences attached=$attached.",
         )
     }
 
@@ -280,7 +372,16 @@ internal class VpnPolicySmoke(
         const val TRAFFIC_PACKAGE = "app.tekit.test"
         const val TRAFFIC_ACTION = "app.tekit.test.CHECK_VPN_TRAFFIC"
         const val TRAFFIC_COMPONENT = "$TRAFFIC_PACKAGE/app.tekit.sharing.VpnTrafficReceiver"
+        const val VPN_DIALOGS = "com.android.vpndialogs"
+        val INSTALLED_BASE = Regex("""/data/app/app\.tekit-[A-Za-z0-9_-]+={0,2}/base\.apk""")
         val BROADCAST_RESULT = Regex("""Broadcast completed: result=(-?\d+)(?:, data="([a-zA-Z0-9_= -]+)")?""")
         val TRAFFIC_RESULT = Regex("""uid=(\d+) iface=(tun\d+)""")
     }
+}
+
+internal fun assertOwnerlessCompanion(app: Context) {
+    val policy = checkNotNull(app.getSystemService(DevicePolicyManager::class.java))
+    assertFalse(policy.isDeviceOwnerApp(app.packageName))
+    assertFalse(policy.isProfileOwnerApp(app.packageName))
+    assertFalse(policy.isAdminActive(ComponentName(app, PrimaryAdminReceiver::class.java)))
 }

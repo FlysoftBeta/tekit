@@ -4,6 +4,8 @@ import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
+import app.tekit.daemon.companion.recoverInterruptedCompanionSetup
+import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -18,7 +20,7 @@ internal class ManagedProfileDeleteHandlers(private val runtime: DaemonRuntime) 
     }
 
     private fun delete(): ManagedProfileDeleteResult {
-        runtime.requirePrimaryBinding()
+        val binding = runtime.requirePrimaryBinding()
         if (!DaemonTarget.isValid(runtime.targetUserId)) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -28,6 +30,11 @@ internal class ManagedProfileDeleteHandlers(private val runtime: DaemonRuntime) 
         val operation = ManagedProfileDelete(
             targetUserId = runtime.targetUserId,
             devices = ProfileDevices(runtime.system),
+            recoverCompanionSetup = {
+                recoverInterruptedCompanionSetup(runtime, binding)
+                runtime.requireCurrentPrimary(binding)
+            },
+            readMainVpnProvider = { runtime.mainScope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) },
             readMarker = { runtime.mainScope.settings.global(Endpoints.MANAGED_PROFILE_USER_KEY) },
             writeMarker = { value ->
                 runtime.mainScope.settings.putGlobal(Endpoints.MANAGED_PROFILE_USER_KEY, value)

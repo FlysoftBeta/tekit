@@ -42,18 +42,22 @@ class SessionAccessTest {
     }
 
     @Test
-    fun primaryMayDispatchAnyMethodName() {
+    fun primaryMayDispatchItsOwnMethods() {
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.SystemHello.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.SystemStartActivity.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.SystemStop.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.MdmInstall.name))
+        assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.ProfileVpnPolicy.name))
+        assertFalse(SessionAccess.allows(CallerRole.PRIMARY, Methods.MainUserVpnPolicy.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, "unknown.method"))
     }
 
     @Test
-    fun companionMayCallOnlyTheLifecycleQueries() {
+    fun companionMayCallLifecycleQueriesAndMainUserVpnPolicy() {
         assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemHello.name))
         assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemStatus.name))
+        assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.MainUserVpnPolicy.name))
+        assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.ProfileVpnPolicy.name))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, "dock.open"))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemStartActivity.name))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemStop.name))

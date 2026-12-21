@@ -18,16 +18,8 @@ internal data class CompanionSetupState(
     val mdmserviceUid: Int?,
 )
 
-/**
- * The side effects of one `companion.setup`, bound by the handler to the main-user settings,
- * package service, installer, ensure engine and MDM providers.
- */
-internal interface CompanionSetupSteps {
-    fun stopEnsure()
-
-    /** Whether the Primary has recorded the policy the post-install ensure is to apply. */
-    fun hasRecordedPolicy(): Boolean
-
+/** The settings and service changes the setup executor must settle before clearing its journal. */
+internal interface CompanionSetupRecoverySteps {
     /** Reads the stored operation journal as text, or returns null when no journal is stored. */
     fun readPreviousJournal(): String?
 
@@ -35,6 +27,22 @@ internal interface CompanionSetupSteps {
 
     /** Clears the operation journal; the stored value must be gone after this returns. */
     fun clearJournal()
+
+    fun restorePrivateDns(state: PrivateDnsState)
+
+    /** Restarts the captured main-user mdmservice under the restored DNS. */
+    fun restoreMdmservice(uid: Int?)
+}
+
+/**
+ * The side effects of one `companion.setup`, bound by the handler to the main-user settings,
+ * package service, installer, ensure engine and MDM providers.
+ */
+internal interface CompanionSetupSteps : CompanionSetupRecoverySteps {
+    fun stopEnsure()
+
+    /** Whether the Primary has recorded the policy the post-install ensure is to apply. */
+    fun hasRecordedPolicy(): Boolean
 
     fun captureState(): CompanionSetupState
 
@@ -67,11 +75,6 @@ internal interface CompanionSetupSteps {
     fun applyPostInstallEnsure()
 
     fun verifySelfRow()
-
-    fun restorePrivateDns(state: PrivateDnsState)
-
-    /** Restarts the captured main-user mdmservice under the restored DNS. */
-    fun restoreMdmservice(uid: Int?)
 
     fun restartEnsureIfInstalled()
 }
@@ -119,36 +122,7 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             }
         }
         stage("recover the previous setup journal") {
-            val stored = steps.readPreviousJournal() ?: return@stage
-            val previous = try {
-                CompanionSetupJournalCodec.decode(stored)
-            } catch (failure: IllegalArgumentException) {
-                throw RpcException(
-                    ErrorCode.INTERNAL,
-                    "the setup journal is not valid: ${failure.describe()}",
-                    failure,
-                )
-            }
-            steps.checkRecoverySafety(previous)
-            var recoveryFailed = false
-            fun recover(what: String, block: () -> Unit) {
-                if (!cleanup(what, block)) {
-                    recoveryFailed = true
-                }
-            }
-
-            recover("restore the main Private DNS of the previous setup") {
-                steps.restorePrivateDns(previous.privateDns)
-            }
-            recover("restore mdmservice for the previous setup") {
-                steps.restoreMdmservice(previous.mdmserviceUid)
-            }
-            if (!recoveryFailed) {
-                recover("clear the previous setup journal") { steps.clearJournal() }
-            }
-            if (recoveryFailed) {
-                failed = true
-            }
+            recoverCompanionSetupJournal(steps)
         }
         stage("capture the main Private DNS and mdmservice UID") { state = steps.captureState() }
         stage("write the setup journal") {
@@ -186,17 +160,10 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
         stage("verify tekit's main-user MDM row") { steps.verifySelfRow() }
 
         val captured = state
-        var restored = true
-        fun restore(what: String, block: () -> Unit) {
-            if (!cleanup(what, block)) {
-                restored = false
-            }
-        }
-
-        restore("restore the main Private DNS") {
+        val dnsRestored = cleanup("restore the main Private DNS") {
             if (captured != null && dnsAttempted) steps.restorePrivateDns(captured.privateDns)
         }
-        restore("restore mdmservice") {
+        val restored = dnsRestored && cleanup("restore mdmservice") {
             if (captured != null && mdmserviceAttempted) steps.restoreMdmservice(captured.mdmserviceUid)
         }
         if (journalWritten && restored) {

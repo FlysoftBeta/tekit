@@ -58,7 +58,7 @@ The `primarySession` supplies the Managed Profile user ID and UsageStats Binder 
 
 Package operations capture one binding for installation, removal and readback. A replacement during preparation fails the attachment check with `UNAVAILABLE`. Updating Primary can itself disconnect the session, so confirmation after dispatch reads the installed APK through the captured package service.
 
-Companion checks its local management authority in the Provider in user 0 before accepting its own attachment. A missing owner or inactive admin prevents this attachment. Primary's session stays available independently. When Companion attaches, Daemon requests the Main User display baseline asynchronously. A failed measurement sets `lastError` and leaves the session usable. A later attachment or explicit measurement can retry. [Bridge roles and authentication](bridge.md)
+Companion checks its Main User role and exclusive tekit UID before accepting an attachment. When Companion attaches, Daemon requests the Main User display baseline asynchronously. A failed measurement sets `lastError` and leaves the session usable. A later attachment or explicit measurement can retry. [Bridge roles and authentication](bridge.md) · [Runtime dependencies](../architecture/README.md#daemon-dependencies)
 
 | `MainScope` resource | Lifetime and source |
 | --- | --- |
@@ -75,9 +75,7 @@ Primary sends `DevicePolicy` through `system.policy`. The Ensure engine stores t
 
 With Companion installed, `system.policy` applies the policy and starts the loop, and `system.repair` applies the current policy and returns a snapshot. When Companion is absent, policy calls only record the policy and repair calls only return a snapshot. `system.permissions` reads the snapshot. All three methods return `UNAVAILABLE` before the engine exists.
 
-The permission snapshot reports whether Android has enabled accessibility and listed tekit's service in Main User (`accessibility`). [`AccessibilityEnsurer`](../../daemon/src/main/kotlin/app/tekit/daemon/ensure/Ensurers.kt) restores a missing entry or disabled switch. If both settings are present, a repair pass leaves them untouched even when the service has disconnected. Companion reports the live binding to Primary over the shared profile connection. [Service status and recovery](ui.md#inspect-status-activate-daemon-or-repair-accessibility)
-
-Each app checks VPN authorization, Always-on VPN and Lockdown in its own Android user. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
+The permission snapshot reports Main User accessibility configuration in `accessibility`. [Permission and policy recovery](permissions.md) covers the configuration and live binding checks.
 
 `DevicePolicy.dockAssistant` requests the Main User `assistant` assignment for Companion's Dock entry. When true, Ensure assigns tekit. When false, Ensure clears tekit's assignment and preserves other Assistant selections. Primary derives the value from Home mode and its confirmed Companion installation record. [Dock entry](ui.md#open-dock-from-assistant)
 
@@ -93,7 +91,7 @@ After installation or registration, Daemon applies the recorded policy. It polls
 - Accessibility is enabled, and the tekit Assistant assignment matches the recorded policy.
 - The published Companion session belongs to `app.tekit` in Main User and matches Primary's APK version code and digest.
 
-Companion checks Main User management authority when it accepts an attachment. Setup can use an existing matching session. A missing session leaves setup unconfirmed. The [c6 service policy](../primitives/12-acl.md) limits Daemon's access to the device policy service. Installing the APK alone does not grant owner authority.
+Setup can use an existing matching Companion session. A missing session leaves setup unconfirmed. Companion uses its ordinary Main User app identity.
 
 Daemon then verifies the catalogue self row's version and digest. A failed stage skips the remaining stages and returns a `CompanionSetupFailure(error: RpcError)` for each failure. Completed installs and recorded self rows are retained.
 
@@ -118,11 +116,11 @@ Cleanup uses the captured services to restore the resources changed during the a
 
 `FrameworkInstall` validates install requests, ensures the install allowlist entry for Main User operations, and uses one Android package installer session for a base APK and its splits in the specified user. Daemon closes the session handle after submission. If opening or preparing the session fails, or Android rejects the commit synchronously for invalid arguments or insufficient permission, Daemon abandons its session by ID. A transport failure during commit leaves submission uncertain. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
 
-`profile.install` uses the captured Managed Profile installer and package service. Primary writes the install allowlist entry before dispatch. Daemon validates the descriptor set, streams it into one session and reports the installed package facts. It writes no catalogue row and no allowlist entry.
+`profile.install` uses the captured Managed Profile installer and package service. Daemon validates the descriptor set, ensures the device install allowlist entry under its exclusive gate, streams the base and splits into one session and reports the installed package facts. Catalogue registration is a separate operation.
 
 Companion setup uses `SelfRegistration` to write the `app.tekit` row. Companion removal deletes the row. Catalogue review and Apply exclude `app.tekit`. [MDM operation contracts](mdm.md)
 
-`update.install` uses the Primary session's installer and package service. Primary writes the install allowlist entry before dispatch; Daemon validates the candidate against Primary's signer and the fixed Android package metadata. It confirms the installed version code, version name, signer, size and digest before scheduling a restart from the installed APK. If an install or scheduling error occurs, Daemon schedules recovery from that path only when the same exact APK can be confirmed by readback. The RPC reports the original failure. [Primary update](installation.md#tekit-self-update)
+`update.install` verifies the staged request and ensures the install allowlist entry before committing through the Primary session's installer. Daemon's update journal owns recovery of the commit and replacement handoff. [Installation and recovery](installation.md#installation-order-and-recovery)
 
 [`Lifecycle.restartAfterReply`](../../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt) waits 500 milliseconds for the update reply and skips the restart if the holder is stopping. A failed handoff leaves the holder serving. On success, `stopAfterReply` closes the exclusive gate and allows a concurrent `system.restart` caller another 500 milliseconds to receive its reply before cleanup.
 

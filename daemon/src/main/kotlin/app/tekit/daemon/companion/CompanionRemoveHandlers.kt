@@ -47,6 +47,12 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
             return report.result()
         }
         val mdmInstalled = mdmServiceInstalled(packages, report)
+        if (!attemptStep(report, "recover the previous Companion setup before removal") {
+                recoverInterruptedCompanionSetup(runtime, binding)
+            }
+        ) {
+            return report.result()
+        }
         if (!attemptStep(report, "prepare to uninstall ${Endpoints.APP_PACKAGE}") {
                 runtime.requireCurrentPrimary(binding)
             }

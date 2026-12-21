@@ -22,7 +22,7 @@ flowchart LR
 
 Primary requests pending setup automatically when Daemon connects and receives device policy. Daemon installs or configures Companion and checks its Main User accessibility configuration and tekit Assistant assignment. Removing Companion through Maintenance makes setup manual until you request it again.
 
-Companion requires an active tekit Device Owner or Profile Owner in Main User with access to the local VPN policy. Android assigns that role separately from package installation. Setup requires a matching Daemon session for Companion, so installing the package alone can leave setup pending. If management access is missing, Companion shows read-only reinstall guidance. [Setup in Maintenance](../implementation/ui.md#update-tekit-set-up-companion-or-remove-an-installation)
+Companion runs as an ordinary app in Main User and establishes its session under its tekit package identity. Primary can confirm package installation while Companion setup remains pending. [Setup in Maintenance](../implementation/ui.md#update-tekit-set-up-companion-or-remove-an-installation) · [Runtime dependencies](../architecture/README.md#daemon-dependencies)
 
 ## Connect Companion
 

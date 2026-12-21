@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import app.tekit.BuildConfig
 import app.tekit.R
@@ -25,6 +26,7 @@ import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.ApkStream
+import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
@@ -74,7 +76,8 @@ class PrimaryUpdateInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         val mode = arguments.getString("primaryUpdate")
         assumeTrue(mode != null)
-        require(mode == "stage" || mode == "verify") { "Invalid primaryUpdate mode $mode" }
+        require(mode in setOf("stage", "verify", "real-stage", "real-verify")) { "Invalid primaryUpdate mode $mode" }
+        val staging = mode == "stage" || mode == "real-stage"
         val profileUser = requireNotNull(arguments.getString("managedProfileUser")?.toIntOrNull()) {
             "Primary update smoke requires an integer managedProfileUser argument"
         }
@@ -104,20 +107,29 @@ class PrimaryUpdateInstrumentedTest {
         assertTrue(policy.isAdminActive(admin) && policy.isManagedProfile(admin))
         assertFalse(policy.isAffiliatedUser)
         assertEquals(RuntimeRole.PRIMARY, app.role)
-        assertFalse("The smoke requires no production Daemon attachment", DaemonRegistry.isConnected())
+        if (mode == "stage" || mode == "verify") {
+            assertFalse("The simulated update requires no production Daemon attachment", DaemonRegistry.isConnected())
+        }
 
         val installed = app.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
         assertEquals(VERSION_CODE.toLong(), installed.longVersionCode)
         assertEquals(VERSION_NAME, installed.versionName)
         val baseApk = File(checkNotNull(installed.applicationInfo).sourceDir)
-        val installedVersion = if (mode == "stage") BASELINE_VERSION else expectedProductVersion
+        val installedVersion = if (staging) BASELINE_VERSION else expectedProductVersion
         // One test APK runs against both builds. Read the field without inlining its value.
         assertEquals(installedVersion, BuildConfig::class.java.getField("PRODUCT_VERSION").get(null))
         assertEquals(installedVersion, productVersion(baseApk))
         val installedBytes = baseApk.inputStream().use(::fingerprint)
         assertSavedPreferences(savedState(app))
 
-        val result = if (mode == "stage") {
+        if (mode == "real-stage") {
+            assertNotEquals(expectedSha256, installedBytes.sha256)
+            stageRealUpdate(instrumentation, app, expectedSha256, expectedProductVersion)
+            report(instrumentation, "real-dispatched")
+            return
+        }
+
+        val result = if (staging) {
             assertNotEquals(expectedSha256, installedBytes.sha256)
             val signer = checkNotNull(installed.signingInfo?.apkContentsSigners).single()
             val signature = MessageDigest.getInstance("MD5").digest(signer.toByteArray()).toHex()
@@ -126,13 +138,77 @@ class PrimaryUpdateInstrumentedTest {
         } else {
             assertEquals(expectedSha256, installedBytes.sha256)
             verify(app, installedBytes.md5, expectedProductVersion)
-            "verified"
+            if (mode == "real-verify") {
+                val previousPid = checkNotNull(arguments.getString("previousDaemonPid")?.toIntOrNull())
+                require(previousPid > 0) { "Missing baseline Daemon PID" }
+                verifyDaemonReplacement(app, expectedProductVersion, previousPid)
+                "real-verified"
+            } else {
+                "verified"
+            }
         }
         val summary = updateSummary(app, app.primaryRuntime.snapshot)
         assertTrue("Maintenance must show target $expectedProductVersion in $summary", expectedProductVersion in summary)
-        val expectedStatus = app.getString(if (mode == "stage") R.string.update_installing else R.string.update_complete)
+        val expectedStatus = app.getString(if (staging) R.string.update_installing else R.string.update_complete)
         assertTrue("Maintenance must show $expectedStatus in $summary", expectedStatus in summary)
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitPrimaryUpdate", result) })
+        report(instrumentation, result)
+    }
+
+    private fun stageRealUpdate(
+        instrumentation: Instrumentation,
+        app: TekitApplication,
+        expectedSha256: String,
+        expectedProductVersion: String,
+    ) = runBlocking {
+        val archive = File.createTempFile("primary-update-", ".tar.zst", app.cacheDir)
+        try {
+            val candidate = writeUpdateArchive(instrumentation, archive, expectedProductVersion)
+            assertEquals(expectedSha256, candidate.sha256)
+            assertEquals(UpdatePhase.IDLE, savedState(app).update.phase)
+            val baseline = awaitReadyDaemon(app, BASELINE_VERSION)
+            instrumentation.sendStatus(2, Bundle().apply {
+                putString("tekitPrimaryUpdate", "real-dispatching")
+                putInt("tekitPreviousDaemonPid", baseline.pid)
+            })
+            val result = app.primaryRuntime.selfUpdate.applyPackage(archive) {
+                error("Unexpected update volume $it")
+            }
+            if (result is SelfUpdateCompletion.Failed && !result.unconfirmed) {
+                throw AssertionError("The real update was rejected", result.failure)
+            }
+        } finally {
+            archive.delete()
+        }
+    }
+
+    private fun verifyDaemonReplacement(
+        app: TekitApplication,
+        expectedProductVersion: String,
+        baselinePid: Int,
+    ) = runBlocking {
+        val successor = awaitReadyDaemon(app, expectedProductVersion)
+        assertNotEquals("The candidate must attach to a new Daemon process", baselinePid, successor.pid)
+        app.primaryRuntime.stopDaemon()
+        withTimeout(30_000) { DaemonRegistry.attachments.first { it == null } }
+        Unit
+    }
+
+    private suspend fun awaitReadyDaemon(app: TekitApplication, version: String): DaemonStatus =
+        withTimeout(75_000) {
+            val runtime = app.primaryRuntime
+            val ready = runtime.snapshotFlow.first { snapshot ->
+                snapshot.daemonStatus?.daemonVersion == version && runtime.daemonReady
+            }
+            checkNotNull(ready.daemonStatus).also { status ->
+                assertEquals(Endpoints.SYSTEM_UID, status.uid)
+                assertEquals(Process.myUid(), status.appUid)
+                assertTrue(status.appConnected)
+                assertTrue(status.pid > 0)
+            }
+        }
+
+    private fun report(instrumentation: Instrumentation, status: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitPrimaryUpdate", status) })
     }
 
     private fun stage(

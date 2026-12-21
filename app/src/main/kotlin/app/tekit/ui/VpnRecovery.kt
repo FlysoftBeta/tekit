@@ -2,8 +2,6 @@ package app.tekit.ui
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.tekit.R
+import app.tekit.permissions.AndroidPermissionSettings
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
@@ -30,12 +29,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
+internal fun localVpnReadiness(
+    wanted: Boolean?,
+    readReadiness: ((Boolean?) -> ProfileVpnReadiness)? = null,
+): ProfileVpnReadiness {
     val context = LocalContext.current
-    val readiness by produceState(ProfileVpnReadiness.UNAVAILABLE, context, wanted) {
-        val policy = ProfileVpnPolicy(context)
+    val read = remember(context, readReadiness) { readReadiness ?: ProfileVpnPolicy(context)::readiness }
+    val readiness by produceState(ProfileVpnReadiness.UNAVAILABLE, read, wanted) {
         while (true) {
-            value = withContext(Dispatchers.IO) { policy.readiness(wanted) }
+            value = withContext(Dispatchers.IO) { read(wanted) }
             delay(2_000)
         }
     }
@@ -48,21 +50,23 @@ internal fun canRetryPrimaryVpn(
     state: VpnState,
 ): Boolean = wanted && readiness == ProfileVpnReadiness.READY && !VpnStartupPolicy.isLive(state)
 
-/** Offers Android recovery actions for the local VPN while the current intent is on. */
+/** Offers consent when wanted and Android Settings when manual policy recovery is available. */
 @Composable
 internal fun VpnRecovery(
     wanted: Boolean?,
     readiness: ProfileVpnReadiness,
     canRecover: () -> Boolean,
     onRetry: () -> Unit,
+    readReadiness: ((Boolean?) -> ProfileVpnReadiness)? = null,
+    canManageInAndroidSettings: (() -> Boolean)? = null,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val policy = remember(context) { ProfileVpnPolicy(context) }
+    val read = remember(context, readReadiness) { readReadiness ?: ProfileVpnPolicy(context)::readiness }
     var requestingConsent by rememberSaveable { mutableStateOf(false) }
 
     fun retryAuthorizedVpn() {
-        if (policy.readiness(wanted = true) == ProfileVpnReadiness.READY && canRecover()) {
+        if (read(true) == ProfileVpnReadiness.READY && canRecover()) {
             onRetry()
         }
     }
@@ -72,7 +76,8 @@ internal fun VpnRecovery(
         if (result.resultCode == Activity.RESULT_OK) retryAuthorizedVpn()
     }
 
-    val recovery = vpnRecoveryAction(wanted, readiness) ?: return
+    val recovery = vpnRecoveryAction(wanted, readiness)
+    if (recovery == null && canManageInAndroidSettings == null) return
 
     fun canOpenAndroidUi() = !requestingConsent && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
@@ -82,7 +87,7 @@ internal fun VpnRecovery(
             enabled = !requestingConsent,
             onClick = consentClick@{
                 if (!canOpenAndroidUi()) return@consentClick
-                val current = policy.readiness(wanted = true)
+                val current = read(true)
                 if (!canRecover()) return@consentClick
                 if (current == ProfileVpnReadiness.READY) {
                     onRetry()
@@ -115,11 +120,15 @@ internal fun VpnRecovery(
         enabled = !requestingConsent,
         onClick = settingsClick@{
             if (!canOpenAndroidUi()) return@settingsClick
-            if (vpnRecoveryAction(true, policy.readiness(wanted = true)) == null || !canRecover()) {
-                return@settingsClick
+            if (canManageInAndroidSettings != null) {
+                if (!canManageInAndroidSettings()) return@settingsClick
+            } else {
+                if (vpnRecoveryAction(wanted, read(wanted)) == null || (wanted == true && !canRecover())) {
+                    return@settingsClick
+                }
             }
             try {
-                context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                AndroidPermissionSettings.VPN.open(context)
             } catch (failure: RuntimeException) {
                 showVpnUiFailure(context, R.string.vpn_recovery_settings_failed, failure)
             }
@@ -135,7 +144,13 @@ private fun showVpnUiFailure(context: Context, message: Int, failure: RuntimeExc
 internal enum class VpnRecoveryAction { CONSENT_AND_SETTINGS, SETTINGS }
 
 internal fun vpnRecoveryAction(wanted: Boolean?, readiness: ProfileVpnReadiness): VpnRecoveryAction? {
-    if (wanted != true) return null
+    if (wanted == null) return null
+    if (!wanted) return when (readiness) {
+        ProfileVpnReadiness.NEEDS_CLEAR,
+        ProfileVpnReadiness.NEEDS_ADMIN_TO_DISABLE,
+        ProfileVpnReadiness.UNAVAILABLE -> VpnRecoveryAction.SETTINGS
+        else -> null
+    }
     return when (readiness) {
         ProfileVpnReadiness.NEEDS_AUTHORIZATION -> VpnRecoveryAction.CONSENT_AND_SETTINGS
         ProfileVpnReadiness.NEEDS_CONFIGURATION,

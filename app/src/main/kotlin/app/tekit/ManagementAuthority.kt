@@ -16,27 +16,24 @@ internal class ManagementAuthority(private val context: Context) {
     fun resolveRole(): RuntimeRole = RoleResolver.resolve(currentUserId(), ::primaryAllowed, ::companionAllowed)
 
     fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), ::readManagedProfileUser) {
-        withLocalProfile(managedProfile = true) { users ->
+        withManagedProfile { users ->
             sharesMainUserProfileGroup(users) && withPolicyManager { manager ->
                 hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
             }
         }
     }
 
-    fun companionAllowed(): Boolean = companionAllowed(currentUserId()) {
-        withLocalProfile(managedProfile = false) {
-            withPolicyManager { manager ->
-                hasMainUserAuthority(manager) && canReadOwnVpnPolicy(manager)
-            }
-        }
-    }
+    fun companionAllowed(): Boolean = companionAllowed(currentUserId(), ::ownsProcessUid)
 
     private fun readManagedProfileUser(): Int? = ManagedProfilePointer.read(context)
 
-    private inline fun withLocalProfile(managedProfile: Boolean, verify: (UserManager) -> Boolean): Boolean {
+    private fun ownsProcessUid(): Boolean =
+        exclusivelyOwnsUid(context.packageName, context.packageManager.getPackagesForUid(Process.myUid()))
+
+    private inline fun withManagedProfile(verify: (UserManager) -> Boolean): Boolean {
         val users = context.getSystemService(UserManager::class.java) ?: return false
-        return exclusivelyOwnsUid(context.packageName, context.packageManager.getPackagesForUid(Process.myUid())) &&
-            (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || users.isManagedProfile == managedProfile) &&
+        return ownsProcessUid() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || users.isManagedProfile) &&
             verify(users)
     }
 
@@ -54,10 +51,6 @@ internal class ManagementAuthority(private val context: Context) {
             manager.isAdminActive(admin) &&
             manager.isManagedProfile(admin)
 
-    private fun hasMainUserAuthority(manager: DevicePolicyManager): Boolean =
-        (manager.isDeviceOwnerApp(context.packageName) || manager.isProfileOwnerApp(context.packageName)) &&
-            manager.isAdminActive(admin)
-
     private fun canReadOwnVpnPolicy(manager: DevicePolicyManager): Boolean {
         // The owner-only getters check authority for this exact receiver. An unset VPN is valid.
         manager.getAlwaysOnVpnPackage(admin)
@@ -74,8 +67,8 @@ internal class ManagementAuthority(private val context: Context) {
             userId != Endpoints.USER_ID && readManagedProfileUser() == userId && hasLocalAuthority()
         }
 
-        fun companionAllowed(userId: Int, hasLocalAuthority: () -> Boolean): Boolean = verifyManagementAuthority {
-            userId == Endpoints.USER_ID && hasLocalAuthority()
+        fun companionAllowed(userId: Int, ownsProcessUid: () -> Boolean): Boolean = verifyManagementAuthority {
+            userId == Endpoints.USER_ID && ownsProcessUid()
         }
     }
 }

@@ -31,6 +31,7 @@ import app.tekit.dock.DockController
 import app.tekit.dock.DockTasks
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.CompanionOperation
+import app.tekit.primary.CompanionRemovalCompletion
 import app.tekit.primary.CompanionSetupCompletion
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
@@ -55,10 +56,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,9 +77,60 @@ class SetupConnectionInstrumentedTest {
     private val app get() = instrumentation.targetContext.applicationContext as TekitApplication
     private val runtime get() = app.primaryRuntime
     private val device by lazy { UiDevice.getInstance(instrumentation) }
+    private val realCompanionRemoval = InstrumentationRegistry.getArguments().getString("realCompanionRemoval") == "true"
 
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(120)
+    val timeout: Timeout = Timeout.seconds(if (realCompanionRemoval) 240 else 120)
+
+    @Test
+    fun removesCompanionThroughTheReadyDaemon() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(realCompanionRemoval)
+        requireDisposablePrimary(arguments, daemonOffline = false)
+        val ready = withTimeoutOrNull(REMOVAL_SETTLE_MS) {
+            // Instrumentation starts a new Primary process. Use the same refresh available in Settings.
+            while (!runtime.daemonReady || !runtime.configLoaded) {
+                runtime.refresh()
+                delay(1_000)
+            }
+            true
+        }
+        assertTrue(
+            "Primary did not recover its ready Daemon session. configLoaded=${runtime.configLoaded}, " +
+                "status=${runtime.snapshot.statusText}, error=${runtime.snapshot.lastError}",
+            ready == true,
+        )
+        val idle = withTimeoutOrNull(REMOVAL_SETTLE_MS) {
+            runtime.companionSetup.operation.first { it == null }
+            true
+        }
+        assertTrue("Companion setup did not settle before removal: ${runtime.snapshot.lastError}", idle == true)
+        assertTrue(runtime.state.companionInstalled)
+        assertFalse(runtime.state.vpnWanted)
+        runtime.setDockOpenMode(DockOpenMode.HOME)
+
+        assertEquals(CompanionRemovalCompletion.Removed, runtime.companionSetup.remove())
+        val disconnected = withTimeoutOrNull(REMOVAL_SETTLE_MS) {
+            runtime.companionSession.first { it == null }
+            true
+        }
+        assertTrue("The Companion connection remained after uninstall", disconnected == true)
+        val removed = runtime.state
+        assertFalse(removed.companionInstalled)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, removed.companionSetupIntent)
+        assertEquals(DockOpenMode.OFF, removed.dockOpenMode)
+        assertState(removed)
+        assertTrue(ManagementAuthority(app).primaryAllowed())
+        assertTrue("Companion removal must leave the Daemon ready for Primary", runtime.daemonReady)
+
+        runtime.stopDaemon()
+        val detached = withTimeoutOrNull(REMOVAL_SETTLE_MS) {
+            DaemonRegistry.attachments.first { it == null }
+            true
+        }
+        assertTrue("Daemon did not detach after the explicit shutdown request", detached == true)
+        reportPassed("tekitRealCompanionRemoval")
+    }
 
     @Test
     fun hostCompanionInstallationRemainsPendingWithoutAttachment() {
@@ -324,7 +378,7 @@ class SetupConnectionInstrumentedTest {
         reportPassed("tekitFirstSetupConnection")
     }
 
-    private fun requireDisposablePrimary(arguments: Bundle): Int {
+    private fun requireDisposablePrimary(arguments: Bundle, daemonOffline: Boolean = true): Int {
         assertTrue("Setup connection smoke requires a debug Android 9 x86_64 emulator",
             BuildConfig.DEBUG && Build.VERSION.SDK_INT == 28 && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" &&
                 (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"))
@@ -333,7 +387,7 @@ class SetupConnectionInstrumentedTest {
         assertEquals(profileUser, currentUserId())
         assertEquals(RuntimeRole.PRIMARY, app.role)
         assertTrue(ManagementAuthority(app).primaryAllowed())
-        assertFalse(DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
+        if (daemonOffline) assertFalse(DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
         return profileUser
     }
 
@@ -527,6 +581,7 @@ class SetupConnectionInstrumentedTest {
 
     private companion object {
         const val WAIT_MS = 15_000L
+        const val REMOVAL_SETTLE_MS = 45_000L
         const val REJECTED_FIRST_SETUP = "Smoke fixture did not confirm Companion setup"
         const val DOCK_TASK_ID = 43
         const val DOCK_TASK_LABEL = "Dock smoke task"

@@ -16,12 +16,51 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
 import app.tekit.protocol.UpdateInstallReceipt
+import app.tekit.protocol.describe
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Replaces the installed Primary from a single APK descriptor owned by [DaemonServer]. */
 internal class UpdateHandlers(private val runtime: DaemonRuntime) {
+    private val settings = runtime.mainScope.settings
+    private val recovery = UpdateRecovery(
+        userId = runtime.targetUserId,
+        read = { settings.global(JOURNAL_KEY) },
+        write = { settings.putGlobal(JOURNAL_KEY, it) },
+        runningApkPath = System.getenv("CLASSPATH"),
+        hasLiveReplacement = runtime::hasLiveReplacement,
+        restart = runtime::handOffUpdatedApk,
+        reportError = ::recordError,
+    )
+    private val recoveries = Channel<Packages>(Channel.CONFLATED)
+
     fun register(server: DaemonServer) {
         server.registerFile(Methods.UpdateInstall) { params, files -> install(params, files) }
+    }
+
+    fun startRecovery() {
+        runtime.scope.launch {
+            for (packages in recoveries) {
+                // The RPC can report verified installation before Daemon changes instances.
+                delay(REPLY_GRACE_MS)
+                try {
+                    while (runtime.runUpdateRecoveryPass { recovery.recover { installedApp(packages) } }) {
+                        delay(RECOVERY_POLL_MS)
+                    }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    recordError("Could not recover the tekit update: ${failure.describe()}")
+                }
+            }
+        }
+    }
+
+    fun recover(packages: Packages) {
+        recoveries.trySend(packages)
     }
 
     private fun install(
@@ -30,6 +69,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     ): UpdateInstallReceipt {
         val binding = runtime.requirePrimaryBinding()
         val request = UpdateRequest.validate(params, files.size)
+        recovery.requireIdle()
         if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE, binding.session.userId)) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
@@ -37,36 +77,52 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
             )
         }
 
-        val steps = object : UpdateInstallSteps {
-            private var installStarted = false
-
-            override fun installManagedFromStream() {
-                runtime.requireCurrentPrimary(binding)
+        var journalWriteAttempted = false
+        var committing = false
+        val flow = UpdateFlow(
+            request = request,
+            readInstalled = {
+                // Keep this package service after commit can replace the attached process.
+                if (!committing) runtime.requireUpdatePrimary(binding)
+                installedApp(binding.packages)
+            },
+            install = { previous ->
                 val expected = listOf(ExpectedFile(request.size, request.md5))
                 val metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode.toLong())
-                installStarted = true
-                binding.installer.installFromFds(files, expected, metadata, request.timeoutMs)
+                binding.installer.installFromFds(files, expected, metadata, request.timeoutMs) {
+                    runtime.requireUpdatePrimary(binding)
+                    settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+                    if (!settings.hasInstallWhitelistEntry(Endpoints.APP_PACKAGE)) {
+                        throw RpcException(ErrorCode.IO_ERROR, "Could not confirm the tekit install allowlist entry")
+                    }
+                    journalWriteAttempted = true
+                    recovery.begin(request, previous.sourceDir)
+                    runtime.requireUpdatePrimary(binding)
+                    committing = true
+                }
+            },
+        )
+        return try {
+            flow.run()
+        } catch (failure: Exception) {
+            if (journalWriteAttempted && (!committing || failure is RpcException && !failure.code.mayHaveExecuted)) {
+                // A definite rejection can release the target. An uncertain result needs readback.
+                try {
+                    recovery.clear()
+                } catch (cleanup: Exception) {
+                    failure.addSuppressed(cleanup)
+                    recordError("Could not clear the rejected tekit update: ${cleanup.describe()}")
+                }
             }
-
-            override fun readManagedInstalled(): InstalledUpdateApp {
-                // A dispatched install can detach Primary. Its confirmation uses the captured service.
-                if (!installStarted) runtime.requireCurrentPrimary(binding)
-                return installedApp(binding.packages)
-            }
-
-            override fun managedSessionStillAttached(): Boolean = runtime.primaryBinding === binding
-
-            override fun scheduleRestartFrom(sourceDir: String) {
-                runtime.scheduleRestartFrom(sourceDir)
-                Log.i(TAG, "confirmed the updated Primary APK and scheduled restart from $sourceDir")
-            }
-
-            override fun recordError(message: String) {
-                runtime.recordError(message)
-                Log.w(TAG, message)
-            }
+            throw failure
+        } finally {
+            if (journalWriteAttempted) recover(binding.packages)
         }
-        return UpdateFlow(request, steps).run()
+    }
+
+    private fun recordError(message: String) {
+        runtime.recordError(message)
+        Log.w(TAG, message)
     }
 
     private fun installedApp(packages: Packages): InstalledUpdateApp {
@@ -99,6 +155,9 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
 
     private companion object {
         const val TAG = "tekit-daemon-update"
+        const val JOURNAL_KEY = "tekit_update_journal"
+        const val REPLY_GRACE_MS = 500L
+        const val RECOVERY_POLL_MS = 5_000L
 
         @Suppress("DEPRECATION")
         const val SIGNING_FLAGS =

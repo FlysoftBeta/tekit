@@ -17,6 +17,8 @@ internal object MutatingMethods {
 
     private val names: Set<String> = setOf(
         Methods.SystemPolicy.name,
+        Methods.MainUserVpnPolicy.name,
+        Methods.ProfileVpnPolicy.name,
         Methods.SystemRepair.name,
         Methods.SystemStartActivity.name,
         Methods.SystemReboot.name,

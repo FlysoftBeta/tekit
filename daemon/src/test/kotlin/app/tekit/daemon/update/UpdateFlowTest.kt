@@ -18,7 +18,7 @@ class UpdateFlowTest {
     val folder = TemporaryFolder()
 
     @Test
-    fun sameVersionReplacementReturnsVerifiedApkIdentityAndRestartsFromItsPath() {
+    fun sameVersionReplacementReturnsVerifiedApkIdentity() {
         val newApk = folder.newFile("updated.apk")
         val steps = FakeSteps().apply {
             install = {
@@ -30,8 +30,6 @@ class UpdateFlowTest {
         assertEquals(UpdateInstallReceipt(versionCode = 110, md5 = TARGET_MD5), flow(steps).run())
 
         assertEquals(1, steps.installCount)
-        assertEquals(listOf(newApk.path), steps.restarts)
-        assertTrue(steps.errors.isEmpty())
     }
 
     @Test
@@ -41,7 +39,6 @@ class UpdateFlowTest {
 
         assertSame(missing, failureOf(steps))
         assertEquals(0, steps.installCount)
-        assertTrue(steps.restarts.isEmpty())
     }
 
     @Test
@@ -50,7 +47,6 @@ class UpdateFlowTest {
 
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(steps).code)
         assertEquals(0, steps.installCount)
-        assertTrue(steps.restarts.isEmpty())
     }
 
     @Test
@@ -59,7 +55,6 @@ class UpdateFlowTest {
 
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(steps).code)
         assertEquals(0, steps.installCount)
-        assertTrue(steps.restarts.isEmpty())
     }
 
     @Test
@@ -67,33 +62,15 @@ class UpdateFlowTest {
         val steps = FakeSteps().apply { install = {} }
 
         assertEquals(ErrorCode.INTERNAL, failureOf(steps).code)
-        assertTrue(steps.errors.single().contains("digest does not match"))
-        assertTrue(steps.restarts.isEmpty())
     }
 
     @Test
-    fun failedSameVersionInstallWithPreviousBytesDoesNotRestart() {
+    fun forwardsTheInstallErrorForRecovery() {
         val timeout = RpcException(ErrorCode.TIMEOUT, "the install result timed out")
         val steps = FakeSteps().apply { install = { throw timeout } }
 
         assertSame(timeout, failureOf(steps))
-        assertTrue(steps.errors.single().contains("digest does not match"))
-        assertTrue(steps.restarts.isEmpty())
-    }
-
-    @Test
-    fun failedInstallWithTheRequestedBytesRestartsButPreservesTheError() {
-        val timeout = RpcException(ErrorCode.TIMEOUT, "the install result timed out")
-        val steps = FakeSteps().apply {
-            install = {
-                apk.writeText(TARGET_BYTES)
-                throw timeout
-            }
-        }
-
-        assertSame(timeout, failureOf(steps))
-        assertEquals(listOf(steps.apk.path), steps.restarts)
-        assertTrue(steps.errors.single().contains(timeout.message.orEmpty()))
+        assertEquals(1, steps.installCount)
     }
 
     @Test
@@ -103,16 +80,15 @@ class UpdateFlowTest {
         }
 
         assertEquals(ErrorCode.IO_ERROR, failureOf(steps).code)
-        assertTrue(steps.restarts.isEmpty())
     }
 
     @Test
     fun differentInstalledSizeCannotConfirmTheUpdate() {
         val steps = FakeSteps().apply { install = { apk.writeText(TARGET_BYTES + "x") } }
 
-        assertEquals(ErrorCode.INTERNAL, failureOf(steps).code)
-        assertTrue(steps.errors.single().contains("size does not match"))
-        assertTrue(steps.restarts.isEmpty())
+        val failure = failureOf(steps)
+        assertEquals(ErrorCode.INTERNAL, failure.code)
+        assertTrue(failure.message.orEmpty().contains("size does not match"))
     }
 
     @Test
@@ -132,7 +108,6 @@ class UpdateFlowTest {
             }
 
             assertEquals(ErrorCode.INTERNAL, failureOf(steps).code)
-            assertTrue(steps.restarts.isEmpty())
         }
     }
 
@@ -152,13 +127,11 @@ class UpdateFlowTest {
             ),
             fileCount = 1,
         )
-        return UpdateFlow(request, steps)
+        return UpdateFlow(request, { steps.readInstalled() }) { steps.installManagedFromStream() }
     }
 
-    private inner class FakeSteps : UpdateInstallSteps {
+    private inner class FakeSteps {
         val apk = folder.newFile("base.apk").apply { writeText("former-apk") }
-        val restarts = mutableListOf<String>()
-        val errors = mutableListOf<String>()
         var installed = InstalledUpdateApp(
             versionCode = 110,
             versionName = "tekit",
@@ -169,21 +142,9 @@ class UpdateFlowTest {
         var install: () -> Unit = { apk.writeText(TARGET_BYTES) }
         var readInstalled: () -> InstalledUpdateApp = { installed }
 
-        override fun installManagedFromStream() {
+        fun installManagedFromStream() {
             installCount++
             install()
-        }
-
-        override fun readManagedInstalled(): InstalledUpdateApp = readInstalled()
-
-        override fun managedSessionStillAttached(): Boolean = true
-
-        override fun scheduleRestartFrom(sourceDir: String) {
-            restarts += sourceDir
-        }
-
-        override fun recordError(message: String) {
-            errors += message
         }
     }
 

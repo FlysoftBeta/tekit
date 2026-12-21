@@ -7,7 +7,7 @@ import org.junit.Test
 
 class RoleResolverTest {
     @Test
-    fun `Main User with local management authority is Companion without a profile query`() {
+    fun `Main User with exclusive package identity is Companion without a Primary authority query`() {
         val role = RoleResolver.resolve(0, ::unexpectedQuery) {
             ManagementAuthority.companionAllowed(0) { true }
         }
@@ -16,15 +16,11 @@ class RoleResolverTest {
     }
 
     @Test
-    fun `denied or unavailable Main User management authority cannot start Companion`() {
+    fun `denied or unavailable Main User package identity cannot start Companion`() {
         val checks = listOf<() -> Boolean>(
             { false },
-            { throw SecurityException("owner query denied") },
-            { throw IllegalStateException("policy service unavailable") },
-            { throw IllegalStateException("user service unavailable") },
-            { throw SecurityException("managed profile query denied") },
             { throw SecurityException("UID ownership query denied") },
-            { throw SecurityException("VPN policy is unreadable") },
+            { throw IllegalStateException("package service unavailable") },
         )
         for (check in checks) {
             val role = RoleResolver.resolve(0, ::unexpectedQuery) {
@@ -97,7 +93,7 @@ class RoleResolverTest {
     }
 
     @Test
-    fun `a non Main User cannot pass Companion authority checks`() {
+    fun `a non Main User cannot use the Companion identity gate`() {
         assertFalse(ManagementAuthority.companionAllowed(10, ::unexpectedQuery))
     }
 

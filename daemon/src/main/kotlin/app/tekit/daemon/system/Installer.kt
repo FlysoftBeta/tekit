@@ -96,11 +96,13 @@ internal class Installer(
     private val installer: IPackageInstaller,
     private val userId: Int,
 ) {
+    /** [beforeCommit] runs after staging succeeds. A failure there abandons the unsubmitted session. */
     fun installFromFds(
         fds: List<ParcelFileDescriptor>,
         expected: List<ExpectedFile>,
         metadata: InstallMetadata,
         timeoutMs: Long,
+        beforeCommit: () -> Unit = {},
     ) {
         requireInstallRequest(metadata, expected, fds.size, timeoutMs)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -122,10 +124,19 @@ internal class Installer(
                         writeSession(session, name, fd, expected[index])
                     }
                 }
-                step(commitAction) { receiver.intentSender() }
+                val sender = step(commitAction) { receiver.intentSender() }
+                beforeCommit()
+                sender
             },
             commit = { session, sender ->
-                step(commitAction) { session.commit(sender) }
+                try {
+                    step(commitAction) { session.commit(sender) }
+                } catch (failure: RpcException) {
+                    if (failure.cause is RemoteException) {
+                        throw RpcException(ErrorCode.DISCONNECTED, failure.message.orEmpty(), failure.cause)
+                    }
+                    throw failure
+                }
             },
         )
         receiver.awaitSuccess(metadata.packageName, timeoutMs)

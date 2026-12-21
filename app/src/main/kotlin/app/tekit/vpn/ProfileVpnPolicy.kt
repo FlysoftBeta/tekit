@@ -20,7 +20,10 @@ internal enum class ProfileVpnReadiness(val label: Int) {
     UNAVAILABLE(R.string.vpn_policy_unavailable),
 }
 
-/** Reads and manages the VPN policy for the Android user of this process. */
+internal const val ALWAYS_ON_VPN_PACKAGE = "always_on_vpn_app"
+internal const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
+
+/** Reads and manages Primary's VPN policy as the Managed Profile's owner. */
 internal class ProfileVpnPolicy(private val context: Context) {
     private val packageName = context.packageName
     private val admin = ComponentName(context, PrimaryAdminReceiver::class.java)
@@ -94,24 +97,18 @@ internal class ProfileVpnPolicy(private val context: Context) {
     }
 
     private fun ownsPolicy(manager: DevicePolicyManager): Boolean =
-        (manager.isProfileOwnerApp(packageName) || manager.isDeviceOwnerApp(packageName)) &&
-            manager.isAdminActive(admin)
+        manager.isProfileOwnerApp(packageName) && manager.isAdminActive(admin) && manager.isManagedProfile(admin)
 
     private fun selectedPackage(owner: DevicePolicyManager?): String? =
         if (owner != null) owner.getAlwaysOnVpnPackage(admin)
-        else Settings.Secure.getString(secure, ALWAYS_ON_PACKAGE)
+        else Settings.Secure.getString(secure, ALWAYS_ON_VPN_PACKAGE)
 
     private fun isLockdownEnabled(owner: DevicePolicyManager?): Boolean =
         if (owner != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             owner.isAlwaysOnVpnLockdownEnabled(admin)
         } else {
-            Settings.Secure.getInt(secure, LOCKDOWN, 0) == 1
+            Settings.Secure.getInt(secure, ALWAYS_ON_VPN_LOCKDOWN, 0) == 1
         }
-
-    private companion object {
-        const val ALWAYS_ON_PACKAGE = "always_on_vpn_app"
-        const val LOCKDOWN = "always_on_vpn_lockdown"
-    }
 }
 
 /** Rechecks the requested setting after reading Android's selected VPN package. */

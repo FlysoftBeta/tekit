@@ -203,7 +203,7 @@ class CompanionSetupFlowTest {
     }
 
     @Test
-    fun aDnsRestoreFailureStillRunsTheRemainingCleanupAndKeepsTheJournal() {
+    fun aDnsRestoreFailureKeepsTheJournalAndDefersServiceRestoration() {
         val steps = FakeSteps().apply {
             restoreDnsFailure = RpcException(ErrorCode.TIMEOUT, "dns restore timed out")
         }
@@ -214,7 +214,7 @@ class CompanionSetupFlowTest {
         val failure = result.failures.single().error
         assertEquals(ErrorCode.TIMEOUT, failure.code)
         assertTrue(failure.message.startsWith("restore the main Private DNS: dns restore timed out"))
-        assertTrue("restore-mdmservice" in steps.events)
+        assertFalse("restore-mdmservice" in steps.events)
         assertTrue("restart-ensure" in steps.events)
         assertFalse("clear-journal" in steps.events)
         assertTrue(steps.journal != null)
@@ -282,6 +282,29 @@ class CompanionSetupFlowTest {
     }
 
     @Test
+    fun cleanupSettlesAnInterruptedSetupWithoutStartingAnotherSetup() {
+        val steps = FakeSteps(initialJournal = PREVIOUS_JOURNAL).apply {
+            restoreMdmserviceFailure = RpcException(ErrorCode.TIMEOUT, "service restore timed out")
+        }
+
+        val failed = runCatching { recoverCompanionSetupJournal(steps) }.exceptionOrNull() as RpcException
+
+        assertEquals(ErrorCode.TIMEOUT, failed.code)
+        assertEquals(PREVIOUS_JOURNAL, steps.journal)
+        assertEquals(listOf("read-journal", "check-recovery", "restore-dns", "restore-mdmservice"), steps.events)
+
+        steps.events.clear()
+        steps.restoreMdmserviceFailure = null
+        recoverCompanionSetupJournal(steps)
+
+        assertEquals(
+            listOf("read-journal", "check-recovery", "restore-dns", "restore-mdmservice", "clear-journal"),
+            steps.events,
+        )
+        assertTrue(steps.journal == null)
+    }
+
+    @Test
     fun anUnsupportedOrMalformedJournalBlocksSetupAndRemainsStored() {
         val versionOne = """
             tekit.companion.setup.journal/1
@@ -331,7 +354,7 @@ class CompanionSetupFlowTest {
         val failure = result.failures.single().error
         assertEquals(ErrorCode.TIMEOUT, failure.code)
         assertEquals(
-            "restore the main Private DNS of the previous setup: dns restore timed out",
+            "recover the previous setup journal: restore the main Private DNS of the previous setup: dns restore timed out",
             failure.message,
         )
         assertEquals(
@@ -341,7 +364,6 @@ class CompanionSetupFlowTest {
                 "read-journal",
                 "check-recovery",
                 "restore-dns",
-                "restore-mdmservice",
                 "restart-ensure",
             ),
             steps.events,
@@ -379,7 +401,7 @@ class CompanionSetupFlowTest {
 
         val failure = result.failures.single().error
         assertEquals(
-            "clear the previous setup journal: journal clear failed",
+            "recover the previous setup journal: clear the previous setup journal: journal clear failed",
             failure.message,
         )
         assertEquals(

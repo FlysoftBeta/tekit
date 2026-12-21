@@ -1,5 +1,7 @@
 package app.tekit.daemon
 
+import app.tekit.protocol.Methods
+
 /** The identity of an attachment and the UID authorized to use it. */
 internal interface DaemonCaller {
     val appUid: Int
@@ -7,7 +9,7 @@ internal interface DaemonCaller {
 
 /** The attached App session a daemon call belongs to. */
 internal enum class CallerRole {
-    /** The App in the daemon target user; it can call every registered generic method. */
+    /** The App in the Daemon target user; it cannot set Main User's live VPN policy. */
     PRIMARY,
 
     /** The main-user App attached as the companion; it may call only [CompanionMethods]. */
@@ -46,5 +48,8 @@ internal object SessionAccess {
     }
 
     fun allows(role: CallerRole, method: String): Boolean =
-        role == CallerRole.PRIMARY || CompanionMethods.allows(method)
+        when (role) {
+            CallerRole.PRIMARY -> method != Methods.MainUserVpnPolicy.name
+            CallerRole.COMPANION -> CompanionMethods.allows(method)
+        }
 }

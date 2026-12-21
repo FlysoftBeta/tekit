@@ -3,7 +3,6 @@ package app.tekit.daemon.update
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallReceipt
-import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -16,21 +15,14 @@ internal data class InstalledUpdateApp(
     val sourceDir: String,
 )
 
-internal interface UpdateInstallSteps {
-    fun installManagedFromStream()
-    fun readManagedInstalled(): InstalledUpdateApp
-    fun managedSessionStillAttached(): Boolean
-    fun scheduleRestartFrom(sourceDir: String)
-    fun recordError(message: String)
-}
-
-/** Confirms the installed APK before returning success or scheduling a restart. */
+/** Checks replacement eligibility and confirms the installed APK before returning a receipt. */
 internal class UpdateFlow(
     private val request: UpdateRequest,
-    private val steps: UpdateInstallSteps,
+    private val readInstalled: () -> InstalledUpdateApp,
+    private val install: (InstalledUpdateApp) -> Unit,
 ) {
     fun run(): UpdateInstallReceipt {
-        val current = steps.readManagedInstalled()
+        val current = readInstalled()
         if (!request.signature.equals(current.signature, ignoreCase = true)) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -45,22 +37,9 @@ internal class UpdateFlow(
             )
         }
 
-        return try {
-            steps.installManagedFromStream()
-            val installed = confirmedInstalled()
-            steps.scheduleRestartFrom(installed.sourceDir)
-            installed.receipt
-        } catch (failure: Exception) {
-            recover(failure)
-            throw failure
-        }
-    }
-
-    private data class ConfirmedUpdate(val sourceDir: String, val receipt: UpdateInstallReceipt)
-
-    private fun confirmedInstalled(): ConfirmedUpdate {
+        install(current)
         val installed = try {
-            steps.readManagedInstalled()
+            readInstalled()
         } catch (failure: Exception) {
             throw RpcException(
                 ErrorCode.INTERNAL,
@@ -68,87 +47,50 @@ internal class UpdateFlow(
                 failure,
             )
         }
-        if (!request.signature.equals(installed.signature, ignoreCase = true)) {
-            throw RpcException(ErrorCode.INTERNAL, "the installed Primary has a different signer")
-        }
-        if (installed.versionCode != request.versionCode.toLong() ||
-            installed.versionName != request.versionName
-        ) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "Primary reports Android version ${installed.versionName} (${installed.versionCode}), " +
-                    "expected ${request.versionName} (${request.versionCode})",
-            )
-        }
-        val md5 = verifiedInstalledDigest(installed.sourceDir)
-        return ConfirmedUpdate(
-            sourceDir = installed.sourceDir,
-            receipt = UpdateInstallReceipt(versionCode = installed.versionCode.toInt(), md5 = md5),
+        return request.confirmInstalled(installed)
+    }
+}
+
+internal fun UpdateRequest.confirmInstalled(installed: InstalledUpdateApp): UpdateInstallReceipt {
+    if (!signature.equals(installed.signature, ignoreCase = true)) {
+        throw RpcException(ErrorCode.INTERNAL, "the installed Primary has a different signer")
+    }
+    if (installed.versionCode != versionCode.toLong() || installed.versionName != versionName) {
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "Primary reports Android version ${installed.versionName} (${installed.versionCode}), " +
+                "expected $versionName ($versionCode)",
         )
     }
-
-    private fun verifiedInstalledDigest(sourceDir: String): String {
-        val digest = MessageDigest.getInstance("MD5")
-        val size = try {
-            File(sourceDir).inputStream().use { input ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var total = 0L
-                while (total <= request.size) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    digest.update(buffer, 0, read)
-                }
-                total
+    val digest = MessageDigest.getInstance("MD5")
+    val actualSize = try {
+        File(installed.sourceDir).inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var total = 0L
+            while (total <= size) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                digest.update(buffer, 0, read)
             }
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read the installed Primary APK", failure)
-        } catch (failure: SecurityException) {
-            throw RpcException(
-                ErrorCode.IO_ERROR,
-                "not allowed to read the installed Primary APK",
-                failure,
-            )
+            total
         }
-        if (size != request.size) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "the installed Primary APK size does not match the requested ${request.size} bytes",
-            )
-        }
-        val md5 = digest.digest().lowercaseHex()
-        if (md5 != request.md5) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "the installed Primary APK digest does not match the request",
-            )
-        }
-        return md5
+    } catch (failure: IOException) {
+        throw RpcException(ErrorCode.IO_ERROR, "could not read the installed Primary APK", failure)
+    } catch (failure: SecurityException) {
+        throw RpcException(ErrorCode.IO_ERROR, "not allowed to read the installed Primary APK", failure)
     }
-
-    private fun recover(failure: Exception) {
-        val installed = try {
-            confirmedInstalled()
-        } catch (readFailure: Exception) {
-            val session = if (steps.managedSessionStillAttached()) "still attached" else "gone or changed"
-            steps.recordError(
-                "update.install failed with the Primary session $session: ${failure.describe()}. " +
-                    "The requested APK could not be confirmed: ${readFailure.describe()}",
-            )
-            return
-        }
-        steps.recordError(
-            "update.install failed but the requested Primary APK is installed. " +
-                "Scheduling restart from its installed path: ${failure.describe()}",
+    if (actualSize != size) {
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "the installed Primary APK size does not match the requested $size bytes",
         )
-        try {
-            steps.scheduleRestartFrom(installed.sourceDir)
-        } catch (scheduleFailure: Exception) {
-            steps.recordError(
-                "update.install could not schedule the restart from Primary: ${scheduleFailure.describe()}",
-            )
-        }
     }
+    val actualMd5 = digest.digest().lowercaseHex()
+    if (actualMd5 != md5) {
+        throw RpcException(ErrorCode.INTERNAL, "the installed Primary APK digest does not match the request")
+    }
+    return UpdateInstallReceipt(installed.versionCode.toInt(), actualMd5)
 }
 
 internal fun ByteArray.lowercaseHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }

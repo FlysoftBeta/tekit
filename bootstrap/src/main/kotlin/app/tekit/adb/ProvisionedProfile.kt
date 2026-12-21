@@ -15,6 +15,8 @@ internal interface ProfilePlatform {
     fun readPointer(): String?
     fun writePointer(userId: Int)
     fun createProfile(): Int?
+
+    /** Returns null when Android reports the exact user absent. An unavailable lookup throws. */
     fun userInfo(userId: Int): ProfileUser?
     fun profileOwner(userId: Int): String?
     fun isTekitAdminActive(userId: Int): Boolean
@@ -41,9 +43,11 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         }
 
         val pointer = readPointer()
-        if (pointer != null) {
-            val userId = parsePointer(pointer)
-            val profile = requireOwnedWorkProfile(userId)
+        val pointedUserId = pointer?.let(::parsePointer)
+        val pointedProfile = pointedUserId?.let(::readUser)
+        if (pointedUserId != null && pointedProfile != null) {
+            val profile = requireOwnedWorkProfile(pointedUserId, pointedProfile)
+            val userId = profile.userId
             if (profile.initialized) {
                 requireProfileReady(profile)
                 requireWakeLock()
@@ -63,6 +67,7 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
 
         requireWakeLock()
         preflightNewProfile()
+        requireProvisioningPointer(pointer, pointedUserId)
         requireWakeLock()
         val userId = platformStep("create an Android work profile", platform::createProfile)
             ?: throw BootstrapFailure("Android refused to create the work profile")
@@ -72,6 +77,7 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         requireWorkProfile(userId)
         try {
             requireWakeLock()
+            requireProvisioningPointer(pointer, pointedUserId?.takeUnless { it == userId })
         } catch (failure: BootstrapFailure) {
             throw BootstrapFailure(
                 "Created work profile user $userId but did not record the pointer: ${failure.message}",
@@ -143,16 +149,29 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     private fun readPointer(): String? =
         platformStep("read ${Endpoints.MANAGED_PROFILE_USER_KEY}", platform::readPointer)
 
-    private fun requireWorkProfile(userId: Int): ProfileUser {
-        val profile = platformStep("read Android user $userId") { platform.userInfo(userId) }
+    private fun requireProvisioningPointer(previous: String?, absentUserId: Int?) {
+        if (absentUserId != null && readUser(absentUserId) != null) {
+            throw BootstrapFailure("Android user $absentUserId is present during work profile provisioning")
+        }
+        // The deletion executor can clear the absent user's pointer during provisioning.
+        val current = readPointer()
+        if (current != null && current != previous) {
+            throw BootstrapFailure("The ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer changed")
+        }
+    }
+
+    private fun readUser(userId: Int): ProfileUser? =
+        platformStep("read Android user $userId") { platform.userInfo(userId) }
+
+    private fun requireWorkProfile(userId: Int, profile: ProfileUser? = readUser(userId)): ProfileUser {
         if (profile == null || profile.userId != userId || !profile.enabledWorkProfileOfMain) {
             throw BootstrapFailure("User $userId is not an enabled work profile of Main User")
         }
         return profile
     }
 
-    private fun requireOwnedWorkProfile(userId: Int): ProfileUser {
-        val profile = requireWorkProfile(userId)
+    private fun requireOwnedWorkProfile(userId: Int, user: ProfileUser? = readUser(userId)): ProfileUser {
+        val profile = requireWorkProfile(userId, user)
         requireTekitOwner(userId)
         if (profile.quietModeEnabled) {
             throw BootstrapFailure("Quiet mode must be off for work profile user $userId")

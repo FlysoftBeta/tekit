@@ -1,5 +1,6 @@
 package app.tekit.daemon.profile
 
+import app.tekit.daemon.system.requireVpnProviderRemovable
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteFailure
@@ -32,6 +33,8 @@ internal interface ManagedProfileDeleteDevices {
 internal class ManagedProfileDelete(
     private val targetUserId: Int,
     private val devices: ManagedProfileDeleteDevices,
+    private val recoverCompanionSetup: () -> Unit,
+    private val readMainVpnProvider: () -> String?,
     private val readMarker: () -> String?,
     private val writeMarker: (String?) -> Unit,
     private val stopMainEnsure: () -> Unit,
@@ -134,6 +137,16 @@ internal class ManagedProfileDelete(
                     ),
                 ),
             )
+        }
+        try {
+            recoverCompanionSetup()
+        } catch (failure: Exception) {
+            return failureResult("recover the previous Companion setup before deleting the managed profile", failure)
+        }
+        try {
+            requireVpnProviderRemovable(readMainVpnProvider(), Endpoints.APP_PACKAGE)
+        } catch (failure: Exception) {
+            return failureResult("check the Main User VPN before deleting the managed profile", failure)
         }
         val deleteFailure = try {
             if (devices.deleteProfile(profileUserId)) {

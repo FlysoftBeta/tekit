@@ -10,7 +10,6 @@ import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.DaemonStreams
 import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.ApkStream
-import app.tekit.primary.apps.InstallAllowlist
 import app.tekit.primary.apps.MalformedApkException
 import app.tekit.primary.apps.StreamedApk
 import app.tekit.primary.apps.installRpcTimeout
@@ -189,9 +188,9 @@ internal class SelfUpdate(
                 return SelfUpdateCompletion.Failed(IllegalStateException("Tekit 正在等待上一项更新的安装结果"))
             }
             val install = withContext(Dispatchers.IO) {
-                val daemon = readyDaemonClient()
                 val volumes = mutableListOf<File>()
                 val apk = inspectPackage(file) { number -> nextVolume(number).also { volumes += it } }
+                val daemon = readyDaemonClient()
                 val pending = UpdateState(
                     phase = UpdatePhase.INSTALLING,
                     targetVersionCode = apk.versionCode,
@@ -260,7 +259,6 @@ internal class SelfUpdate(
         pending: UpdateState,
     ): SelfUpdateCompletion {
         try {
-            InstallAllowlist.ensure(context, Endpoints.APP_PACKAGE)
             val receipt = callInstall(daemon, apk) { sink ->
                 UpdatePackage.readApk(
                     packageFile,

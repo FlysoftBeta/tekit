@@ -14,6 +14,10 @@ object Methods {
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
 
+    /** Sets Tekit's live Always-on policy in the caller's Main User or Managed Profile. */
+    val MainUserVpnPolicy = Method("mainVpn.setPolicy", VpnPolicyParams.serializer(), Unit.serializer())
+    val ProfileVpnPolicy = Method("profileVpn.setPolicy", VpnPolicyParams.serializer(), Unit.serializer())
+
     val SystemStartActivity = Method("system.startActivity", StartActivityParams.serializer(), Unit.serializer())
     val SystemReboot = Method("system.reboot", Unit.serializer(), Unit.serializer())
     val SystemStop = Method("system.stop", Unit.serializer(), Unit.serializer())

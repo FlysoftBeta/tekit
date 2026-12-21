@@ -7,7 +7,8 @@ const test = require('node:test');
 const { apkSha256 } = require('../../boot/installer/primary-receipt');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    pinPrimaryUpdateApks, runCrossProfileSmoke, runManagedProfileSmoke, runPrimaryUpdateSmoke,
+    pinPrimaryUpdateApks, runCrossProfileSmoke, runManagedProfileSmoke, runPrimaryUpdateSmoke, runProfileInstallAndDeletionSmoke,
+    runDaemonCompanionLifecycleSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,
@@ -74,8 +75,11 @@ test('requires the complete and exclusive Android 9 Primary update scenario', ()
         assert.equal(options.updateApk, 'candidate.apk');
         assert.equal(options.daemonTestApk, 'daemon-debug-androidTest.apk');
         assert.equal(options.updateProductVersion, '3.0.0');
+        assert.equal(options.realUpdate, false);
+        assert.equal(parseOptions([...avd, ...managed, ...appTestApk, ...updateArgs, '--real-update']).realUpdate, true);
     }
     const flags = [...managed, ...appTestApk, ...updateArgs];
+    assert.throws(() => parseOptions([...api28, ...managed, ...appTestApk, '--real-update']), /Primary update smoke requires/);
     assert.throws(() => parseOptions(['--avd', 'tekit36', ...flags]), /Android 9 test AVD/);
     assert.throws(() => parseOptions([...api28, ...flags.slice(1)]), /Primary update smoke requires/);
     for (const required of ['--target-apk', '--test-apk', '--update-apk', '--daemon-test-apk', '--update-product-version']) {
@@ -279,8 +283,8 @@ test('checks shell identity and the stock emulator package inventory for host in
     await assert.rejects(preflight({ [packages]: `${systemPackages}\npackage:app.tekit` }), /installed for Main User/);
 });
 
-test('requires the exact Bootstrap rejection for the stale pointer and rejects readiness or deployment evidence', () => {
-    const reason = 'User 10 is not an enabled work profile of Main User';
+test('requires the exact Bootstrap rejection for a malformed pointer and rejects readiness or deployment evidence', () => {
+    const reason = 'Invalid tekit_managed_profile_user deployment pointer';
     const stderr = [
         '', 'installer: failed at bootstrap', 'the bootstrap helper failed (exit 1). Helper output:',
         `tekit-adb: bootstrap failed: ${reason}`, 'installer: helper output:', 'exit: 1', '',
@@ -290,7 +294,7 @@ test('requires the exact Bootstrap rejection for the stale pointer and rejects r
     assert.doesNotThrow(() => requireHostInstallPointerRejection(rejection));
     for (const wrong of [
         { stderr: stderr.replace('failed at bootstrap', 'failed at unlock') },
-        { stderr: stderr.replace('User 10', 'User 11') },
+        { stderr: stderr.replace(reason, 'User 10 is not an enabled work profile of Main User') },
         { stderr: stderr.replace(reason, `${reason} extra`) },
         { stderr: '' },
         { code: null },
@@ -617,6 +621,7 @@ test('accepts only bounded positive integer deadlines', () => {
     const defaults = parseOptions([...aosp28, ...instrumentation]);
     assert.equal(defaults.bootTimeout, 240_000);
     assert.equal(defaults.testTimeout, 180_000);
+    assert.equal(parseOptions([...aosp28, ...managed, ...appTestApk, '--vpn-smoke']).testTimeout, 270_000);
     assert.equal(parseOptions([...api28, '--smoke', '--boot-timeout', '1']).bootTimeout, 1000);
     assert.equal(parseOptions([...api28, ...instrumentation, '--test-timeout', '2']).testTimeout, 2000);
 });
@@ -692,6 +697,102 @@ function status(code, name = 'executes') {
 }
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
+
+test('requires the targeted Daemon to confirm, finish and clear a real profile deletion', async () => {
+    const user = '10';
+    const main = 'Users:\n\tUserInfo{0:Owner:13} running';
+    const installed = 'INSTRUMENTATION_STATUS: tekitProfileInstall=installedThroughDaemon';
+    const request = `INSTRUMENTATION_STATUS: tekitManagedProfileDelete=user=${user} daemonPid=333`;
+    const ended = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0';
+    const killed = [installed, request, 'INSTRUMENTATION_STATUS_CODE: 2', ended].join('\n');
+    const returned = [installed, request, 'INSTRUMENTATION_STATUS_CODE: 2',
+        'INSTRUMENTATION_STATUS: tekitManagedProfileDeleteResult=deleted',
+        status(0, 'profileInstallFollowsSystemPolicy'), summary].join('\n');
+    const tag = 'tekit-daemon-managed-profile-delete';
+    const confirmed = `I/${tag}(  333): confirmed that managed profile ${user} is absent`;
+    const base = '/data/app/app.tekit-ABC==/base.apk';
+    const pointer = 'tekit_managed_profile_user';
+    const timeout = 180_000;
+    async function exercise({ app = killed, daemonCode = 0, logs = confirmed, users = main, marker = 'null' } = {}) {
+        const steps = [
+            [['shell', 'pm', 'path', '--user', user, 'app.tekit'], `package:${base}`],
+            [['shell', 'settings', 'get', 'global', pointer], user],
+            [['shell', 'pm', 'list', 'packages', '--user', '0'], 'package:android'],
+            [['shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`, '/system/bin/app_process', '/system/bin',
+                'app.tekit.daemon.DaemonMain', 'daemon', user], '', timeout + 10_000, daemonCode],
+            [['shell', 'am', 'instrument', '--user', user, '-w', '-r',
+                '-e', 'managedProfileUser', user, '-e', 'profileInstallSmoke', 'online',
+                '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+                'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'], app, timeout],
+            [['shell', 'logcat', '-d', '-v', 'brief', '-s', `${tag}:I`], logs],
+            [['shell', 'pm', 'list', 'users'], users],
+            [['shell', 'settings', 'get', 'global', pointer], marker],
+        ];
+        const adb = async (actual, deadline) => {
+            assert.ok(steps.length > 0, `Unexpected ADB call ${actual.join(' ')}`);
+            const [expected, stdout, expectedDeadline, code = 0] = steps.shift();
+            assert.deepEqual(actual, expected);
+            assert.equal(deadline, expectedDeadline);
+            return { code, stdout, stderr: '' };
+        };
+        await runProfileInstallAndDeletionSmoke(adb, user, timeout);
+        assert.equal(steps.length, 0);
+    }
+
+    await exercise();
+    await exercise({ app: returned });
+    await assert.rejects(exercise({ app: ended }), /Expected online installation and a deletion request/);
+    await assert.rejects(exercise({ app: killed.replace('STATUS_CODE: 2', 'STATUS_CODE: -2') }), /instrumentation reported/);
+    await assert.rejects(exercise({ daemonCode: 1 }), /DaemonMain daemon 10 failed/);
+    await assert.rejects(exercise({ logs: confirmed.replace('333', '334') }), /Daemon PID 333 did not confirm deletion/);
+    await assert.rejects(exercise({ users: `${main}\n\tUserInfo{10:Work:30}` }), /only Android user 0/);
+    await assert.rejects(exercise({ marker: user }), /did not clear tekit_managed_profile_user/);
+});
+
+test('verifies real Daemon VPN recovery before removal and preserves the targeted Primary', async () => {
+    const user = '10';
+    const base = '/data/app/app.tekit-ABC==/base.apk';
+    const timeout = 180_000;
+    const pathFor = userId => ['shell', 'pm', 'path', '--user', userId, 'app.tekit'];
+    const instrument = (userId, flag, method) => [
+        'shell', 'am', 'instrument', '--user', userId, '-w', '-r',
+        '-e', 'managedProfileUser', user, '-e', flag, 'true',
+        '-e', 'class', `app.tekit.sharing.${method}`, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ];
+    const report = name => `INSTRUMENTATION_STATUS: tekit${name}=passed\n${status(0)}\n${summary}`;
+    async function exercise({
+        vpn = report('DaemonVpnRecovery'), remove = report('RealCompanionRemoval'), main = 'package:android',
+        primary = base, pointer = user,
+    } = {}) {
+        const steps = [
+            [pathFor(user), `package:${base}`],
+            [pathFor('0'), `package:${base}`],
+            [['shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`, '/system/bin/app_process', '/system/bin',
+                'app.tekit.daemon.DaemonMain', 'daemon', user], '', 2 * timeout + 10_000],
+            [instrument('0', 'daemonVpnRecovery',
+                'CrossProfileStatusSharingInstrumentedTest#daemonRecoversOwnerlessMainUserVpnPolicy'), vpn, timeout],
+            [instrument(user, 'realCompanionRemoval',
+                'SetupConnectionInstrumentedTest#removesCompanionThroughTheReadyDaemon'), remove, timeout],
+            [['shell', 'pm', 'list', 'packages', '--user', '0'], main],
+            [pathFor(user), `package:${primary}`],
+            [['shell', 'settings', 'get', 'global', 'tekit_managed_profile_user'], pointer],
+        ];
+        await runDaemonCompanionLifecycleSmoke(async (args, deadline) => {
+            const [expected, stdout, expectedDeadline] = steps.shift();
+            assert.deepEqual(args, expected);
+            assert.equal(deadline, expectedDeadline);
+            return { code: 0, stdout, stderr: '' };
+        }, user, timeout);
+        assert.equal(steps.length, 0);
+    }
+
+    await exercise();
+    await assert.rejects(exercise({ vpn: report('RealCompanionRemoval') }), /tekitDaemonVpnRecovery=passed/);
+    await assert.rejects(exercise({ remove: report('DaemonVpnRecovery') }), /tekitRealCompanionRemoval=passed/);
+    await assert.rejects(exercise({ main: 'package:android\npackage:app.tekit' }), /app.tekit is installed for Main User/);
+    await assert.rejects(exercise({ primary: base.replace('ABC', 'DEF') }), /changed the Primary APK or work profile pointer/);
+    await assert.rejects(exercise({ pointer: 'null' }), /changed the Primary APK or work profile pointer/);
+});
 
 test('preinstalls only the target APK for Main User before running the existing APK fixture', async (context) => {
     const directory = runnerTestDirectory(context);
@@ -770,18 +871,28 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
     const installedPath = ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit'];
     const mainInventory = ['shell', 'pm', 'list', 'packages', '--user', '0'];
     const testClass = 'app.tekit.primary.update.PrimaryUpdateInstrumentedTest';
-    const instrument = (phase) => [
+    const instrument = (phase, previousPid) => [
         'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
         '-e', 'managedProfileUser', profileUser, '-e', 'primaryUpdate', phase,
-        '-e', 'updateSha256', updateSha256, '-e', 'updateProductVersion', '3.0.0', '-e', 'class', testClass,
+        '-e', 'updateSha256', updateSha256, '-e', 'updateProductVersion', '3.0.0',
+        ...(previousPid ? ['-e', 'previousDaemonPid', previousPid] : []),
+        '-e', 'class', testClass,
         'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
     ];
     const passingTest = `${status(0).replace('app.tekit.daemon.SomeTest', testClass)}\r\n${summary}`;
     const marker = (result) => `INSTRUMENTATION_STATUS: tekitPrimaryUpdate=${result}\r\n${passingTest}`;
+    const dispatched = [
+        'INSTRUMENTATION_STATUS: tekitPrimaryUpdate=real-dispatching',
+        'INSTRUMENTATION_STATUS: tekitPreviousDaemonPid=333',
+        'INSTRUMENTATION_STATUS_CODE: 2',
+        'INSTRUMENTATION_RESULT: shortMsg=Process crashed.',
+        'INSTRUMENTATION_CODE: 0',
+    ].join('\r\n');
 
     async function exercise({
         deployment = baseline, staged = marker('staged'), oldPath = `package:${beforePath}`, install = 'Success',
         verified = marker('verified'), mainPackages = 'package:android', handoffError, failure, stoppedAt,
+        realUpdate = false, realDispatch = dispatched,
     } = {}) {
         const commands = [
             ['list users', ['shell', 'pm', 'list', 'users'], 'Users:\nUserInfo{0:Owner:13} running'],
@@ -793,11 +904,21 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
             ['check Main User before update', mainInventory, 'package:android'],
             ['install test', ['install', '--user', profileUser, '-t', testApk], 'Success', 120_000],
             ['push candidate', ['push', updateApk, '/data/local/tmp/tekit-primary-update.apk'], '', 120_000],
-            ['stage', instrument('stage'), staged, testTimeout],
-            ['read baseline path', installedPath, oldPath],
-            ['replace', ['install', '-r', '--user', profileUser, '-t', updateApk], install, 120_000],
-            ['read candidate path', installedPath, `package:${afterPath}`],
-            ['verify', instrument('verify'), verified, testTimeout],
+            ...(realUpdate ? [
+                ['read baseline path', installedPath, oldPath],
+                ['start baseline Daemon', ['shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${beforePath}`,
+                    '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.DaemonMain', 'daemon', profileUser],
+                    '', 2 * testTimeout + 30_000],
+                ['dispatch real update', instrument('real-stage'), realDispatch, testTimeout],
+                ['read candidate path', installedPath, `package:${afterPath}`],
+                ['verify replacement', instrument('real-verify', '333'), marker('real-verified'), testTimeout],
+            ] : [
+                ['stage', instrument('stage'), staged, testTimeout],
+                ['read baseline path', installedPath, oldPath],
+                ['replace', ['install', '-r', '--user', profileUser, '-t', updateApk], install, 120_000],
+                ['read candidate path', installedPath, `package:${afterPath}`],
+                ['verify', instrument('verify'), verified, testTimeout],
+            ]),
             ['check Main User after update', mainInventory, mainPackages],
         ];
         let calls = 0;
@@ -811,6 +932,7 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
             return { code: 0, stdout, stderr: '' };
         };
         const lock = async (lockAdb, lockApk, lockPath, replace, version) => {
+            assert.equal(realUpdate, false);
             assert.equal(lockAdb, adb);
             assert.equal(lockApk, daemonTestApk);
             assert.equal(lockPath, beforePath);
@@ -819,7 +941,7 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
             assert.equal(await replace(), afterPath);
             if (handoffError) throw new Error(handoffError);
         };
-        const result = runPrimaryUpdateSmoke(adb, target, testApk, options, lock);
+        const result = runPrimaryUpdateSmoke(adb, target, testApk, { ...options, realUpdate }, lock);
         if (failure) {
             await assert.rejects(result, failure);
             assert.equal(lastCommand, stoppedAt);
@@ -830,6 +952,9 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
     }
 
     await exercise();
+    await exercise({ realUpdate: true });
+    await exercise({ realUpdate: true, realDispatch: dispatched.replace('real-dispatching', 'staged'),
+        failure: /did not report dispatch through the baseline Daemon/, stoppedAt: 'dispatch real update' });
     await exercise({ deployment: baseline.replaceAll('0.0.1', '3.0.0'),
         failure: /Expected baseline Primary/, stoppedAt: 'deploy baseline' });
     for (const deployment of [baseline.replaceAll('tekit product', 'debug product'),
@@ -857,6 +982,8 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const vpnTraffic = 'INSTRUMENTATION_STATUS: tekitVpnTraffic=passed';
     const lifetime = 'INSTRUMENTATION_STATUS: tekitCompanionSessionLifetime=passed';
     const restartPrepared = 'INSTRUMENTATION_STATUS: tekitCompanionRestartPrepared=passed';
+    const mainConsent = 'INSTRUMENTATION_STATUS: tekitMainUserVpnConsent=passed';
+    const mainPolicy = 'INSTRUMENTATION_STATUS: tekitMainUserVpnPolicyRetained=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
     const pointerReport = 'INSTRUMENTATION_STATUS: tekitPrimaryPointer=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
@@ -901,13 +1028,19 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const vpnSession = [vpnReport, liveRestart, vpnOwners].join('\r\n');
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnTraffic=passed/);
-    const vpnChecks = [vpnSession, vpnTraffic, lifetime, restartPrepared].join('\r\n');
+    const vpnChecks = [vpnSession, vpnTraffic, lifetime, restartPrepared, mainConsent, mainPolicy].join('\r\n');
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${vpnTraffic}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionSessionLifetime=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnSession}\r\n${vpnTraffic}\r\n${lifetime}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionRestartPrepared=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        [vpnSession, vpnTraffic, lifetime, restartPrepared, commonReports, ordinaryOutput].join('\r\n'), true),
+        /tekitMainUserVpnConsent=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        [vpnSession, vpnTraffic, lifetime, restartPrepared, mainConsent, commonReports, ordinaryOutput].join('\r\n'), true),
+        /tekitMainUserVpnPolicyRetained=passed/);
     for (const [vpn, scenario] of [
         [false, [profileChecks, revokeDuringSync, pendingRelease].join('\r\n')],
         [true, vpnChecks],
@@ -952,7 +1085,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
     const common = ['StatusReader', 'VpnPointer', 'LivePreferenceSync', 'ConnectCompanion', 'DockForwarding',
         'CompanionInstallRecord'];
     const vpnReports = ['VpnSmoke', 'LiveProfileRestart', 'VpnOwners', 'VpnTraffic', 'CompanionSessionLifetime',
-        'CompanionRestartPrepared'];
+        'CompanionRestartPrepared', 'MainUserVpnConsent', 'MainUserVpnPolicyRetained'];
     const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture',
         'LiveAccessibilityBinding', 'SingleHandoffQuery', 'RevokeDuringSync', 'CompanionReleasePending'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;

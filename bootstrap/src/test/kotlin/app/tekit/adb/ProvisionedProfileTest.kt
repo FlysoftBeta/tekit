@@ -23,7 +23,6 @@ class ProvisionedProfileTest {
             android.operations,
         )
         assertEquals("10", android.pointer)
-        assertEquals(3, android.pointerReads)
         assertEquals(1, android.preflightChecks)
 
         android.refuseCreation = true
@@ -33,19 +32,119 @@ class ProvisionedProfileTest {
         android.users[11] = android.users.getValue(10).copy(userId = 11)
         assertEquals(10, install(android).userId)
         assertEquals(listOf("install:10:false"), android.operations)
-        assertEquals(4, android.pointerReads)
         assertEquals(1, android.preflightChecks)
     }
 
     @Test
-    fun corruptOrMissingTargetsKeepThePointerAndDoNotAdoptAnUnrelatedProfile() {
-        val pointers = listOf("", "0", "+10", "010", " 10", "10\n", "\u0661\u0660", "junk", "12", "100000")
+    fun malformedPointersKeepThePointerAndDoNotStartProvisioning() {
+        val pointers = listOf("", "0", "+10", "010", " 10", "10\n", "\u0661\u0660", "junk", "100000")
         for (pointer in pointers) {
             val android = pointedAndroid().apply { this.pointer = pointer }
             refusesInstall(android)
             assertEquals(pointer, android.pointer)
             assertEquals(emptyList<String>(), android.operations)
         }
+    }
+
+    @Test
+    fun redeploysAfterThePointedProfileIsGoneWithoutAdoptingAnotherProfile() {
+        val android = FakeAndroid().apply {
+            pointer = "12"
+            users[11] = created.copy(userId = 11, initialized = true)
+            owners[11] = EXPECTED_PROFILE_OWNER
+        }
+        assertThrows(BootstrapFailure::class.java) { ProvisionedProfile(android).requireExistingProfile() }
+        assertEquals("12", android.pointer)
+        assertEquals(emptyList<String>(), android.operations)
+
+        assertEquals(InstalledPrimary(10, staged.path), install(android))
+        assertEquals("10", android.pointer)
+        assertEquals(listOf("create", "pointer:10", "install:10:true", "register:10", "start:10"), android.operations)
+        assertEquals(1, android.preflightChecks)
+    }
+
+    @Test
+    fun publishesTheNewProfileWhenDeletionClearsTheAbsentUsersPointer() {
+        val clearPointer: FakeAndroid.() -> Unit = { pointer = null }
+        for (clearAfterCreate in listOf(false, true)) {
+            val android = FakeAndroid().apply {
+                pointer = "12"
+                if (clearAfterCreate) afterCreate = clearPointer else afterPreflight = clearPointer
+            }
+
+            assertEquals(InstalledPrimary(10, staged.path), install(android))
+            assertEquals("10", android.pointer)
+            assertEquals(listOf("create", "pointer:10", "install:10:true", "register:10", "start:10"), android.operations)
+        }
+    }
+
+    @Test
+    fun stalePointerRecoveryRequiresSuccessfulUserReadsAndPackagePreflight() {
+        val android = FakeAndroid().apply { pointer = "12" }
+        android.userInfoFailure = SecurityException("user service denied access")
+        refusesInstall(android)
+        assertEquals(0, android.preflightChecks)
+
+        android.userInfoFailure = null
+        android.preflightFailure = BootstrapFailure("The device already has a different APK")
+        refusesInstall(android)
+        assertEquals(1, android.preflightChecks)
+
+        android.preflightFailure = null
+        android.afterPreflight = { userInfoFailure = SecurityException("user service denied access") }
+        refusesInstall(android)
+        assertEquals(2, android.preflightChecks)
+        assertEquals("12", android.pointer)
+        assertEquals(emptyList<String>(), android.operations)
+    }
+
+    @Test
+    fun stopsBeforeCreatingIfPreflightChangesThePointerOrThePointedUserBecomesVisible() {
+        for (initialPointer in listOf(null, "12")) {
+            val android = FakeAndroid().apply {
+                pointer = initialPointer
+                afterPreflight = { pointer = "11" }
+            }
+            refusesInstall(android)
+            assertEquals("11", android.pointer)
+            assertEquals(emptyList<String>(), android.operations)
+        }
+
+        val visible = FakeAndroid().apply {
+            pointer = "12"
+            afterPreflight = { users[12] = created.copy(userId = 12, enabledWorkProfileOfMain = false) }
+        }
+        refusesInstall(visible)
+        assertEquals("12", visible.pointer)
+        assertEquals(emptyList<String>(), visible.operations)
+    }
+
+    @Test
+    fun doesNotOverwriteAReplacementPointerAfterAndroidCreatesTheNewProfile() {
+        val android = FakeAndroid().apply {
+            pointer = "12"
+            afterCreate = { pointer = "11" }
+        }
+        val failure = assertThrows(BootstrapFailure::class.java) { install(android) }
+
+        assertTrue(failure.message.orEmpty().contains("Created work profile user 10 but did not record the pointer"))
+        assertEquals("11", android.pointer)
+        assertEquals(listOf("create"), android.operations)
+    }
+
+    @Test
+    fun stopsBeforePublishingWhenTheOldUserBecomesVisibleAfterCreation() {
+        val android = FakeAndroid().apply {
+            pointer = "12"
+            afterCreate = {
+                pointer = null
+                users[12] = created.copy(userId = 12, enabledWorkProfileOfMain = false)
+            }
+        }
+
+        refusesInstall(android)
+        assertNull(android.pointer)
+        assertEquals(listOf("create"), android.operations)
     }
 
     @Test
@@ -391,7 +490,6 @@ class ProvisionedProfileTest {
         val installedPrimaryReads = mutableListOf<Int>()
         var created = ProfileUser(10, enabledWorkProfileOfMain = true, initialized = false, quietModeEnabled = false)
         var pointer: String? = null
-        var pointerReads = 0
         var preflightChecks = 0
         var refuseCreation = false
         var createFailure: Exception? = null
@@ -400,9 +498,12 @@ class ProvisionedProfileTest {
         var runningAndUnlocked = true
         var registeredOwner = EXPECTED_PROFILE_OWNER
         var pointerFailure: Exception? = null
+        var userInfoFailure: Exception? = null
         var preflightFailure: BootstrapFailure? = null
         var ownerRegistrationFailure: SecurityException? = null
         var installFailure: BootstrapFailure? = null
+        var afterPreflight: (FakeAndroid.() -> Unit)? = null
+        var afterCreate: (FakeAndroid.() -> Unit)? = null
         var afterApkRead: (FakeAndroid.() -> Unit)? = null
         var afterStart: (FakeAndroid.() -> Unit)? = null
 
@@ -416,10 +517,10 @@ class ProvisionedProfileTest {
         fun preflightNewProfile() {
             preflightChecks++
             preflightFailure?.let { throw it }
+            afterPreflight?.invoke(this)
         }
 
         override fun readPointer(): String? {
-            pointerReads++
             pointerFailure?.let { throw it }
             return pointer
         }
@@ -434,10 +535,14 @@ class ProvisionedProfileTest {
             operations += "create"
             if (refuseCreation) return null
             users[created.userId] = created
+            afterCreate?.invoke(this)
             return created.userId
         }
 
-        override fun userInfo(userId: Int): ProfileUser? = users[userId]
+        override fun userInfo(userId: Int): ProfileUser? {
+            userInfoFailure?.let { throw it }
+            return users[userId]
+        }
 
         override fun profileOwner(userId: Int): String? = owners[userId]
 

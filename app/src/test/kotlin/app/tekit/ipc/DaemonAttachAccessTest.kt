@@ -46,7 +46,7 @@ class DaemonAttachAccessTest {
             DaemonAttachAccess.targetAllowed(
                 RuntimeRole.UNSUPPORTED,
                 primaryAllowed = { throw AssertionError("unexpected Primary authority query") },
-                companionAllowed = { throw AssertionError("unexpected Companion authority query") },
+                companionAllowed = { throw AssertionError("unexpected Companion identity query") },
             ),
         )
     }
@@ -56,7 +56,7 @@ class DaemonAttachAccessTest {
         fun allowed(hasAuthority: Boolean): Boolean = DaemonAttachAccess.targetAllowed(
             RuntimeRole.PRIMARY,
             primaryAllowed = { hasAuthority },
-            companionAllowed = { throw AssertionError("unexpected Companion authority query") },
+            companionAllowed = { throw AssertionError("unexpected Companion identity query") },
         )
 
         assertFalse(allowed(false))
@@ -64,11 +64,11 @@ class DaemonAttachAccessTest {
     }
 
     @Test
-    fun `Companion requires current management authority`() {
-        fun allowed(hasAuthority: Boolean): Boolean = DaemonAttachAccess.targetAllowed(
+    fun `Companion requires current Main User package identity`() {
+        fun allowed(ownsUid: Boolean): Boolean = DaemonAttachAccess.targetAllowed(
             RuntimeRole.COMPANION,
             primaryAllowed = { throw AssertionError("unexpected Primary authority query") },
-            companionAllowed = { hasAuthority },
+            companionAllowed = { ownsUid },
         )
 
         assertFalse(allowed(false))

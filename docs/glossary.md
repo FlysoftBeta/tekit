@@ -17,8 +17,8 @@
 | Managed Profile (工作资料) | The Android work profile that hosts Primary. |
 | Work profile pointer (工作资料指针) | The Android user ID saved by Bootstrap to identify the tekit Managed Profile. Role and bridge checks use this selection. [Work profile pointer](implementation/protocol.md#工作资料指针) |
 | 域内 / 域外 | UI labels for operations in the selected Managed Profile and Main User, respectively. Android keeps package installation state and VPN configuration separately for each user. |
-| Profile Owner (资料所有者) | An Android management identity scoped to a user or profile. Bootstrap registers tekit as Profile Owner of the Managed Profile. Main User management authority is granted separately. |
-| Device Owner (设备所有者) | Android's device management identity. Companion's restricted entry points require Device Owner or Profile Owner in Main User and an active tekit admin component. The Assistant and VPN entry points also require local VPN policy access. |
+| Profile Owner (资料所有者) | An Android management identity scoped to a user or profile. Bootstrap registers tekit as Profile Owner of the Managed Profile. |
+| Device Owner (设备所有者) | Android's device management identity. Primary uses the Profile Owner identity in its Managed Profile. |
 
 ## App roles, VPN modes and Daemon
 
@@ -27,9 +27,9 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | Term | Meaning |
 | --- | --- |
 | Primary | The `PRIMARY` runtime role in the Managed Profile selected by the pointer. It requires Profile Owner, the active tekit admin component and local VPN policy access. Primary owns product state and runs the VPN core. |
-| Companion | The `COMPANION` runtime role in Main User. It requires Device Owner or Profile Owner in that user, the active tekit admin component and local VPN policy access. Live preferences from Primary enable Dock navigation, automatic Activation and Main User VPN operation. |
+| Companion | The `COMPANION` runtime role in Main User, running as an ordinary app. Live preferences from Primary enable Dock navigation, automatic Activation and Main User VPN forwarding. |
 | Unsupported | The `UNSUPPORTED` value reported by an app process without a runtime. If the main process fails its startup checks, the launcher shows the read-only reinstall page for that user. |
-| VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion with Main User VPN authority uses `FORWARDER`. A process without VPN setup uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
+| VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion uses `FORWARDER`. A process without a runtime uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
 | Daemon | The `tekit-daemon` process serves one Managed Profile and performs system operations in its fixed Main User scope. |
 | AppSession | Daemon's record of a connected app process, including its UID, user, installed build and system service connections. Daemon identifies and authorizes Primary and Companion through their respective sessions. |
 | Primary's Daemon session | Primary's connection to the current Daemon Binder. Primary marks the session ready after verifying identity and status, submitting policy and reading permissions on that attachment. Bootstrap can [observe readiness](implementation/protocol.md#daemon-session-observation) for the selected profile. |

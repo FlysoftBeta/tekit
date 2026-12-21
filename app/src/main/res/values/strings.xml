@@ -290,7 +290,7 @@
     <string name="vpn_summary">代理与网络策略的运行基础</string>
     <string name="vpn_state_failed_short">失败</string>
     <string name="network_vpn_switch">VPN</string>
-    <string name="network_vpn_summary">域内和已连接的域外启用始终开启的 VPN，阻止未通过 VPN 的连接</string>
+    <string name="network_vpn_summary">域内和已连接的域外使用始终开启的 VPN 和流量锁定。</string>
     <string name="network_vpn_disabled_summary">两侧 VPN 的目标状态为关闭</string>
     <string name="network_advanced_title">高级</string>
     <string name="vpn_work_title">域内 VPN</string>
@@ -320,7 +320,7 @@
     <string name="network_vpn_retry">重试</string>
     <string name="vpn_state_disabled">已禁用</string>
     <string name="vpn_state_disabling">正在禁用…</string>
-    <string name="network_vpn_boot_reminder">关闭 VPN 时，请勿离开 Boot Network。</string>
+    <string name="network_vpn_boot_reminder">关闭 VPN 时，请勿离开 Boot Network。如果流量锁定未能自动解除，请在对应资料的 Android VPN 设置中关闭。</string>
     <string name="overview_ok_summary_vpn_off">VPN 已关闭</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
@@ -497,7 +497,7 @@
     <string name="management_reinstall_title">需要重新安装 Tekit</string>
     <string name="management_reinstall_primary">缺少域内管理权限。请联系管理员重新安装 Tekit，并确认已将其设为工作资料所有者。</string>
     <string name="management_companion_authority_title">需要重新安装域外 Tekit</string>
-    <string name="management_companion_authority_message">无法确认域外管理权限。请联系管理员重新安装域外 Tekit，并确认它是域外的设备所有者或资料所有者，且管理员组件已启用。</string>
+    <string name="management_companion_authority_message">无法验证域外 Tekit 的安装身份。请联系管理员重新安装域外 Tekit。</string>
     <string name="status_sharing_title">跨资料连接</string>
     <string name="status_sharing_outgoing">管理 Companion 连接</string>
     <string name="status_sharing_incoming">域内保存的偏好</string>

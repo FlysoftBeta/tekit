@@ -5,12 +5,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
-import app.tekit.DockActivity
 import app.tekit.EngineerModeActivationService
 import app.tekit.MainActivity
 import app.tekit.MainUserVpnActivity
@@ -19,13 +17,11 @@ import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import app.tekit.UnlockState
 import app.tekit.currentUserId
-import app.tekit.dock.files.DockDocument
-import app.tekit.dock.files.DockDocumentActivity
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
-import app.tekit.sharing.CompanionConnectionActivity
-import app.tekit.sharing.PrimaryConnectionActivity
+import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
+import app.tekit.vpn.VpnState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,11 +51,12 @@ class ManagementStatusInstrumentedTest {
     }
 
     @Test
-    fun unmanagedMainUserDoesNotStartCompanionRuntime() {
+    fun ownerlessMainUserStartsCompanionWithNoActiveConnection() {
         val application = app.applicationContext as TekitApplication
-        assertEquals(RuntimeRole.UNSUPPORTED, application.role)
-        assertNull(application.companionRuntime)
-        assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+        assertEquals(RuntimeRole.COMPANION, application.role)
+        assertNull(checkNotNull(application.companionRuntime).liveConnection())
+        assertEquals(VpnProcessMode.FORWARDER, VpnProcessMode.current)
+        assertEquals(VpnState.Stopped, VpnController.state.value)
     }
 
     @Test
@@ -141,97 +138,39 @@ class ManagementStatusInstrumentedTest {
     }
 
     @Test
-    fun launcherShowsOnlyReinstallStatus() {
-        assertReinstallStatus(
+    fun launcherOpensTheDisconnectedCompanionPage() {
+        assertCompanionScreen(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setClass(app, MainActivity::class.java),
-            R.string.tab_maintenance,
-            R.string.activation_title,
-            R.string.dock_all_apps,
+            shown = listOf(R.string.status_sharing_incoming, R.string.status_sharing_pair_instructions),
+            hidden = listOf(R.string.dock_all_apps, R.string.status_sharing_revoke),
         )
     }
 
     @Test
-    fun assistantShowsOnlyReinstallStatus() {
-        assertReinstallStatus(
-            Intent(app, DockActivity::class.java).setAction(Intent.ACTION_ASSIST),
-            R.string.dock_all_apps,
-            R.string.dock_console,
-        )
-    }
-
-    @Test
-    fun staleDockDocumentShowsReinstallStatusWithoutLaunchingDock() {
-        val uri = DocumentsContract.buildDocumentUri(
-            DockDocument.authority(app.packageName),
-            DockDocument.DOCUMENT_ID,
-        )
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setClass(app, DockDocumentActivity::class.java)
-            .setDataAndType(uri, DockDocument.MIME_TYPE)
-        val application = app.applicationContext as TekitApplication
-        val dockLaunch = instrumentation.addMonitor(DockActivity::class.java.name, null, true)
-        try {
-            assertEquals(RuntimeRole.UNSUPPORTED, application.role)
-            assertReinstallStatus(intent, R.string.dock_all_apps, R.string.dock_console)
-            assertEquals(0, dockLaunch.hits)
-            assertEquals(RuntimeRole.UNSUPPORTED, application.role)
-        } finally {
-            instrumentation.removeMonitor(dockLaunch)
-        }
-    }
-
-    @Test
-    fun vpnEntryShowsOnlyReinstallStatus() {
-        assertReinstallStatus(
+    fun disconnectedCompanionCanOpenVpnSettingsWithoutStartingForwarding() {
+        assertCompanionScreen(
             Intent(app, MainUserVpnActivity::class.java),
-            R.string.vpn_main_title,
-            R.string.vpn_policy_title,
-            R.string.companion_connection_status,
-            R.string.connect_companion_action,
-            R.string.network_vpn_start,
-            R.string.status_sharing_receive,
+            shown = listOf(
+                R.string.vpn_main_title, R.string.companion_connection_disconnected,
+                R.string.vpn_intent_unknown, R.string.vpn_policy_title, R.string.vpn_recovery_settings,
+                R.string.status_sharing_receive,
+            ),
+            hidden = listOf(
+                R.string.network_vpn_start, R.string.vpn_recovery_authorize,
+            ),
         )
     }
 
-    @Test
-    fun primaryConnectionShowsOnlyReinstallStatus() {
-        assertReinstallStatus(
-            PrimaryConnectionActivity.connectCompanionIntent(app),
-            R.string.status_sharing_title,
-            R.string.status_sharing_outgoing,
-            R.string.status_sharing_pair_action,
-            R.string.status_sharing_revoke,
-        )
-    }
-
-    @Test
-    fun companionConnectionShowsOnlyReinstallStatus() {
-        assertReinstallStatus(
-            CompanionConnectionActivity.intent(app),
-            R.string.status_sharing_title,
-            R.string.status_sharing_incoming,
-            R.string.status_sharing_pair_instructions,
-            R.string.status_sharing_revoke,
-            R.string.accessibility_health_section,
-        )
-    }
-
-    private fun assertReinstallStatus(intent: Intent, vararg hiddenLabels: Int) {
+    private fun assertCompanionScreen(intent: Intent, shown: List<Int>, hidden: List<Int>) {
         app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
         try {
-            assertShown(R.string.status_title)
-            assertShown(R.string.management_companion_authority_title)
-            assertShown(R.string.management_companion_authority_message)
-            for (label in hiddenLabels) {
+            shown.forEach(::assertShown)
+            for (label in hidden) {
                 val text = app.getString(label)
                 assertFalse("Tekit showed $text", device.hasObject(By.pkg(app.packageName).text(text)))
             }
-            assertFalse(
-                "Reinstall guidance exposed a clickable control",
-                device.hasObject(By.pkg(app.packageName).clickable(true)),
-            )
-            assertEquals(VpnProcessMode.DISABLED, VpnProcessMode.current)
+            assertEquals(VpnState.Stopped, VpnController.state.value)
         } finally {
             if (device.currentPackageName == app.packageName) device.pressBack()
         }

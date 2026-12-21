@@ -404,7 +404,7 @@ internal class PrimaryCompanionSetup(
         // Covers the daemon's main Companion install and its post-install ensure pass.
         const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
         // Covers the exclusive wait, the uninstall observer and the package readback.
-        const val COMPANION_REMOVE_TIMEOUT_MS = 90_000L
+        const val COMPANION_REMOVE_TIMEOUT_MS = 120_000L
     }
 }
 

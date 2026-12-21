@@ -28,11 +28,19 @@ class VpnRecoveryTest {
     }
 
     @Test
-    fun `disabled and disconnected intent hide VPN recovery`() {
+    fun `disconnected intent hides VPN consent and conditional settings recovery`() {
         for (readiness in ProfileVpnReadiness.entries) {
-            assertNull(vpnRecoveryAction(false, readiness))
             assertNull(vpnRecoveryAction(null, readiness))
         }
+    }
+
+    @Test
+    fun `disabled intent offers settings when clearing local policy needs manual help`() {
+        val recovery = ProfileVpnReadiness.entries.filter { vpnRecoveryAction(false, it) == VpnRecoveryAction.SETTINGS }
+        assertEquals(
+            listOf(ProfileVpnReadiness.NEEDS_ADMIN_TO_DISABLE, ProfileVpnReadiness.NEEDS_CLEAR, ProfileVpnReadiness.UNAVAILABLE),
+            recovery,
+        )
     }
 
     @Test

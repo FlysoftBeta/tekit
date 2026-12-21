@@ -1,6 +1,5 @@
 package app.tekit.vpn
 
-import android.content.Context
 import android.os.SystemClock
 
 internal const val VPN_RETRY_MS = 5_000L
@@ -34,18 +33,5 @@ internal class VpnStartBackoff(private val now: () -> Long = SystemClock::elapse
     fun reset() {
         failureBackoffMs = 0L
         nextStartAttemptAt = 0L
-    }
-}
-
-internal fun applyDisabledVpnPolicy(
-    context: Context,
-    policy: ProfileVpnPolicy,
-    live: Boolean,
-    stillCurrent: () -> Boolean = { true },
-) {
-    try {
-        policy.disable(stillCurrent)
-    } finally {
-        if (live && stillCurrent()) VpnController.stop(context)
     }
 }

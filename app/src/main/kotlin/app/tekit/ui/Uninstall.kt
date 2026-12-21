@@ -34,7 +34,7 @@ internal enum class RemovalAction(
         title = "删除工作资料",
         summary = "删除当前工作资料及其中的应用、设置和数据",
         warning = "将删除当前工作资料及其中的应用（包括此 App）、设置和数据。\n\n" +
-            "域外 Companion 会保留。此操作不可撤销。",
+            "域外 Companion 会保留。如果它是域外的始终开启 VPN，请先关闭该 VPN 策略。此操作不可撤销。",
         confirmLabel = "删除工作资料",
         successMessage = "工作资料已删除",
         failedMessage = "删除工作资料失败",

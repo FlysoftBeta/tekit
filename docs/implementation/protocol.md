@@ -190,6 +190,8 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | --- | --- | --- | --- | --- | --- | --- |
 | `system.hello` | `Unit` | `HelloResult` | `call` | Daemon | No | Both |
 | `system.status` | `Unit` | `DaemonStatus` | `call` | Daemon | No | Both |
+| `mainVpn.setPolicy` | `VpnPolicyParams` | `Unit` | `call` | Main User VPN | Yes | Companion |
+| `profileVpn.setPolicy` | `VpnPolicyParams` | `Unit` | `call` | Managed Profile VPN | Yes | Primary |
 | `system.permissions` | `Unit` | `PermissionSnapshot` | `call` | Main User | No | Primary |
 | `system.policy` | `DevicePolicy` | `Unit` | `call` | Main User | Yes | Primary |
 | `system.repair` | `Unit` | `PermissionSnapshot` | `call` | Main User | Yes | Primary |
@@ -227,11 +229,12 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 - `packages.versions` accepts 1 to 128 distinct, nonblank names in `packageNames`, excluding `app.tekit`. The `versions` map contains each requested name. Its value is either an `InstalledPackageVersion` with a 64-bit `versionCode` and `versionName`, or `null` when Android confirms absence. A failed read leaves the result unknown.
 - `mdm.apps` reports `MdmApp.installedVersionCode` as a nullable 64-bit integer. `mdm.install` reports `MdmInstalled.versionCode` as a 64-bit integer. Both carry Android's full installed version. Catalogue and request targets use 32-bit integers. [Catalogue readback](mdm.md#catalogue-readback-and-app-lists)
-- `profile.install` accepts a positive 64-bit `versionCode` and the same base-first descriptor set as `mdm.install`, without a catalogue row. Primary writes the install allowlist before dispatch and verifies the package, full version and selected splits in its own package service after the reply. [Managed Profile installation](installation.md#域内安装与卸载)
+- `profile.install` accepts a positive 64-bit `versionCode` and the same base-first descriptor set as `mdm.install`. Daemon ensures the device install allowlist entry and opens the Managed Profile installer session under one exclusive call. Primary verifies the package, full version and selected splits in its own package service after the reply. [Managed Profile installation](installation.md#域内安装与卸载)
 - `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns the installed version code and digest. Primary owns the update phases. [Update order and recovery](installation.md#installation-order-and-recovery)
 - `companion.installed` reads the installed bit of `app.tekit` in Main User, including hidden installations. An unavailable package service or a replaced Primary binding yields an error.
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed and requires `installationConfirmed=true`. With failures, `true` confirms only the installed package and `false` leaves its presence unconfirmed. Primary preserves the saved installation record on an unconfirmed result. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
+- `mainVpn.setPolicy` and `profileVpn.setPolicy` take `VpnPolicyParams(enabled)` with a Boolean. The caller role selects the fixed Android user. Daemon updates tekit's Always-on VPN and Lockdown through the live Android VPN service and verifies the result. [Permission and policy recovery](permissions.md)
 - Primary supplies a component to `system.startActivity`, which targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
 
 <a id="数据结构"></a>
@@ -267,7 +270,7 @@ Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individua
 
 Daemon waits up to 20 seconds for the first Primary session before authorizing generic calls. Companion attachment starts after Primary's session is published. Daemon matches the actual Binder caller UID to exactly one published session. A UID matching both or neither receives `PERMISSION_DENIED`. An authorized caller sending a blank method name receives `BAD_REQUEST`. An authorized method name with valid parameters and no registration for the chosen transport receives `UNKNOWN_METHOD`.
 
-Primary can use all registered generic methods. Companion can use only `system.hello` and `system.status` via `call`. Companion file calls return `PERMISSION_DENIED`. Typed Binder calls check their required role directly. `DaemonClient` reports `DISCONNECTED` for Binder death or replacement after dispatch and `TIMEOUT` when the reply deadline passes. The default generic RPC deadline is 30 seconds. [Bridge authorization and client behavior](bridge.md#rpc-and-descriptor-ownership)
+The method table specifies eligible roles. File calls require Primary. Typed Binder calls check their required role directly. `DaemonClient` reports `DISCONNECTED` for Binder death or replacement after dispatch and `TIMEOUT` when the reply deadline passes. The default generic RPC deadline is 30 seconds. [Bridge authorization and client behavior](bridge.md#rpc-and-descriptor-ownership)
 
 | Version or asset | Source | Use |
 | --- | --- | --- |

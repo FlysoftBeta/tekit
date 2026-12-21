@@ -5,11 +5,14 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 
 /** Refuses to remove the selected provider because Android can clear its VPN policy on uninstall. */
-internal fun SettingsStore.requireVpnProviderRemovable(packageName: String) {
-    if (secure(EnsureTargets.ALWAYS_ON_VPN_APP) == packageName) {
+internal fun SettingsStore.requireVpnProviderRemovable(packageName: String) =
+    requireVpnProviderRemovable(secure(EnsureTargets.ALWAYS_ON_VPN_APP), packageName)
+
+internal fun requireVpnProviderRemovable(selectedPackage: String?, packageName: String) {
+    if (selectedPackage == packageName) {
         throw RpcException(
             ErrorCode.UNAVAILABLE,
-            "$packageName supplies the main profile's always-on VPN; change the policy through Android",
+            "$packageName supplies Main User's always-on VPN. Change the policy through Android before continuing.",
         )
     }
 }

@@ -38,6 +38,7 @@ import app.tekit.currentUserId
 import app.tekit.dock.assertFloatingDock
 import app.tekit.dock.files.assertDockOpensFromFiles
 import app.tekit.ipc.DaemonRegistry
+import app.tekit.primary.ManagedProfileDeletionCompletion
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.primary.bootstrap.UnreadablePrimaryFixture
 import app.tekit.protocol.Endpoints
@@ -49,6 +50,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -73,7 +75,8 @@ class ProfileInstallInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         val mode = arguments.getString("profileInstallSmoke")
         assumeTrue(mode != null)
-        require(mode == "true" || mode == "confirmed") { "Unknown profileInstallSmoke mode: $mode" }
+        require(mode in setOf("true", "confirmed", "online")) { "Unknown profileInstallSmoke mode: $mode" }
+        val online = mode == "online"
         val unreadablePrimary = arguments.getString(UnreadablePrimaryFixture.ARGUMENT)
         val stageUnreadablePrimary = unreadablePrimary == "stage"
         require(unreadablePrimary == null || (mode == "true" && stageUnreadablePrimary)) {
@@ -112,13 +115,15 @@ class ProfileInstallInstrumentedTest {
         assertEquals(BuildConfig.VERSION_CODE.toLong(), ownApk.manifest.versionCode)
         assertEquals(BuildConfig.VERSION_NAME, ownApk.manifest.versionName)
         assertEquals(BuildConfig.PRODUCT_VERSION, ownApk.productVersion)
-        assertFalse("The profile install smoke requires no Daemon connection", DaemonRegistry.isConnected())
+        if (!online) {
+            assertFalse("The profile install smoke requires no Daemon connection", DaemonRegistry.isConnected())
+        }
 
         val storage = app.createDeviceProtectedStorageContext()
         val saved = AppStateCodec.decodeCurrentRecord(File(storage.filesDir, AppStateStore.FILE_NAME).readBytes())
         assertFalse("Bootstrap must finish first-run configuration before reporting readiness", saved.installerConfigPending)
         assertEquals("The original Bootstrap preference must survive reinstall", false, saved.config.autoActivation)
-        val skipCompanion = arguments.getString("installCompanion") == "false"
+        val skipCompanion = online || arguments.getString("installCompanion") == "false"
         val expectedCompanionSetup = if (skipCompanion) {
             CompanionSetupIntent.MANUAL_ONLY
         } else {
@@ -189,7 +194,10 @@ class ProfileInstallInstrumentedTest {
                 assertEquals(FIXTURE_PACKAGE, prepared.base.packageName)
                 assertEquals(FIXTURE_VERSION_CODE.toLong(), prepared.base.longVersionCode)
                 assertEquals(FIXTURE_VERSION_NAME, prepared.base.versionName)
-                if (mode == "confirmed") {
+                if (online) {
+                    assertOnlineInstall(app, prepared)
+                    "installedThroughDaemon"
+                } else if (mode == "confirmed") {
                     val installerPackage = checkNotNull(arguments.getString("systemInstaller")) {
                         "Confirmed profile install smoke requires a systemInstaller argument"
                     }
@@ -209,6 +217,23 @@ class ProfileInstallInstrumentedTest {
                 prepared.close()
             }
 
+            if (online) {
+                val runtime = app.primaryRuntime
+                val daemonPid = checkNotNull(runtime.snapshot.daemonStatus).pid
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString("tekitProfileInstall", receipt)
+                    putString("tekitManagedProfileDelete", "user=$profileUser daemonPid=$daemonPid")
+                })
+                // Android can end this process before the RPC returns. The host verifies the Daemon
+                // log, process exit, profile absence and pointer independently.
+                val deletion = runBlocking { runtime.deleteManagedProfile() }
+                assertEquals(ManagedProfileDeletionCompletion.Deleted, deletion)
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString("tekitManagedProfileDeleteResult", "deleted")
+                })
+                return
+            }
+
             val filesDockSource = if (mode == "true") {
                 val device = UiDevice.getInstance(instrumentation)
                 val dockSource = assertOfflineUi(app, device)
@@ -223,21 +248,45 @@ class ProfileInstallInstrumentedTest {
             if (stageUnreadablePrimary) UnreadablePrimaryFixture(app).stage()
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("tekitProfileInstall", receipt)
-                if (mode == "confirmed") {
-                    putString("tekitInstallRecreation", "passed")
-                    putString("tekitProfileUninstall", "passed")
-                } else {
-                    putString("tekitOfflineUi", "passed")
-                    putString("tekitFilesDock", "passed")
-                    putString("tekitFilesDockSource", checkNotNull(filesDockSource))
-                    putString("tekitFloatingDock", "passed")
-                    putString("tekitOutsideActions", "passed")
+                when (mode) {
+                    "confirmed" -> {
+                        putString("tekitInstallRecreation", "passed")
+                        putString("tekitProfileUninstall", "passed")
+                    }
+                    "true" -> {
+                        putString("tekitOfflineUi", "passed")
+                        putString("tekitFilesDock", "passed")
+                        putString("tekitFilesDockSource", checkNotNull(filesDockSource))
+                        putString("tekitFloatingDock", "passed")
+                        putString("tekitOutsideActions", "passed")
+                    }
                 }
                 if (skipCompanion && mode == "true") putString("tekitCompanionOptOut", "passed")
                 if (stageUnreadablePrimary) putString(UnreadablePrimaryFixture.STATUS, "staged")
             })
         } finally {
             apk.delete()
+        }
+    }
+
+    private fun assertOnlineInstall(app: TekitApplication, prepared: PreparedInstall) {
+        fun allowlistEntries() = Settings.Global
+            .getString(app.contentResolver, Endpoints.INSTALL_WHITELIST_KEY)
+            .orEmpty().split(';').map(String::trim)
+
+        val runtime = app.primaryRuntime
+        runBlocking {
+            withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
+                while (!runtime.daemonReady) delay(100)
+            }
+            assertFalse("The fixture must start outside the install allowlist", FIXTURE_PACKAGE in allowlistEntries())
+            withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
+                runtime.profileInstall.install(prepared, prepared.plan.defaults) {
+                    throw AssertionError("A ready Daemon must install without the local confirmation path")
+                }
+            }
+            assertTrue("The fixture was not added to the install allowlist", FIXTURE_PACKAGE in allowlistEntries())
+            assertFixtureInstalled(app)
         }
     }
 

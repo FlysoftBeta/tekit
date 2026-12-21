@@ -10,6 +10,7 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { apkSha256, isPrimaryReceiptLine, parsePrimaryReceipt } = require('../../boot/installer/primary-receipt');
+const { runRealPrimaryUpdateSmoke } = require('./primary-update');
 
 const avds = new Map([
     ['tekit28_test', { api: '28', systemInstaller: 'com.google.android.packageinstaller', restoreInstaller: true }],
@@ -34,7 +35,9 @@ const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUn
 const listUsers = ['shell', 'pm', 'list', 'users'];
 const listMainUserPackageInventory = ['shell', 'pm', 'list', 'packages', '-u', '--user', '0'];
 const managedProfilePointer = 'tekit_managed_profile_user';
-const nonexistentProfileUser = '10';
+const invalidProfilePointer = 'invalid';
+const nonexistentProfileUser = '99999';
+const managedProfileDeletionTag = 'tekit-daemon-managed-profile-delete';
 
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --smoke
@@ -52,6 +55,7 @@ Options:
   --vpn-smoke              Enable VPN checks in the managed profile test with both APKs
   --blocked-install-apk    Stage an app.tekit.fixture APK to test work profile install policy rejection
   --host-install           Deploy through the host installer for the VPN or blocked-install smoke
+  --real-update            Use the real Daemon installer and successor in the Primary update smoke
   --confirmed-install-apk  Stage an app.tekit.fixture APK to test work profile install confirmation`;
 
 function seconds(value, option) {
@@ -78,6 +82,7 @@ function parseOptions(args) {
             'host-install': { type: 'boolean' },
             'confirmed-install-apk': { type: 'string' },
             'update-apk': { type: 'string' },
+            'real-update': { type: 'boolean' },
             'daemon-test-apk': { type: 'string' },
             'update-product-version': { type: 'string' },
             'test-apk': { type: 'string' },
@@ -85,7 +90,7 @@ function parseOptions(args) {
             runner: { type: 'string' },
             sdk: { type: 'string' },
             'boot-timeout': { type: 'string', default: '240' },
-            'test-timeout': { type: 'string', default: '180' },
+            'test-timeout': { type: 'string' },
         },
     });
     if (values.help) return { help: true };
@@ -108,6 +113,7 @@ function parseOptions(args) {
     const confirmedInstallApk = values['confirmed-install-apk'];
     const hostInstall = Boolean(values['host-install']);
     const updateApk = values['update-apk'];
+    const realUpdate = Boolean(values['real-update']);
     const daemonTestApk = values['daemon-test-apk'];
     const updateProductVersion = values['update-product-version'];
     if (existingApk) {
@@ -115,11 +121,11 @@ function parseOptions(args) {
             throw new Error('--existing-apk requires an Android 9 test AVD with --managed-profile-smoke and --target-apk');
         }
         const conflict = ['locked-preflight', 'test-apk', 'runner', 'smoke', 'daemon-lock-smoke', 'vpn-smoke',
-            'blocked-install-apk', 'confirmed-install-apk', 'host-install', ...updateOptions]
+            'blocked-install-apk', 'confirmed-install-apk', 'host-install', 'real-update', ...updateOptions]
             .find((option) => values[option]);
         if (conflict) throw new Error(`--existing-apk cannot be combined with --${conflict}`);
     }
-    if (updateOptions.some((option) => values[option] !== undefined)) {
+    if (realUpdate || updateOptions.some((option) => values[option] !== undefined)) {
         if (device.api !== '28' || !managedProfileSmoke || !values['target-apk'] || !values['test-apk'] ||
                 !updateApk || !daemonTestApk || !updateProductVersion) {
             throw new Error('Primary update smoke requires an Android 9 test AVD with --managed-profile-smoke, ' +
@@ -186,6 +192,7 @@ function parseOptions(args) {
         hostInstall,
         confirmedInstallApk,
         updateApk,
+        realUpdate,
         daemonTestApk,
         updateProductVersion,
         sdk: values.sdk,
@@ -193,7 +200,7 @@ function parseOptions(args) {
         targetApk: values['target-apk'],
         runner: values.runner,
         bootTimeout: seconds(values['boot-timeout'], 'boot-timeout'),
-        testTimeout: seconds(values['test-timeout'], 'test-timeout'),
+        testTimeout: seconds(values['test-timeout'] ?? (vpnSmoke ? '270' : '180'), 'test-timeout'),
     };
 }
 
@@ -592,7 +599,8 @@ function standaloneInstrumentationCount(output, runner) {
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall) {
     const required = vpnSmoke
         ? ['tekitVpnSmoke=passed', 'tekitLiveProfileRestart=passed', 'tekitVpnOwners=passed', 'tekitVpnTraffic=passed',
-            'tekitCompanionSessionLifetime=passed', 'tekitCompanionRestartPrepared=passed']
+            'tekitCompanionSessionLifetime=passed', 'tekitCompanionRestartPrepared=passed',
+            'tekitMainUserVpnConsent=passed', 'tekitMainUserVpnPolicyRetained=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed',
             'tekitHomeGesture=passed', 'tekitLiveAccessibilityBinding=passed', 'tekitSingleHandoffQuery=passed',
             'tekitRevokeDuringSync=passed', 'tekitCompanionReleasePending=passed'];
@@ -633,6 +641,65 @@ function requireProfileInstallInstrumentationSuccess(output, confirmedInstall, h
             ...(hostInstall ? ['tekitCompanionOptOut=passed', 'tekitUnreadablePrimary=staged'] : [])]);
 }
 
+function requireProfileDeletionRequest(output, profileUser) {
+    const lines = adbLines(output);
+    const install = 'INSTRUMENTATION_STATUS: tekitProfileInstall=installedThroughDaemon';
+    const prefix = 'INSTRUMENTATION_STATUS: tekitManagedProfileDelete=';
+    const requests = lines.filter(line => line.startsWith(prefix));
+    const request = requests.length === 1 &&
+        /^user=([1-9]\d{0,4}) daemonPid=([1-9]\d*)$/.exec(requests[0].slice(prefix.length));
+    if (!request || request[1] !== profileUser || !lines.includes(install)) {
+        throw new Error(`Expected online installation and a deletion request for work profile user ${profileUser}`);
+    }
+
+    // Android can report process death even when the delete succeeded. The caller verifies the
+    // operation in Daemon's log and the resulting device state after its process exits.
+    const processDied = lines.includes('INSTRUMENTATION_RESULT: shortMsg=Process crashed.') &&
+        lines.includes('INSTRUMENTATION_CODE: 0') &&
+        !lines.some(line => /^INSTRUMENTATION_(?:FAILED|ABORTED):|^INSTRUMENTATION_STATUS_CODE: -/.test(line));
+    if (!processDied) {
+        requireInstrumentationReports(output, 'Profile install and delete', [
+            'tekitManagedProfileDeleteResult=deleted',
+        ]);
+    }
+    return request[2];
+}
+
+async function runProfileInstallAndDeletionSmoke(adb, profileUser, testTimeout) {
+    const requireAdb = checkedAdb(adb);
+    const base = await installedPrimaryPath(requireAdb, profileUser);
+    const readPointer = () => requireAdb(['shell', 'settings', 'get', 'global', managedProfilePointer]);
+    if (await readPointer() !== profileUser) {
+        throw new Error(`Expected ${managedProfilePointer} to select the test profile user ${profileUser}`);
+    }
+    requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']));
+    const daemon = requireAdb([
+        'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
+        '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.DaemonMain', 'daemon', profileUser,
+    ], testTimeout + adbTimeout);
+    const install = requireAdb([
+        'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r', '-e', 'managedProfileUser', profileUser,
+        '-e', 'profileInstallSmoke', 'online', '-e', 'class', 'app.tekit.primary.apps.ProfileInstallInstrumentedTest',
+        appInstrumentationRunner,
+    ], testTimeout).then(output => {
+        console.log(output);
+        return requireProfileDeletionRequest(output, profileUser);
+    });
+    const [, daemonPid] = await Promise.all([daemon, install]);
+    const confirmation = new RegExp(
+        `^I/${managedProfileDeletionTag}\\(\\s*${daemonPid}\\): confirmed that managed profile ${profileUser} is absent$`,
+    );
+    const logs = await requireAdb(['shell', 'logcat', '-d', '-v', 'brief', '-s', `${managedProfileDeletionTag}:I`]);
+    if (!adbLines(logs).some(line => confirmation.test(line))) {
+        throw new Error(`Daemon PID ${daemonPid} did not confirm deletion of work profile user ${profileUser}\n${logs}`);
+    }
+    requireOnlyMainUser(await requireAdb(listUsers));
+    if (await readPointer() !== 'null') {
+        throw new Error(`Daemon did not clear ${managedProfilePointer} after deleting work profile user ${profileUser}`);
+    }
+    console.log(`Daemon PID ${daemonPid} confirmed deletion of work profile user ${profileUser}, cleared the pointer and exited`);
+}
+
 function requireNoMainUserTestPackages(output, additionalPackages = []) {
     const packages = new Set(adbLines(output.trim()));
     if (!packages.has('package:android')) throw new Error(`Could not read the Main User package list\n${output}`);
@@ -661,15 +728,15 @@ function requireHostInstallPointerRejection({ code, stdout, stderr }) {
     const lines = [...adbLines(stdout), ...failure];
     if (code === 0 || lines.some((line) => isPrimaryReceiptLine(line) ||
         line.startsWith('installer: Primary deployed on '))) {
-        throw new Error('Host installer reported Primary readiness or deployment with a stale work profile pointer');
+        throw new Error('Host installer reported Primary readiness or deployment with a malformed work profile pointer');
     }
     const helperOutput = failure.indexOf('installer: helper output:');
     const detail = failure.slice(0, helperOutput);
-    const reason = `User ${nonexistentProfileUser} is not an enabled work profile of Main User`;
+    const reason = `Invalid ${managedProfilePointer} deployment pointer`;
     if (code !== 1 || helperOutput === -1 || !detail.includes('installer: failed at bootstrap') ||
         !detail.includes('the bootstrap helper failed (exit 1). Helper output:') ||
         !detail.includes(`tekit-adb: bootstrap failed: ${reason}`)) {
-        throw new Error(`Expected Bootstrap to reject the stale work profile pointer: ${reason}`);
+        throw new Error(`Expected Bootstrap to reject the malformed work profile pointer: ${reason}`);
     }
 }
 
@@ -759,7 +826,8 @@ async function runHostInstall(requireAdb, target, testTimeout, { serial, userdat
     if (await readPointer() !== undefined) {
         throw new Error(`Expected no ${managedProfilePointer} before host installer smoke`);
     }
-    await requireAdb(['shell', 'settings', 'put', 'global', managedProfilePointer, nonexistentProfileUser]);
+    const writePointer = value => requireAdb(['shell', 'settings', 'put', 'global', managedProfilePointer, value]);
+    await writePointer(invalidProfilePointer);
     const rejected = await invokeInstaller();
     try {
         requireHostInstallPointerRejection(rejected);
@@ -768,21 +836,29 @@ async function runHostInstall(requireAdb, target, testTimeout, { serial, userdat
         process.stderr.write(rejected.stderr);
         throw error;
     }
-    if (await readPointer() !== `${managedProfilePointer}=${nonexistentProfileUser}`) {
-        throw new Error(`Host installer changed the stale ${managedProfilePointer}`);
+    if (await readPointer() !== `${managedProfilePointer}=${invalidProfilePointer}`) {
+        throw new Error(`Host installer changed the malformed ${managedProfilePointer}`);
     }
     requireOnlyMainUser(await requireAdb(listUsers));
     const packages = requireNoMainUserTestPackages(await requireAdb(listMainUserPackageInventory));
     const added = [...packages].filter((name) => !initialPackages.has(name));
     if (added.length) throw new Error(`Host installer added packages after pointer rejection: ${added.join(', ')}`);
-    await requireAdb(['shell', 'settings', 'delete', 'global', managedProfilePointer]);
-    if (await readPointer() !== undefined) throw new Error(`Could not clear test setting ${managedProfilePointer}`);
-    console.log(`Host installer rejected work profile user ${nonexistentProfileUser} and preserved the pointer and inventory`);
+    console.log('Host installer rejected a malformed work profile pointer and preserved the pointer and inventory');
 
+    await writePointer(nonexistentProfileUser);
+    if (await readPointer() !== `${managedProfilePointer}=${nonexistentProfileUser}`) {
+        throw new Error(`Could not set a work profile pointer to absent user ${nonexistentProfileUser}`);
+    }
     const result = await invokeInstaller();
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
-    return requireHostInstallSuccess(result, serial);
+    const deployed = requireHostInstallSuccess(result, serial);
+    if (deployed.profileUser === nonexistentProfileUser ||
+            await readPointer() !== `${managedProfilePointer}=${deployed.profileUser}`) {
+        throw new Error(`Host installer did not replace the stale ${managedProfilePointer} with user ${deployed.profileUser}`);
+    }
+    console.log(`Host installer replaced the pointer to absent user ${nonexistentProfileUser} with work profile user ${deployed.profileUser}`);
+    return deployed;
 }
 
 function checkedAdb(adb) {
@@ -860,6 +936,54 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
     await awaitPrimaryVpnState('wanted=false readiness=INACTIVE service=Stopped connected=false');
     const restarted = await instrument('Companion restart', true);
     requireInstrumentationReports(restarted, 'Companion restart', ['tekitCompanionRestart=passed']);
+}
+
+async function runDaemonCompanionLifecycleSmoke(adb, profileUser, testTimeout) {
+    const requireAdb = checkedAdb(adb);
+    const base = await installedPrimaryPath(requireAdb, profileUser);
+    const mainBase = await requireAdb(['shell', 'pm', 'path', '--user', '0', 'app.tekit']);
+    if (mainBase !== `package:${base}`) {
+        throw new Error('Expected the installed Companion to share the test profile Primary APK');
+    }
+
+    const daemon = requireAdb([
+        'shell', 'su', '1000', '/system/bin/env', `CLASSPATH=${base}`,
+        '/system/bin/app_process', '/system/bin', 'app.tekit.daemon.DaemonMain', 'daemon', profileUser,
+    ], 2 * testTimeout + adbTimeout);
+    const runPhase = async (user, flag, test, report) => {
+        const output = await requireAdb([
+            'shell', 'am', 'instrument', '--user', user, '-w', '-r',
+            '-e', 'managedProfileUser', profileUser, '-e', flag, 'true',
+            '-e', 'class', `app.tekit.sharing.${test}`, appInstrumentationRunner,
+        ], testTimeout);
+        console.log(output);
+        requireInstrumentationReports(output, flag, [report]);
+    };
+    const phases = async () => {
+        await runPhase('0', 'daemonVpnRecovery',
+            'CrossProfileStatusSharingInstrumentedTest#daemonRecoversOwnerlessMainUserVpnPolicy',
+            'tekitDaemonVpnRecovery=passed');
+        await runPhase(profileUser, 'realCompanionRemoval',
+            'SetupConnectionInstrumentedTest#removesCompanionThroughTheReadyDaemon',
+            'tekitRealCompanionRemoval=passed');
+    };
+    await Promise.all([daemon, phases().catch(async error => {
+        try {
+            const diagnostics = await requireAdb([
+                'shell', 'logcat', '-d', '-v', 'brief', '-s', 'tekit-daemon:I', 'tekit-daemon-bridge:D',
+                'tekit-daemon-companion-remove:I', 'PrimaryCompanionSetup:W',
+            ]);
+            console.error(diagnostics);
+        } catch (diagnosticError) {
+            console.error(`Could not read Companion lifecycle diagnostics: ${diagnosticError.message}`);
+        }
+        throw error;
+    })]);
+    requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']));
+    if (await installedPrimaryPath(requireAdb, profileUser) !== base ||
+            await requireAdb(['shell', 'settings', 'get', 'global', managedProfilePointer]) !== profileUser) {
+        throw new Error('Companion removal changed the Primary APK or work profile pointer');
+    }
 }
 
 async function runManagedProfileSmoke(adb, target, testApk, {
@@ -946,6 +1070,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
             };
             await checkRecord('verify', ['tekitUnreadablePrimary=preserved', 'tekitTransientRead=staged']);
             await checkRecord('retry', ['tekitTransientRead=recovered', 'tekitStartupReceipt=replaced']);
+            await runProfileInstallAndDeletionSmoke(adb, profileUser, testTimeout);
         }
         if (confirmedInstall) {
             const profilePackages = await requireAdb(['shell', 'pm', 'list', 'packages', '--user', profileUser]);
@@ -960,21 +1085,20 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     if (!(deployment && vpnSmoke)) {
         await requireAdb(['shell', 'pm', 'install-existing', '--user', '0', 'app.tekit'], installTimeout);
     }
-    const owner = await requireAdb([
-        'shell', 'dpm', 'set-profile-owner', '--user', '0', 'app.tekit/.primary.PrimaryAdminReceiver',
-    ]);
-    if (!/^Success\b/m.test(owner)) throw new Error(`Could not register the Companion test Profile Owner\n${owner}`);
     const testInstall = await requireAdb(['install', '--user', '0', '-t', testApk], installTimeout);
     if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the status sharing test APK\n${testInstall}`);
     // The Managed Profile runs the Settings handoff test or the VPN traffic receiver.
     await requireAdb(['shell', 'pm', 'install-existing', '--user', profileUser, 'app.tekit.test'], installTimeout);
 
     await runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, testTimeout });
-    if (deployment && vpnSmoke) await checkPrimaryHandshake(requireAdb, deployment, { bothUsers: true });
+    if (deployment && vpnSmoke) {
+        await checkPrimaryHandshake(requireAdb, deployment, { bothUsers: true });
+        await runDaemonCompanionLifecycleSmoke(adb, profileUser, testTimeout);
+    }
 }
 
 async function runPrimaryUpdateSmoke(adb, target, testApk, {
-    testTimeout, updateApk, daemonTestApk, updateProductVersion, updateSha256,
+    testTimeout, updateApk, daemonTestApk, updateProductVersion, updateSha256, realUpdate,
 }, runUpdateLockSmoke) {
     const requireAdb = checkedAdb(adb);
     const profileUser = await runManagedProfileSmoke(adb, target, undefined, {
@@ -987,28 +1111,40 @@ async function runPrimaryUpdateSmoke(adb, target, testApk, {
     const testInstall = await requireAdb(['install', '--user', profileUser, '-t', testApk], installTimeout);
     if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the Primary update test APK\n${testInstall}`);
     await requireAdb(['push', updateApk, primaryUpdateFixture], installTimeout);
-    const instrument = async (phase, report) => {
+    const instrument = async (phase, previousPid) => {
         const result = await adb([
             'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
             '-e', 'managedProfileUser', profileUser, '-e', 'primaryUpdate', phase,
             '-e', 'updateSha256', updateSha256, '-e', 'updateProductVersion', updateProductVersion,
+            ...(previousPid ? ['-e', 'previousDaemonPid', previousPid] : []),
             '-e', 'class', 'app.tekit.primary.update.PrimaryUpdateInstrumentedTest', appInstrumentationRunner,
         ], testTimeout);
         process.stdout.write(result.stdout);
         process.stderr.write(result.stderr);
-        if (result.code !== 0) throw new Error(`Primary update ${phase} instrumentation exited with ${result.code}`);
-        requireInstrumentationReports(result.stdout, `Primary update ${phase}`, [`tekitPrimaryUpdate=${report}`]);
+        return result;
     };
     const installedBasePath = () => installedPrimaryPath(requireAdb, profileUser);
+    if (realUpdate) {
+        await runRealPrimaryUpdateSmoke(adb, {
+            profileUser, testTimeout, installedBasePath, instrument, requireInstrumentationReports,
+        });
+        await requireMainUserIsolation();
+        return;
+    }
+    const requirePhase = async (phase, report) => {
+        const { code, stdout } = await instrument(phase);
+        if (code !== 0) throw new Error(`Primary update ${phase} instrumentation exited with ${code}`);
+        requireInstrumentationReports(stdout, `Primary update ${phase}`, [`tekitPrimaryUpdate=${report}`]);
+    };
 
-    await instrument('stage', 'staged');
+    await requirePhase('stage', 'staged');
     const beforePath = await installedBasePath();
     await runUpdateLockSmoke(adb, daemonTestApk, beforePath, async () => {
         const output = await requireAdb(['install', '-r', '--user', profileUser, '-t', updateApk], installTimeout);
         if (!/^Success\s*$/m.test(output)) throw new Error(`Could not replace the Primary APK\n${output}`);
         return installedBasePath();
     }, updateProductVersion);
-    await instrument('verify', 'verified');
+    await requirePhase('verify', 'verified');
     await requireMainUserIsolation();
 }
 
@@ -1075,7 +1211,8 @@ async function run(options, controller) {
             const { runUpdateLockSmoke } = require('./daemon-lock');
             await runPrimaryUpdateSmoke(adb, update.target, testApk, { ...options, ...update, daemonTestApk },
                 runUpdateLockSmoke);
-            outcome = `Managed profile Primary update to ${options.updateProductVersion} and Daemon lock handoff passed on ${serial}`;
+            const updateMode = options.realUpdate ? 'real installation and Daemon replacement' : 'package replacement and lock handoff';
+            outcome = `Managed profile Primary update to ${options.updateProductVersion} with ${updateMode} passed on ${serial}`;
         } else if (options.managedProfileSmoke) {
             if (options.hostInstall && image.abi !== 'x86_64') {
                 throw new Error('Host installer smoke requires x86_64');
@@ -1090,6 +1227,8 @@ async function run(options, controller) {
             else if (options.lockedPreflight) checks = ' and locked deployment rejection';
             else if (options.existingApk) checks = ' deployment with an existing Main User APK';
             const deployment = options.hostInstall ? 'Host installer and managed profile' : 'Managed profile';
+            if (options.hostInstall && installFixture) checks += ', Daemon-assisted profile installation and deletion';
+            if (options.hostInstall && options.vpnSmoke) checks += ', Daemon VPN policy recovery and Companion removal';
             outcome = `${deployment}${checks} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
@@ -1151,7 +1290,8 @@ async function main() {
 
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
-    pinPrimaryUpdateApks, runCrossProfileSmoke, runManagedProfileSmoke, runPrimaryUpdateSmoke,
+    pinPrimaryUpdateApks, runCrossProfileSmoke, runManagedProfileSmoke, runPrimaryUpdateSmoke, runProfileInstallAndDeletionSmoke,
+    runDaemonCompanionLifecycleSmoke,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
     requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
     requireHostInstallSuccess, checkPrimaryHandshake, requireDeploymentRejection, requireManagedProfileSuccess,

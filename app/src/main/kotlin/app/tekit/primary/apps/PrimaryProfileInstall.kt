@@ -8,13 +8,12 @@ import app.tekit.primary.PrimaryDaemonSession
 import app.tekit.protocol.InstallFile
 import app.tekit.protocol.Methods
 import app.tekit.protocol.ProfileInstallParams
-import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
 
 /**
- * Installs one package into Primary's Managed Profile. With a live ready Daemon, Primary ensures
- * the install allowlist and has Daemon finish the system-installer session. Without one, Primary
- * submits the local PackageInstaller session and handles Android's confirmation itself.
+ * Installs one package into Primary's Managed Profile. A live ready Daemon ensures the install
+ * allowlist and executes the session. Otherwise Primary uses the local PackageInstaller and
+ * handles Android's confirmation.
  */
 internal class PrimaryProfileInstall(
     private val context: Context,
@@ -44,11 +43,6 @@ internal class PrimaryProfileInstall(
         val base = prepared.base
         val splitNames = prepared.plan.splits.map { it.name }.intersect(selected)
         val apks = prepared.files(splitNames)
-        try {
-            InstallAllowlist.ensure(context, base.packageName)
-        } catch (failure: RuntimeException) {
-            throw InstallPackageException("无法写入安装白名单：${failure.describe()}", failure)
-        }
         val installed = try {
             DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
                 daemon.callWithFiles(

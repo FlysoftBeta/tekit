@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.companion.CompanionVpnPolicy
 import app.tekit.protocol.describe
 import app.tekit.sharing.CompanionConnectionActivity
 import app.tekit.ui.CompanionConnectionStatus
@@ -44,6 +46,9 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                     Box(Modifier.padding(insets)) {
                         val preferences by companion.livePrimaryPreferences.collectAsStateWithLifecycle()
                         val wanted = preferences?.vpnWanted
+                        val readPolicy = remember { CompanionVpnPolicy(this@MainUserVpnActivity)::readiness }
+                        val readiness = localVpnReadiness(wanted, readPolicy)
+                        val state by vpn.state.collectAsStateWithLifecycle()
                         val scope = rememberCoroutineScope()
                         val retryForwarder: () -> Unit = retry@{
                             if (!checkManagementAccess()) return@retry
@@ -74,33 +79,31 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                         },
                                     ),
                                 )
-                                if (wanted != null) {
-                                    val state by vpn.state.collectAsStateWithLifecycle()
-                                    val readiness = localVpnReadiness(wanted)
-                                    SettingsItem(
-                                        title = stringResource(R.string.vpn_policy_title),
-                                        summary = stringResource(readiness.label),
-                                    )
-                                    SettingsItem(
-                                        title = stringResource(R.string.network_vpn_state),
-                                        summary = vpnStateLabel(this@MainUserVpnActivity, state),
-                                    )
-                                    if (wanted && !VpnStartupPolicy.isLive(state) &&
-                                        readiness in retryablePolicyStates
-                                    ) {
-                                        LinkItem(
-                                            title = stringResource(R.string.network_vpn_start),
-                                            icon = TekitIcons.Vpn,
-                                            onClick = retryForwarder,
-                                        )
-                                    }
-                                    VpnRecovery(
-                                        wanted,
-                                        readiness,
-                                        canRecover = vpn::canRecover,
-                                        onRetry = retryForwarder,
+                                SettingsItem(
+                                    title = stringResource(R.string.vpn_policy_title),
+                                    summary = stringResource(readiness.label),
+                                )
+                                SettingsItem(
+                                    title = stringResource(R.string.network_vpn_state),
+                                    summary = vpnStateLabel(this@MainUserVpnActivity, state),
+                                )
+                                if (wanted == true && !VpnStartupPolicy.isLive(state) &&
+                                    readiness == ProfileVpnReadiness.READY
+                                ) {
+                                    LinkItem(
+                                        title = stringResource(R.string.network_vpn_start),
+                                        icon = TekitIcons.Vpn,
+                                        onClick = retryForwarder,
                                     )
                                 }
+                                VpnRecovery(
+                                    wanted,
+                                    readiness,
+                                    canRecover = vpn::canRecover,
+                                    onRetry = retryForwarder,
+                                    readReadiness = readPolicy,
+                                    canManageInAndroidSettings = ::checkManagementAccess,
+                                )
                             }
                             SettingsSection(stringResource(R.string.status_sharing_title)) {
                                 LinkItem(
@@ -117,13 +120,5 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                 }
             }
         }
-    }
-
-    private companion object {
-        val retryablePolicyStates = setOf(
-            ProfileVpnReadiness.READY,
-            ProfileVpnReadiness.NEEDS_CONFIGURATION,
-            ProfileVpnReadiness.NEEDS_AUTHORIZATION,
-        )
     }
 }

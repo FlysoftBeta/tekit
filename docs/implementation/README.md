@@ -1,6 +1,6 @@
 # Implementation guide
 
-Start with the [Daemon dependency table](../architecture/README.md#daemon-dependencies) to see which operations work offline. [Build dependencies](build.md) explain how the app packages the two standalone entry points.
+The [Daemon and Companion dependency table](../architecture/README.md#daemon-dependencies) identifies the capabilities each connection supplies. [Permission and policy recovery](permissions.md) covers deployment grants and runtime recovery. [Build dependencies](build.md) explains how the app packages the two standalone entry points.
 
 ## Entry points
 

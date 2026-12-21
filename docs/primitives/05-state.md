@@ -127,3 +127,15 @@ fun setSettingVerified(global: (String) -> String?, putGlobal: (String, String) 
 `setAlwaysOnVpnPackage(admin, vpnPackage, lockdownEnabled)` 自 API 24 起可由当前用户的 Device Owner 或 Profile Owner 调用。非空包名须对应已安装、目标 API 至少为 24、声明了受 `BIND_VPN_SERVICE` 保护的 `VpnService` 且支持 Always-on 的应用。成功配置后 Android 自动授予该 VPN 授权，并在重启后保留常驻设置。`lockdownEnabled=true` 时，VPN 未连通期间 Android 限制网络。传入 `null` 清除常驻策略。自 API 31 起，只能以 `null` 清理由该管理员配置的策略。[Android API 文档](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#setAlwaysOnVpnPackage(android.content.ComponentName,%20java.lang.String,%20boolean))
 
 `getAlwaysOnVpnPackage(admin)` 自 API 24 起返回包名，`isAlwaysOnVpnLockdownEnabled(admin)` 自 API 29 起查询 Lockdown。OEM 和 Android 版本可能限制 Secure 状态键的可读性。应用授权就绪状态由 `VpnService.prepare` 的返回值表示。[Android API 文档](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#isAlwaysOnVpnLockdownEnabled(android.content.ComponentName))
+
+### Live Android system VPN policy
+
+An authorized system caller can apply the per-user policy through the live VPN manager. `setAlwaysOnVpnPackageForUser` accepts the Android user, VPN package and Lockdown flag. A null package clears the selection. Android 10 and later also accept a Lockdown allowlist. A null allowlist supplies no exceptions.
+
+| Android API | Manager | Android permission |
+| --- | --- | --- |
+| 28 | `ConnectivityManager` | `CONNECTIVITY_INTERNAL` |
+| 29–30 | `ConnectivityManager` | `CONTROL_ALWAYS_ON_VPN` |
+| 31+ | `VpnManager` | `CONTROL_ALWAYS_ON_VPN` |
+
+`getAlwaysOnVpnPackageForUser(userId)` reads the active selection. From API 29, `isVpnLockdownEnabled(userId)` reads the active Lockdown state. Android 9 stores the applied policy in `always_on_vpn_app` and `always_on_vpn_lockdown`. The VPN controller loads those settings when it is created. Writing the keys through Settings Provider alone leaves the running controller unchanged. OEM permission and service policy can restrict the live methods. [Android 9 manager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/java/android/net/ConnectivityManager.java#L913-L935) · [Android 9 VPN controller](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/connectivity/Vpn.java) · [Android 10 manager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/net/ConnectivityManager.java#L988-L1027) · [Android 12 manager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-12.0.0_r1/core/java/android/net/VpnManager.java#L298-L335)

@@ -90,7 +90,6 @@ internal object PrimaryHandshakeSmoke {
                 val result = CompanionInstallSmoke(
                     binding = binding,
                     policyRecorded = Methods.SystemPolicy.name in calls,
-                    companionSession = ::companionSession,
                 ).verify()
                 handshakeObserved.complete(Unit)
                 result
@@ -195,9 +194,6 @@ internal object PrimaryHandshakeSmoke {
                     check(sessions.primaryBinding === binding && lifecycle.state == DaemonState.SERVING) {
                         "Primary attachment or lifecycle changed during the handshake"
                     }
-                    if (!bothUsers) {
-                        check(companionSession() == null) { "Companion attached before Main User test admin setup" }
-                    }
                     true
                 }
             }
@@ -211,9 +207,6 @@ internal object PrimaryHandshakeSmoke {
         }
         check(sessions.primaryBinding == null) { "Stopping the Primary bridge did not withdraw the binding" }
         check(companionSession() == null) { "Stopping the Companion bridge did not withdraw the session" }
-        if (!bothUsers) {
-            check(!firstCompanion.isCompleted) { "Companion attached before Main User test admin setup" }
-        }
     }
 
     private fun verifyUsers(primary: AppSession, companion: AppSession) {

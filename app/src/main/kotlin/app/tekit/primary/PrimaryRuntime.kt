@@ -7,6 +7,8 @@ import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
+import app.tekit.permissions.VpnPolicyRecovery
+import app.tekit.permissions.attachedVpnPolicy
 import app.tekit.primary.apps.MainUserApps
 import app.tekit.primary.apps.PrimaryProfileInstall
 import app.tekit.primary.mdm.PrimaryAppList
@@ -165,7 +167,25 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
             observeDaemonSession()
             daemonSession.start()
             logs.start()
-            PrimaryVpnStartup.start(application, vpn, vpnPolicy)
+            PrimaryVpnStartup.start(
+                application,
+                vpn,
+                VpnPolicyRecovery(
+                    read = vpnPolicy::readiness,
+                    readyDaemon = {
+                        attachedVpnPolicy(
+                            Methods.ProfileVpnPolicy, daemonSession.readyAttachment(), daemonSession::clientFor,
+                        )
+                    },
+                    applyLocally = { enabled, stillCurrent ->
+                        vpn.withIntent { current ->
+                            if (current == enabled) {
+                                if (enabled) vpnPolicy.enable(stillCurrent) else vpnPolicy.disable(stillCurrent)
+                            }
+                        }
+                    },
+                ),
+            )
         }
     }
 
@@ -246,7 +266,7 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     /** Asks the ready daemon to delete its Managed Profile. Android can stop Primary during deletion. */
     suspend fun deleteManagedProfile(): ManagedProfileDeletionCompletion =
         try {
-            val reply = daemonSession.requireReadyClient().call(Methods.ManagedProfileDelete, Unit)
+            val reply = daemonSession.requireReadyClient().call(Methods.ManagedProfileDelete, Unit, PROFILE_DELETE_TIMEOUT_MS)
             if (reply.failures.isEmpty()) {
                 ManagedProfileDeletionCompletion.Deleted
             } else {
@@ -335,5 +355,6 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     companion object {
         private const val TAG = "PrimaryRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
+        private const val PROFILE_DELETE_TIMEOUT_MS = 60_000L
     }
 }

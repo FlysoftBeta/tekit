@@ -19,7 +19,6 @@ import app.tekit.protocol.RpcException
 internal class CompanionInstallSmoke(
     private val binding: PrimaryBinding,
     private val policyRecorded: Boolean,
-    private val companionSession: () -> AppSession?,
 ) : CompanionSetupSteps {
     private val primary = binding.session
     private var journal: String? = null
@@ -27,10 +26,10 @@ internal class CompanionInstallSmoke(
     fun verify(): CompanionSetupResult {
         val result = CompanionSetupFlow(this).run()
         val expectedFailure = CompanionSetupFailure(
-            RpcError(ErrorCode.INTERNAL, "apply the main ensure policy: $MISSING_ATTACHMENT"),
+            RpcError(ErrorCode.INTERNAL, "apply the main ensure policy: $POLICY_UNAVAILABLE"),
         )
         check(result.installationConfirmed && result.failures == listOf(expectedFailure)) {
-            "Expected a confirmed Main User installation with a missing Companion attachment, got $result"
+            "Expected a confirmed Main User installation with an unsuccessful policy application, got $result"
         }
         return result
     }
@@ -72,8 +71,7 @@ internal class CompanionInstallSmoke(
     override fun applyPostInstallEnsure() {
         val installedCompanion = binding.mainPackages.getPackageInfo(Endpoints.APP_PACKAGE)
         verifyPackage(installedCompanion, primary.appUid % Endpoints.USER_ID_RANGE)
-        check(companionSession() == null) { "Companion attached before Main User test admin setup" }
-        throw RpcException(ErrorCode.INTERNAL, MISSING_ATTACHMENT)
+        throw RpcException(ErrorCode.INTERNAL, POLICY_UNAVAILABLE)
     }
 
     override fun verifySelfRow() = Unit
@@ -92,6 +90,6 @@ internal class CompanionInstallSmoke(
 
     private companion object {
         const val INSTALL_SUCCEEDED = 1
-        const val MISSING_ATTACHMENT = "the expected Main User Companion attachment is unavailable"
+        const val POLICY_UNAVAILABLE = "the simulated Main User policy application is unavailable"
     }
 }

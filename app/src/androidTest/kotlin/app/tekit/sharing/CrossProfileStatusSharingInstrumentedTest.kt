@@ -72,6 +72,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestWatcher
@@ -87,7 +88,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private val companionRestartEnabled = InstrumentationRegistry.getArguments().getString("companionRestart") == "true"
 
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(150)
+    val timeout: Timeout = Timeout.seconds(if (vpnSmokeEnabled) 240 else 150)
 
     @get:Rule
     val uiOnFailure: TestWatcher = object : TestWatcher() {
@@ -134,6 +135,30 @@ class CrossProfileStatusSharingInstrumentedTest {
     private val device by lazy { UiDevice.getInstance(instrumentation) }
 
     @Test
+    fun daemonRecoversOwnerlessMainUserVpnPolicy() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("daemonVpnRecovery") == "true")
+        val profileUser = checkNotNull(arguments.getString("managedProfileUser")?.toIntOrNull())
+        assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
+        assertEquals(Endpoints.USER_ID, currentUserId())
+        assertOwnerlessCompanion(app)
+        val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
+        assertIsolatedProfileSmoke(profileUser, profile)
+
+        runBlocking { withTimeout(UI_TIMEOUT_MS) { DaemonRegistry.attachments.first { it != null } } }
+        assertVpnDisconnected()
+        openPrimaryNetwork(profileUser)
+        val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        val grant = connectCompanion(profileUser, preferences)
+        val connection = checkNotNull(companionRuntime.liveConnection())
+        VpnPolicySmoke(app, companionRuntime, profileUser, ::shell).verifyDaemonPolicyRecovery()
+        assertStatusReadGrantUnchanged(profileUser, grant)
+        assertSame(connection, companionRuntime.liveConnection())
+        assertEquals(preferences, companionRuntime.livePrimaryPreferences.value)
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitDaemonVpnRecovery", "passed") })
+    }
+
+    @Test
     fun oneCompanionConnectionSharesPreferencesAndVpnUntilEitherSideDisconnects() {
         val profileArgument = InstrumentationRegistry.getArguments().getString("managedProfileUser")
         require(!companionRestartEnabled || (vpnSmokeEnabled && profileArgument != null)) {
@@ -142,6 +167,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
         assertEquals(Endpoints.USER_ID, currentUserId())
+        assertOwnerlessCompanion(app)
         val application = app.applicationContext as TekitApplication
         assertEquals(RuntimeRole.COMPANION, application.role)
         val companion = checkNotNull(application.companionRuntime)
@@ -172,6 +198,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertStatusSharingCleared(profileUser)
         assertVpnDisconnected()
         profileSmoke?.disableBeforeConnecting()
+        if (vpnSmokeEnabled) {
+            checkNotNull(profileSmoke).configureMainUserPolicy()
+            assertVpnDisconnected()
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitMainUserVpnConsent", "passed") })
+        }
 
         val initialPreferences = savedPreferences.copy(autoActivation = !hostVpnSmokeEnabled)
         launchPrimarySettings(profileUser)
@@ -411,6 +442,7 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         val companionSharing = companion.statusSharing
         assertTrue(runBlocking { companionSharing.savedGrantPresence().first() })
+        vpnSmoke?.startBoth()
         fun revokePrimarySharing() {
             click(R.string.status_sharing_revoke)
             findText(R.string.status_sharing_unpaired)
@@ -428,6 +460,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals("Companion retained the incoming URI after Primary revoked its grant", false, savedGrant)
         assertBridgeDenied(secondBridge, dockNonce)
         assertVpnDisconnected()
+        if (vpnSmoke != null) {
+            vpnSmoke.finishAfterGrantRevocation()
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitMainUserVpnPolicyRetained", "passed") })
+        }
 
         assertConnectionClosed(dockConnection)
         assertNull(companion.liveConnection())
@@ -537,6 +573,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnDisconnected()
         assertEquals("Primary changed process during restart verification", primaryPid, primaryProcessId(profileUser))
         assertTrue("Could not clear the Companion restart checkpoint", checkpoint.edit().clear().commit())
+        vpnSmoke.clearMainUserPolicy()
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitCompanionRestart", "passed") })
     }
 
@@ -710,29 +747,24 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(if (connected) R.string.companion_connection_connected else R.string.companion_connection_disconnected)
         findText(R.string.vpn_intent_title)
         findText(if (connected) R.string.vpn_intent_off else R.string.vpn_intent_unknown)
-        if (connected) {
-            findText(R.string.vpn_policy_title)
-            findText(R.string.vpn_state_stopped)
-            assertTrue("Connected Companion did not show its VPN service row",
-                device.hasObject(exactText(R.string.network_vpn_state)))
-        } else {
-            for (label in listOf(
-                R.string.vpn_policy_title, R.string.vpn_policy_unavailable,
-                R.string.network_vpn_state, R.string.vpn_state_stopped,
-                R.string.vpn_intent_on, R.string.vpn_intent_off,
-            )) {
+        findText(R.string.vpn_policy_title)
+        findText(R.string.vpn_state_stopped)
+        assertTrue("Companion did not show its VPN service row", device.hasObject(exactText(R.string.network_vpn_state)))
+        if (!connected) {
+            for (label in listOf(R.string.vpn_intent_on, R.string.vpn_intent_off)) {
                 assertFalse("Disconnected Companion showed ${app.getString(label)}", device.hasObject(exactText(label)))
             }
         }
         for (label in listOf(
             R.string.network_vpn_switch, R.string.network_vpn_start, R.string.network_vpn_retry,
-            R.string.vpn_recovery_authorize, R.string.vpn_recovery_settings,
+            R.string.vpn_recovery_authorize,
         )) {
             assertFalse(
                 "Companion offered ${app.getString(label)} without a live on value",
                 device.hasObject(exactText(label)),
             )
         }
+        awaitPageText(R.string.vpn_recovery_settings)
         clickPageLink(R.string.status_sharing_receive)
     }
 

@@ -1,5 +1,13 @@
 package app.tekit.daemon.companion
 
+import android.os.SystemClock
+import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.PrimaryBinding
+import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.ByteArrayOutputStream
 
 /**
@@ -7,6 +15,148 @@ import java.io.ByteArrayOutputStream
  * settings scope stores it for recovery.
  */
 internal const val COMPANION_SETUP_JOURNAL_KEY = "tekit_companion_setup_journal"
+internal const val PRIVATE_DNS_MODE = "private_dns_mode"
+internal const val PRIVATE_DNS_SPECIFIER = "private_dns_specifier"
+
+/** Restores the state recorded by an interrupted setup without starting a new setup. */
+internal fun recoverCompanionSetupJournal(steps: CompanionSetupRecoverySteps) {
+    val stored = steps.readPreviousJournal() ?: return
+    val previous = try {
+        CompanionSetupJournalCodec.decode(stored)
+    } catch (failure: IllegalArgumentException) {
+        throw RpcException(ErrorCode.INTERNAL, "the setup journal is not valid: ${failure.describe()}", failure)
+    }
+    steps.checkRecoverySafety(previous)
+    recoveryStep("restore the main Private DNS of the previous setup") {
+        steps.restorePrivateDns(previous.privateDns)
+    }
+    recoveryStep("restore mdmservice for the previous setup") {
+        steps.restoreMdmservice(previous.mdmserviceUid)
+    }
+    recoveryStep("clear the previous setup journal", steps::clearJournal)
+}
+
+private inline fun recoveryStep(action: String, restore: () -> Unit) {
+    try {
+        restore()
+    } catch (failure: Exception) {
+        val error = companionSetupError(action, failure)
+        throw RpcException(error.code, error.message, failure)
+    }
+}
+
+internal fun recoverInterruptedCompanionSetup(runtime: DaemonRuntime, binding: PrimaryBinding) =
+    recoverCompanionSetupJournal(MainCompanionSetupRecovery(runtime, binding))
+
+internal class MainCompanionSetupRecovery(
+    private val runtime: DaemonRuntime,
+    binding: PrimaryBinding,
+) : CompanionSetupRecoverySteps {
+    private val settings = runtime.mainScope.settings
+    private val packages = binding.mainPackages
+
+    override fun readPreviousJournal(): String? = settings.global(COMPANION_SETUP_JOURNAL_KEY)
+
+    override fun clearJournal() {
+        putAndVerify(COMPANION_SETUP_JOURNAL_KEY, null)
+    }
+
+    fun writeJournal(state: CompanionSetupState) {
+        if (readPreviousJournal() != null) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "a previous setup journal is still recorded; recover it before a new setup",
+            )
+        }
+        putAndVerify(COMPANION_SETUP_JOURNAL_KEY, CompanionSetupJournalCodec.encode(state))
+    }
+
+    override fun checkRecoverySafety(state: CompanionSetupState) {
+        restartableMdmserviceUid(state.mdmserviceUid)
+    }
+
+    override fun restorePrivateDns(state: PrivateDnsState) {
+        putAndVerify(PRIVATE_DNS_MODE, state.mode)
+        putAndVerify(PRIVATE_DNS_SPECIFIER, state.specifier)
+    }
+
+    override fun restoreMdmservice(uid: Int?) {
+        val currentUid = restartableMdmserviceUid(uid) ?: return
+        runtime.providers.killUid(currentUid, "tekit: restore Companion setup")
+        awaitMdmservice(currentUid)
+    }
+
+    fun restartableMdmserviceUid(uid: Int?): Int? {
+        if (uid == null) return null
+        val currentUid = mdmserviceUid() ?: return null
+        if (currentUid != uid) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "the main mdmservice UID has changed")
+        }
+        if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) == Endpoints.MDM_SERVICE_PACKAGE) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the main profile's always-on VPN is provided by mdmservice",
+            )
+        }
+        return currentUid
+    }
+
+    fun mdmserviceUid(): Int? = try {
+        packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
+    } catch (failure: RpcException) {
+        if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
+    }
+
+    fun awaitMdmservice(uid: Int) {
+        val deadline = SystemClock.uptimeMillis() + MDM_RESTART_TIMEOUT_MS
+        while (runtime.providers.isUidRunning(uid)) {
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw RpcException(
+                    ErrorCode.TIMEOUT,
+                    "mdmservice uid $uid did not stop within ${MDM_RESTART_TIMEOUT_MS}ms",
+                )
+            }
+            SystemClock.sleep(MDM_RESTART_POLL_MS)
+        }
+        while (true) {
+            try {
+                runtime.mdmCatalog.queryByPackage(Endpoints.APP_PACKAGE)
+                return
+            } catch (failure: Exception) {
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    throw RpcException(
+                        ErrorCode.TIMEOUT,
+                        "mdmservice uid $uid did not restart within ${MDM_RESTART_TIMEOUT_MS}ms: ${failure.describe()}",
+                        failure,
+                    )
+                }
+                SystemClock.sleep(MDM_RESTART_POLL_MS)
+            }
+        }
+    }
+
+    private fun putAndVerify(key: String, value: String?) {
+        val deadline = SystemClock.uptimeMillis() + SETTINGS_READ_BACK_TIMEOUT_MS
+        while (settings.global(key) != value) {
+            settings.putGlobal(key, value)
+            if (settings.global(key) == value) return
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "could not verify the $key write within ${SETTINGS_READ_BACK_TIMEOUT_MS}ms",
+                )
+            }
+            SystemClock.sleep(SETTINGS_READ_BACK_POLL_MS)
+        }
+    }
+
+    private companion object {
+        const val MDM_RESTART_TIMEOUT_MS = 20_000L
+        const val MDM_RESTART_POLL_MS = 200L
+        const val SETTINGS_READ_BACK_TIMEOUT_MS = 2_000L
+        const val SETTINGS_READ_BACK_POLL_MS = 200L
+    }
+}
 
 /**
  * Encodes and decodes the captured [CompanionSetupState] stored in the setup operation journal.

@@ -2,17 +2,16 @@ package app.tekit.primary
 
 import android.content.Context
 import android.util.Log
-import app.tekit.vpn.ProfileVpnPolicy
-import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.UnlockState
-import app.tekit.vpn.VPN_RETRY_MS
-import app.tekit.vpn.VpnStartBackoff
-import app.tekit.vpn.VpnStartupPolicy
-import app.tekit.vpn.applyDisabledVpnPolicy
 import app.tekit.mihomo.MihomoCore
+import app.tekit.permissions.VpnPolicyRecovery
 import app.tekit.protocol.describe
 import app.tekit.vpn.ProfileStore
+import app.tekit.vpn.ProfileVpnReadiness
+import app.tekit.vpn.VPN_RETRY_MS
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnStartBackoff
+import app.tekit.vpn.VpnStartupPolicy
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,9 +33,9 @@ internal object PrimaryVpnStartup {
     private var lastProfile: String? = null
     private var lastProfileValid = false
 
-    fun start(context: Context, vpn: PrimaryVpn, policy: ProfileVpnPolicy) {
+    fun start(context: Context, vpn: PrimaryVpn, recovery: VpnPolicyRecovery) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
-            scope.launch { watchCoreVpn(unlocked, vpn, policy) }
+            scope.launch { watchCoreVpn(unlocked, vpn, recovery) }
         }
     }
 
@@ -44,10 +43,14 @@ internal object PrimaryVpnStartup {
         vpnChanges.trySend(Unit)
     }
 
-    private suspend fun watchCoreVpn(context: Context, vpn: PrimaryVpn, policy: ProfileVpnPolicy) {
+    private suspend fun watchCoreVpn(
+        context: Context,
+        vpn: PrimaryVpn,
+        recovery: VpnPolicyRecovery,
+    ) {
         while (true) {
             try {
-                vpn.withIntent { wanted -> reconcileCore(context, policy, vpn.hasManagementAuthority, wanted) }
+                reconcileCore(context, vpn, recovery)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -59,33 +62,37 @@ internal object PrimaryVpnStartup {
         }
     }
 
-    private fun reconcileCore(
+    private suspend fun reconcileCore(
         context: Context,
-        policy: ProfileVpnPolicy,
-        hasManagementAuthority: () -> Boolean,
-        wanted: Boolean,
+        vpn: PrimaryVpn,
+        recovery: VpnPolicyRecovery,
     ) {
-        val live = VpnStartupPolicy.isLive(VpnController.state.value)
-        if (!hasManagementAuthority()) {
+        val wanted = vpn.policyIntent()
+        if (wanted == null || !vpn.hasManagementAuthority()) {
             backoff.reset()
-            if (live) VpnController.stop(context)
+            if (VpnStartupPolicy.isLive(VpnController.state.value)) VpnController.stop(context)
             return
         }
-        if (!wanted) {
-            applyDisabledVpnPolicy(context, policy, live, hasManagementAuthority)
+        val stillCurrent = { vpn.canApplyPolicy(wanted) }
+        val readiness = recovery.reconcile(wanted, stillCurrent) { current ->
+            if (current != ProfileVpnReadiness.READY && VpnStartupPolicy.isLive(VpnController.state.value) &&
+                stillCurrent()
+            ) {
+                VpnController.stop(context)
+                backoff.reset()
+            }
+        }
+        if (!wanted || readiness != ProfileVpnReadiness.READY) {
             backoff.reset()
+            if (wanted) skip("Android VPN policy or authorization is not ready")
             return
         }
-        val ready = policy.isReady()
-        if (!ready && live) {
-            VpnController.stop(context)
-            backoff.reset()
-            return
+        vpn.withIntent { enabled ->
+            if (enabled && vpn.canApplyPolicy(enabled)) startCore(context, vpn::canRun)
         }
-        if (!ready && policy.enable(hasManagementAuthority) != ProfileVpnReadiness.READY) {
-            skip("Android VPN policy or authorization is not ready")
-            return
-        }
+    }
+
+    private fun startCore(context: Context, canRun: () -> Boolean) {
         if (VpnStartupPolicy.isLive(VpnController.state.value)) {
             backoff.reset()
             return
@@ -106,7 +113,7 @@ internal object PrimaryVpnStartup {
             skip("the mihomo profile is invalid")
             return
         }
-        if (!hasManagementAuthority()) return
+        if (!canRun()) return
         lastSkipReason = null
         backoff.arm()
         Log.i(TAG, "starting the VPN")

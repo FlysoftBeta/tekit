@@ -32,11 +32,11 @@ internal class PrimaryVpn(
     /** Checks Android policy and the current settled intent before the service can run. */
     fun canRun(): Boolean = isPolicyReady() && canRecover()
 
-    fun canRecover(): Boolean {
-        if (!hasManagementAuthority()) return false
-        val current = record.loadedState ?: return false
-        return !current.installerConfigPending && current.vpnWanted
-    }
+    fun canRecover(): Boolean = canApplyPolicy(enabled = true)
+
+    fun canApplyPolicy(enabled: Boolean): Boolean = hasManagementAuthority() && policyIntent() == enabled
+
+    fun policyIntent(): Boolean? = record.loadedState?.takeUnless { it.installerConfigPending }?.vpnWanted
 
     fun retry() {
         if (canRecover()) PrimaryVpnStartup.requestReconciliation()
@@ -63,11 +63,8 @@ internal class PrimaryVpn(
     }
 
     /** Serializes local policy reconciliation after load with changes to the saved intent. */
-    suspend fun withIntent(action: (Boolean) -> Unit) {
-        intentLock.withLock {
-            action(record.state.vpnWanted)
-        }
-    }
+    suspend fun withIntent(action: (Boolean) -> Unit) =
+        intentLock.withLock { action(record.state.vpnWanted) }
 
     /** Called under the runtime's publication lock. */
     fun onStatePublished(previous: AppState, next: AppState, initial: Boolean) {

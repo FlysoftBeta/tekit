@@ -10,7 +10,7 @@ flowchart LR
   intent --> check["Check the Main User Always-on VPN provider"]
   check --> restore["Restore Main User settings and clear tekit registration"]
   restore --> remove["Uninstall Companion and verify absence"]
-  profile --> preflight["Check the target and deletion authority"]
+  profile --> preflight["Check the target, deletion authority and Main User Always-on VPN"]
   preflight --> delete["Ask Android to delete the profile and verify absence"]
   delete --> stop["Clear the matching pointer, then stop Daemon"]
 ```
@@ -25,7 +25,7 @@ Success requires cleanup and a package manager check confirming that Companion i
 
 ## Delete the work profile
 
-Daemon checks the target and requests deletion under Android's user restrictions. Once Android confirms absence, Daemon clears the matching profile pointer and exits. Android removes Primary and its data. Companion, its own catalogue entry and its installation whitelist entry remain in Main User. Loss of the connection to Primary puts Companion in its idle state and stops VPN forwarding.
+Daemon checks the target and requests deletion under Android's user restrictions. If Companion supplies Main User Always-on VPN, clear that policy before deleting the work profile. Once Android confirms absence, Daemon clears the matching profile pointer and exits. Android removes Primary and its data. Companion, its catalogue entry and its installation allowlist entry remain in Main User. Loss of the connection to Primary puts Companion in its idle state and stops VPN forwarding. [VPN policy recovery](../implementation/permissions.md)
 
 Android can stop Primary before it receives the result. If a reply is lost or the outcome cannot be verified, check Android settings before retrying. To perform both actions from Maintenance, remove Companion first. If Daemon is unavailable, Android settings can uninstall Companion in Main User.
 

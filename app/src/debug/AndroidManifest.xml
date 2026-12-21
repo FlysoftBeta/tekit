@@ -17,6 +17,10 @@
             android:name=".sharing.testfixture.StatusGrantLauncherActivity"
             android:excludeFromRecents="true"
             android:exported="false" />
+        <activity
+            android:name=".sharing.testfixture.MainUserVpnConsentSmokeActivity"
+            android:excludeFromRecents="true"
+            android:exported="false" />
         <receiver
             android:name=".sharing.testfixture.StatusSharingPreferenceReceiver"
             android:directBootAware="false"
