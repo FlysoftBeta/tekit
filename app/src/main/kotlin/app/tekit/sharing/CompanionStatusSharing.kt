@@ -16,7 +16,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -33,7 +36,7 @@ internal class CompanionStatusSharing(
     private val grantLock = Any()
     // One stalled query can finish in the background while a replacement request proceeds.
     private val grantQueries = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
-    private var approval: IncomingStatusApproval? = null
+    private val approval = MutableStateFlow<IncomingStatusApproval?>(null)
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
 
@@ -77,7 +80,7 @@ internal class CompanionStatusSharing(
         attempt: IncomingStatusApproval,
         stillAccepting: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        if (approval != null || !stillAccepting() || !access.companionAllowed() ||
+        if (approval.value != null || !stillAccepting() || !access.companionAllowed() ||
             grant.userId != access.managedProfileUser
         ) {
             return@synchronized false
@@ -92,7 +95,7 @@ internal class CompanionStatusSharing(
             if (!access.companionAllowed() || !access.hasReadablePrimaryGrant(uri, grant)) return@synchronized false
         }
         if (!stillAccepting()) return@synchronized false
-        approval = attempt
+        approval.value = attempt
         check(settings.edit().putString(GRANT, uri.toString()).commit())
         resolver.takePersistableUriPermission(uri, STATUS_READ)
         true
@@ -105,21 +108,21 @@ internal class CompanionStatusSharing(
         select: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
         val accepted = attempt.tryComplete(
-            current = approval,
+            current = approval.value,
             recordedUri = settings.getString(GRANT, null),
             verifyGrant = {
                 access.companionAllowed() && access.hasReadablePrimaryGrant(uri, grant) && isPersisted(uri)
             },
             select = select,
         )
-        if (accepted) approval = null
+        if (accepted) approval.value = null
         accepted
     }
 
     private fun discardUnfinishedGrant(uri: Uri, attempt: IncomingStatusApproval) {
         synchronized(grantLock) {
-            if (approval !== attempt) return
-            approval = null
+            if (approval.value !== attempt) return
+            approval.value = null
             revokeRecordedGrant(uri)
         }
     }
@@ -144,6 +147,8 @@ internal class CompanionStatusSharing(
     }
 
     fun savedGrantPresence(): Flow<Boolean> = incomingGrantPresence(settings)
+
+    fun grantRefreshes(): Flow<Boolean> = incomingGrantRefreshes(settings, approval, grantLock)
 
     fun currentConnection(): PrimaryPreferenceSync.Connection? = preferenceSync.currentConnection()
 
@@ -202,7 +207,7 @@ internal class CompanionStatusSharing(
         }
     }
 
-    private fun grantChangeInProgress(): Boolean = approval != null || settings.contains(REVOKING)
+    private fun grantChangeInProgress(): Boolean = approval.value != null || settings.contains(REVOKING)
 
     private fun queryPrimary(uri: Uri): IPrimaryBridge? =
         resolver.query(uri, null, null, null, null)?.use(::readPrimaryBridge)
@@ -210,7 +215,7 @@ internal class CompanionStatusSharing(
     fun revoke(): Boolean = companionStatusOperation(false) {
         synchronized(grantLock) {
             if (!access.companionAllowed()) return@synchronized false
-            approval = null
+            approval.value = null
             val uri = access.recordedUri(REVOKING) ?: access.recordedUri(GRANT) ?: return@synchronized true
             revokeRecordedGrant(uri)
         }
@@ -272,15 +277,34 @@ internal suspend fun acceptStatusGrant(
     }
 }
 
-/** The saved URI wakes the reconnect loop. Each attempt independently checks the actual grant. */
-internal fun incomingGrantPresence(settings: SharedPreferences): Flow<Boolean> = callbackFlow {
+internal fun incomingGrantRefreshes(
+    settings: SharedPreferences,
+    approval: StateFlow<IncomingStatusApproval?>,
+    grantLock: Any,
+): Flow<Boolean> = combine(incomingGrantChanges(settings), approval) { _, _ ->
+    companionStatusOperation(null) { refreshGrantUri(settings, approval, grantLock) }
+}.distinctUntilChanged().map { it != null }
+
+// The notifications can arrive separately. Sample the approval and the record together.
+private fun refreshGrantUri(
+    settings: SharedPreferences,
+    approval: StateFlow<IncomingStatusApproval?>,
+    grantLock: Any,
+): String? = synchronized(grantLock) {
+    if (approval.value == null) settings.getString(GRANT, null) else null
+}
+
+internal fun incomingGrantPresence(settings: SharedPreferences): Flow<Boolean> =
+    incomingGrantChanges(settings).map { settings.contains(GRANT) }.distinctUntilChanged()
+
+private fun incomingGrantChanges(settings: SharedPreferences): Flow<Unit> = callbackFlow<Unit> {
     val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == GRANT) trySend(Unit)
     }
     settings.registerOnSharedPreferenceChangeListener(listener)
     trySend(Unit)
     awaitClose { settings.unregisterOnSharedPreferenceChangeListener(listener) }
-}.conflate().map { settings.contains(GRANT) }.distinctUntilChanged()
+}.conflate()
 
 internal fun readPrimaryBridge(cursor: Cursor): IPrimaryBridge? {
     if (cursor.columnCount != 0 || cursor.count != 0) return null

@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -36,11 +37,7 @@ internal class CompanionProfileConnection(
     fun monitor() {
         worker.launch {
             val refreshes = CompanionRefreshes(worker, sharing::currentConnection, SystemClock::elapsedRealtime)
-            sharing.savedGrantPresence().collectLatest { present ->
-                while (refreshes.tick(present, ::refreshPeer)) {
-                    delay(PROFILE_REFRESH_INTERVAL_MS)
-                }
-            }
+            monitorCompanionProfile(sharing.grantRefreshes(), refreshes, ::refreshPeer)
         }
     }
 
@@ -163,6 +160,16 @@ internal class CompanionProfileConnection(
 
         private fun authorizedCaller(): Boolean =
             matchesStatusPeer(access.uid, Binder.getCallingUid(), remote.grant.userId) && remote.hasOpenGrant()
+    }
+}
+
+internal suspend fun monitorCompanionProfile(
+    grants: Flow<Boolean>,
+    refreshes: CompanionRefreshes,
+    refresh: suspend (CompanionRefreshes.Attempt) -> Unit,
+) {
+    grants.collectLatest { present ->
+        while (refreshes.tick(present, refresh)) delay(PROFILE_REFRESH_INTERVAL_MS)
     }
 }
 
