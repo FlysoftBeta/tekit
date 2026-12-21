@@ -215,6 +215,8 @@ The test taps 重新安装并连接域外 Companion on 网络, pauses and resume
 
 The same Binder supplies a synthetic task and JPEG snapshot to Primary's Dock. The test waits for the task and close-all control to appear and checks the decoded thumbnail in `DockController`. It then signals Binder death while Dock is open. The task controls and thumbnails must disappear, the local grid must open Settings, and reopening Dock must show the offline grid. The test revokes the URI grant during cleanup. The runner requires both `tekitSetupConnection=passed` and `tekitDockSessionLoss=passed`.
 
+The [Home button test](../../app/src/androidTest/kotlin/app/tekit/sharing/DockHomeInstrumentedTest.kt) opens Device settings and selects 长按主屏幕键. A local Daemon fixture records the Assistant policy and simulates two removal results without changing the installed package or Android's Assistant setting. An uncertain result leaves Home selected and the installation record intact. A confirmed result must clear both, disable the Home choice and withdraw the Assistant request. A separate instrumentation run starts Primary without Daemon and verifies that the saved mode is Off and setup is manual. The runner requires `tekitDockHomeRemoval=passed` and `tekitDockHomeRestart=passed`.
+
 <a id="android-9-双侧-vpn-策略与-tun-交接"></a>
 
 ## Android 9 VPN policy and TUN handoff

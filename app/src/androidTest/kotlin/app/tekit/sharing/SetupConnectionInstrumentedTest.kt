@@ -4,13 +4,9 @@ import android.app.ActivityManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Binder
 import android.os.Build
 import android.os.Bundle
-import android.os.DeadObjectException
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.Process
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
@@ -30,7 +26,6 @@ import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
 import app.tekit.TekitApplication
 import app.tekit.bridge.IDaemonCallback
-import app.tekit.bridge.IDaemonService
 import app.tekit.currentUserId
 import app.tekit.dock.DockController
 import app.tekit.dock.DockTasks
@@ -38,28 +33,21 @@ import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.CompanionOperation
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
-import app.tekit.protocol.DaemonState
-import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
-import app.tekit.protocol.HelloResult
-import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
-import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcError
-import app.tekit.protocol.encodeJson
+import app.tekit.sharing.SmokeDaemon.Companion.reply
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
-import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.channels.Channel
@@ -316,12 +304,9 @@ class SetupConnectionInstrumentedTest {
         throw AssertionError("Timed out waiting for $description")
     }
 
-    private class SetupDaemon(cacheDir: File, taskPackage: String) : IDaemonService.Default(), Closeable {
+    private class SetupDaemon(cacheDir: File, taskPackage: String) : SmokeDaemon() {
         val setupCalls = AtomicInteger()
         private val calls = Channel<IDaemonCallback>(Channel.UNLIMITED)
-        private val token = TestBinder()
-        private val uid = Process.myUid()
-        private val pid = Process.myPid()
         private val recentTask = RecentTask(
             taskId = DOCK_TASK_ID,
             packageName = taskPackage,
@@ -333,27 +318,14 @@ class SetupConnectionInstrumentedTest {
         )
         private val snapshot = createSnapshot(cacheDir)
 
-        override fun asBinder(): IBinder = token
-
         override fun call(method: String, paramsJson: String, callback: IDaemonCallback) {
             when (method) {
-                Methods.SystemHello.name -> reply(callback, Methods.SystemHello,
-                    HelloResult(BuildConfig.PRODUCT_VERSION, pid, uid, DaemonState.SERVING))
-                Methods.SystemStatus.name -> reply(callback, Methods.SystemStatus,
-                    DaemonStatus(pid, uid, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, uid,
-                        appConnected = true, cgroupDetached = false, lastError = null))
-                Methods.SystemPolicy.name -> reply(callback, Methods.SystemPolicy, Unit)
-                Methods.SystemPermissions.name -> reply(callback, Methods.SystemPermissions,
-                    PermissionSnapshot(accessibility = true))
                 Methods.TasksRecent.name -> reply(callback, Methods.TasksRecent, RecentTasks(listOf(recentTask)))
-                Methods.UsageForeground.name -> reply(callback, Methods.UsageForeground,
-                    ForegroundSwitches(System.currentTimeMillis(), emptyList()))
                 Methods.CompanionSetup.name -> {
                     setupCalls.incrementAndGet()
                     check(calls.trySend(callback).isSuccess)
                 }
-                else -> callback.onFrame(FrameCodec.encode(Frame.Failure(1,
-                    RpcError(ErrorCode.UNAVAILABLE, "Unsupported setup fixture RPC: $method"))))
+                else -> super.call(method, paramsJson, callback)
             }
         }
 
@@ -367,37 +339,9 @@ class SetupConnectionInstrumentedTest {
             return FrameCodec.encode(Frame.Response(0, JsonNull))
         }
 
-        fun disconnect() = token.disconnect()
-
         override fun close() {
-            disconnect()
+            super.close()
             snapshot.delete()
-        }
-    }
-
-    /** Delivers local Binder death to release the real registry attachment and any pending RPC. */
-    private class TestBinder : Binder() {
-        private val recipients = mutableSetOf<IBinder.DeathRecipient>()
-        @Volatile private var alive = true
-
-        override fun isBinderAlive(): Boolean = alive
-
-        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
-            synchronized(recipients) {
-                if (!alive) throw DeadObjectException()
-                recipients.add(recipient)
-            }
-        }
-
-        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean =
-            synchronized(recipients) { recipients.remove(recipient) }
-
-        fun disconnect() {
-            val registered = synchronized(recipients) {
-                alive = false
-                recipients.toList().also { recipients.clear() }
-            }
-            registered.forEach { it.binderDied() }
         }
     }
 
@@ -421,10 +365,6 @@ class SetupConnectionInstrumentedTest {
             } finally {
                 bitmap.recycle()
             }
-        }
-
-        fun <R> reply(callback: IDaemonCallback, method: Method<*, R>, result: R) {
-            callback.onFrame(FrameCodec.encode(Frame.Response(1, encodeJson(method.result, result))))
         }
     }
 }

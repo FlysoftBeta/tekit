@@ -775,16 +775,20 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
     requireCrossProfileInstrumentationSuccess(test, vpnSmoke, hostInstall);
     const requireAdb = checkedAdb(adb);
     if (!vpnSmoke) {
-        const setup = await requireAdb([
-            'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-            '-e', 'managedProfileUser', profileUser, '-e', 'setupConnectionSmoke', 'true',
-            '-e', 'class', 'app.tekit.sharing.SetupConnectionInstrumentedTest',
-            appInstrumentationRunner,
-        ], testTimeout);
-        console.log(setup);
-        requireInstrumentationReports(setup, 'Install and connect', [
+        const runPrimary = async (testClass, flag, reports) => {
+            const output = await requireAdb([
+                'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                '-e', 'managedProfileUser', profileUser, '-e', flag, 'true',
+                '-e', 'class', `app.tekit.sharing.${testClass}`, appInstrumentationRunner,
+            ], testTimeout);
+            console.log(output);
+            requireInstrumentationReports(output, flag, reports);
+        };
+        await runPrimary('SetupConnectionInstrumentedTest', 'setupConnectionSmoke', [
             'tekitSetupConnection=passed', 'tekitDockSessionLoss=passed',
         ]);
+        await runPrimary('DockHomeInstrumentedTest', 'dockHomeSmoke', ['tekitDockHomeRemoval=passed']);
+        await runPrimary('DockHomeInstrumentedTest', 'dockHomeRestart', ['tekitDockHomeRestart=passed']);
         return;
     }
 

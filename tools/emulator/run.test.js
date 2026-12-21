@@ -822,7 +822,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
 });
 
-test('checks the Settings handoff in Primary or restarts Companion after the disconnected VPN stops', async () => {
+test('checks Settings handoff and Home reset across Primary restart or restarts Companion after VPN stops', async () => {
     const profileUser = '13';
     const testTimeout = 17_000;
     const testClass = 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest';
@@ -838,6 +838,10 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
     const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
     const setupOnly = `${report('SetupConnection')}\r\n${passingTest.replace(testClass, setupClass)}`;
     const passingSetup = `${report('DockSessionLoss')}\r\n${setupOnly}`;
+    const homeClass = 'app.tekit.sharing.DockHomeInstrumentedTest';
+    const homeTest = passingTest.replace(testClass, homeClass);
+    const passingRemoval = `${report('DockHomeRemoval')}\r\n${homeTest}`;
+    const passingHomeRestart = `${report('DockHomeRestart')}\r\n${homeTest}`;
     const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
     const broadcast = (action) => [
         'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
@@ -850,7 +854,7 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
     async function exercise({
         vpnSmoke = true, hostInstall = false, omitPrepared = false, delayedTransitions = false, onReply = on,
         disableReply = broadcastOk, offReply = off, restartReply = passingRestart, restartCode = 0, failure, stoppedAt,
-        setupReply = passingSetup,
+        setupReply = passingSetup, removalReply = passingRemoval, homeRestartReply = passingHomeRestart,
     } = {}) {
         const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
             ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
@@ -878,6 +882,14 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
                     '-e', 'managedProfileUser', profileUser, '-e', 'setupConnectionSmoke', 'true',
                     '-e', 'class', setupClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
                 setupReply, testTimeout],
+                ['home removal', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                    '-e', 'managedProfileUser', profileUser, '-e', 'dockHomeSmoke', 'true',
+                    '-e', 'class', homeClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
+                removalReply, testTimeout],
+                ['home restart', ['shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+                    '-e', 'managedProfileUser', profileUser, '-e', 'dockHomeRestart', 'true',
+                    '-e', 'class', homeClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'],
+                homeRestartReply, testTimeout],
             ]),
         ];
         let calls = 0;
@@ -907,6 +919,10 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
     await exercise({ vpnSmoke: false });
     await exercise({ vpnSmoke: false, setupReply: passingTest, failure: /tekitSetupConnection=passed/, stoppedAt: 'setup' });
     await exercise({ vpnSmoke: false, setupReply: setupOnly, failure: /tekitDockSessionLoss=passed/, stoppedAt: 'setup' });
+    await exercise({ vpnSmoke: false, removalReply: homeTest, failure: /tekitDockHomeRemoval=passed/,
+        stoppedAt: 'home removal' });
+    await exercise({ vpnSmoke: false, homeRestartReply: passingRemoval, failure: /tekitDockHomeRestart=passed/,
+        stoppedAt: 'home restart' });
     await exercise({ delayedTransitions: true });
     await exercise({ hostInstall: true });
     await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });
