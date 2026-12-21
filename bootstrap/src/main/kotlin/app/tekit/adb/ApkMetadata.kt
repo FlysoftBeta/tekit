@@ -97,7 +97,7 @@ internal fun apkSha256(apk: File): String {
     return sha256.digest().lowercaseHex()
 }
 
-private fun ByteArray.lowercaseHex(): String = buildString(size * 2) {
+internal fun ByteArray.lowercaseHex(): String = buildString(size * 2) {
     for (byte in this@lowercaseHex) {
         val value = byte.toInt() and 0xff
         append(HEX[value ushr 4])

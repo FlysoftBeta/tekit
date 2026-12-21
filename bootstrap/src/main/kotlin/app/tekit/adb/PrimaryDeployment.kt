@@ -19,6 +19,7 @@ internal class PrimaryDeployment(
     private val shellContext: Context,
     private val ensureOemReinstallWhitelist: () -> Unit,
     private val applyPrimaryPermissions: (Context, InstalledPrimary) -> Unit = ShellPermissions::applyToPrimary,
+    private val profilePlatform: ProfilePlatform = AndroidProfilePlatform(shellContext),
 ) {
     val versionCode: Int = BuildConfig.VERSION_CODE
     private val stagedApkSha256: String
@@ -40,13 +41,14 @@ internal class PrimaryDeployment(
         deploymentLock().use {
             val (installed, receipt) = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
-                val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
+                val profiles = ProvisionedProfile(profilePlatform)
                 val primary = profiles.installPrimary(
                     expectedSha256 = stagedApkSha256,
                     requireWakeLock = requireWakeLock,
                     preflightNewProfile = {
                         ShellInstaller.preflightNewProfile(Endpoints.APP_PACKAGE, stagedApkSha256)
                     },
+                    readInstalledPrimary = ::readInstalledPrimary,
                 ) { userId, freshProfile ->
                     if (freshProfile) {
                         ShellInstaller.installForNewProfile(
@@ -55,13 +57,12 @@ internal class PrimaryDeployment(
                         )
                     } else {
                         ensureOemReinstallWhitelist()
-                        ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
+                        ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId, expectedSha256 = stagedApkSha256)
                     }
-                    readInstalledPrimary(userId)
                 }
                 Log.i(
                     TAG,
-                    "installed ${Endpoints.APP_PACKAGE} in user ${primary.userId} versionCode=$versionCode at " +
+                    "verified ${Endpoints.APP_PACKAGE} in user ${primary.userId} versionCode=$versionCode at " +
                         primary.sourceDir,
                 )
                 requireWakeLock()

@@ -18,13 +18,36 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.reflect.InvocationTargetException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
 internal fun requireValidUserId(userId: Int) {
     require(userId in Endpoints.USER_ID..Endpoints.MAX_USER_ID) {
         "the user id $userId is outside ${Endpoints.USER_ID}..${Endpoints.MAX_USER_ID}"
+    }
+}
+
+/** Checks the bytes streamed to the session against the digest from APK preflight. */
+internal fun copyVerifiedApk(
+    input: InputStream,
+    output: OutputStream,
+    expectedSize: Long,
+    expectedSha256: String,
+) {
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    val size = DigestInputStream(input, sha256).copyTo(output)
+    if (size != expectedSize) {
+        throw BootstrapFailure(
+            "the staged APK size changed during installation (expected $expectedSize bytes, copied $size)",
+        )
+    }
+    if (sha256.digest().lowercaseHex() != expectedSha256) {
+        throw BootstrapFailure("the staged APK SHA-256 differs from the APK checked before installation")
     }
 }
 
@@ -48,8 +71,10 @@ internal object ShellInstaller {
      * the managed profile. The session is created for that user; the global install whitelist is
      * the only installer setting consulted.
      */
-    fun install(apk: File, packageName: String, userId: Int) {
-        installSession(apk, packageName, userId, Endpoints.PACKAGE_INSTALLER_PACKAGE, replace = true)
+    fun install(apk: File, packageName: String, userId: Int, expectedSha256: String) {
+        installSession(
+            apk, packageName, userId, Endpoints.PACKAGE_INSTALLER_PACKAGE, expectedSha256, replace = true,
+        )
     }
 
     /** Checks the device's shared package code before creating a work profile. */
@@ -68,7 +93,7 @@ internal object ShellInstaller {
         requireValidUserId(userId)
         val packageManager = packageService()
         if (readMatchingExistingApk(packageManager, packageName, userId, expectedSha256) == null) {
-            installSession(apk, packageName, userId, shellPackage, replace = false)
+            installSession(apk, packageName, userId, shellPackage, expectedSha256, replace = false)
             return
         }
         val status = mapped("install the existing $packageName for work profile user $userId") {
@@ -79,15 +104,23 @@ internal object ShellInstaller {
         }
     }
 
-    private fun installSession(apk: File, packageName: String, userId: Int, installerPackage: String, replace: Boolean) {
+    private fun installSession(
+        apk: File,
+        packageName: String,
+        userId: Int,
+        installerPackage: String,
+        expectedSha256: String,
+        replace: Boolean,
+    ) {
         requireValidUserId(userId)
         val packageManager = packageService()
         val installer = mapped("get the package installer") { packageManager.packageInstaller }
             ?: throw BootstrapFailure("the package installer is unavailable")
 
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        val apkSize = apk.length()
         params.setAppPackageName(packageName)
-        params.setSize(apk.length())
+        params.setSize(apkSize)
         if (replace) allowReplaceAndDowngrade(params)
 
         val sessionId = mapped(
@@ -97,29 +130,28 @@ internal object ShellInstaller {
         }
         val raw = mapped("open the install session") { installer.openSession(sessionId) }
             ?: throw BootstrapFailure("install session $sessionId is unavailable")
-        val session = wrap(raw)
-        val receiver = LocalIntentReceiver()
-        try {
-            session.openWrite(BASE_APK, 0, apk.length()).use { output ->
-                apk.inputStream().use { input -> input.copyTo(output) }
-                session.fsync(output)
+        wrap(raw).use { session ->
+            val receiver = LocalIntentReceiver()
+            try {
+                session.openWrite(BASE_APK, 0, apkSize).use { output ->
+                    apk.inputStream().use { input -> copyVerifiedApk(input, output, apkSize, expectedSha256) }
+                    session.fsync(output)
+                }
+                session.commit(receiver.intentSender())
+            } catch (failure: Throwable) {
+                abandon(session, failure)
+                if (failure is BootstrapFailure || failure !is Exception) throw failure
+                throw BootstrapFailure(
+                    "could not write install session $sessionId: ${failure.describe()}",
+                    failure,
+                )
             }
-            session.commit(receiver.intentSender())
-        } catch (failure: Exception) {
-            abandon(session)
-            if (failure is BootstrapFailure) {
+            try {
+                receiver.await(packageName, userId)
+            } catch (failure: Exception) {
+                if (!replace) abandon(session, failure)
                 throw failure
             }
-            throw BootstrapFailure(
-                "could not write install session $sessionId: ${failure.describe()}",
-                failure,
-            )
-        }
-        try {
-            receiver.await(packageName, userId)
-        } catch (failure: Exception) {
-            if (!replace) abandon(session)
-            throw failure
         }
         Log.i(
             TAG,
@@ -199,11 +231,11 @@ internal object ShellInstaller {
         }
     }
 
-    private fun abandon(session: PackageInstaller.Session) {
+    private fun abandon(session: PackageInstaller.Session, failure: Throwable) {
         try {
             session.abandon()
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not abandon the install session: ${failure.describe()}")
+        } catch (cleanupFailure: Throwable) {
+            if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
         }
     }
 

@@ -498,10 +498,17 @@ test('checks the Main User inventory for exact Primary and fixture package names
 
 test('requires ordered Primary deployment receipts and the same APK on reinstall', () => {
     const ready = primaryReady;
+    const interrupted = 'MANAGED_PROFILE_START_INTERRUPTED user=10';
     const launch = 'MANAGED_PROFILE_RELAUNCH_OK user=10';
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
-    const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
+    const check = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
+    const verify = (...lines) => check(interrupted, ...lines);
+    const done = [launch, ready, reinstall, report];
+    assert.throws(() => check(ready, ...done), /interrupted first start/);
+    assert.throws(() => check(interrupted.replace('=10', '=11'), ready, ...done), /interrupted first start/);
+    assert.throws(() => check(ready, interrupted, ...done), /interrupted first start/);
+    assert.throws(() => check(interrupted, interrupted, ready, ...done), /interrupted first start/);
     assert.equal(verify(ready, launch, ready, reinstall, report), '10');
     assert.throws(() => verify(ready, launch, ready.replace(' versionName=tekit', ''), reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, ready.replace('3.0.0', '3.0.1'), reinstall, report), /deployment receipts/);
@@ -646,6 +653,7 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
     const receipt = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${baselineSha256} ` +
         'versionName=tekit productVersion=0.0.1';
     const baseline = [
+        'MANAGED_PROFILE_START_INTERRUPTED user=10',
         receipt, 'MANAGED_PROFILE_RELAUNCH_OK user=10', receipt, 'MANAGED_PROFILE_REINSTALL_OK user=10',
         'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110',
     ].join('\r\r\n');

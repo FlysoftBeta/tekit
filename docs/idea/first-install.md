@@ -27,7 +27,7 @@ Primary loads its settings and confirms readiness when its Settings page has foc
 
 ## Read the result
 
-Bootstrap reports a deployment failure if Android rejects profile creation or the selected profile cannot complete setup. Retrying uses the saved pointer once it exists. Rerun Bootstrap if Primary asks to restore a deployment grant.
+Retry with the same APK if deployment stops after Android registers tekit as Profile Owner but before the profile starts for the first time. Bootstrap finishes starting the selected profile and continues setup. For a profile that has already started, turn off quiet mode and unlock the profile before reinstalling. Rerun Bootstrap if Primary asks to restore a deployment grant.
 
 If the installer says Primary could not prepare its product record, check Settings in the work profile for the read or save error. Primary preserves a malformed record so you can recover its contents.
 

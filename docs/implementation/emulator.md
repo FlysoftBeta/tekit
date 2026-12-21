@@ -79,13 +79,13 @@ The fixture invokes the shared Bootstrap deployment code. It exercises the deplo
 
 With tekit installed only in the Managed Profile, the fixture runs Bootstrap's package preflight from Main User. It requires the shared base APK to pass with its actual SHA-256 and fail with one changed digit. This checks package visibility across users even when Android reports no local installation.
 
-The Debug fixture checks three launches in the same profile for deployment-only and in-profile install scenarios.
+For deployment-only and in-profile install scenarios, the Debug fixture interrupts Bootstrap at the first profile start. It checks the saved pointer, tekit Profile Owner, active admin and uninitialized profile. A new deployment then uses the installed Primary APK in the same user. The fixture checks three Settings launches.
 
-1. Install with the Base64-encoded config `{"autoActivation":false}` and wait for Settings readiness.
+1. Finish starting the profile, pass the Base64-encoded config `{"autoActivation":false}` and wait for Settings readiness.
 2. Relaunch Settings while it is in the foreground and wait for the new request's receipt.
 3. Read back the profile pointer, reinstall the same APK with config `{}`, verify the version and deployment grants, and wait for the new readiness receipt.
 
-The runner checks the order of the initial `primary-ready` receipt, `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. Each receipt requires Android version code `110` and name `tekit`. The runner matches the user and version code to `MANAGED_PROFILE_SMOKE_OK`, requires matching product versions across receipts, and checks each receipt's SHA-256 against the target APK. The cross-profile scenarios deploy once, then check the original profile's pointer, authority and availability. Deployment checks that the tekit package is absent from Main User before any instrumentation setup.
+The runner requires one `MANAGED_PROFILE_START_INTERRUPTED` marker for the selected user before the initial `primary-ready` receipt, followed by `MANAGED_PROFILE_RELAUNCH_OK`, the reinstall `primary-ready` receipt and `MANAGED_PROFILE_REINSTALL_OK`. Each receipt requires Android version code `110` and name `tekit`. The runner matches the user and version code to `MANAGED_PROFILE_SMOKE_OK`, requires matching product versions across receipts, and checks each receipt's SHA-256 against the target APK. The cross-profile scenarios deploy once, then check the original profile's pointer, authority and availability. Deployment checks that the tekit package is absent from Main User before any instrumentation setup.
 
 ## Android 9 locked-screen deployment check
 

@@ -8,6 +8,7 @@ internal data class ProfileUser(
     val userId: Int,
     val enabledWorkProfileOfMain: Boolean,
     val initialized: Boolean,
+    val quietModeEnabled: Boolean,
 )
 
 internal interface ProfilePlatform {
@@ -25,25 +26,40 @@ internal interface ProfilePlatform {
 
 internal data class InstalledPrimary(val userId: Int, val sourceDir: String)
 
-/** Installs Primary for the work profile named by the device's deployment pointer. */
+/** Prepares Primary in the work profile named by the device's deployment pointer. */
 internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     fun installPrimary(
         expectedSha256: String,
         requireWakeLock: () -> Unit,
         preflightNewProfile: () -> Unit,
-        installAndRead: (userId: Int, freshProfile: Boolean) -> InstalledPrimaryApk,
+        readInstalledPrimary: (userId: Int) -> InstalledPrimaryApk,
+        installApk: (userId: Int, freshProfile: Boolean) -> Unit,
     ): InstalledPrimary {
-        fun install(userId: Int, freshProfile: Boolean): InstalledPrimary {
-            val apk = installAndRead(userId, freshProfile)
+        fun readVerifiedPrimary(userId: Int): InstalledPrimary {
+            val apk = readInstalledPrimary(userId)
             apk.requireMatchingStagedApk(userId, expectedSha256)
             return InstalledPrimary(userId, apk.sourceDir)
         }
 
         val pointer = readPointer()
         if (pointer != null) {
-            val userId = requireExistingProfile(pointer)
+            val userId = parsePointer(pointer)
+            val profile = requireOwnedWorkProfile(userId)
+            if (profile.initialized) {
+                requireProfileReady(profile)
+                requireWakeLock()
+                installApk(userId, false)
+                return readVerifiedPrimary(userId)
+            }
+
+            val primary = readVerifiedPrimary(userId)
+            if (requireOwnedWorkProfile(userId).initialized) {
+                throw BootstrapFailure("Work profile user $userId was initialized while verifying its installed APK")
+            }
             requireWakeLock()
-            return install(userId, false)
+            requireSelectedPointer(userId)
+            startAndRequireReady(userId)
+            return primary
         }
 
         if (!platformStep("check Android work profile provisioning policy", platform::isProvisioningAllowed)) {
@@ -71,7 +87,8 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
             throw BootstrapFailure("Could not record work profile user $userId")
         }
         requireWakeLock()
-        val primary = install(userId, true)
+        installApk(userId, true)
+        val primary = readVerifiedPrimary(userId)
         if (readOwner(userId) != null) {
             throw BootstrapFailure("Work profile user $userId already has a Profile Owner")
         }
@@ -81,37 +98,44 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         }
         requireTekitOwner(userId)
         requireWakeLock()
-        if (!platformStep("start and wait for work profile user $userId") { platform.startAndAwaitReady(userId) }) {
-            throw BootstrapFailure("Android did not start and unlock work profile user $userId")
-        }
+        startAndRequireReady(userId)
         return primary
     }
 
+    private fun startAndRequireReady(userId: Int) {
+        if (!platformStep("start and wait for work profile user $userId") { platform.startAndAwaitReady(userId) }) {
+            throw BootstrapFailure("Android did not start and unlock work profile user $userId")
+        }
+        requireSelectedProfileReady(userId)
+    }
+
     fun requireSelectedProfileReady(userId: Int) {
+        requireSelectedPointer(userId)
+        requireProfileReady(requireOwnedWorkProfile(userId))
+    }
+
+    private fun requireSelectedPointer(userId: Int) {
         if (readPointer() != userId.toString()) {
             throw BootstrapFailure(
                 "The ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer does not match work profile user $userId",
             )
         }
-        requireProfileReady(userId)
     }
 
     fun requireExistingProfile(): Int {
         val pointer = readPointer()
             ?: throw BootstrapFailure("Missing ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
-        return requireExistingProfile(pointer)
-    }
-
-    private fun requireExistingProfile(pointer: String): Int {
-        val userId = Endpoints.parseManagedProfileUserId(pointer)
-            ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
-        requireProfileReady(userId)
+        val userId = parsePointer(pointer)
+        requireProfileReady(requireOwnedWorkProfile(userId))
         return userId
     }
 
-    private fun requireProfileReady(userId: Int) {
-        val profile = requireWorkProfile(userId)
-        requireTekitOwner(userId)
+    private fun parsePointer(pointer: String): Int =
+        Endpoints.parseManagedProfileUserId(pointer)
+            ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
+
+    private fun requireProfileReady(profile: ProfileUser) {
+        val userId = profile.userId
         if (!profile.initialized || !platformStep("read work profile user $userId availability") {
                 platform.isRunningAndUnlocked(userId)
             }
@@ -127,6 +151,15 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         val profile = platformStep("read Android user $userId") { platform.userInfo(userId) }
         if (profile == null || profile.userId != userId || !profile.enabledWorkProfileOfMain) {
             throw BootstrapFailure("User $userId is not an enabled work profile of Main User")
+        }
+        return profile
+    }
+
+    private fun requireOwnedWorkProfile(userId: Int): ProfileUser {
+        val profile = requireWorkProfile(userId)
+        requireTekitOwner(userId)
+        if (profile.quietModeEnabled) {
+            throw BootstrapFailure("Quiet mode must be off for work profile user $userId")
         }
         return profile
     }

@@ -103,10 +103,11 @@ object ManagedProfileSmokeMain {
         }
 
         val statusSharing = scenario == STATUS_SHARING
+        if (!statusSharing) interruptFirstStart(apk, system, shell, platform)
         val created = deployment.deploy(
             appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
         )
-        check(reinstallPreparations == 0) { "The first deployment must create the profile" }
+        check(reinstallPreparations == 0) { "Initial profile startup must not reinstall Primary" }
         val targetUserId = if (statusSharing) {
             ProvisionedProfile(platform).requireExistingProfile().also { userId ->
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
@@ -132,6 +133,31 @@ object ManagedProfileSmokeMain {
             "MANAGED_PROFILE_SMOKE_OK user=$targetUserId retained=${expected.size} " +
                 "primaryVersionCode=${deployment.versionCode}",
         )
+    }
+
+    private fun interruptFirstStart(apk: File, system: Context, shell: Context, platform: AndroidProfilePlatform) {
+        val interruption = BootstrapFailure("Fixture stopped before first start")
+        val stopBeforeStart = object : ProfilePlatform by platform {
+            override fun startAndAwaitReady(userId: Int): Boolean {
+                check(platform.readPointer() == userId.toString())
+                check(platform.userInfo(userId)?.initialized == false)
+                check(platform.profileOwner(userId) == EXPECTED_PROFILE_OWNER && platform.isTekitAdminActive(userId))
+                throw interruption
+            }
+        }
+        val first = PrimaryDeployment(
+            apk, system, shell,
+            ensureOemReinstallWhitelist = { error("Unexpected reinstall before first start") },
+            applyPrimaryPermissions = { _, _ -> error("Unexpected grants before first start") },
+            profilePlatform = stopBeforeStart,
+        )
+        try {
+            first.deploy()
+            error("Deployment succeeded before the first profile start")
+        } catch (failure: BootstrapFailure) {
+            if (failure !== interruption) throw failure
+        }
+        println("MANAGED_PROFILE_START_INTERRUPTED user=${platform.readPointer()}")
     }
 
     /** The Main User preflight must see shared code even when only Primary is installed. */

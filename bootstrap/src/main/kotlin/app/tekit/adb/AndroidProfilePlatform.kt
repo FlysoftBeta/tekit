@@ -86,16 +86,19 @@ internal class AndroidProfilePlatform(private val context: Context) : ProfilePla
         val deadline = SystemClock.elapsedRealtime() + PROFILE_READY_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
             val profile = userInfo(userId) ?: return false
-            if (profile.initialized && isRunningAndUnlocked(userId)) return true
+            if (profile.initialized && !profile.quietModeEnabled && isRunningAndUnlocked(userId)) return true
             SystemClock.sleep(PROFILE_READY_POLL_MS)
         }
         return false
     }
 
     override fun isRunningAndUnlocked(userId: Int): Boolean {
-        val user = UserHandle.getUserHandleForUid(Math.multiplyExact(userId, Endpoints.USER_ID_RANGE))
-        return !users.isQuietModeEnabled(user) && users.isUserRunning(user) && users.isUserUnlocked(user)
+        val user = userHandle(userId)
+        return users.isUserRunning(user) && users.isUserUnlocked(user)
     }
+
+    private fun userHandle(userId: Int): UserHandle =
+        UserHandle.getUserHandleForUid(Math.multiplyExact(userId, Endpoints.USER_ID_RANGE))
 
     private fun readUser(info: Any): ProfileUser {
         val type = info.javaClass
@@ -103,11 +106,13 @@ internal class AndroidProfilePlatform(private val context: Context) : ProfilePla
         val flags = type.getField("flags").getInt(info)
         // Android 9 stores the parent of a managed profile as its profile group ID.
         val groupId = type.getField("profileGroupId").getInt(info)
+        val enabledWorkProfileOfMain = flags and (FLAG_MANAGED_PROFILE or FLAG_DISABLED) == FLAG_MANAGED_PROFILE &&
+            groupId == Endpoints.USER_ID && !type.getField("partial").getBoolean(info)
         return ProfileUser(
             userId = id,
-            enabledWorkProfileOfMain = flags and (FLAG_MANAGED_PROFILE or FLAG_DISABLED) == FLAG_MANAGED_PROFILE &&
-                groupId == Endpoints.USER_ID && !type.getField("partial").getBoolean(info),
+            enabledWorkProfileOfMain = enabledWorkProfileOfMain,
             initialized = flags and FLAG_INITIALIZED != 0,
+            quietModeEnabled = enabledWorkProfileOfMain && users.isQuietModeEnabled(userHandle(id)),
         )
     }
 

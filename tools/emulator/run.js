@@ -523,6 +523,11 @@ function requireManagedProfileSuccess(output, targetSha256, verifyRelaunch = fal
         }
     }
     if (verifyRelaunch) {
+        const interrupted = lines.filter((line) => line.startsWith('MANAGED_PROFILE_START_INTERRUPTED'));
+        if (interrupted.length !== 1 || interrupted[0] !== `MANAGED_PROFILE_START_INTERRUPTED user=${user}` ||
+            lines.indexOf(interrupted[0]) >= ready[0].index) {
+            throw new Error(`Expected an interrupted first start before Primary readiness for work profile user ${user}`);
+        }
         const relaunch = lines.indexOf(`MANAGED_PROFILE_RELAUNCH_OK user=${user}`);
         const reinstall = lines.indexOf(`MANAGED_PROFILE_REINSTALL_OK user=${user}`);
         if (ready[0].index >= relaunch || relaunch >= ready[1].index ||

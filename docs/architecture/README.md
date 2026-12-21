@@ -179,7 +179,9 @@ With Main User unlocked and ADB authorized, Bootstrap reads the work profile poi
 `Settings.Global.tekit_managed_profile_user`. If absent, Bootstrap asks Android to create a
 Managed Profile and immediately saves the returned user ID before installing Primary or registering
 it as Profile Owner. Android owns profile creation and management authority. A retry uses the
-saved pointer. Android refusal or failure on the saved target fails deployment.
+saved pointer. If the selected profile has a verified Primary installation and tekit owns it,
+Bootstrap can finish an interrupted first start. An initialized profile must already be running
+and unlocked for reinstallation. An unowned profile requires separate recovery.
 
 Bootstrap opens Primary's `SettingsActivity` in the target profile and waits for that launch's
 result. Primary prepares the product record, including eligible installer configuration.
