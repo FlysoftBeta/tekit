@@ -211,7 +211,9 @@ Both scenarios also require `tekitLivePreferenceSync=passed`, `tekitStatusReader
 
 After the default scenario disconnects, the runner starts the [Settings handoff test](../../app/src/androidTest/kotlin/app/tekit/sharing/SetupConnectionInstrumentedTest.kt) in the Managed Profile. Companion is installed and has no active grant. A local test Binder supplies the Daemon handshake and setup replies. It performs no package or policy changes.
 
-The test taps 重新安装并连接域外 Companion on 网络, pauses and resumes Settings, then returns a successful setup reply. Primary must save the installation result without opening a connection. A fresh tap and successful reply must open exactly one connection activity. The test checks the live session, persisted read-only URI and saved record, revokes the grant and reports `tekitSetupConnection=passed`.
+The test taps 重新安装并连接域外 Companion on 网络, pauses and resumes Settings, then returns a successful setup reply. Primary must save the installation result without opening a connection. A fresh tap and successful reply must open exactly one connection activity. The test checks the live session, persisted read-only URI and saved record.
+
+The same Binder supplies a synthetic task and JPEG snapshot to Primary's Dock. The test waits for the task and close-all control to appear and checks the decoded thumbnail in `DockController`. It then signals Binder death while Dock is open. The task controls and thumbnails must disappear, the local grid must open Settings, and reopening Dock must show the offline grid. The test revokes the URI grant during cleanup. The runner requires both `tekitSetupConnection=passed` and `tekitDockSessionLoss=passed`.
 
 <a id="android-9-双侧-vpn-策略与-tun-交接"></a>
 

@@ -836,7 +836,8 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
         'LiveAccessibilityBinding', 'SingleHandoffQuery'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
     const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
-    const passingSetup = `${report('SetupConnection')}\r\n${passingTest.replace(testClass, setupClass)}`;
+    const setupOnly = `${report('SetupConnection')}\r\n${passingTest.replace(testClass, setupClass)}`;
+    const passingSetup = `${report('DockSessionLoss')}\r\n${setupOnly}`;
     const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
     const broadcast = (action) => [
         'shell', 'am', 'broadcast', '--user', profileUser, '-a', `app.tekit.test.${action}_VPN_SMOKE`,
@@ -905,6 +906,7 @@ test('checks the Settings handoff in Primary or restarts Companion after the dis
 
     await exercise({ vpnSmoke: false });
     await exercise({ vpnSmoke: false, setupReply: passingTest, failure: /tekitSetupConnection=passed/, stoppedAt: 'setup' });
+    await exercise({ vpnSmoke: false, setupReply: setupOnly, failure: /tekitDockSessionLoss=passed/, stoppedAt: 'setup' });
     await exercise({ delayedTransitions: true });
     await exercise({ hostInstall: true });
     await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });

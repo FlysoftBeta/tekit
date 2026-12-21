@@ -782,7 +782,9 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
             appInstrumentationRunner,
         ], testTimeout);
         console.log(setup);
-        requireInstrumentationReports(setup, 'Install and connect', ['tekitSetupConnection=passed']);
+        requireInstrumentationReports(setup, 'Install and connect', [
+            'tekitSetupConnection=passed', 'tekitDockSessionLoss=passed',
+        ]);
         return;
     }
 

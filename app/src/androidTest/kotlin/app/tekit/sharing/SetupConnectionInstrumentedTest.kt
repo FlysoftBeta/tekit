@@ -2,11 +2,14 @@ package app.tekit.sharing
 
 import android.app.ActivityManager
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +23,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import app.tekit.BuildConfig
+import app.tekit.DockActivity
 import app.tekit.ManagementAuthority
 import app.tekit.R
 import app.tekit.RuntimeRole
@@ -28,6 +32,8 @@ import app.tekit.TekitApplication
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.currentUserId
+import app.tekit.dock.DockController
+import app.tekit.dock.DockTasks
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.CompanionOperation
 import app.tekit.protocol.CompanionSetupFailure
@@ -36,12 +42,15 @@ import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.RecentTask
+import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.encodeJson
 import app.tekit.state.AppStateCodec
@@ -51,11 +60,13 @@ import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import java.io.Closeable
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -93,8 +104,14 @@ class SetupConnectionInstrumentedTest {
         val settings = instrumentation.startActivitySync(intent) as SettingsActivity
         val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
         val handoffs = AtomicInteger()
+        val launchedSettings = mutableListOf<SettingsActivity>()
         val monitor = ActivityLifecycleCallback { activity, stage ->
-            if (activity is PrimaryConnectionActivity && stage == Stage.PRE_ON_CREATE) handoffs.incrementAndGet()
+            if (stage == Stage.PRE_ON_CREATE) {
+                when (activity) {
+                    is PrimaryConnectionActivity -> handoffs.incrementAndGet()
+                    is SettingsActivity -> launchedSettings.add(activity)
+                }
+            }
         }
         var connectionTestStarted = false
         try {
@@ -115,7 +132,7 @@ class SetupConnectionInstrumentedTest {
             connectionTestStarted = true
             instrumentation.runOnMainSync { lifecycle.addLifecycleCallback(monitor) }
 
-            SetupDaemon().use { daemon ->
+            SetupDaemon(app.cacheDir, instrumentation.context.packageName).use { daemon ->
                 DaemonRegistry.attach(daemon)
                 // Reject the outstanding automatic setup and keep the explicit action pending.
                 reply(daemon.nextSetup(), Methods.CompanionSetup, CompanionSetupResult(listOf(
@@ -171,10 +188,12 @@ class SetupConnectionInstrumentedTest {
                 assertEquals(profileUser, status.userId)
                 assertEquals(status.token, runtime.statusSharing.connectionId())
                 assertEquals(VpnState.Stopped, VpnController.state.value)
+                verifyDockLosesDaemon(daemon)
             }
         } finally {
             instrumentation.runOnMainSync {
                 lifecycle.removeLifecycleCallback(monitor)
+                launchedSettings.forEach { it.finish() }
                 settings.finish()
             }
             if (connectionTestStarted) {
@@ -185,7 +204,69 @@ class SetupConnectionInstrumentedTest {
             }
         }
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitSetupConnection", "passed") })
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitDockSessionLoss", "passed") })
     }
+
+    private suspend fun verifyDockLosesDaemon(daemon: SetupDaemon) {
+        val task = By.pkg(app.packageName).textContains(DOCK_TASK_LABEL)
+        val closeAll = By.pkg(app.packageName).text(app.getString(R.string.dock_close_all))
+        fun awaitOfflineConsole(): UiObject2 {
+            val console = awaitText(R.string.dock_console, enabledAction = true)
+            assertFalse("Dock still offers the recent task after Binder death", device.hasObject(task))
+            assertFalse("Dock still offers close all after Binder death", device.hasObject(closeAll))
+            return console
+        }
+
+        val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
+        val dock = openDock()
+        try {
+            assertTrue("Dock did not show the fixture task", device.wait(Until.hasObject(task), WAIT_MS) == true)
+            assertTrue(
+                "Dock did not enable close all",
+                device.wait(Until.findObject(closeAll), WAIT_MS)?.isEnabled == true,
+            )
+            val ready = withTimeout(WAIT_MS) { DockController.state.first { it.thumbnails.isNotEmpty() } }
+            val board = (ready.tasks as DockTasks.Ready).board
+            val card = board.cards.single { it.title == DOCK_TASK_LABEL }
+            val thumbnail = checkNotNull(ready.thumbnails[card.key]) { "Dock did not decode the fixture snapshot" }
+            assertEquals(SNAPSHOT_WIDTH, thumbnail.image.width)
+            assertEquals(SNAPSHOT_HEIGHT, thumbnail.image.height)
+            assertTrue(DaemonRegistry.isConnected())
+
+            daemon.disconnect()
+            val offline = withTimeout(WAIT_MS) { DockController.state.first { it.tasks == DockTasks.Offline } }
+            assertFalse(DaemonRegistry.isConnected())
+            assertNull(offline.daemonGeneration)
+            assertTrue("Dock kept the previous attachment's thumbnails", offline.thumbnails.isEmpty())
+            awaitActivityStage("Dock to stay focused after Binder death") {
+                dock.hasWindowFocus() && lifecycle.getActivitiesInStage(Stage.RESUMED).any { it === dock }
+            }
+            awaitOfflineConsole().click()
+            awaitActivityStage("the offline Dock's console entry to open Settings") {
+                dock.isFinishing && lifecycle.getActivitiesInStage(Stage.RESUMED)
+                    .any { it is SettingsActivity && it.hasWindowFocus() }
+            }
+        } finally {
+            instrumentation.runOnMainSync { dock.finish() }
+        }
+
+        val reopened = openDock()
+        try {
+            awaitActivityStage("the reopened offline Dock to gain focus") {
+                reopened.hasWindowFocus() && lifecycle.getActivitiesInStage(Stage.RESUMED).any { it === reopened }
+            }
+            awaitOfflineConsole()
+            assertEquals(DockTasks.Offline, DockController.state.value.tasks)
+            assertTrue(DockController.state.value.thumbnails.isEmpty())
+        } finally {
+            instrumentation.runOnMainSync { reopened.finish() }
+        }
+    }
+
+    private fun openDock() = instrumentation.startActivitySync(
+        Intent(Intent.ACTION_ASSIST).setClass(app, DockActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+    ) as DockActivity
 
     private fun outgoingGrants() = app.contentResolver.outgoingPersistedUriPermissions.filter {
         it.uri.authority?.substringAfter('@') == profileStatusAuthority(app.packageName)
@@ -218,10 +299,13 @@ class SetupConnectionInstrumentedTest {
                 // The Compose tree can change while changing windows or scrolling.
             }
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Settings did not show ${if (enabledAction) "the enabled action " else ""}$title")
+        throw AssertionError("The current screen did not show ${if (enabledAction) "the enabled action " else ""}$title")
     }
 
-    private fun awaitActivityStage(reached: () -> Boolean) {
+    private fun awaitActivityStage(
+        description: String = "Settings to reach the expected lifecycle state",
+        reached: () -> Boolean,
+    ) {
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
         do {
             var ready = false
@@ -229,15 +313,25 @@ class SetupConnectionInstrumentedTest {
             if (ready) return
             SystemClock.sleep(100)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Settings did not reach the expected lifecycle state")
+        throw AssertionError("Timed out waiting for $description")
     }
 
-    private class SetupDaemon : IDaemonService.Default(), Closeable {
+    private class SetupDaemon(cacheDir: File, taskPackage: String) : IDaemonService.Default(), Closeable {
         val setupCalls = AtomicInteger()
         private val calls = Channel<IDaemonCallback>(Channel.UNLIMITED)
         private val token = TestBinder()
         private val uid = Process.myUid()
         private val pid = Process.myPid()
+        private val recentTask = RecentTask(
+            taskId = DOCK_TASK_ID,
+            packageName = taskPackage,
+            baseActivity = null,
+            topActivity = null,
+            label = DOCK_TASK_LABEL,
+            lastActiveAt = System.currentTimeMillis(),
+            running = true,
+        )
+        private val snapshot = createSnapshot(cacheDir)
 
         override fun asBinder(): IBinder = token
 
@@ -251,6 +345,9 @@ class SetupConnectionInstrumentedTest {
                 Methods.SystemPolicy.name -> reply(callback, Methods.SystemPolicy, Unit)
                 Methods.SystemPermissions.name -> reply(callback, Methods.SystemPermissions,
                     PermissionSnapshot(accessibility = true))
+                Methods.TasksRecent.name -> reply(callback, Methods.TasksRecent, RecentTasks(listOf(recentTask)))
+                Methods.UsageForeground.name -> reply(callback, Methods.UsageForeground,
+                    ForegroundSwitches(System.currentTimeMillis(), emptyList()))
                 Methods.CompanionSetup.name -> {
                     setupCalls.incrementAndGet()
                     check(calls.trySend(callback).isSuccess)
@@ -262,7 +359,20 @@ class SetupConnectionInstrumentedTest {
 
         suspend fun nextSetup(): IDaemonCallback = withTimeout(WAIT_MS) { calls.receive() }
 
-        override fun close() = token.disconnect()
+        override fun openTaskSnapshot(taskId: Int, result: Array<ParcelFileDescriptor?>): String {
+            if (taskId != DOCK_TASK_ID) {
+                return FrameCodec.encode(Frame.Failure(0, RpcError(ErrorCode.NOT_FOUND, "No fixture snapshot")))
+            }
+            result[0] = ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY)
+            return FrameCodec.encode(Frame.Response(0, JsonNull))
+        }
+
+        fun disconnect() = token.disconnect()
+
+        override fun close() {
+            disconnect()
+            snapshot.delete()
+        }
     }
 
     /** Delivers local Binder death to release the real registry attachment and any pending RPC. */
@@ -293,6 +403,25 @@ class SetupConnectionInstrumentedTest {
 
     private companion object {
         const val WAIT_MS = 15_000L
+        const val DOCK_TASK_ID = 43
+        const val DOCK_TASK_LABEL = "Dock smoke task"
+        const val SNAPSHOT_WIDTH = 32
+        const val SNAPSHOT_HEIGHT = 48
+
+        fun createSnapshot(cacheDir: File): File {
+            val bitmap = Bitmap.createBitmap(SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT, Bitmap.Config.ARGB_8888)
+            val file = File.createTempFile("dock-session-", ".jpg", cacheDir)
+            try {
+                bitmap.eraseColor(Color.BLUE)
+                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+                return file
+            } catch (failure: Exception) {
+                file.delete()
+                throw failure
+            } finally {
+                bitmap.recycle()
+            }
+        }
 
         fun <R> reply(callback: IDaemonCallback, method: Method<*, R>, result: R) {
             callback.onFrame(FrameCodec.encode(Frame.Response(1, encodeJson(method.result, result))))
