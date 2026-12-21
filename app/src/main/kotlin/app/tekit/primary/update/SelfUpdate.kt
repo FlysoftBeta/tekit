@@ -19,9 +19,9 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
-import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UpdateInstallReceipt
 import app.tekit.protocol.describe
+import app.tekit.state.UpdatePhase
 import app.tekit.state.UpdateState
 import java.io.File
 import java.io.IOException
@@ -106,17 +106,17 @@ internal object SelfUpdatePolicy {
     private val STABLE_PRODUCT_VERSION = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)""")
 }
 
-internal fun UpdateStatus.requireInstalledTarget(targetVersionCode: Int) {
-    if (phase != UpdatePhase.INSTALLED || this.targetVersionCode != targetVersionCode) {
+internal fun UpdateInstallReceipt.requireInstalledTarget(targetVersionCode: Int, targetMd5: String) {
+    if (versionCode != targetVersionCode || !md5.equals(targetMd5, ignoreCase = true)) {
         throw RpcException(
             ErrorCode.PROTOCOL,
-            "更新回执无效。守护进程返回状态 $phase、Android 版本代码 ${this.targetVersionCode}，" +
-                "预期状态 ${UpdatePhase.INSTALLED}、Android 版本代码 $targetVersionCode",
+            "更新回执无效。守护进程返回 Android 版本代码 $versionCode、APK 校验值 $md5，" +
+                "预期 Android 版本代码 $targetVersionCode、APK 校验值 $targetMd5",
         )
     }
 }
 
-/** A response that cannot be decoded may arrive after installation takes effect. */
+/** An invalid response may arrive after installation takes effect. */
 internal val ErrorCode.updateInstallUnconfirmed: Boolean
     get() = mayHaveExecuted || this == ErrorCode.PROTOCOL
 
@@ -155,13 +155,14 @@ internal class SelfUpdate(
     }
 
     /**
-     * Installs [file], the composite update package or its first volume, and returns the Daemon's
-     * status. [nextVolume] supplies each additional volume when requested.
+     * Installs from [file], the composite update package or its first volume.
+     * [nextVolume] supplies each additional volume when requested.
+     * The current update phase is published through Primary's product record.
      */
     suspend fun update(
         file: File,
         nextVolume: suspend (number: Int) -> File,
-    ): UpdateStatus = operationLock.withLock {
+    ): Unit = operationLock.withLock {
         val daemon = readyDaemonClient()
         try {
             installPackage(file, nextVolume, daemon)
@@ -172,7 +173,7 @@ internal class SelfUpdate(
     }
 
     /**
-     * Installs the APK of [packageFile] for Primary and returns the daemon's status.
+     * Installs the APK of [packageFile] for Primary.
      *
      * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
      * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
@@ -187,7 +188,7 @@ internal class SelfUpdate(
         nextVolume: suspend (number: Int) -> File,
         daemon: DaemonClient,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): UpdateStatus {
+    ) {
         val volumes = mutableListOf<File>()
         val apk = withContext(Dispatchers.IO) {
             val streamed = UpdatePackage.readApk(
@@ -215,7 +216,7 @@ internal class SelfUpdate(
             targetProductVersion = apk.productVersion,
         )
         record.persist { it.copy(update = pending) }
-        val status = callInstall(daemon, apk, pending, timeoutMs) { sink ->
+        val receipt = callInstall(daemon, apk, pending, timeoutMs) { sink ->
             UpdatePackage.readApk(
                 packageFile,
                 nextVolume = { number ->
@@ -224,14 +225,13 @@ internal class SelfUpdate(
                 },
             ) { input -> input.copyTo(sink) }
         }
-        status.requireInstalledTarget(pending.targetVersionCode)
+        receipt.requireInstalledTarget(pending.targetVersionCode, pending.targetMd5)
         record.withStateLock {
             if (record.state.update == pending) {
                 saveOutcome(pending.copy(phase = UpdatePhase.INSTALLED))
             }
         }
         recover()
-        return status
     }
 
     /** The facts of the APK read from the package; any missing one refuses the candidate. */
@@ -264,7 +264,7 @@ internal class SelfUpdate(
         pending: UpdateState,
         timeoutMs: Long,
         write: (OutputStream) -> Unit,
-    ): UpdateStatus =
+    ): UpdateInstallReceipt =
         try {
             DaemonStreams.stream(listOf(write)) { descriptors ->
                 daemon.callWithFile(

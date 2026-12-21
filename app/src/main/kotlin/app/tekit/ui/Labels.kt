@@ -22,8 +22,8 @@ import app.tekit.logs.LogReason
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.RpcError
-import app.tekit.protocol.UpdatePhase
 import app.tekit.state.LogCollectConfig
+import app.tekit.state.UpdatePhase
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
 import java.text.DateFormat

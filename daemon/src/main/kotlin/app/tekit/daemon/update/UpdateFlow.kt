@@ -2,8 +2,7 @@ package app.tekit.daemon.update
 
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UpdateInstallReceipt
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
@@ -30,7 +29,7 @@ internal class UpdateFlow(
     private val request: UpdateRequest,
     private val steps: UpdateInstallSteps,
 ) {
-    fun run(): UpdateStatus {
+    fun run(): UpdateInstallReceipt {
         val current = steps.readManagedInstalled()
         if (!request.signature.equals(current.signature, ignoreCase = true)) {
             throw RpcException(
@@ -46,20 +45,20 @@ internal class UpdateFlow(
             )
         }
 
-        try {
+        return try {
             steps.installManagedFromStream()
-            steps.scheduleRestartFrom(confirmedInstalled().sourceDir)
+            val installed = confirmedInstalled()
+            steps.scheduleRestartFrom(installed.sourceDir)
+            installed.receipt
         } catch (failure: Exception) {
             recover(failure)
             throw failure
         }
-        return UpdateStatus(
-            phase = UpdatePhase.INSTALLED,
-            targetVersionCode = request.versionCode,
-        )
     }
 
-    private fun confirmedInstalled(): InstalledUpdateApp {
+    private data class ConfirmedUpdate(val sourceDir: String, val receipt: UpdateInstallReceipt)
+
+    private fun confirmedInstalled(): ConfirmedUpdate {
         val installed = try {
             steps.readManagedInstalled()
         } catch (failure: Exception) {
@@ -81,11 +80,14 @@ internal class UpdateFlow(
                     "expected ${request.versionName} (${request.versionCode})",
             )
         }
-        requireInstalledContents(installed.sourceDir)
-        return installed
+        val md5 = verifiedInstalledDigest(installed.sourceDir)
+        return ConfirmedUpdate(
+            sourceDir = installed.sourceDir,
+            receipt = UpdateInstallReceipt(versionCode = installed.versionCode.toInt(), md5 = md5),
+        )
     }
 
-    private fun requireInstalledContents(sourceDir: String) {
+    private fun verifiedInstalledDigest(sourceDir: String): String {
         val digest = MessageDigest.getInstance("MD5")
         val size = try {
             File(sourceDir).inputStream().use { input ->
@@ -114,12 +116,14 @@ internal class UpdateFlow(
                 "the installed Primary APK size does not match the requested ${request.size} bytes",
             )
         }
-        if (digest.digest().lowercaseHex() != request.md5) {
+        val md5 = digest.digest().lowercaseHex()
+        if (md5 != request.md5) {
             throw RpcException(
                 ErrorCode.INTERNAL,
                 "the installed Primary APK digest does not match the request",
             )
         }
+        return md5
     }
 
     private fun recover(failure: Exception) {

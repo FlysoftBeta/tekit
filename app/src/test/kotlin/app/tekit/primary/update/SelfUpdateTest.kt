@@ -2,8 +2,7 @@ package app.tekit.primary.update
 
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UpdateInstallReceipt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -87,17 +86,37 @@ class SelfUpdateTest {
     }
 
     @Test
-    fun onlyAnInstalledReplyForTheRequestedAndroidVersionCodeConfirmsTheReceipt() {
-        UpdateStatus(UpdatePhase.INSTALLED, 110).requireInstalledTarget(110)
+    fun acceptsAReceiptForTheCandidateWithAnyDigestCase() {
+        val apk = candidate()
 
-        val wrongReplies = listOf(UpdateStatus(UpdatePhase.FAILED, 110), UpdateStatus(UpdatePhase.INSTALLED, 109))
-        for (reply in wrongReplies) {
-            val failure = assertThrows(RpcException::class.java) { reply.requireInstalledTarget(110) }
+        UpdateInstallReceipt(apk.versionCode, apk.md5).requireInstalledTarget(apk.versionCode, apk.md5)
+        UpdateInstallReceipt(apk.versionCode, apk.md5.uppercase()).requireInstalledTarget(apk.versionCode, apk.md5)
+    }
 
-            assertEquals(ErrorCode.PROTOCOL, failure.code)
-            assertTrue(failure.code.updateInstallUnconfirmed)
-            assertTrue(failure.message.orEmpty().contains("${reply.phase}、Android 版本代码 ${reply.targetVersionCode}"))
+    @Test
+    fun anotherApkAtAndroidVersionCode110LeavesInstallationUnconfirmed() {
+        val apk = candidate()
+        val otherReceipt = UpdateInstallReceipt(110, "900150983cd24fb0d6963f7d28e17f72")
+
+        val failure = assertThrows(RpcException::class.java) {
+            otherReceipt.requireInstalledTarget(apk.versionCode, apk.md5)
         }
+
+        assertEquals(ErrorCode.PROTOCOL, failure.code)
+        assertTrue(failure.code.updateInstallUnconfirmed)
+    }
+
+    @Test
+    fun aDifferentAndroidVersionCodeLeavesInstallationUnconfirmed() {
+        val apk = candidate()
+        val otherReceipt = UpdateInstallReceipt(109, apk.md5)
+
+        val failure = assertThrows(RpcException::class.java) {
+            otherReceipt.requireInstalledTarget(apk.versionCode, apk.md5)
+        }
+
+        assertEquals(ErrorCode.PROTOCOL, failure.code)
+        assertTrue(failure.code.updateInstallUnconfirmed)
     }
 
     private fun candidate(

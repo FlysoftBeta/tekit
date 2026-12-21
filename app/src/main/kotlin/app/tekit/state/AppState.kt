@@ -2,7 +2,6 @@ package app.tekit.state
 
 import app.tekit.logs.LogFilter
 import app.tekit.protocol.DevicePolicy
-import app.tekit.protocol.UpdatePhase
 import kotlinx.serialization.Serializable
 
 /**
@@ -140,6 +139,16 @@ data class DisplayTrialState(
     val density: Int,
     val startedAt: Long,
 )
+
+/** Phase of Primary's self-update record. */
+@Serializable
+enum class UpdatePhase {
+    IDLE,
+    INSTALLING,
+    INSTALLED,
+    COMPLETE,
+    FAILED,
+}
 
 @Serializable
 data class UpdateState(

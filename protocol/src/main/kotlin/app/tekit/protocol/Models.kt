@@ -277,20 +277,11 @@ data class UpdateInstallParams(
     val timeoutMs: Long,
 )
 
+/** Identifies the installed Primary APK after Daemon verifies the package and its contents. */
 @Serializable
-enum class UpdatePhase {
-    IDLE,
-    INSTALLING,
-    INSTALLED,
-    COMPLETE,
-    FAILED,
-}
-
-@Serializable
-data class UpdateStatus(
-    val phase: UpdatePhase,
-    val targetVersionCode: Int,
-    val detail: String? = null,
+data class UpdateInstallReceipt(
+    val versionCode: Int,
+    val md5: String,
 )
 
 /** One failed item of `companion.remove`; the message names the main-user operation that failed. */

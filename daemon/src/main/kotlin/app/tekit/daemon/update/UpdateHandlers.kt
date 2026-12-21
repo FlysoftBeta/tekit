@@ -16,7 +16,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UpdateInstallReceipt
 import java.security.MessageDigest
 
 /** Replaces the installed Primary from a single APK descriptor owned by [DaemonServer]. */
@@ -25,7 +25,10 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         server.registerFile(Methods.UpdateInstall) { params, files -> install(params, files) }
     }
 
-    private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
+    private fun install(
+        params: UpdateInstallParams,
+        files: List<ParcelFileDescriptor>,
+    ): UpdateInstallReceipt {
         val binding = runtime.requirePrimaryBinding()
         val request = UpdateRequest.validate(params, files.size)
         if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE, binding.session.userId)) {

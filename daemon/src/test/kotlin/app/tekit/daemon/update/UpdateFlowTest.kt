@@ -4,8 +4,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
-import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UpdateInstallReceipt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -19,13 +18,19 @@ class UpdateFlowTest {
     val folder = TemporaryFolder()
 
     @Test
-    fun sameVersionReplacementConfirmsTheStreamedBytesAndRestarts() {
-        val steps = FakeSteps()
+    fun sameVersionReplacementReturnsVerifiedApkIdentityAndRestartsFromItsPath() {
+        val newApk = folder.newFile("updated.apk")
+        val steps = FakeSteps().apply {
+            install = {
+                newApk.writeText(TARGET_BYTES)
+                installed = installed.copy(sourceDir = newApk.path)
+            }
+        }
 
-        assertEquals(UpdateStatus(UpdatePhase.INSTALLED, 110), flow(steps).run())
+        assertEquals(UpdateInstallReceipt(versionCode = 110, md5 = TARGET_MD5), flow(steps).run())
 
         assertEquals(1, steps.installCount)
-        assertEquals(listOf(steps.apk.path), steps.restarts)
+        assertEquals(listOf(newApk.path), steps.restarts)
         assertTrue(steps.errors.isEmpty())
     }
 
@@ -58,7 +63,7 @@ class UpdateFlowTest {
     }
 
     @Test
-    fun successfulInstallReceiptWithPreviousBytesCannotConfirmTheUpdate() {
+    fun successfulInstallWithPreviousBytesCannotReturnAReceipt() {
         val steps = FakeSteps().apply { install = {} }
 
         assertEquals(ErrorCode.INTERNAL, failureOf(steps).code)

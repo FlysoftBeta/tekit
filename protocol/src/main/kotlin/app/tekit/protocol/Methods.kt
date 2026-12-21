@@ -59,7 +59,7 @@ object Methods {
     val SystemdAppListApply = Method("mdm.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())
 
     /** The APK travels as the `IDaemonService.callWithFile` descriptor, which may be a pipe. */
-    val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
+    val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateInstallReceipt.serializer())
 
     /**
      * Installs and configures the main-user Companion and the main-user VPN protection as one

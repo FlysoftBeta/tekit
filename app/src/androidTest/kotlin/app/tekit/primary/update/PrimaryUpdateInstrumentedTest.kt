@@ -29,12 +29,12 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
-import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.WireJson
 import app.tekit.protocol.decodeParams
 import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
+import app.tekit.state.UpdatePhase
 import app.tekit.state.UpdateState
 import app.tekit.ui.updateSummary
 import com.github.luben.zstd.ZstdOutputStream

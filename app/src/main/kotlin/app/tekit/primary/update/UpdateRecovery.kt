@@ -2,8 +2,8 @@ package app.tekit.primary.update
 
 import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.md5Hex
-import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
+import app.tekit.state.UpdatePhase
 import app.tekit.state.UpdateState
 import java.io.File
 import java.io.IOException

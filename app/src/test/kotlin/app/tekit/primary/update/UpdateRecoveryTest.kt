@@ -1,9 +1,9 @@
 package app.tekit.primary.update
 
 import app.tekit.primary.PrimaryState
-import app.tekit.protocol.UpdatePhase
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.UpdatePhase
 import app.tekit.state.UpdateState
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.cancelChildren
