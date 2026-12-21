@@ -30,7 +30,7 @@ class ProfileInstallResultTest {
 
         results.send(PackageInstaller.STATUS_FAILURE_ABORTED)
 
-        assertEquals(ProfileInstallOutcome.CANCELLED, profileInstallOutcome(awaiting.await()))
+        assertEquals(ProfileInstallFailure.CANCELLED, profileInstallFailure(awaiting.await()))
     }
 
     @Test(timeout = 5_000L)

@@ -17,8 +17,9 @@ import app.tekit.primary.apps.OutsideFileInstallResult
 import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.PreparedInstall
-import app.tekit.primary.apps.ProfileApps
+import app.tekit.primary.apps.ProfileInstall
 import app.tekit.primary.apps.ProfileInstallException
+import app.tekit.primary.apps.ProfileInstallFailure
 import app.tekit.primary.apps.ProfileInstallUnconfirmedException
 import app.tekit.primary.apps.SplitPlan
 import app.tekit.protocol.describe
@@ -173,21 +174,16 @@ internal class InstallViewModel(application: Application, val target: InstallTar
         val context = getApplication<Application>()
         runWithPrepared(InstallUiState.Installing(facts)) { files ->
             try {
-                val warning = ProfileApps.install(context, files, splits) { intent ->
+                val result = ProfileInstall.install(context, files, splits) { intent ->
                     withContext(Dispatchers.Main.immediate) { confirmation.awaitLaunch(intent) }
                 }
                 InstallUiState.Done(
                     facts = facts,
-                    launch = try {
-                        packageManager.getLaunchIntentForPackage(facts.packageName)
-                    } catch (failure: CancellationException) {
-                        throw failure
-                    } catch (_: RuntimeException) {
-                        // The package and version were verified. Only the optional Open action is unavailable.
-                        null
-                    },
+                    launch = result.launch,
                     restartDevice = false,
-                    warning = warning,
+                    warning = result.expansionFailure?.let {
+                        context.getString(R.string.install_expansion_failed, it.localizedMessage.orEmpty())
+                    },
                 )
             } catch (failure: CancellationException) {
                 throw failure
@@ -196,9 +192,9 @@ internal class InstallViewModel(application: Application, val target: InstallTar
             } catch (failure: ProfileInstallException) {
                 InstallUiState.InstallFailed(
                     facts = facts,
-                    message = listOfNotNull(context.getString(failure.messageId), failure.detail)
+                    message = listOfNotNull(context.getString(failure.reason.messageId), failure.detail)
                         .joinToString("\n"),
-                    cancelled = failure.messageId == R.string.install_cancelled,
+                    cancelled = failure.reason == ProfileInstallFailure.CANCELLED,
                 )
             } catch (failure: Exception) {
                 InstallUiState.InstallFailed(facts, installFailureText(failure))
@@ -327,6 +323,18 @@ internal class InstallViewModel(application: Application, val target: InstallTar
         }
     }
 }
+
+private val ProfileInstallFailure.messageId: Int
+    get() = when (this) {
+        ProfileInstallFailure.APPS_RESTRICTED -> R.string.install_apps_restricted
+        ProfileInstallFailure.SOURCE_RESTRICTED_GLOBALLY -> R.string.install_source_restricted_globally
+        ProfileInstallFailure.SOURCE_RESTRICTED -> R.string.install_source_restricted
+        ProfileInstallFailure.SOURCE_ACCESS_MISSING -> R.string.install_source_missing
+        ProfileInstallFailure.SOURCE_CHANGED -> R.string.install_source_changed
+        ProfileInstallFailure.CANCELLED -> R.string.install_cancelled
+        ProfileInstallFailure.BLOCKED -> R.string.install_blocked
+        ProfileInstallFailure.SYSTEM_FAILURE -> R.string.install_system_failure
+    }
 
 /** An [InstallPackageException] is written for the user; other failures need their type. */
 private fun installFailureText(failure: Exception): String =

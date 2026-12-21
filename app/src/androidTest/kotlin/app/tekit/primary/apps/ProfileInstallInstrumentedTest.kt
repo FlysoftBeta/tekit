@@ -244,13 +244,13 @@ class ProfileInstallInstrumentedTest {
         val blocked = assertThrows(ProfileInstallException::class.java) {
             runBlocking {
                 withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
-                    ProfileApps.install(app, prepared, prepared.plan.defaults) {
+                    ProfileInstall.install(app, prepared, prepared.plan.defaults) {
                         throw AssertionError("Profile policy must block the install before asking for confirmation")
                     }
                 }
             }
         }
-        assertEquals(R.string.install_source_restricted, blocked.messageId)
+        assertEquals(ProfileInstallFailure.SOURCE_RESTRICTED, blocked.reason)
         assertFixtureAbsent(app, "the blocked install")
     }
 
@@ -531,10 +531,10 @@ class ProfileInstallInstrumentedTest {
         operation: String,
     ) {
         var confirmationShown = false
-        val warning = try {
+        val result = try {
             runBlocking {
                 withTimeout(INSTALL_RESULT_TIMEOUT_MS) {
-                    ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
+                    ProfileInstall.install(app, prepared, prepared.plan.defaults) { intent ->
                         assertFalse("$operation requested confirmation twice", confirmationShown)
                         app.startActivity(systemActivityIntent(app, intent, installerPackage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         requireFixtureInstallerButton(device, installerPackage, "Install", operation).click()
@@ -543,12 +543,12 @@ class ProfileInstallInstrumentedTest {
                 }
             }
         } catch (failure: ProfileInstallException) {
-            throw AssertionError("$operation failed: ${app.getString(failure.messageId)} (${failure.detail})", failure)
+            throw AssertionError("$operation failed: ${failure.reason} (${failure.detail})", failure)
         } catch (failure: TimeoutCancellationException) {
             throw AssertionError("No final result for $operation (confirmation tapped: $confirmationShown)", failure)
         }
         assertTrue("$operation must request system confirmation", confirmationShown)
-        assertNull("$operation returned a warning", warning)
+        assertNull("$operation failed to write expansion files", result.expansionFailure)
     }
 
     private fun assertFixtureAbsent(app: TekitApplication, operation: String) {

@@ -2,7 +2,6 @@ package app.tekit.primary.apps
 
 import android.content.pm.PackageInstaller
 import android.os.UserManager
-import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.StreamedFile
 import app.tekit.protocol.Endpoints
@@ -92,22 +91,19 @@ class AppDomainsTest {
     }
 
     @Test
-    fun profileInstallerDistinguishesSystemConfirmationAndFinalResults() {
-        assertEquals(ProfileInstallOutcome.CONFIRM, profileInstallOutcome(PackageInstaller.STATUS_PENDING_USER_ACTION))
-        assertEquals(ProfileInstallOutcome.SUCCESS, profileInstallOutcome(PackageInstaller.STATUS_SUCCESS))
-        assertEquals(ProfileInstallOutcome.CANCELLED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_ABORTED))
-        assertEquals(ProfileInstallOutcome.BLOCKED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_BLOCKED))
-        assertEquals(ProfileInstallOutcome.FAILED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_CONFLICT))
-        assertEquals(ProfileInstallOutcome.FAILED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_TIMEOUT))
+    fun profileInstallerDistinguishesBlockedAndOtherSystemFailures() {
+        assertEquals(ProfileInstallFailure.BLOCKED, profileInstallFailure(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertEquals(ProfileInstallFailure.SYSTEM_FAILURE, profileInstallFailure(PackageInstaller.STATUS_FAILURE_CONFLICT))
+        assertEquals(ProfileInstallFailure.SYSTEM_FAILURE, profileInstallFailure(PackageInstaller.STATUS_FAILURE_TIMEOUT))
     }
 
     @Test
     fun missingAndUnknownProfileInstallStatusesLeaveTheResultUnconfirmed() {
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            profileInstallOutcome(Int.MIN_VALUE)
+            profileInstallFailure(Int.MIN_VALUE)
         }
         assertThrows(ProfileInstallUnconfirmedException::class.java) {
-            profileInstallOutcome(99)
+            profileInstallFailure(99)
         }
     }
 
@@ -156,16 +152,16 @@ class AppDomainsTest {
 
     @Test
     fun eitherProfilePolicyRestrictionTakesPrecedenceOverSourceAuthorization() {
-        assertEquals(R.string.install_apps_restricted, profileInstallSourceFailure({ true }, { error("restricted") }))
+        assertEquals(ProfileInstallFailure.APPS_RESTRICTED, profileInstallSourceFailure({ true }, { error("restricted") }))
         assertEquals(
-            R.string.install_apps_restricted,
+            ProfileInstallFailure.APPS_RESTRICTED,
             profileInstallSourceFailure({ it == UserManager.DISALLOW_INSTALL_APPS }, { true }),
         )
         assertEquals(
-            R.string.install_source_restricted,
+            ProfileInstallFailure.SOURCE_RESTRICTED,
             profileInstallSourceFailure({ it == UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES }, { false }),
         )
-        assertEquals(R.string.install_source_missing, profileInstallSourceFailure({ false }, { false }))
+        assertEquals(ProfileInstallFailure.SOURCE_ACCESS_MISSING, profileInstallSourceFailure({ false }, { false }))
         assertNull(profileInstallSourceFailure({ false }, { true }))
     }
 
@@ -173,11 +169,11 @@ class AppDomainsTest {
     fun deviceWideInstallRestrictionIsNotARequestToRepeatBootstrap() {
         val global = UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
         assertEquals(
-            R.string.install_source_restricted_globally,
+            ProfileInstallFailure.SOURCE_RESTRICTED_GLOBALLY,
             profileInstallSourceFailure({ it == global }, { error("source access cannot override policy") }, sdk = 29),
         )
         assertEquals(
-            R.string.install_source_missing,
+            ProfileInstallFailure.SOURCE_ACCESS_MISSING,
             profileInstallSourceFailure(
                 hasRestriction = { key ->
                     check(key != global)

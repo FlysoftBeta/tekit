@@ -37,7 +37,7 @@ class InstallPackageException(message: String, cause: Throwable? = null) : IOExc
  * splits are installed is a set of their names; [plan] holds the choices and the default.
  *
  * The APKs stay in the opened package. Each [StreamedFile] reads its bytes again at install time and
- * carries the MD5 recorded during inspection. [ProfileApps] checks the MD5 while writing a profile
+ * carries the MD5 recorded during inspection. [ProfileInstall] checks the MD5 while writing a profile
  * install, and the daemon does the check for an outside install. The owner calls [close] once the
  * install ends or is declined.
  */
