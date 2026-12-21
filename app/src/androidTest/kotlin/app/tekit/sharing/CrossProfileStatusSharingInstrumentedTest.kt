@@ -1034,10 +1034,22 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun verifyLiveAccessibilityBinding(profileUser: Int) {
         val original = checkNotNull(companionRuntime.liveConnection())
+        val preferences = checkNotNull(companionRuntime.livePrimaryPreferences.value)
         launchPrimarySettings(profileUser)
         openStatusFromPrimarySettings()
         awaitPageText(R.string.permission_accessibility)
         awaitPageText(R.string.state_disconnected)
+
+        fun assertBinding(connected: Boolean, connection: PrimaryPreferenceSync.Connection) {
+            val label = if (connected) R.string.state_connected else R.string.state_disconnected
+            assertTrue(
+                "Primary did not show ${app.getString(label)} for Companion accessibility",
+                device.wait(Until.hasObject(exactText(label)), UI_TIMEOUT_MS) == true,
+            )
+            assertEquals(connected, EngineerModeActivationService.isConnected())
+            assertSame(connection, companionRuntime.liveConnection())
+            assertEquals(preferences, companionRuntime.livePrimaryPreferences.value)
+        }
 
         // Simulate a binding in this process without starting the system service or changing settings.
         assertFalse(EngineerModeActivationService.isConnected())
@@ -1045,21 +1057,27 @@ class CrossProfileStatusSharingInstrumentedTest {
         val initialize = service.javaClass.getDeclaredMethod("initializeConnection", Function0::class.java)
             .apply { isAccessible = true }
         val initialized: () -> Unit = {}
-        try {
+        val initializationFailed: () -> Unit = { throw SecurityException("Simulated service initialization failure") }
+        val replacement = try {
             assertEquals(true, initialize.invoke(service, initialized))
-            findText(R.string.state_connected)
-            assertSame(original, companionRuntime.liveConnection())
+            assertBinding(true, original)
+            assertEquals(false, initialize.invoke(service, initializationFailed))
+            assertBinding(false, original)
+            assertEquals(true, initialize.invoke(service, initialized))
+            assertBinding(true, original)
+
             original.close()
             runBlocking {
                 withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it != null } }
             }
-            assertNotEquals(original.nonce, checkNotNull(companionRuntime.liveConnection()).nonce)
-            findText(R.string.state_connected)
+            val next = checkNotNull(companionRuntime.liveConnection())
+            assertNotEquals(original.nonce, next.nonce)
+            assertBinding(true, next)
+            next
         } finally {
             service.onUnbind(Intent())
         }
-        assertFalse(EngineerModeActivationService.isConnected())
-        findText(R.string.state_disconnected)
+        assertBinding(false, replacement)
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveAccessibilityBinding", "passed") })
     }
 

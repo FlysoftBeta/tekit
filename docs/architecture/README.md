@@ -113,7 +113,8 @@ flowchart LR
 | Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
 | Connect Companion | No | Primary starts one handoff to Companion in Main User. Both sides must pass their management and profile checks. Android manages the URI read access used to open the bridge. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
-| Check the Main User accessibility service binding | No | Companion checks its own process and reports the binding to Primary over the live connection. Primary uses Daemon to read and repair Android's Main User configuration. |
+| Check the Main User accessibility service binding | No | Companion reports its local binding to Primary over the live connection. Primary shows an unknown binding when the connection is unavailable. |
+| Read or repair Main User accessibility configuration from Primary | Yes | Daemon checks Android's enabled service list and accessibility switch. Android controls when the service binds. |
 | Open Primary Dock from the Main User launcher or Assistant | No | Companion checks local authority and requests Dock on its live Primary connection. Primary requires Home mode and confirmed Companion installation before opening Dock. |
 | Update tekit | Yes | Daemon installs the selected signed APK in Primary's Managed Profile and confirms the exact installed APK before requesting a restart. |
 | Remove Companion | Yes | Daemon handles Main User cleanup and verifies Companion's absence. The requesting UI receives the removal result directly. |
