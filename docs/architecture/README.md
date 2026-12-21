@@ -240,10 +240,13 @@ flowchart LR
   Setup --> Recovery["Recover prior journal and record the baseline"]
   Recovery --> Install["Register, install and verify in Main User"]
   Install --> Cleanup["Restore temporary state and resume reconciliation"]
-  Cleanup --> Result["Empty failure list · Primary records setup and installation"]
+  Cleanup --> Result{"Setup result"}
+  Result -->|Success| Done["Primary records installation and marks setup DONE"]
+  Result -->|Failure with package present| Installed["Primary records installation and keeps setup PENDING"]
+  Result -->|Failure without confirmation| Unknown["Primary preserves the installation record and keeps setup PENDING"]
 ```
 
-> Daemon installs and verifies Companion inside one setup window, and Primary settles the saved intent from the result.
+> Primary tracks package installation separately from setup completion so a failed attachment can offer reinstall.
 
 Daemon checks the Main User package and version, the tekit catalogue row, accessibility,
 the Assistant entry point and the automatic Activation mirror. Regular policy reconciliation

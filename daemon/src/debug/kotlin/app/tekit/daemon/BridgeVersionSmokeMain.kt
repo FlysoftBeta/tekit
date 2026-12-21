@@ -42,6 +42,9 @@ object BridgeVersionSmokeMain {
             println("TEKIT_BRIDGE_VERSION_OK user=$userId productVersion=${DaemonVersion.productVersion}")
             DaemonTarget.requireSelected(userId, system, mainSettings)
             PrimaryHandshakeSmoke.verify(client, userId, bothUsers)
+            if (!bothUsers) {
+                println("TEKIT_BRIDGE_INSTALL_OK user=$userId productVersion=${DaemonVersion.productVersion}")
+            }
             println("TEKIT_BRIDGE_HANDSHAKE_OK user=$userId productVersion=${DaemonVersion.productVersion}")
             if (bothUsers) {
                 println("TEKIT_BRIDGE_USERS_OK user=$userId productVersion=${DaemonVersion.productVersion}")

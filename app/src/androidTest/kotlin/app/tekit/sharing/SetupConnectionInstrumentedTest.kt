@@ -78,6 +78,25 @@ class SetupConnectionInstrumentedTest {
     val timeout: Timeout = Timeout.seconds(120)
 
     @Test
+    fun hostCompanionInstallationRemainsPendingWithoutAttachment() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("hostCompanionPending") == "true")
+        requireDisposablePrimary(arguments)
+
+        val record = app.createDeviceProtectedStorageContext().filesDir.resolve(AppStateStore.FILE_NAME)
+        val saved = AppStateCodec.decodeCurrentRecord(record.readBytes())
+        assertFalse("Primary must have settled the host installer configuration", saved.installerConfigPending)
+        assertTrue("Primary must save the confirmed Main User Companion installation", saved.companionInstalled)
+        assertEquals(
+            "Companion setup must remain pending after the attachment failure",
+            CompanionSetupIntent.PENDING,
+            saved.companionSetupIntent,
+        )
+        assertDisconnectedCompanion()
+        reportPassed("tekitHostCompanionPending")
+    }
+
+    @Test
     fun reinstallFromNetworkConnectsOnlyForTheForegroundRequest() = runBlocking {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("setupConnectionSmoke") == "true")

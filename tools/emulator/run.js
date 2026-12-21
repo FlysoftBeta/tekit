@@ -599,7 +599,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
         'tekitConnectCompanion=passed', 'tekitDockForwarding=passed', 'tekitCompanionInstallRecord=passed',
-        ...(hostInstall ? ['tekitHostPreferences=passed'] : []),
+        ...(hostInstall ? ['tekitHostPreferences=passed', 'tekitHostCompanionInstall=passed'] : []),
     ]);
 }
 
@@ -709,8 +709,8 @@ async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }
             ...(bothUsers ? ['--both-users'] : []),
         ], 45_000);
         const markers = adbLines(output).filter(line => line.startsWith('TEKIT_BRIDGE_'));
-        const expected = ['TARGET', 'VERSION', 'HANDSHAKE'].map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
-        if (bothUsers) expected.push(`TEKIT_BRIDGE_USERS_OK ${identity}`);
+        const steps = bothUsers ? ['TARGET', 'VERSION', 'HANDSHAKE', 'USERS'] : ['TARGET', 'VERSION', 'INSTALL', 'HANDSHAKE'];
+        const expected = steps.map(step => `TEKIT_BRIDGE_${step}_OK ${identity}`);
         if (markers.length !== expected.length || expected.some((line, index) => markers[index] !== line)) {
             throw new Error(`Expected ordered bridge results:\n${expected.join('\n')}\nReceived:\n${output}`);
         }
@@ -731,11 +731,17 @@ async function checkPrimaryHandshake(requireAdb, { profileUser, productVersion }
         }
         console.log(markers[0]);
     };
+    requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']),
+        ['app.tekit.test']);
     await observe('OFFLINE');
     const [handshake, ready] = await Promise.allSettled([verifyHandshake(), observe('READY')]);
     if (handshake.status === 'rejected') throw handshake.reason;
     if (ready.status === 'rejected') throw ready.reason;
     await observe('WITHDRAWN');
+    const installed = await requireAdb(['shell', 'pm', 'path', '--user', '0', 'app.tekit']);
+    if (installed !== `package:${base}`) {
+        throw new Error(`Expected Companion to share Primary's installed APK after setup\n${installed}`);
+    }
 }
 
 async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }, installCompanion) {
@@ -796,19 +802,22 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
         if (result.code !== 0) throw new Error(`${scenario} instrumentation exited with ${result.code}`);
         return result.stdout;
     };
+    const requireAdb = checkedAdb(adb);
+    const runPrimary = async (testClass, flag, reports) => {
+        const output = await requireAdb([
+            'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
+            '-e', 'managedProfileUser', profileUser, '-e', flag, 'true',
+            '-e', 'class', `app.tekit.sharing.${testClass}`, appInstrumentationRunner,
+        ], testTimeout);
+        console.log(output);
+        requireInstrumentationReports(output, flag, reports);
+    };
+    if (hostInstall && vpnSmoke) {
+        await runPrimary('SetupConnectionInstrumentedTest', 'hostCompanionPending', ['tekitHostCompanionPending=passed']);
+    }
     const test = await instrument('Status sharing');
     requireCrossProfileInstrumentationSuccess(test, vpnSmoke, hostInstall);
-    const requireAdb = checkedAdb(adb);
     if (!vpnSmoke) {
-        const runPrimary = async (testClass, flag, reports) => {
-            const output = await requireAdb([
-                'shell', 'am', 'instrument', '--user', profileUser, '-w', '-r',
-                '-e', 'managedProfileUser', profileUser, '-e', flag, 'true',
-                '-e', 'class', `app.tekit.sharing.${testClass}`, appInstrumentationRunner,
-            ], testTimeout);
-            console.log(output);
-            requireInstrumentationReports(output, flag, reports);
-        };
         await runPrimary('SetupConnectionInstrumentedTest', 'setupConnectionSmoke', [
             'tekitSetupConnection=passed', 'tekitDockSessionLoss=passed',
         ]);
@@ -895,11 +904,7 @@ async function runManagedProfileSmoke(adb, target, testApk, {
     if (hostInstall) {
         deployment = await runHostInstall(requireAdb, target, testTimeout, installerContext, !installFixture);
         profileUser = deployment.profileUser;
-        if (vpnSmoke) {
-            await checkPrimaryHandshake(requireAdb, deployment);
-            requireNoMainUserTestPackages(await requireAdb(['shell', 'pm', 'list', 'packages', '--user', '0']),
-                ['app.tekit.test']);
-        }
+        if (vpnSmoke) await checkPrimaryHandshake(requireAdb, deployment);
     } else {
         const scenario = existingApk ? ['--existing-apk'] : statusSharing ? ['--status-sharing'] : [];
         const result = await runFixture('Managed profile test', ...scenario);
@@ -952,7 +957,9 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         return;
     }
 
-    await requireAdb(['shell', 'pm', 'install-existing', '--user', '0', 'app.tekit'], installTimeout);
+    if (!(deployment && vpnSmoke)) {
+        await requireAdb(['shell', 'pm', 'install-existing', '--user', '0', 'app.tekit'], installTimeout);
+    }
     const owner = await requireAdb([
         'shell', 'dpm', 'set-profile-owner', '--user', '0', 'app.tekit/.primary.PrimaryAdminReceiver',
     ]);

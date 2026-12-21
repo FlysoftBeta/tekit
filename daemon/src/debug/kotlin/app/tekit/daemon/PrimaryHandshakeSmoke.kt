@@ -3,8 +3,6 @@ package app.tekit.daemon
 import android.os.RemoteException
 import android.util.Log
 import app.tekit.daemon.system.ProviderClient
-import app.tekit.protocol.CompanionSetupFailure
-import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -76,9 +74,18 @@ internal object PrimaryHandshakeSmoke {
             on(Methods.CompanionSetup) {
                 check(lifecycle.state == DaemonState.EXCLUSIVE) { "Setup ran without the exclusive gate" }
                 calls += Methods.CompanionSetup.name
-                val error = RpcError(ErrorCode.UNAVAILABLE, "Companion setup is simulated by the emulator fixture")
-                if (!bothUsers) handshakeObserved.complete(Unit)
-                CompanionSetupResult(listOf(CompanionSetupFailure(error)))
+                if (bothUsers) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "Two-user bridge verification does not run Companion setup")
+                }
+                val binding = primaryPublished.await()
+                primaryInitialized.await()
+                val result = CompanionInstallSmoke(
+                    binding = binding,
+                    policyRecorded = Methods.SystemPolicy.name in calls,
+                    companionSession = ::companionSession,
+                ).verify()
+                handshakeObserved.complete(Unit)
+                result
             }
         }
         val serverJob = Job()
@@ -134,7 +141,16 @@ internal object PrimaryHandshakeSmoke {
             primaryPublished.completeWith(runCatching {
                 if (failure != null) throw failure
                 check(primaryInitialized.isCompleted) { "The first Primary gate opened before initialization" }
-                checkNotNull(sessions.primaryBinding) { "The first Primary gate opened before the binding was published" }
+                val binding = checkNotNull(sessions.primaryBinding) {
+                    "The first Primary gate opened before the binding was published"
+                }
+                val attached = binding.session
+                check(
+                    attached.userId == userId && attached.appUid / Endpoints.USER_ID_RANGE == userId &&
+                        attached.packageName == Endpoints.APP_PACKAGE && attached.versionCode == DaemonVersion.code &&
+                        attached.versionName == DaemonVersion.name,
+                ) { "Unexpected Primary identity in the bridge reply for user $userId" }
+                binding
             })
         }
         try {
@@ -145,11 +161,6 @@ internal object PrimaryHandshakeSmoke {
                     val binding = primaryPublished.await()
                     primaryInitialized.await()
                     val attached = binding.session
-                    check(
-                        attached.userId == userId && attached.appUid / Endpoints.USER_ID_RANGE == userId &&
-                            attached.packageName == Endpoints.APP_PACKAGE && attached.versionCode == DaemonVersion.code &&
-                            attached.versionName == DaemonVersion.name,
-                    ) { "Unexpected Primary identity in the bridge reply for user $userId" }
                     handshakeObserved.await()
                     if (bothUsers) {
                         val companion = firstCompanion.await()
@@ -177,7 +188,7 @@ internal object PrimaryHandshakeSmoke {
                         "Primary attachment or lifecycle changed during the handshake"
                     }
                     if (!bothUsers) {
-                        check(companionSession() == null) { "The server has a Companion session before installation" }
+                        check(companionSession() == null) { "Companion attached before Main User test admin setup" }
                     }
                     true
                 }
@@ -193,7 +204,7 @@ internal object PrimaryHandshakeSmoke {
         check(sessions.primaryBinding == null) { "Stopping the Primary bridge did not withdraw the binding" }
         check(companionSession() == null) { "Stopping the Companion bridge did not withdraw the session" }
         if (!bothUsers) {
-            check(!firstCompanion.isCompleted) { "Companion attached before installation" }
+            check(!firstCompanion.isCompleted) { "Companion attached before Main User test admin setup" }
         }
     }
 

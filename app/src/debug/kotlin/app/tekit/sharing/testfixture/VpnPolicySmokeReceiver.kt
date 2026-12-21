@@ -17,6 +17,7 @@ import app.tekit.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,7 +48,10 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
             !hasVpnSmokeProfileOwner(app) || !ManagementAuthority(app).primaryAllowed()
         ) return result.reject("primary-authority")
         val runtime = app.primaryRuntime
-        if (!runtime.configLoaded) return result.reject("primary-config-unavailable")
+        // A read broadcast can be the first request in a fresh Primary process.
+        withTimeoutOrNull(CONFIG_TIMEOUT_MS) {
+            while (!runtime.configLoaded) delay(25)
+        } ?: return result.reject("primary-config-unavailable")
 
         when (action) {
             START -> {
@@ -89,6 +93,7 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
         const val DISABLE = "app.tekit.test.DISABLE_VPN_SMOKE"
         const val READ = "app.tekit.test.READ_VPN_SMOKE"
         const val CHECK_OWNERS = "app.tekit.test.CHECK_VPN_SMOKE_OWNERS"
+        private const val CONFIG_TIMEOUT_MS = 3_000L
         private const val INTENT_TIMEOUT_MS = 5_000L
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

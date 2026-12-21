@@ -177,12 +177,23 @@ class CrossProfileStatusSharingInstrumentedTest {
         launchPrimarySettings(profileUser)
         openStatusFromPrimarySettings()
         awaitPageText(R.string.vpn_connection)
+        if (hostVpnSmokeEnabled) {
+            awaitPageText(R.string.permission_accessibility)
+            awaitPageText(R.string.permissions_unknown)
+        }
         awaitPageText(
             R.string.status_sharing_outgoing,
-            absent = listOf(R.string.permission_accessibility, R.string.permission_accessibility_repair),
+            absent = if (hostVpnSmokeEnabled) listOf(R.string.permission_accessibility_repair)
+            else listOf(R.string.permission_accessibility, R.string.permission_accessibility_repair),
         )
         openNetworkFromPrimaryStatus()
-        assertPrimaryCompanionSetupOffered(installationConfirmed = false)
+        assertPrimaryCompanionSetupOffered(installationConfirmed = hostVpnSmokeEnabled)
+        if (hostVpnSmokeEnabled) {
+            assertNull("Companion already had a live session before the Connect action", companion.liveConnection())
+            assertTrue("Companion already had a status grant before the Connect action", statusGrants(profileUser).isEmpty())
+            resumedActivity(profileUser, SettingsActivity::class.java)
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitHostCompanionInstall", "passed") })
+        }
         val firstPermission = connectCompanion(
             profileUser,
             initialPreferences,

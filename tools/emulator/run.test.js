@@ -330,21 +330,34 @@ test('requires a successful host installer result for the reserved serial with o
     assert.throws(() => verify(stdout.replace('assistance failed', 'assistance timed-out')), /optional Daemon assistance failure/);
 });
 
-test('requires target validation, version rejection and a handshake with the deployed Primary in order', async () => {
+test('requires a fresh Companion install on the first Primary handshake and the same APK in both users', async () => {
     const profileUser = '10';
     const productVersion = '3.0.0';
     const apk = '/data/app/app.tekit-a_b-c==/base.apk';
     const target = 'TEKIT_BRIDGE_TARGET_OK user=10 productVersion=3.0.0';
     const rejection = 'TEKIT_BRIDGE_VERSION_OK user=10 productVersion=3.0.0';
     const handshake = 'TEKIT_BRIDGE_HANDSHAKE_OK user=10 productVersion=3.0.0';
-    const steps = [target, rejection, handshake];
+    const install = 'TEKIT_BRIDGE_INSTALL_OK user=10 productVersion=3.0.0';
+    const steps = [target, rejection, install, handshake];
     const complete = steps.join('\r\r\n');
     const observationMarker = (phase) => `TEKIT_DAEMON_OBSERVATION_${phase}_OK user=10 productVersion=3.0.0`;
-    const verify = async (reply, { path = apk, bothUsers = false, observations = {} } = {}) => {
+    const verify = async (reply, {
+        path = apk, bothUsers = false, observations = {}, inventory = 'package:android', mainPath = `package:${apk}`,
+    } = {}) => {
         const calls = [];
         let bridgeRunning = false;
         await checkPrimaryHandshake(async (args) => {
             if (args[1] === 'pm') {
+                if (args[2] === 'list') {
+                    assert.deepEqual(args, ['shell', 'pm', 'list', 'packages', '--user', '0']);
+                    calls.push('inventory');
+                    return inventory;
+                }
+                if (args[4] === '0') {
+                    assert.deepEqual(args, ['shell', 'pm', 'path', '--user', '0', 'app.tekit']);
+                    calls.push('readback');
+                    return mainPath;
+                }
                 assert.deepEqual(args, ['shell', 'pm', 'path', '--user', profileUser, 'app.tekit']);
                 return `package:${path}`;
             }
@@ -370,7 +383,7 @@ test('requires target validation, version rejection and a handshake with the dep
             bridgeRunning = false;
             return reply;
         }, { profileUser, productVersion }, { bothUsers });
-        assert.deepEqual(calls, bothUsers ? ['bridge'] : ['OFFLINE', 'bridge', 'READY', 'WITHDRAWN']);
+        assert.deepEqual(calls, bothUsers ? ['bridge'] : ['inventory', 'OFFLINE', 'bridge', 'READY', 'WITHDRAWN', 'readback']);
     };
     await verify(`diagnostic\r\r\n${complete}\r\r\n`);
     const invalid = /Expected ordered bridge results/;
@@ -379,8 +392,12 @@ test('requires target validation, version rejection and a handshake with the dep
             await assert.rejects(verify(complete.replace(step, replacement)), invalid);
         }
     }
-    for (const order of [[rejection, target, handshake], [target, handshake, rejection]]) {
+    for (const order of [[rejection, target, install, handshake], [target, rejection, handshake, install]]) {
         await assert.rejects(verify(order.join('\n')), invalid);
+    }
+    await assert.rejects(verify(complete, { inventory: 'package:android\npackage:app.tekit' }), /installed for Main User/);
+    for (const mainPath of ['', 'package:/data/app/app.tekit-other/base.apk', `package:${apk}\npackage:/tmp/split.apk`]) {
+        await assert.rejects(verify(complete, { mainPath }), /share Primary's installed APK/);
     }
     for (const other of [apk.replace('app.tekit', 'other'), apk + '\npackage:/data/app/split.apk', '/tmp/base.apk']) {
         await assert.rejects(verify(complete, { path: other }), /one installed Primary base APK/);
@@ -396,12 +413,13 @@ test('requires target validation, version rejection and a handshake with the dep
             new RegExp(`Expected TEKIT_DAEMON_OBSERVATION_${phase}_OK`));
     }
     const users = 'TEKIT_BRIDGE_USERS_OK user=10 productVersion=3.0.0';
-    const afterRestart = `${complete}\n${users}`;
+    const resumed = [target, rejection, handshake].join('\n');
+    const afterRestart = `${resumed}\n${users}`;
     await verify(afterRestart, { bothUsers: true });
     await assert.rejects(verify(afterRestart), invalid);
     for (const reply of [
-        complete, `${users}\n${complete}`, `${afterRestart}\n${users}`,
-        `${complete}\n${users.replace('10', '0')}`, `${complete}\n${users.replace('3.0.0', '3.0.1')}`,
+        resumed, `${users}\n${resumed}`, `${afterRestart}\n${users}`, `${complete}\n${users}`,
+        `${resumed}\n${users.replace('10', '0')}`, `${resumed}\n${users.replace('3.0.0', '3.0.1')}`,
     ]) {
         await assert.rejects(verify(reply, { bothUsers: true }), invalid);
     }
@@ -912,7 +930,10 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     assert.throws(() => requireCrossProfileInstrumentationSuccess(vpnOutput, true, true), /tekitHostPreferences=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${hostPreferences} extra\r\n${vpnOutput}`, true, true),
         /tekitHostPreferences=passed/);
-    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${hostPreferences}\r\n${vpnOutput}`, true, true));
+    const hostInstall = 'INSTRUMENTATION_STATUS: tekitHostCompanionInstall=passed';
+    const withPreferences = `${hostPreferences}\r\n${vpnOutput}`;
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(withPreferences, true, true), /tekitHostCompanionInstall/);
+    assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(`${hostInstall}\r\n${withPreferences}`, true, true));
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
         /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\n${summary}`, true), /at least one/);
@@ -960,6 +981,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         disableReply = broadcastOk, offReply = off, restartReply = passingRestart, restartCode = 0, failure, stoppedAt,
         setupReply = passingSetup, removalReply = passingRemoval, homeRestartReply = passingHomeRestart,
         pendingReply = passingPending, connectionReply = passingConnection,
+        hostPendingReply = `${report('HostCompanionPending')}\r\n${setupTest}`,
     } = {}) {
         const start = ['shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
             ...(vpnSmoke ? ['-e', 'vpnSmoke', 'true'] : ['-e', 'profileAvailabilitySmoke', 'true']),
@@ -967,10 +989,11 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         ];
         const target = ['-e', 'class', testClass, 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner'];
         const reports = [
-            ...common, ...(vpnSmoke ? vpnReports : profileReports), ...(hostInstall ? ['HostPreferences'] : []),
+            ...common, ...(vpnSmoke ? vpnReports : profileReports), ...(hostInstall ? ['HostPreferences', 'HostCompanionInstall'] : []),
         ].filter((name) => !omitPrepared || name !== 'CompanionRestartPrepared');
         const initial = [...reports.map(report), passingTest].join('\r\n');
         const commands = [
+            ...(hostInstall ? [primaryRun('host record', setupClass, 'hostCompanionPending', hostPendingReply)] : []),
             ['initial', [...start, ...target], initial, testTimeout],
             ...(vpnSmoke ? [
                 ['force-stop', stop, '', 10_000],
@@ -1027,6 +1050,8 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         stoppedAt: 'first connection' });
     await exercise({ delayedTransitions: true });
     await exercise({ hostInstall: true });
+    await exercise({ hostInstall: true, hostPendingReply: passingPending,
+        failure: /tekitHostCompanionPending=passed/, stoppedAt: 'host record' });
     await exercise({ omitPrepared: true, failure: /tekitCompanionRestartPrepared=passed/, stoppedAt: 'initial' });
     await exercise({ onReply: `${on}${on}`, failure: /READ did not return a successful ordered result/,
         stoppedAt: 'read running' });
