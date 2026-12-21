@@ -6,14 +6,21 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.ui.AccessibilityHealth
 import java.io.Closeable
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -175,6 +182,66 @@ class PrimaryPreferenceSyncTest {
         assertTrue(connection.accept(earlier))
 
         assertEquals(latest, connection.synchronizedPreferences())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the page hides stale preferences and accessibility during a stalled refresh`() = runTest {
+        val original = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        for (updated in listOf(null, original.copy(autoActivation = true))) {
+            val live = PrimaryPreferenceSync { 0L }
+            val connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) { true }
+            assertTrue(connection.accept(original))
+            val seen = mutableListOf<Pair<CompanionStatusView, AccessibilityHealth>>()
+            val blockedRead = CompletableDeferred<Unit>()
+            var reads = 0
+            val refresh = backgroundScope.launch {
+                observeCompanionConnection(
+                    preferences = live.preferences,
+                    displayedStatus = { seen.lastOrNull()?.first ?: CompanionStatusView.Unavailable },
+                    showStatus = { view, health -> seen += view to health },
+                    readStatus = {
+                        val preferences = connection.synchronizedPreferences()
+                        val result = if (preferences != null) {
+                            CompanionStatusView.Ready(connection, preferences) to AccessibilityHealth.DISABLED
+                        } else {
+                            CompanionStatusView.Unavailable to AccessibilityHealth.UNAVAILABLE
+                        }
+                        reads++
+                        if (reads == 2) withContext(NonCancellable) { blockedRead.await() }
+                        result
+                    },
+                )
+            }
+            val ready = CompanionStatusView.Ready(connection, original) to AccessibilityHealth.DISABLED
+            val unavailable = CompanionStatusView.Unavailable to AccessibilityHealth.UNAVAILABLE
+            try {
+                runCurrent()
+                assertEquals(listOf(ready), seen)
+                advanceTimeBy(1_000L)
+                runCurrent()
+                assertEquals(2, reads)
+
+                if (updated == null) connection.close() else assertTrue(connection.accept(updated))
+                runCurrent()
+                assertEquals(listOf(ready, unavailable), seen)
+                assertEquals(2, reads)
+
+                blockedRead.complete(Unit)
+                runCurrent()
+                val expected = if (updated != null) {
+                    CompanionStatusView.Ready(connection, updated) to AccessibilityHealth.DISABLED
+                } else {
+                    unavailable
+                }
+                assertEquals(expected, seen.last())
+                assertEquals(1, seen.count { it == ready })
+                assertEquals(3, reads)
+            } finally {
+                refresh.cancel()
+                blockedRead.complete(Unit)
+            }
+        }
     }
 
     @Test

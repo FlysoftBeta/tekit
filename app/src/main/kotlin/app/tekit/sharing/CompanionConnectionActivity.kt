@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
+import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.ui.AccessibilityHealth
 import app.tekit.ui.DetailRow
 import app.tekit.ui.Hint
@@ -27,7 +28,10 @@ import app.tekit.ui.readAccessibilityHealth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -67,41 +71,39 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
     private fun stopRefresh() {
         refresh?.cancel()
         refresh = null
-        status = CompanionStatusView.Unavailable
-        accessibilityHealth = AccessibilityHealth.UNAVAILABLE
+        showStatus(CompanionStatusView.Unavailable, AccessibilityHealth.UNAVAILABLE)
     }
 
     private fun startRefresh() {
         stopRefresh()
         if (!foreground || mutating || !checkManagementAccess()) return
         refresh = lifecycleScope.launch {
-            runtime.livePrimaryPreferences.collectLatest { preferences ->
-                // The values wake the page. The view comes from the authorized connection.
-                if (preferences == null && status is CompanionStatusView.Ready) {
-                    status = CompanionStatusView.Unavailable
-                }
-                while (foreground) {
-                    val (next, health) = withContext(Dispatchers.IO) {
-                        val next = runtime.statusSharing.liveView()
-                        val health = if (next is CompanionStatusView.Ready) {
-                            readAccessibilityHealth(applicationContext)
-                        } else {
-                            AccessibilityHealth.UNAVAILABLE
-                        }
-                        next to health
-                    }
-                    if (!checkManagementAccess()) break
-                    status = if (next is CompanionStatusView.Ready && !next.connection.isLive()) {
-                        CompanionStatusView.Unavailable
-                    } else {
-                        next
-                    }
-                    accessibilityHealth = health
-                    // Local grant and service availability can change between sync replies.
-                    delay(REFRESH_MS)
-                }
-            }
+            observeCompanionConnection(
+                preferences = runtime.livePrimaryPreferences,
+                displayedStatus = { status },
+                showStatus = ::showStatus,
+                readStatus = ::readStatus,
+            )
         }
+    }
+
+    private fun showStatus(view: CompanionStatusView, health: AccessibilityHealth) {
+        status = view
+        accessibilityHealth = health
+    }
+
+    private suspend fun readStatus(): Pair<CompanionStatusView, AccessibilityHealth>? {
+        if (!foreground) return null
+        val result = withContext(Dispatchers.IO) {
+            val view = runtime.statusSharing.liveView()
+            val health = if (view is CompanionStatusView.Ready) {
+                readAccessibilityHealth(applicationContext)
+            } else {
+                AccessibilityHealth.UNAVAILABLE
+            }
+            view to health
+        }
+        return result.takeIf { checkManagementAccess() }
     }
 
     @Composable
@@ -145,11 +147,13 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
     }
 
     private fun openAccessibilitySettings(visible: CompanionStatusView.Ready) {
-        if (!foreground || status !== visible) return
+        if (!foreground || status !== visible || !visible.matches(runtime.livePrimaryPreferences.value)) return
         val connection = visible.connection
         lifecycleScope.launch {
             if (!withContext(Dispatchers.IO) { connection.hasCurrentGrant() }) return@launch
-            if (!foreground || status !== visible || !connection.isLive() || !checkManagementAccess()) return@launch
+            if (!foreground || status !== visible || !checkManagementAccess() ||
+                !visible.matches(runtime.livePrimaryPreferences.value)
+            ) return@launch
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } catch (failure: RuntimeException) {
@@ -186,8 +190,37 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
     }
 
     companion object {
-        private const val REFRESH_MS = 1_000L
-
         internal fun intent(context: Context): Intent = Intent(context, CompanionConnectionActivity::class.java)
     }
 }
+
+// Observe changes on the UI dispatcher even while collectLatest waits for canceled I/O.
+internal suspend fun observeCompanionConnection(
+    preferences: StateFlow<SharedPrimaryPreferences?>,
+    displayedStatus: () -> CompanionStatusView,
+    showStatus: (CompanionStatusView, AccessibilityHealth) -> Unit,
+    readStatus: suspend () -> Pair<CompanionStatusView, AccessibilityHealth>?,
+) {
+    preferences.onEach { current ->
+        val displayed = displayedStatus()
+        if (displayed is CompanionStatusView.Ready && !displayed.matches(current)) {
+            showStatus(CompanionStatusView.Unavailable, AccessibilityHealth.UNAVAILABLE)
+        }
+    }.conflate().collectLatest {
+        while (true) {
+            val (next, health) = readStatus() ?: break
+            if (next is CompanionStatusView.Ready && !next.matches(preferences.value)) {
+                showStatus(CompanionStatusView.Unavailable, AccessibilityHealth.UNAVAILABLE)
+            } else {
+                showStatus(next, health)
+            }
+            // Local grant and service availability can change between sync replies.
+            delay(REFRESH_MS)
+        }
+    }
+}
+
+private fun CompanionStatusView.Ready.matches(current: SharedPrimaryPreferences?): Boolean =
+    preferences == current && connection.isLive()
+
+private const val REFRESH_MS = 1_000L
