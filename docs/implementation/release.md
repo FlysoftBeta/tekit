@@ -57,7 +57,7 @@ The [packager](../../tools/release/package.js) runs these steps in order.
 
 1. Run `gradlew.bat :app:assembleRelease` by default. Read the application ID and the first APK entry's filename from `app/build/outputs/apk/release/output-metadata.json`. Require `versionName = tekit` and `versionCode = 110` in that metadata.
 2. Stage the APK and verify it with `apksigner`. Require exactly one signer. Use `keytool` to read the configured keystore alias and compare its certificate's SHA-256 fingerprint with the APK signer's fingerprint.
-3. Read `productVersion` from the signed APK's `assets/tekit-version.properties`. Require exactly one copy of the asset with a version matching `[A-Za-z0-9][A-Za-z0-9._+-]*`. Check that the APK DEX contains the `BEGIN PRIVATE KEY` marker.
+3. Read `productVersion` from the signed APK's `assets/tekit-version.properties`. Require exactly one copy of the asset. The version has three decimal components (`major.minor.patch`), each either zero or a positive integer without leading zeros. Check that the APK DEX contains the `BEGIN PRIVATE KEY` marker.
 4. Generate the host Rewriter's built-in response data and stage the boot suite and PEM. Set `../../cert/iflytek.pem` as the certificate path in the staged Rewriter example and configuration module. Check that the staged installer defaults to `update/tekit.apk`, that the Rewriter example and default both resolve to `cert/iflytek.pem`, and that the staged files outside the APK contain no `develop/tmp` references. [Mock generator](../../boot/scripts/build-mocks.js) · [Rewriter example](../../boot/config.example/rewriter.json) · [Rewriter configuration module](../../boot/rewriter/config.js)
 5. Write the package README and checksum manifest, then create the archive. Check its required entries and the single `boot/config.example/` directory. Extract the archive and verify its inner manifest. Write the archive checksum and generate the Gitee volumes and their manifest.
 
@@ -97,6 +97,23 @@ The staged boot suite includes runtime directories, examples, and documentation.
 
 Each packaging run recreates the staging, extraction, and volume directories. In the output directory it removes matching release files (`tekit*.zip`, `tekit*.apk`, `tekit*.tar.zst`, and numbered `tekit*.tar.zst` volumes) and rewrites the outer `SHA256SUMS`. Edit the packager or its source templates to change the generated README, files, or checksum coverage.
 
+### Check the package with Primary's update reader
+
+Run the [release package test](../../app/src/test/kotlin/app/tekit/primary/update/ReleasePackageTest.kt) from the project root after packaging. It reads the complete archive and the numbered volumes through Primary's update reader. Both streams must match the signed APK's size, SHA-256, MD5 and signer. The test also checks the package identity, Android version and embedded product version against the current build.
+
+```powershell
+$env:TEKIT_RELEASE_DIR = (Resolve-Path -LiteralPath 'develop/release/out').Path
+$env:TEKIT_RELEASE_APK = (Resolve-Path -LiteralPath 'app/build/outputs/apk/release/app-release.apk').Path
+try {
+  .\gradlew.bat :app:testDebugUnitTest --rerun --no-build-cache
+  if ($LASTEXITCODE) { throw 'Release package verification failed' }
+} finally {
+  Remove-Item Env:TEKIT_RELEASE_DIR, Env:TEKIT_RELEASE_APK
+}
+```
+
+Both paths must be absolute. With both variables unset, the JVM suite skips this artifact check. The packager verifies the reference APK signature with `apksigner`. The JVM test checks that Primary can read the same APK from each distribution format.
+
 <a id="同步版本与准备发布"></a>
 
 ## Prepare a release
@@ -108,7 +125,7 @@ After [building and packaging](#build-and-package), run the following from the p
 ```powershell
 $outDir = 'develop/release/out'
 $checksum = (Get-Content -Raw "$outDir/SHA256SUMS").Trim()
-$entry = [regex]::Match($checksum, '^(?<sha256>[a-f0-9]{64})  (?<archive>tekit-(?<productVersion>[A-Za-z0-9][A-Za-z0-9._+-]*)-110\.tar\.zst)$')
+$entry = [regex]::Match($checksum, '^(?<sha256>[a-f0-9]{64})  (?<archive>tekit-(?<productVersion>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})-110\.tar\.zst)$')
 if (!$entry.Success) { throw 'Invalid release checksum manifest' }
 $archive = Join-Path $outDir $entry.Groups['archive'].Value
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $entry.Groups['sha256'].Value) {
