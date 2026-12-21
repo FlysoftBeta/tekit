@@ -40,13 +40,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.tekit.primary.apps.MainUserCatalogue
 import app.tekit.primary.apps.OutsideApp
+import app.tekit.primary.apps.OutsideInstallObservation
 import app.tekit.primary.apps.ProfileApp
 import app.tekit.primary.apps.ProfileApps
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.primary.apps.outsideAppsOf
 import app.tekit.primary.apps.systemAppsOf
-import app.tekit.protocol.MdmApps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,7 +63,8 @@ internal fun AppsScreen(
     onOpenStatus: () -> Unit,
 ) {
     val tabStates = rememberSaveableStateHolder()
-    val catalogue = apps.catalogue
+    val readback = apps.readback
+    val catalogue = readback?.catalogue
     Column(Modifier.fillMaxSize()) {
         AppsTabRow(tab = apps.tab, onSelect = apps::selectTab)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -72,7 +74,7 @@ internal fun AppsScreen(
                 }
                 AppsTab.OUTSIDE -> OutsideAppsScreen(
                     snapshot = snapshot,
-                    catalogue = catalogue,
+                    readback = readback,
                     loading = apps.loading,
                     error = apps.loadError,
                     busy = apps.busy || apps.busySystemPackages.isNotEmpty(),
@@ -232,7 +234,7 @@ private fun ProfileAppsScreen() {
 @Composable
 private fun OutsideAppsScreen(
     snapshot: PrimarySnapshot,
-    catalogue: MdmApps?,
+    readback: MainUserCatalogue?,
     loading: Boolean,
     error: String?,
     busy: Boolean,
@@ -242,11 +244,11 @@ private fun OutsideAppsScreen(
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onOpenStatus: () -> Unit,
 ) {
-    val packages = remember(catalogue, snapshot.state) { outsideAppsOf(catalogue, snapshot.state) }
+    val packages = remember(readback, snapshot.state) { outsideAppsOf(readback, snapshot.state) }
     val alwaysRun = snapshot.state.config.alwaysRunApps
-    var confirmUninstall by remember(catalogue) { mutableStateOf<OutsideApp?>(null) }
-    var confirmDelete by remember(catalogue) { mutableStateOf<OutsideApp?>(null) }
-    val enabled = snapshot.daemonReady && catalogue != null && !busy
+    var confirmUninstall by remember(readback) { mutableStateOf<OutsideApp?>(null) }
+    var confirmDelete by remember(readback) { mutableStateOf<OutsideApp?>(null) }
+    val enabled = snapshot.daemonReady && readback?.catalogue != null && !busy
     PageContent {
         DaemonNotice(snapshot.daemonReady, onOpenStatus)
         if (loading) Hint(stringResource(R.string.apps_reading))
@@ -314,16 +316,15 @@ private fun OutsideAppRow(
     onUninstall: () -> Unit,
     onDeleteRegistration: () -> Unit,
 ) {
-    val observed = app.catalogue
-    val version = observed?.installedVersionCode
-    val installation = when {
-        observed != null && version != null -> stringResource(
+    val observed = app.installation
+    val installation = when (observed) {
+        is OutsideInstallObservation.Installed -> stringResource(
             R.string.apps_system_version_value,
-            observed.installedVersionName.orEmpty(),
-            version,
+            observed.version.name,
+            observed.version.code,
         )
-        observed != null -> stringResource(R.string.apps_not_installed)
-        else -> stringResource(R.string.apps_outside_install_unknown)
+        OutsideInstallObservation.Absent -> stringResource(R.string.apps_not_installed)
+        OutsideInstallObservation.Unknown -> stringResource(R.string.apps_outside_install_unknown)
     }
     val registration = stringResource(
         when (app.hasRegistration) {
@@ -342,12 +343,12 @@ private fun OutsideAppRow(
                 FilterChip(
                     selected = alwaysRun,
                     onClick = { onAlwaysRun(!alwaysRun) },
-                    enabled = enabled && (alwaysRun || version != null),
+                    enabled = enabled && (alwaysRun || observed is OutsideInstallObservation.Installed),
                     label = { Text(stringResource(R.string.apps_always_run)) },
                 )
                 TextButton(
                     onClick = onUninstall,
-                    enabled = enabled && (version != null || app.trackedInstall),
+                    enabled = enabled && app.canUninstall,
                 ) { Text(stringResource(R.string.apps_uninstall)) }
                 TextButton(onClick = onDeleteRegistration, enabled = enabled && app.hasRegistration != false) {
                     Text(stringResource(R.string.apps_delete_registration))

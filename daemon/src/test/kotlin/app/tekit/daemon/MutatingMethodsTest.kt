@@ -23,6 +23,7 @@ class MutatingMethodsTest {
             Methods.DisplayConfirm.name to true,
             Methods.DisplayCancel.name to true,
             Methods.IflyLogin.name to false,
+            Methods.PackageVersions.name to false,
             Methods.MdmApps.name to false,
             Methods.MdmRowWrite.name to true,
             Methods.MdmRowDelete.name to true,

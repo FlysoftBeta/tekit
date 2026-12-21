@@ -35,6 +35,7 @@ class CompanionMethodsTest {
             Methods.DisplayConfirm.name to false,
             Methods.DisplayCancel.name to false,
             Methods.IflyLogin.name to false,
+            Methods.PackageVersions.name to false,
             Methods.MdmApps.name to false,
             Methods.MdmRowWrite.name to false,
             Methods.MdmRowDelete.name to false,

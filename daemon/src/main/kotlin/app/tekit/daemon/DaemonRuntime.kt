@@ -18,6 +18,7 @@ import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
+import app.tekit.daemon.system.PackageVersionHandlers
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
@@ -161,6 +162,7 @@ internal class DaemonRuntime {
         ) { method ->
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
         }
+        PackageVersionHandlers { mainScope.packages }.register(handlers)
         MdmHandlers(this).register(handlers)
         MdmAppHandlers(this).register(handlers)
         AppListHandlers(this).register(server)

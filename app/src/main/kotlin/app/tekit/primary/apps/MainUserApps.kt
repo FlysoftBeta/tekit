@@ -8,12 +8,13 @@ import app.tekit.primary.PrimaryState
 import app.tekit.primary.mdm.ApiClient
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.InstallFile
-import app.tekit.protocol.MdmApps
+import app.tekit.protocol.InstalledPackageVersion
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
+import app.tekit.protocol.PackageVersionsParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.InstallClaim
@@ -34,12 +35,10 @@ internal class MainUserApps(
     private val onPendingInstallsChanged: () -> Unit,
 ) {
     /** Reads the Main User version for an install preview. */
-    suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation =
-        try {
-            daemonSession.client.call(Methods.MdmApps, Unit).observeOutsideInstall(packageName)
-        } catch (_: RpcException) {
-            OutsideInstallObservation.Unknown
-        }
+    suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation {
+        val attachment = daemonSession.readyAttachment() ?: return OutsideInstallObservation.Unknown
+        return daemonSession.clientFor(attachment).observeOutsideInstall(packageName)
+    }
 
     suspend fun installOutside(
         prepared: PreparedInstall,
@@ -126,18 +125,31 @@ internal class MainUserApps(
     }
 
     /** Reads the catalogue and settles claimed versions observed in Main User. */
-    suspend fun refreshCatalogue(): MdmApps? {
+    suspend fun refreshCatalogue(): MainUserCatalogue? {
         val attachment = daemonSession.readyAttachment() ?: return null
         val daemon = daemonSession.clientFor(attachment)
-        val catalogue = withContext(Dispatchers.IO) { readCatalogue(daemon) }
-        return catalogue.takeIf { daemon.isAvailable() }
+        val readback = withContext(Dispatchers.IO) { readCatalogue(daemon) }
+        return readback.takeIf { daemon.isAvailable() }
     }
 
-    private suspend fun readCatalogue(daemon: DaemonClient): MdmApps =
+    private suspend fun readCatalogue(daemon: DaemonClient): MainUserCatalogue? =
         PackageOperations.withLock {
-            val catalogue = daemon.call(Methods.MdmApps, Unit)
-            if (!daemon.isAvailable()) return@withLock catalogue
-            val confirmed = catalogue.confirmedClaims(record.state.installClaims)
+            val catalogueResult = try {
+                Result.success(daemon.call(Methods.MdmApps, Unit))
+            } catch (failure: RpcException) {
+                if (!daemon.isAvailable()) throw failure
+                Result.failure(failure)
+            }
+            val missing = record.state.outsideAppPackages().filterTo(mutableSetOf(), String::isOutsidePackageName)
+            catalogueResult.getOrNull()?.apps?.forEach { missing.remove(it.row.packageName) }
+            val versions = mutableMapOf<String, InstalledPackageVersion?>()
+            for (batch in missing.chunked(PackageVersionsParams.MAX_PACKAGES)) {
+                if (!daemon.isAvailable()) return@withLock null
+                versions.putAll(daemon.readPackageVersions(batch))
+            }
+            val readback = MainUserCatalogue(catalogueResult, versions)
+            val confirmed = readback.confirmedClaims(record.state.installClaims)
+            if (!daemon.isAvailable()) return@withLock null
             if (confirmed.isNotEmpty()) {
                 val confirmedPackages = confirmed.map { it.packageName }
                 record.persistPackageChange("已读到域外安装版本，但无法保存本地安装结果") { state ->
@@ -148,7 +160,7 @@ internal class MainUserApps(
                 }
                 clearPendingInstalls(confirmedPackages)
             }
-            catalogue
+            readback
         }
 
     private fun clearPendingInstalls(packages: List<String>) {
@@ -261,11 +273,6 @@ internal fun PrimaryState.settleOutsideInstall(claim: InstallClaim, installed: M
     } catch (failure: RuntimeException) {
         throw OutsideInstallRecordException(failure)
     }
-}
-
-internal fun MdmApps.confirmedClaims(claims: List<InstallClaim>): Set<InstallClaim> {
-    val installed = apps.associate { it.row.packageName to it.installedVersionCode }
-    return claims.filterTo(mutableSetOf()) { installed[it.packageName] == it.versionCode.toLong() }
 }
 
 /**

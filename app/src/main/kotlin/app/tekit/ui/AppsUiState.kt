@@ -12,9 +12,9 @@ import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.apps.InstallPackageException
 import app.tekit.primary.apps.MainUserApps
+import app.tekit.primary.apps.MainUserCatalogue
 import app.tekit.primary.apps.SystemApp
 import app.tekit.primary.mdm.PrimaryCatalogue
-import app.tekit.protocol.MdmApps
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
@@ -79,14 +79,14 @@ internal class AppsUiState(
     var tab by mutableStateOf(AppsTab.MINE)
         private set
 
-    var catalogue by mutableStateOf<MdmApps?>(null)
+    var readback by mutableStateOf<MainUserCatalogue?>(null)
         private set
 
     var loading by mutableStateOf(false)
         private set
 
-    var loadError by mutableStateOf<String?>(null)
-        private set
+    private var refreshError by mutableStateOf<String?>(null)
+    val loadError: String? get() = readback?.catalogueFailure?.describe() ?: refreshError
 
     /** System packages with a row action in progress. */
     var busySystemPackages by mutableStateOf<Set<String>>(emptySet())
@@ -97,9 +97,9 @@ internal class AppsUiState(
 
     fun onDaemonSessionChanged(generation: Long?) {
         loadGeneration++
-        catalogue = null
+        readback = null
         loading = false
-        loadError = null
+        refreshError = null
         busySystemPackages = emptySet()
         if (generation != null) loadCatalogue()
     }
@@ -125,7 +125,7 @@ internal class AppsUiState(
         @StringRes uncertain: Int,
         operation: suspend () -> Unit,
     ) {
-        if (catalogue == null || busy || busySystemPackages.isNotEmpty()) return
+        if (readback?.catalogue == null || busy || busySystemPackages.isNotEmpty()) return
         busy = true
         scope.launch {
             try {
@@ -157,24 +157,24 @@ internal class AppsUiState(
     }
 
     /**
-     * Reads the OEM catalogue through the daemon. A reply whose read was superseded by a newer read
-     * or by a disconnect is dropped instead of replacing the current list.
+     * Reads the OEM catalogue and supplemental Outside Apps versions. Only the latest read in the
+     * current daemon session can update the displayed state.
      */
     fun loadCatalogue() {
         val generation = ++loadGeneration
-        catalogue = null
+        readback = null
         loading = true
-        loadError = null
+        refreshError = null
         // Start on the caller so the refresh pins the ready session for this request.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val loaded = mainUserApps.refreshCatalogue() ?: return@launch
-                if (generation == loadGeneration) catalogue = loaded
+                if (generation == loadGeneration) readback = loaded
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 if (generation == loadGeneration) {
-                    loadError = failure.describe()
+                    refreshError = failure.describe()
                 }
             } finally {
                 if (generation == loadGeneration) loading = false
@@ -204,7 +204,7 @@ internal class AppsUiState(
             showMessage(NEEDS_DAEMON)
             return
         }
-        if (catalogue == null || busy || packageName in busySystemPackages) return
+        if (readback?.catalogue == null || busy || packageName in busySystemPackages) return
         busy = true
         busySystemPackages = busySystemPackages + packageName
         scope.launch {

@@ -14,8 +14,6 @@ object Methods {
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
 
-    /** The one-shot undo of the VPN state after the App turns the desired VPN off. */
-
     val SystemStartActivity = Method("system.startActivity", StartActivityParams.serializer(), Unit.serializer())
     val SystemReboot = Method("system.reboot", Unit.serializer(), Unit.serializer())
     val SystemStop = Method("system.stop", Unit.serializer(), Unit.serializer())
@@ -31,6 +29,13 @@ object Methods {
     val DisplayCancel = Method("display.cancel", Unit.serializer(), Unit.serializer())
 
     val IflyLogin = Method("ifly.login", Unit.serializer(), IflyLoginState.serializer())
+
+    /** Main User package observations independent of OEM catalogue registration. */
+    val PackageVersions = Method(
+        "packages.versions",
+        PackageVersionsParams.serializer(),
+        app.tekit.protocol.PackageVersions.serializer(),
+    )
 
     /** The catalogue read by the system-app store; it carries the installed package facts too. */
     val MdmApps =

@@ -607,7 +607,7 @@ function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
     requireInstrumentationReports(output, 'Profile install', confirmedInstall
         ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed', 'tekitInstallRecreation=passed']
         : ['tekitProfileInstall=blockedByPolicy', 'tekitOfflineUi=passed', 'tekitFilesDock=passed',
-            'tekitFloatingDock=passed']);
+            'tekitFloatingDock=passed', 'tekitOutsideActions=passed']);
 }
 
 function requireNoMainUserTestPackages(output, additionalPackages = []) {
@@ -1040,7 +1040,7 @@ async function run(options, controller) {
                 { serial, userdataDirectory, signal: controller.signal, env });
             let checks = '';
             if (confirmedInstall) checks = ' and install confirmation';
-            else if (installFixture) checks = ', install policy rejection and offline Apps and Dock';
+            else if (installFixture) checks = ', install policy rejection, offline Apps and Dock, and Outside Apps actions';
             else if (options.vpnSmoke) checks = ', status sharing and VPN';
             else if (testApk) checks = ' and status sharing';
             else if (options.lockedPreflight) checks = ' and locked deployment rejection';

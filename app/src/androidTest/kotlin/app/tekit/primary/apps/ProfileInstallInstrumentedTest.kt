@@ -62,7 +62,9 @@ import org.junit.rules.Timeout
 
 class ProfileInstallInstrumentedTest {
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(120)
+    val timeout: Timeout = Timeout.seconds(
+        if (InstrumentationRegistry.getArguments().getString("profileInstallSmoke") == "true") 150L else 120L,
+    )
 
     @Test
     @Suppress("DEPRECATION")
@@ -193,7 +195,12 @@ class ProfileInstallInstrumentedTest {
                 prepared.close()
             }
 
-            val filesDockSource = if (mode == "true") assertOfflineUi(app, UiDevice.getInstance(instrumentation)) else null
+            val filesDockSource = if (mode == "true") {
+                val device = UiDevice.getInstance(instrumentation)
+                val dockSource = assertOfflineUi(app, device)
+                assertOutsideAppsActions(app, device, fixtureUri, prepared.base)
+                dockSource
+            } else null
 
             assertFalse("The profile install smoke finished with a Daemon connection", DaemonRegistry.isConnected())
             if (stageUnreadablePrimary) UnreadablePrimaryFixture(app).stage()
@@ -207,6 +214,7 @@ class ProfileInstallInstrumentedTest {
                     putString("tekitFilesDock", "passed")
                     putString("tekitFilesDockSource", checkNotNull(filesDockSource))
                     putString("tekitFloatingDock", "passed")
+                    putString("tekitOutsideActions", "passed")
                 }
                 if (stageUnreadablePrimary) putString(UnreadablePrimaryFixture.STATUS, "staged")
             })

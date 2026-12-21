@@ -672,7 +672,7 @@ class PrimaryDaemonSessionTest {
 
             val current = async(start = CoroutineStart.UNDISPATCHED) { apps.refreshCatalogue() }
             daemon.next(Methods.MdmApps).success(Methods.MdmApps, installed)
-            assertEquals(installed, current.await())
+            assertEquals(installed, current.await()?.catalogue)
             val settled = saved.copy(managedApps = listOf(packageName), installClaims = emptyList())
             assertEquals(settled, record.state)
             assertEquals(settled, AppStateCodec.decode(file.readText()))

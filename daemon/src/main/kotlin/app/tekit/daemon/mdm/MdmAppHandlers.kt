@@ -1,10 +1,10 @@
 package app.tekit.daemon.mdm
 
 import app.tekit.daemon.DaemonRuntime
-import app.tekit.daemon.system.Packages
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.InstalledPackageVersion
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.MdmRow
@@ -30,26 +30,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     private fun apps(): MdmApps {
         val packages = runtime.mainScope.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-        return MdmAppCatalog.apps(runtime.mdmCatalog.queryAll()) { packageName ->
-            installedVersion(packages, packageName)
-        }
-    }
-
-    /** The installed version of [packageName]; an absent package counts as not installed. */
-    private fun installedVersion(packages: Packages, packageName: String): InstalledVersion? {
-        val info = try {
-            packages.getPackageInfo(packageName, 0)
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) {
-                return null
-            }
-            throw failure
-        }
-        return InstalledVersion(
-            versionCode = info.longVersionCode,
-            versionName = info.versionName?.takeIf { it.isNotBlank() }
-                ?: info.longVersionCode.toString(),
-        )
+        return MdmAppCatalog.apps(runtime.mdmCatalog.queryAll(), packages::findInstalledVersion)
     }
 
     private fun writeRow(row: MdmRow) {
@@ -119,9 +100,6 @@ internal class MdmRowOperations(
     }
 }
 
-/** One installed package version as `mdm.apps` reports it. */
-internal data class InstalledVersion(val versionCode: Long, val versionName: String)
-
 /**
  * The pure `mdm.apps` view: catalogue rows folded to one per package and paired with the installed
  * version, if any.
@@ -133,7 +111,7 @@ internal data class InstalledVersion(val versionCode: Long, val versionName: Str
 internal object MdmAppCatalog {
     const val MAX_APPS = 1024
 
-    fun apps(rows: List<MdmRow>, installed: (String) -> InstalledVersion?): MdmApps {
+    fun apps(rows: List<MdmRow>, installed: (String) -> InstalledPackageVersion?): MdmApps {
         val deduplicated = distinct(rows)
         val truncated = deduplicated.size > MAX_APPS
         val listed = if (truncated) deduplicated.subList(0, MAX_APPS) else deduplicated

@@ -9,6 +9,21 @@ import org.junit.Test
 
 class MdmAppsTest {
     @Test
+    fun packageVersionsRetainExplicitAbsenceWithoutACatalogueRow() {
+        val query = PackageVersionsParams(listOf("com.example.present", "com.example.absent"))
+        val request = WireJson.json.encodeToJsonElement(PackageVersionsParams.serializer(), query)
+        assertEquals(query, Methods.PackageVersions.decodeParams(request))
+        val reply = PackageVersions(
+            mapOf(
+                "com.example.present" to InstalledPackageVersion(4_294_967_410L, "1.3"),
+                "com.example.absent" to null,
+            ),
+        )
+        val text = WireJson.json.encodeToString(Methods.PackageVersions.result, reply)
+        assertEquals(reply, WireJson.json.decodeFromString(Methods.PackageVersions.result, text))
+    }
+
+    @Test
     fun catalogueRoundTripsWithInstalledFacts() {
         val value = MdmApps(
             apps = listOf(

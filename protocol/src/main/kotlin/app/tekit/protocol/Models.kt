@@ -164,6 +164,20 @@ data class MdmInstalled(
 @Serializable
 data class PackageParams(val packageName: String)
 
+@Serializable
+data class PackageVersionsParams(val packageNames: List<String>) {
+    companion object {
+        const val MAX_PACKAGES = 128
+    }
+}
+
+@Serializable
+data class InstalledPackageVersion(val versionCode: Long, val versionName: String)
+
+/** Each requested Main User package has one entry. A null value confirms absence. */
+@Serializable
+data class PackageVersions(val versions: Map<String, InstalledPackageVersion?>)
+
 /** One `dataList` element of the OEM application list. [source] is written to `APP_INFO.TYPE`. */
 @Serializable
 data class AppListEntry(

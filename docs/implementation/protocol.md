@@ -203,6 +203,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `display.confirm` | `Unit` | `Unit` | `call` | Main User | Yes | Primary |
 | `display.cancel` | `Unit` | `Unit` | `call` | Main User | Yes | Primary |
 | `ifly.login` | `Unit` | `IflyLoginState` | `call` | OEM login Provider | No | Primary |
+| `packages.versions` | `PackageVersionsParams` | `PackageVersions` | `call` | Main User package service | No | Primary |
 | `mdm.apps` | `Unit` | `MdmApps` | `call` | Catalogue and Main User package services | No | Primary |
 | `mdm.rowWrite` | `MdmRow` | `Unit` | `call` | Catalogue | Yes | Primary |
 | `mdm.rowDelete` | `PackageParams` | `Unit` | `call` | Catalogue | Yes | Primary |
@@ -223,6 +224,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 
 ### Operation ownership
 
+- `packages.versions` accepts 1 to 128 distinct, nonblank names in `packageNames`, excluding `app.tekit`. The `versions` map contains each requested name. Its value is either an `InstalledPackageVersion` with a 64-bit `versionCode` and `versionName`, or `null` when Android confirms absence. A failed read leaves the result unknown.
 - `mdm.apps` reports `MdmApp.installedVersionCode` as a nullable 64-bit integer. `mdm.install` reports `MdmInstalled.versionCode` as a 64-bit integer. Both carry Android's full installed version. Catalogue and request targets use 32-bit integers. [Catalogue readback](mdm.md#catalogue-readback-and-app-lists)
 - `update.install` replaces `app.tekit` in Daemon's fixed Managed Profile using exactly one APK descriptor. The request carries Android metadata `versionCode = 110` and `versionName = "tekit"` and must match the installed Primary's signer. Daemon verifies the installed APK's signer, Android version, size and digest before scheduling a restart from its installed path. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)

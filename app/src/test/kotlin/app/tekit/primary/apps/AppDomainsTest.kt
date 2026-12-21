@@ -7,6 +7,7 @@ import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.ipc.StreamedFile
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.InstalledPackageVersion
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.RpcException
@@ -31,14 +32,14 @@ class AppDomainsTest {
         val catalogue = MdmApps(listOf(observed), truncated = false)
         val state = AppState(mdmScope = listOf("example"))
 
-        val app = outsideAppsOf(catalogue, state).single()
-        assertEquals(fullVersion, app.catalogue?.installedVersionCode)
+        val app = outsideAppsOf(MainUserCatalogue(Result.success(catalogue)), state).single()
         assertEquals(
             OutsideInstallObservation.Installed(PackageVersion("1.3", fullVersion)),
-            catalogue.observeOutsideInstall("example"),
+            app.installation,
         )
         assertEquals(true, app.hasRegistration)
         assertEquals(false, app.trackedInstall)
+        assertTrue(app.canUninstall)
         assertEquals(emptyList<SystemApp>(), systemAppsOf(catalogue, state))
     }
 
@@ -50,27 +51,44 @@ class AppDomainsTest {
             installClaims = listOf(InstallClaim("pending", 3, 1)),
         )
         val catalogue = MdmApps(emptyList(), truncated = false)
-        val apps = outsideAppsOf(catalogue, state)
+        val apps = outsideAppsOf(MainUserCatalogue(Result.success(catalogue)), state)
         assertEquals(listOf("installed", "pending"), apps.map(OutsideApp::packageName))
         apps.forEach { app ->
             assertEquals(true, app.trackedInstall)
             assertEquals(false, app.hasRegistration)
-            assertNull(app.catalogue)
+            assertEquals(OutsideInstallObservation.Unknown, app.installation)
         }
         assertFalse(apps[0].installPending)
         assertTrue(apps[1].installPending)
         assertNull(outsideAppsOf(null, state).first().hasRegistration)
-        assertNull(outsideAppsOf(catalogue.copy(truncated = true), state).first().hasRegistration)
+        val truncated = MainUserCatalogue(Result.success(catalogue.copy(truncated = true)))
+        assertNull(outsideAppsOf(truncated, state).first().hasRegistration)
     }
 
     @Test
     fun registrationRemainsVisibleAfterTheRemotePackageIsAbsent() {
         val observed = MdmApp(row("example"), installedVersionCode = null, installedVersionName = null)
         val state = AppState(mdmScope = listOf("example"))
-        val app = outsideAppsOf(MdmApps(listOf(observed), truncated = false), state).single()
+        val app = outsideAppsOf(MainUserCatalogue(Result.success(MdmApps(listOf(observed)))), state).single()
         assertEquals(true, app.hasRegistration)
-        assertEquals(observed, app.catalogue)
-        assertNull(app.catalogue?.installedVersionCode)
+        assertEquals(OutsideInstallObservation.Absent, app.installation)
+        assertFalse(app.canUninstall)
+    }
+
+    @Test
+    fun installedVersionForAnOmittedRowDoesNotGrantUninstallForScopeAlone() {
+        val packageName = "example"
+        val readback = MainUserCatalogue(
+            Result.success(MdmApps(emptyList(), truncated = true)),
+            mapOf(packageName to InstalledPackageVersion(7L, "1.7")),
+        )
+        val state = AppState(mdmScope = listOf(packageName))
+        val app = outsideAppsOf(readback, state).single()
+
+        assertEquals(OutsideInstallObservation.Installed(PackageVersion("1.7", 7L)), app.installation)
+        assertNull(app.hasRegistration)
+        assertFalse(app.canUninstall)
+        assertTrue(outsideAppsOf(readback, state.copy(managedApps = listOf(packageName))).single().canUninstall)
     }
 
     @Test
@@ -172,13 +190,12 @@ class AppDomainsTest {
     }
 
     @Test
-    fun aFreshCatalogueObservationControlsRegistration() {
-        val row = row("example")
-        val absent = MdmApps(listOf(MdmApp(row))).observeOutsideInstall("example")
-        val matching = MdmApps(listOf(MdmApp(row, 7))).observeOutsideInstall("example")
-        val conflicting = MdmApps(listOf(MdmApp(row, 6))).observeOutsideInstall("example")
-        val higher = MdmApps(listOf(MdmApp(row, 0x1_0000_0007L))).observeOutsideInstall("example")
-        val unknown = MdmApps(emptyList()).observeOutsideInstall("example")
+    fun aFreshVersionObservationControlsRegistration() {
+        val absent = OutsideInstallObservation.Absent
+        val matching = OutsideInstallObservation.Installed(PackageVersion("1.7", 7L))
+        val conflicting = OutsideInstallObservation.Installed(PackageVersion("1.6", 6L))
+        val higher = OutsideInstallObservation.Installed(PackageVersion("higher", 0x1_0000_0007L))
+        val unknown = OutsideInstallObservation.Unknown
 
         requireOutsideRegistrationVersion(absent, 7, acceptUnknownVersion = false)
         requireOutsideRegistrationVersion(matching, 7, acceptUnknownVersion = false)
@@ -249,10 +266,9 @@ class AppDomainsTest {
             truncated = true,
         )
 
-        assertEquals(
-            setOf(observed),
-            catalogue.confirmedClaims(listOf(observed, catalogueVersion, uninstalled, unlisted, higher)),
-        )
+        val readback = MainUserCatalogue(Result.success(catalogue))
+        val claims = listOf(observed, catalogueVersion, uninstalled, unlisted, higher)
+        assertEquals(setOf(observed), readback.confirmedClaims(claims))
     }
 
     private fun row(packageName: String): app.tekit.protocol.MdmRow =

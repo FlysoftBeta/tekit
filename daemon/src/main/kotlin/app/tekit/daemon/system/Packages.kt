@@ -11,6 +11,7 @@ import android.content.pm.VersionedPackage
 import android.os.Build
 import android.os.RemoteException
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.InstalledPackageVersion
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.util.concurrent.CountDownLatch
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class Packages(
     private val manager: IPackageManager,
     private val userId: Int,
-) {
+) : PackageVersionLookup {
     fun getPackageUid(packageName: String, flags: Int = 0): Int {
         requirePackageName(packageName)
         val uid = binderCall("look up the uid of $packageName") {
@@ -59,6 +60,15 @@ internal class Packages(
     }
 
     fun versionCode(packageName: String): Long = getPackageInfo(packageName).longVersionCode
+
+    override fun readInstalledVersion(packageName: String): InstalledPackageVersion {
+        val info = getPackageInfo(packageName)
+        val versionCode = info.longVersionCode
+        return InstalledPackageVersion(
+            versionCode = versionCode,
+            versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
+        )
+    }
 
     /**
      * The packages the supplied package service knows for this wrapper's user. The App supplies
@@ -234,6 +244,18 @@ internal class Packages(
     private companion object {
         const val CALLING_PACKAGE = "android"
         const val UNINSTALL_TIMEOUT_SECONDS = 60L
+    }
+}
+
+internal fun interface PackageVersionLookup {
+    fun readInstalledVersion(packageName: String): InstalledPackageVersion
+
+    /** A null result means the package service reported the package absent. */
+    fun findInstalledVersion(packageName: String): InstalledPackageVersion? = try {
+        readInstalledVersion(packageName)
+    } catch (failure: RpcException) {
+        if (failure.code != ErrorCode.NOT_FOUND) throw failure
+        null
     }
 }
 

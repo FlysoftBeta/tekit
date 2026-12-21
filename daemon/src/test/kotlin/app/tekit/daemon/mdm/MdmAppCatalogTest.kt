@@ -1,6 +1,7 @@
 package app.tekit.daemon.mdm
 
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.InstalledPackageVersion
 import app.tekit.protocol.MdmRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,7 +65,7 @@ class MdmAppCatalogTest {
 
     @Test
     fun pairsTheInstalledVersion() {
-        val installed = InstalledVersion(versionCode = 4_294_967_410L, versionName = "7.0")
+        val installed = InstalledPackageVersion(versionCode = 4_294_967_410L, versionName = "7.0")
 
         val app = MdmAppCatalog.apps(listOf(row("com.example.one", 114))) { installed }.apps.single()
 

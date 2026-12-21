@@ -9,6 +9,7 @@ import app.tekit.primary.apps.persistPackageChange
 import app.tekit.primary.apps.requireOutsideRegistrationVersion
 import app.tekit.primary.apps.toMdmRow
 import app.tekit.primary.apps.withPackage
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
@@ -24,12 +25,9 @@ internal class PrimaryCatalogue(
         PackageOperations.withLock {
             prepared.requireOutsideCompatible()
             val row = prepared.base.toMdmRow()
-            val catalogue = daemon.call(Methods.MdmApps, Unit)
-            requireOutsideRegistrationVersion(
-                catalogue.observeOutsideInstall(row.packageName),
-                row.versionCode,
-                acceptUnknownVersion,
-            )
+            val observation = daemon.observeOutsideInstall(row.packageName)
+            if (!daemon.isAvailable()) throw RpcException(ErrorCode.DISCONNECTED, "daemon session changed")
+            requireOutsideRegistrationVersion(observation, row.versionCode, acceptUnknownVersion)
             val wasScoped = row.packageName in record.state.mdmScope
             record.persistPackageChange("无法保存域外目录登记范围") { state ->
                 state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))

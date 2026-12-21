@@ -938,7 +938,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
     await exercise({ restartCode: 1, failure: /Companion restart instrumentation exited with 1/, stoppedAt: 'restart' });
 });
 
-test('requires the install result and the corresponding uninstall or offline UI checks', () => {
+test('requires the install result and the corresponding uninstall or offline UI and Outside Apps checks', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     for (const [confirmed, result, otherResult] of [
         [false, 'blockedByPolicy', 'confirmedByUser'],
@@ -962,6 +962,8 @@ test('requires the install result and the corresponding uninstall or offline UI 
             complete = `INSTRUMENTATION_STATUS: tekitFilesDock=passed\r\n${complete}`;
             assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, false), /tekitFloatingDock/);
             complete = `INSTRUMENTATION_STATUS: tekitFloatingDock=passed\r\n${complete}`;
+            assert.throws(() => requireProfileInstallInstrumentationSuccess(complete, false), /tekitOutsideActions/);
+            complete = `INSTRUMENTATION_STATUS: tekitOutsideActions=passed\r\n${complete}`;
         }
         assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(complete, confirmed));
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);
