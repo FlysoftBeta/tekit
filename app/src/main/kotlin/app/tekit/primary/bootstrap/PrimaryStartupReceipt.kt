@@ -61,11 +61,11 @@ internal object PrimaryStartupReceipt {
     }
 
     @Synchronized
-    fun read(request: String, userId: Int, versionCode: Int, now: Long): Outcome? {
+    fun read(request: String, userId: Int, productVersion: String, now: Long): Outcome? {
         val entry = current ?: return null
         val completion = entry.completion ?: return null
         if (entry.released || request != entry.owner.token || now >= completion.expiryMillis ||
-            !PrimaryStartupRequest.matches(request, userId, versionCode)
+            !PrimaryStartupRequest.matches(request, userId, productVersion)
         ) return null
         // Preparation failure is terminal for the token. A ready receipt belongs to the foreground window.
         if (completion.outcome == Outcome.READY && completion.publishedBy !== entry.owner) return null

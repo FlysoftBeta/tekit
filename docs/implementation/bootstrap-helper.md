@@ -45,7 +45,7 @@ Install source authorization lets Primary request installation. Android decides 
 
 ## Primary readiness
 
-Bootstrap launches `SettingsActivity` in the selected profile with a request tied to that user ID and the APK version. The external Activity entry requires `android.permission.DUMP`. The explicit Intent uses `NEW_TASK`, `CLEAR_TOP` and `SINGLE_TOP`. [Android 9 Activity Manager call](../primitives/09-system-context.md#android-9-的-adb-shell-调用)
+Bootstrap launches `SettingsActivity` in the selected profile with a request tied to that user ID and Bootstrap's compiled product version. Primary checks the product version at launch and when serving a receipt. This distinguishes releases that share the fixed Android package metadata. The external Activity entry requires `android.permission.DUMP`. The explicit Intent uses `NEW_TASK`, `CLEAR_TOP` and `SINGLE_TOP`. [Android 9 Activity Manager call](../primitives/09-system-context.md#android-9-的-adb-shell-调用)
 
 Bootstrap shares a 30-second deadline between launch and receipt. It waits for the matching receipt when Android starts the Activity, brings its task forward, delivers the Intent to the top instance or queues the launch during a temporary app switch restriction. Other results fail deployment with the component, target user and Activity Manager result. [Startup implementation](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryStartup.kt) · [Receipt contract](protocol.md#bootstrap-回执)
 

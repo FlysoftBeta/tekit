@@ -47,7 +47,7 @@ class PrimaryStartupProviderInstrumentedTest {
         // This AVD runs the app in user 0. The receipt models a separate Primary user.
         assertEquals(0, currentUserId())
         val primaryUser = 10
-        val version = BuildConfig.VERSION_CODE
+        val version = BuildConfig.PRODUCT_VERSION
         val request = PrimaryStartupRequest.newToken(primaryUser, version)
         val command = "content call --uri $provider --method ${Endpoints.PRIMARY_STARTUP_METHOD} --arg $request"
 

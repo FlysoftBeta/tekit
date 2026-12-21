@@ -17,9 +17,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 /** Starts Primary Settings in the work profile and awaits this launch's outcome. */
-internal class PrimaryStartup(private val userId: Int, private val versionCode: Int) {
+internal class PrimaryStartup(private val userId: Int) {
     fun open(appConfigBase64: String? = null) {
-        val request = PrimaryStartupRequest.newToken(userId, versionCode)
+        val request = PrimaryStartupRequest.newToken(userId, BuildConfig.PRODUCT_VERSION)
         val provider = ShellProvider(Endpoints.PRIMARY_STARTUP_AUTHORITY, userId)
         val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "primary-startup").apply { isDaemon = true }

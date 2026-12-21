@@ -50,7 +50,7 @@ class PrimaryStartupProvider : ContentProvider() {
         val outcome = PrimaryStartupReceipt.read(
             request,
             currentUserId(),
-            BuildConfig.VERSION_CODE,
+            BuildConfig.PRODUCT_VERSION,
             SystemClock.elapsedRealtime(),
         )
         val resultKey = when (outcome) {

@@ -71,7 +71,7 @@ internal class PrimaryDeployment(
                 appConfigBase64?.let {
                     Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
                 }
-                PrimaryStartup(primary.userId, versionCode).open(appConfigBase64)
+                PrimaryStartup(primary.userId).open(appConfigBase64)
                 requireWakeLock()
                 val installedApk = verifyInstalledPrimary(primary.userId)
                 val receipt = installedApk.deploymentReceipt(primary, stagedApkSha256)

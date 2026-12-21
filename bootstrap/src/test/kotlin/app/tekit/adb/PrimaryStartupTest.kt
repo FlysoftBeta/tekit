@@ -8,7 +8,7 @@ import org.junit.Test
 class PrimaryStartupTest {
     private val component = "app.tekit/.SettingsActivity"
     private val userId = 10
-    private val request = "fda8f352-7590-4033-8ea2-69de138aba32:10:110"
+    private val request = "fda8f352-7590-4033-8ea2-69de138aba32:10:3.0.0"
 
     @Test
     fun acceptsDispatchOrADeferredAppSwitch() {
@@ -31,12 +31,9 @@ class PrimaryStartupTest {
     }
 
     @Test
-    fun rejectsInvalidProfileUserIdsAndVersions() {
+    fun rejectsInvalidProfileUserIds() {
         for (user in listOf(-1, Endpoints.USER_ID, Endpoints.MAX_USER_ID + 1)) {
-            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(user, 1).open() }
-        }
-        for (version in listOf(-1, 0)) {
-            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(userId, version).open() }
+            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(user).open() }
         }
     }
 
@@ -74,9 +71,10 @@ class PrimaryStartupTest {
 
     @Test
     fun rejectsAbsentOrMismatchedStartupTokens() {
-        val otherRequest = "ec03d11a-e117-4e06-9908-faba37e8463c:10:110"
+        val otherRequest = "ec03d11a-e117-4e06-9908-faba37e8463c:10:3.0.0"
+        val otherVersion = "${request.substringBeforeLast(':')}:3.0.1"
         for (field in listOf(Endpoints.PRIMARY_STARTUP_RECEIPT, Endpoints.PRIMARY_STARTUP_PREPARATION_FAILED)) {
-            for (token in listOf(null, otherRequest)) {
+            for (token in listOf(null, otherRequest, otherVersion)) {
                 val failure = assertThrows(BootstrapFailure::class.java) {
                     requirePrimaryStartupReady(setOf(field), request, userId) { token }
                 }

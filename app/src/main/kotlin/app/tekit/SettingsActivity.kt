@@ -40,6 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [MainActivity] opens it from the launcher.
  */
 class SettingsActivity : ManagementGatedActivity() {
+    private var acceptedIntent: Intent? = null
     private var preparation: Job? = null
     private var startupRequest: PrimaryStartupReceipt.Request? = null
     private var readyRequest by mutableStateOf<PrimaryStartupReceipt.Request?>(null)
@@ -50,7 +51,10 @@ class SettingsActivity : ManagementGatedActivity() {
         val tekit = application as TekitApplication
         enableEdgeToEdge()
         val runtime = tekit.primaryRuntime
-        acceptInstallerIntent(intent, runtime, savedInstanceState)
+        if (!acceptInstallerIntent(intent, runtime, savedInstanceState)) {
+            finish()
+            return
+        }
         setContent {
             TekitTheme {
                 if (settingsReady) {
@@ -79,7 +83,10 @@ class SettingsActivity : ManagementGatedActivity() {
     }
 
     override fun onProductNewIntent(intent: Intent) {
-        acceptInstallerIntent(intent, (application as TekitApplication).primaryRuntime)
+        if (!acceptInstallerIntent(intent, (application as TekitApplication).primaryRuntime)) {
+            // Keep the accepted intent available for recreation after the management gate sets the new intent.
+            setIntent(acceptedIntent)
+        }
     }
 
     override fun onProductAccessLost() {
@@ -101,10 +108,15 @@ class SettingsActivity : ManagementGatedActivity() {
         }
     }
 
-    private fun acceptInstallerIntent(intent: Intent?, runtime: PrimaryRuntime, saved: Bundle? = null) {
-        val token = intent?.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
-            PrimaryStartupRequest.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
+    private fun acceptInstallerIntent(intent: Intent?, runtime: PrimaryRuntime, saved: Bundle? = null): Boolean {
+        val token = if (intent?.hasExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST) == true) {
+            intent.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
+                PrimaryStartupRequest.matches(it, currentUserId(), BuildConfig.PRODUCT_VERSION)
+            } ?: return false
+        } else {
+            null
         }
+        acceptedIntent = intent
         // A recreated window can acknowledge the request it saved.
         val request = token?.takeIf { saved == null || saved.getString(STATE_STARTUP_TOKEN) == it }?.let {
             PrimaryStartupReceipt.begin(it, SystemClock.elapsedRealtime(), saved?.getLong(STATE_STARTUP_DEADLINE))
@@ -114,7 +126,7 @@ class SettingsActivity : ManagementGatedActivity() {
         preparation?.cancel()
         readyRequest = null
         preparationError = null
-        val installerConfig = token?.let { intent.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
+        val installerConfig = token?.let { intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
         // A new installer request can reach an already visible Settings window.
         if (token != null) settingsReady = false
         preparation = lifecycleScope.launch {
@@ -126,6 +138,7 @@ class SettingsActivity : ManagementGatedActivity() {
             settingsReady = error == null
             if (settingsReady) readyRequest = request
         }
+        return true
     }
 
     private suspend fun acknowledgeStartup(request: PrimaryStartupReceipt.Request) {

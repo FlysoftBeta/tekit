@@ -12,61 +12,58 @@ class PrimaryStartupRequestTest {
     private val uuid = "4e910e7a-b88e-46ba-abe6-ac40ac362567"
 
     @Test
-    fun generatesMatchableTokensAtTheUserAndVersionBoundaries() {
-        for ((userId, versionCode) in listOf(1 to 1, Endpoints.MAX_USER_ID to Int.MAX_VALUE)) {
-            val token = PrimaryStartupRequest.newToken(userId, versionCode)
+    fun generatesMatchableTokensAtTheUserBoundaries() {
+        for ((userId, productVersion) in listOf(1 to "0.0.0", Endpoints.MAX_USER_ID to "2147483648.0.12")) {
+            val token = PrimaryStartupRequest.newToken(userId, productVersion)
             val nonce = UUID.fromString(token.substringBefore(':'))
             assertEquals(4, nonce.version())
             assertEquals(2, nonce.variant())
-            assertEquals("$nonce:$userId:$versionCode", token)
-            assertTrue(PrimaryStartupRequest.matches(token, userId, versionCode))
+            assertEquals("$nonce:$userId:$productVersion", token)
+            assertTrue(PrimaryStartupRequest.matches(token, userId, productVersion))
         }
     }
 
     @Test
     fun generatesDistinctTokensForTheSameTarget() {
-        assertNotEquals(PrimaryStartupRequest.newToken(10, 110), PrimaryStartupRequest.newToken(10, 110))
+        assertNotEquals(PrimaryStartupRequest.newToken(10, "3.0.0"), PrimaryStartupRequest.newToken(10, "3.0.0"))
     }
 
     @Test
-    fun rejectsOutOfRangeTargetsForGenerationAndMatching() {
-        val invalidTargets = listOf(
-            -1 to 1,
-            Endpoints.USER_ID to 1,
-            (Endpoints.MAX_USER_ID + 1) to 1,
-            10 to 0,
-            10 to -1,
-        )
-        for ((userId, versionCode) in invalidTargets) {
+    fun rejectsInvalidTargetsForGenerationAndMatching() {
+        val invalidUsers = listOf(-1, Endpoints.USER_ID, Endpoints.MAX_USER_ID + 1)
+        val invalidVersions = listOf("", "110", "3.0", "3.0.0.0", "03.0.0", "3.00.0", "3.0.01", "3.0.0-rc.1")
+        val invalidTargets = invalidUsers.map { it to "3.0.0" } + invalidVersions.map { 10 to it }
+        for ((userId, productVersion) in invalidTargets) {
             assertThrows(IllegalArgumentException::class.java) {
-                PrimaryStartupRequest.newToken(userId, versionCode)
+                PrimaryStartupRequest.newToken(userId, productVersion)
             }
-            assertFalse(PrimaryStartupRequest.matches("$uuid:$userId:$versionCode", userId, versionCode))
+            assertFalse(PrimaryStartupRequest.matches("$uuid:$userId:$productVersion", userId, productVersion))
         }
     }
 
     @Test
     fun matchesOnlyTheEncodedUserAndVersion() {
-        val token = "$uuid:10:110"
-        assertTrue(PrimaryStartupRequest.matches(token, 10, 110))
-        assertFalse(PrimaryStartupRequest.matches(token, 11, 110))
-        assertFalse(PrimaryStartupRequest.matches(token, 10, 109))
+        val token = "$uuid:10:3.0.0"
+        assertTrue(PrimaryStartupRequest.matches(token, 10, "3.0.0"))
+        assertFalse(PrimaryStartupRequest.matches(token, 11, "3.0.0"))
+        assertFalse(PrimaryStartupRequest.matches(token, 10, "3.0.1"))
     }
 
     @Test
     fun rejectsNonCanonicalTokens() {
         val invalid = listOf(
-            "arbitrary:10:110",
-            "${uuid.uppercase()}:10:110",
-            "${uuid.replace("-46ba-", "-16ba-")}:10:110",
-            "${uuid.replace("-abe6-", "-cbe6-")}:10:110",
-            "$uuid:010:110",
-            "$uuid:10:0110",
-            "$uuid:10:110:extra",
-            "$uuid:10:110\n",
+            "arbitrary:10:3.0.0",
+            "${uuid.uppercase()}:10:3.0.0",
+            "${uuid.replace("-46ba-", "-16ba-")}:10:3.0.0",
+            "${uuid.replace("-abe6-", "-cbe6-")}:10:3.0.0",
+            "$uuid:010:3.0.0",
+            "$uuid:10:03.0.0",
+            "$uuid:10:110",
+            "$uuid:10:3.0.0:extra",
+            "$uuid:10:3.0.0\n",
         )
         for (token in invalid) {
-            assertFalse(token, PrimaryStartupRequest.matches(token, 10, 110))
+            assertFalse(token, PrimaryStartupRequest.matches(token, 10, "3.0.0"))
         }
     }
 }

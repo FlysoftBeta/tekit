@@ -71,7 +71,7 @@ object ManagedProfileSmokeMain {
         if (scenario == UNREADABLE_STATE) {
             val userId = ProvisionedProfile(platform).requireExistingProfile()
             try {
-                PrimaryStartup(userId, fixture.longVersionCode.toInt()).open()
+                PrimaryStartup(userId).open()
                 error("Primary reported readiness with an unreadable product record")
             } catch (failure: BootstrapFailure) {
                 if (failure.message != "Primary in user $userId could not prepare its product record") {
@@ -112,7 +112,7 @@ object ManagedProfileSmokeMain {
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
             }
         } else {
-            PrimaryStartup(created.userId, deployment.versionCode).open()
+            PrimaryStartup(created.userId).open()
             println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
             val reinstalled = deployment.deploy(
                 // Applying the default config on reinstall would turn autoActivation back on.

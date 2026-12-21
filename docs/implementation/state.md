@@ -61,7 +61,7 @@ Schema `3` is the supported version and the upgrade table is empty. The upgrade 
 
 ### Installer configuration
 
-Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. After loading the record, Primary considers the payload only when `installerConfigPending` is `true`. A record with the field omitted is ineligible even if all its configuration values match the defaults.
+Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and compiled product version. An explicit request for a different target leaves the pending configuration untouched. After loading the record, Primary considers the payload only when `installerConfigPending` is `true`. A record with the field omitted is ineligible even if all its configuration values match the defaults.
 
 [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. A valid payload replaces `config`, with omitted fields filled from `AppConfig` defaults. An absent, empty, or invalid payload keeps the current configuration. Primary logs invalid input.
 

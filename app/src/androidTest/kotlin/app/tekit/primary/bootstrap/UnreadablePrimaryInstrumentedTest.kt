@@ -108,7 +108,12 @@ class UnreadablePrimaryInstrumentedTest {
     private fun verifyMalformedRecord(app: TekitApplication, fixture: UnreadablePrimaryFixture, saved: ByteArray) {
         try {
             fixture.assertMalformedRecord()
-            val request = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+            val mismatched = mismatchedVersionRequest()
+            withSettings(app, mismatched) { settings ->
+                assertTrue("A mismatched launch must finish without preparing Settings", settings.isFinishing)
+                assertNull(readOutcome(mismatched))
+            }
+            val request = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.PRODUCT_VERSION)
             withSettings(app, request) {
                 val error = settingsError(app, "无法解析 ${AppStateStore.FILE_NAME}")
                 assertTrue("Settings must explain preservation", error.contains("原文件已保留"))
@@ -124,7 +129,7 @@ class UnreadablePrimaryInstrumentedTest {
 
     private fun verifyTransientReadRecovery(app: TekitApplication, fixture: UnreadablePrimaryFixture, saved: ByteArray) {
         val runtime = app.primaryRuntime
-        val failedRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+        val failedRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.PRODUCT_VERSION)
         val readErrorPrefix = "读取或初始化 ${AppStateStore.FILE_NAME} 失败"
         try {
             fixture.assertTransientReadBlock()
@@ -141,7 +146,7 @@ class UnreadablePrimaryInstrumentedTest {
 
         val expected = AppStateCodec.decodeCurrentRecord(saved)
         val expectedPreferences = checkNotNull(expected.toSharedPrimaryPreferences())
-        val readyRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
+        val readyRequest = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.PRODUCT_VERSION)
         withSettings(app, readyRequest) { settings ->
             awaitReceipt(readyRequest)
             assertNull("The new request must withdraw the preparation failure", readOutcome(failedRequest))
@@ -149,17 +154,28 @@ class UnreadablePrimaryInstrumentedTest {
             assertEquals(expectedPreferences, runtime.sharedPrimaryPreferences)
             assertFalse("Primary must clear the load error", runtime.lastError.orEmpty().startsWith(readErrorPrefix))
 
-            val replacement = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.VERSION_CODE)
-            val intent = Intent(app, SettingsActivity::class.java)
-                .putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, replacement)
-            var superseded: PrimaryStartupReceipt.Outcome? = READY
+            val mismatched = mismatchedVersionRequest()
             instrumentation.runOnMainSync {
-                instrumentation.callActivityOnNewIntent(settings, intent)
+                instrumentation.callActivityOnNewIntent(settings, startupIntent(app, mismatched))
+            }
+            assertEquals("A mismatched request must leave the ready receipt active", READY, readOutcome(readyRequest))
+            assertNull(readOutcome(mismatched))
+
+            val replacement = PrimaryStartupRequest.newToken(currentUserId(), BuildConfig.PRODUCT_VERSION)
+            val legacy = "${replacement.substringBeforeLast(':')}:${BuildConfig.VERSION_CODE}"
+            var superseded: PrimaryStartupReceipt.Outcome? = READY
+            var retainedToken: String? = null
+            instrumentation.runOnMainSync {
+                instrumentation.callActivityOnNewIntent(settings, startupIntent(app, replacement))
                 superseded = readOutcome(readyRequest)
+                instrumentation.callActivityOnNewIntent(settings, startupIntent(app, legacy))
+                retainedToken = settings.intent.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)
             }
             assertNull("The new request must withdraw the previous receipt immediately", superseded)
+            assertEquals("An invalid request must preserve the intent for window recreation", replacement, retainedToken)
             awaitReceipt(replacement)
             assertNull("The superseded request must stay withdrawn", readOutcome(readyRequest))
+            assertNull(readOutcome(legacy))
             assertEquals(expectedPreferences, runtime.sharedPrimaryPreferences)
             fixture.assertRestoredRecord(saved)
         }
@@ -187,8 +203,7 @@ class UnreadablePrimaryInstrumentedTest {
     }
 
     private fun withSettings(app: TekitApplication, request: String, verify: (SettingsActivity) -> Unit) {
-        val intent = Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
+        val intent = startupIntent(app, request).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val settings = instrumentation.startActivitySync(intent) as SettingsActivity
         try {
             verify(settings)
@@ -197,8 +212,16 @@ class UnreadablePrimaryInstrumentedTest {
         }
     }
 
+    private fun startupIntent(app: TekitApplication, request: String): Intent =
+        Intent(app, SettingsActivity::class.java).putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request)
+
+    private fun mismatchedVersionRequest(): String {
+        val otherVersion = if (BuildConfig.PRODUCT_VERSION == "0.0.0") "0.0.1" else "0.0.0"
+        return PrimaryStartupRequest.newToken(currentUserId(), otherVersion)
+    }
+
     private fun readOutcome(request: String): PrimaryStartupReceipt.Outcome? =
-        PrimaryStartupReceipt.read(request, currentUserId(), BuildConfig.VERSION_CODE, SystemClock.elapsedRealtime())
+        PrimaryStartupReceipt.read(request, currentUserId(), BuildConfig.PRODUCT_VERSION, SystemClock.elapsedRealtime())
 
     private companion object {
         const val SETTINGS_TIMEOUT_MS = 8_000L
