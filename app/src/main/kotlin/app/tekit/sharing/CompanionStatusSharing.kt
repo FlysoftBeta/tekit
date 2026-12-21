@@ -88,12 +88,21 @@ internal class CompanionStatusSharing(
         attempt: IncomingStatusApproval,
         stillAccepting: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        if (approval != null || !stillAccepting() || !access.companionAllowed() || settings.contains(REVOKING)) {
+        if (approval != null || !stillAccepting() || !access.companionAllowed() ||
+            grant.userId != access.managedProfileUser
+        ) {
             return@synchronized false
         }
         val previous = access.recordedUri(GRANT)
         if (previous != null && access.parseQualifiedUri(previous) != null && isPersisted(previous)) return@synchronized false
-        if (grant.userId != access.managedProfileUser) return@synchronized false
+        val pendingRelease = access.recordedUri(REVOKING)
+        if (pendingRelease != null) {
+            if (pendingRelease == uri || access.parseQualifiedUri(pendingRelease) == null ||
+                !isReadable(uri, grant) || !stillAccepting() || !revokeRecordedGrant(pendingRelease)
+            ) return@synchronized false
+            if (!access.companionAllowed() || !isReadable(uri, grant)) return@synchronized false
+        }
+        if (!stillAccepting()) return@synchronized false
         approval = attempt
         check(settings.edit().putString(GRANT, uri.toString()).commit())
         resolver.takePersistableUriPermission(uri, STATUS_READ)

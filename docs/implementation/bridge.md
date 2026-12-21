@@ -114,7 +114,9 @@ A `true` reply confirms dispatch. A `false` reply leaves the session intact, for
 
 ### Revocation and recovery
 
-Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline, then withdraws the matching live session before revoking the URI permission. This clears Companion's reported accessibility binding and the session ID used by the VPN. Primary retains the installation record. Companion moves the URI to a pending release record and clears its live snapshot before releasing the persisted permission. Either side can retry the release using the retained record.
+Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline, then withdraws the matching live session before revoking the URI permission. This clears Companion's reported accessibility binding and the session ID used by the VPN. Primary retains the installation record.
+
+Companion moves the URI to `incoming_revoking` and clears its live snapshot before releasing the persisted permission. If the process stops during cleanup, the next valid handoff for a different URI finishes that release first. Companion checks the selected profile, management authority, read permission and deadline again before saving the new URI. A failed release leaves the handoff disconnected. [CompanionStatusSharing](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt)
 
 The persisted URI can open the bridge again after process death or when the selected profile and management authority return. Both app processes must have started with valid local roles. Restoring the pointer lets an existing Primary serve requests again. A process that started with `UNSUPPORTED` has no runtime and shows reinstall guidance. To resume using Primary's preferences, Companion must sync successfully on the new connection.
 

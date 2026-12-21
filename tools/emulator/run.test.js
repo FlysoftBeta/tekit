@@ -876,6 +876,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const binding = 'INSTRUMENTATION_STATUS: tekitLiveAccessibilityBinding=passed';
     const singleQuery = 'INSTRUMENTATION_STATUS: tekitSingleHandoffQuery=passed';
     const revokeDuringSync = 'INSTRUMENTATION_STATUS: tekitRevokeDuringSync=passed';
+    const pendingRelease = 'INSTRUMENTATION_STATUS: tekitCompanionReleasePending=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileSession}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitSaveDuringSync=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
@@ -891,6 +892,9 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         [profileChecks, commonReports, ordinaryOutput].join('\r\n'), false),
         /tekitRevokeDuringSync=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        [profileChecks, revokeDuringSync, commonReports, ordinaryOutput].join('\r\n'), false),
+        /tekitCompanionReleasePending=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${liveRestart}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitVpnOwners=passed/);
@@ -905,7 +909,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         `${vpnSession}\r\n${vpnTraffic}\r\n${lifetime}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionRestartPrepared=passed/);
     for (const [vpn, scenario] of [
-        [false, [profileChecks, revokeDuringSync].join('\r\n')],
+        [false, [profileChecks, revokeDuringSync, pendingRelease].join('\r\n')],
         [true, vpnChecks],
     ]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),
@@ -950,7 +954,7 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
     const vpnReports = ['VpnSmoke', 'LiveProfileRestart', 'VpnOwners', 'VpnTraffic', 'CompanionSessionLifetime',
         'CompanionRestartPrepared'];
     const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture',
-        'LiveAccessibilityBinding', 'SingleHandoffQuery', 'RevokeDuringSync'];
+        'LiveAccessibilityBinding', 'SingleHandoffQuery', 'RevokeDuringSync', 'CompanionReleasePending'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
     const setupClass = 'app.tekit.sharing.SetupConnectionInstrumentedTest';
     const setupTest = passingTest.replace(testClass, setupClass);
@@ -995,8 +999,8 @@ test('checks Settings handoff and Home reset across Primary restart or restarts 
         const commands = [
             ...(hostInstall ? [primaryRun('host record', setupClass, 'hostCompanionPending', hostPendingReply)] : []),
             ['initial', [...start, ...target], initial, testTimeout],
+            ['force-stop', stop, '', 10_000],
             ...(vpnSmoke ? [
-                ['force-stop', stop, '', 10_000],
                 ...(delayedTransitions ? [['waiting for disconnect', broadcast('READ'),
                     on.replace('connected=false', 'connected=true')]] : []),
                 ['read running', broadcast('READ'), onReply],

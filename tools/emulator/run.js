@@ -595,7 +595,7 @@ function requireCrossProfileInstrumentationSuccess(output, vpnSmoke, hostInstall
             'tekitCompanionSessionLifetime=passed', 'tekitCompanionRestartPrepared=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed', 'tekitSaveDuringSync=passed',
             'tekitHomeGesture=passed', 'tekitLiveAccessibilityBinding=passed', 'tekitSingleHandoffQuery=passed',
-            'tekitRevokeDuringSync=passed'];
+            'tekitRevokeDuringSync=passed', 'tekitCompanionReleasePending=passed'];
     requireInstrumentationReports(output, 'Cross-profile smoke', [
         ...required, 'tekitStatusReader=passed', 'tekitVpnPointer=passed', 'tekitLivePreferenceSync=passed',
         'tekitConnectCompanion=passed', 'tekitDockForwarding=passed', 'tekitCompanionInstallRecord=passed',
@@ -817,6 +817,7 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
     }
     const test = await instrument('Status sharing');
     requireCrossProfileInstrumentationSuccess(test, vpnSmoke, hostInstall);
+    await requireAdb(['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'], adbTimeout);
     if (!vpnSmoke) {
         await runPrimary('SetupConnectionInstrumentedTest', 'setupConnectionSmoke', [
             'tekitSetupConnection=passed', 'tekitDockSessionLoss=passed',
@@ -854,7 +855,6 @@ async function runCrossProfileSmoke(adb, profileUser, { vpnSmoke, hostInstall, t
         throw new Error(`Expected Primary VPN ${expected}. Received ${actual}`);
     };
 
-    await requireAdb(['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'], adbTimeout);
     await awaitPrimaryVpnState('wanted=true readiness=READY service=Running connected=false');
     await requestPrimary('DISABLE');
     await awaitPrimaryVpnState('wanted=false readiness=INACTIVE service=Stopped connected=false');

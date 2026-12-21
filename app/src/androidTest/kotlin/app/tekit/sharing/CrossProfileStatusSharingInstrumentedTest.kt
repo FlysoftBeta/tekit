@@ -451,6 +451,21 @@ class CrossProfileStatusSharingInstrumentedTest {
             putString("tekitConnectCompanion", "passed")
             if (vpnSmoke != null) putString("tekitCompanionSessionLifetime", "passed")
         })
+        if (profileAvailabilitySmokeEnabled) {
+            // Stage the record left when Android has released the grant and local cleanup is interrupted.
+            val settings = ProfileStatusAccess(app).settings
+            val pendingReleaseKey = "incoming_revoking"
+            assertFalse("Companion still has a pending grant release", settings.contains(pendingReleaseKey))
+            assertTrue(
+                "Could not persist Companion's pending grant release",
+                settings.edit().putString(pendingReleaseKey, secondUri.toString()).commit(),
+            )
+            assertEquals(secondUri.toString(), settings.getString(pendingReleaseKey, null))
+            assertFalse("Companion still has an incoming grant record", settings.contains("incoming"))
+            assertTrue("Android still holds a status grant for Companion", statusGrants(profileUser).isEmpty())
+            assertNull("Companion still has a connection", companionSharing.currentConnection())
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitCompanionReleasePending", "passed") })
+        }
         if (vpnSmoke != null) prepareCompanionRestart(profileUser, vpnSmoke, savedPreferences)
     }
 
