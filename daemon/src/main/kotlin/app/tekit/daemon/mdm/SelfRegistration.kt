@@ -5,10 +5,8 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
 
 /**
- * tekit's own `APP_INFO` row. The row is derived from the build metadata of the current installation
- * and is asserted before the OEM catalogue can decide the package is unlisted. The metadata comes
- * from the Managed Primary session or from an installation's build facts; the row needs no
- * Companion session. The target package stays the main-user `app.tekit`.
+ * Companion setup writes tekit's `APP_INFO` row from the attached Primary session before the OEM
+ * catalogue can decide that the Main User's `app.tekit` package is unlisted.
  *
  * Only the row write lives here. The install whitelist and the mdmservice catalogue refresh are
  * separate primitives: the whitelist belongs to the framework install primitive and the refresh is
@@ -63,43 +61,15 @@ internal object SelfRegistration {
         .randomOrNull()
         ?.let { candidate -> candidate.name to candidate.type }
 
-    /** The display identity borrowed from the current rows of [catalog]. */
-    fun borrowDisplayIdentity(catalog: MdmCatalog): Pair<String, Int>? =
-        borrowDisplayIdentity(catalog.queryAll())
-
-    /**
-     * Builds the self row from [metadata], derives the borrowed display identity through [borrow]
-     * and upserts it through [upsert]. The row write itself does not depend on a Companion session.
-     */
-    fun write(
-        metadata: SelfMetadata,
-        borrow: () -> Pair<String, Int>?,
-        upsert: (MdmRow) -> Unit,
-    ): MdmRow {
-        val row = row(metadata, borrow())
-        upsert(row)
-        return row
+    fun assert(session: AppSession, catalog: MdmCatalog) {
+        val metadata = SelfMetadata(
+            versionCode = session.versionCode,
+            versionName = session.versionName,
+            signature = session.signature,
+            md5 = session.md5,
+            size = session.size,
+        )
+        val borrowed = borrowDisplayIdentity(catalog.queryAll())
+        catalog.upsert(row(metadata, borrowed))
     }
-
-    /**
-     * Builds the self row from [metadata] and upserts it. The identity is borrowed after the
-     * catalogue has been read, so a row is never borrowed from tekit's own previous entry.
-     */
-    fun assert(metadata: SelfMetadata, catalog: MdmCatalog): MdmRow = write(
-        metadata = metadata,
-        borrow = { borrowDisplayIdentity(catalog) },
-        upsert = { row -> catalog.upsert(row) },
-    )
-
-    /** Builds the self row from an attached App session and upserts it. */
-    fun assert(session: AppSession, catalog: MdmCatalog): MdmRow =
-        assert(metadata(session), catalog)
-
-    fun metadata(session: AppSession): SelfMetadata = SelfMetadata(
-        versionCode = session.versionCode,
-        versionName = session.versionName,
-        signature = session.signature,
-        md5 = session.md5,
-        size = session.size,
-    )
 }

@@ -112,7 +112,7 @@ Cleanup uses the captured services to restore the resources changed during the a
 
 `FrameworkInstall` validates install requests, coordinates registration, and uses one Android package installer session for a base APK and its splits in the specified user. The install path verifies file sizes and digests, the commit result, and the installed version. Uninstall waits up to 60 seconds. An absent package counts as success and pending user confirmation maps to `PERMISSION_DENIED`. [Install primitive](../primitives/03-install.md)
 
-`SelfRegistration` manages the tekit self row. Companion setup, catalogue list application with Companion installed, and Companion removal each own their applicable catalogue changes and refreshes. [MDM operation contracts](mdm.md)
+Companion setup uses `SelfRegistration` to write the `app.tekit` row. Companion removal deletes the row. Catalogue review and Apply exclude `app.tekit`. [MDM operation contracts](mdm.md)
 
 `update.install` uses the Primary session's installer and package service with the install allowlist. Daemon validates the candidate against Primary's signer and the fixed Android package metadata. It confirms the installed version code, version name, signer, size and digest before scheduling a restart from the installed APK. If an install or scheduling error occurs, Daemon schedules recovery from that path only when the same exact APK can be confirmed by readback. The RPC reports the original failure. [Primary update](installation.md#tekit-self-update)
 

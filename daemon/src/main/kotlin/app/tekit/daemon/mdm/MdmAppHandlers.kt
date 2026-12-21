@@ -40,7 +40,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (row.packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is written by the self row, not by mdm.rowWrite",
+                "app.tekit's row is registered during Companion setup",
             )
         }
         if (row.versionCode <= 0) {
@@ -62,8 +62,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is removed by the self row or companion.remove, " +
-                    "not by mdm.rowDelete",
+                "app.tekit's row is deleted during Companion removal",
             )
         }
         rowOperations().delete(packageName)

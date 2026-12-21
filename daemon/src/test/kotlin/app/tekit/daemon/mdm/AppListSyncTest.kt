@@ -14,7 +14,6 @@ import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -32,7 +31,7 @@ class AppListSyncTest {
         val stale = entry("com.example.stale")
         val unselected = entry("com.example.unselected")
         val catalog = MemoryCatalog(kept, self, deleted, deleted, current)
-        val sync = catalog.sync(mainCompanionInstalled = false)
+        val sync = catalog.sync()
         val payload = AppListPayload(
             dataList = listOf(updated, inserted, stale, unselected, entry(self.packageName, version = 99)),
             keepPackages = listOf(kept.packageName),
@@ -86,35 +85,51 @@ class AppListSyncTest {
     }
 
     @Test
-    fun writesTheInstalledCompanionRowFromAttachedMetadataAfterSelectedChanges() = runBlocking {
+    fun ignoresSelectedTekitInsertionWhenItsRowIsMissing() = runBlocking {
+        val catalog = MemoryCatalog()
+        val sync = catalog.sync()
+        val payload = AppListPayload(listOf(entry(Endpoints.APP_PACKAGE, version = 99)), emptyList())
+        val params = AppListApply(listOf(AppListChangeKey(Endpoints.APP_PACKAGE, INSERT)))
+
+        val plan = sync.plan { payload }
+        assertTrue(plan.entries.isEmpty())
+        assertEquals(listOf("query"), catalog.calls)
+        catalog.calls.clear()
+
+        val result = sync.apply(params) { payload }
+
+        assertEquals(AppListSyncResult(synced = 1, inserted = 0, updated = 0, deleted = 0, rows = 0), result)
+        assertTrue(catalog.rows.isEmpty())
+        assertEquals(listOf("query", "refresh", "query"), catalog.calls)
+    }
+
+    @Test
+    fun ignoresSelectedTekitDeletionWhenItsRowIsOutsideTheUpload() = runBlocking {
+        val self = entry(Endpoints.APP_PACKAGE).toRow()
+        val catalog = MemoryCatalog(self)
+        val payload = AppListPayload(emptyList(), emptyList())
+        val params = AppListApply(listOf(AppListChangeKey(self.packageName, DELETE)))
+
+        val result = catalog.sync().apply(params) { payload }
+
+        assertEquals(AppListSyncResult(synced = 0, inserted = 0, updated = 0, deleted = 0, rows = 1), result)
+        assertEquals(listOf(self), catalog.rows)
+        assertEquals(listOf("query", "refresh", "query"), catalog.calls)
+    }
+
+    @Test
+    fun refreshesAndReadsBackWithoutWritingRowsWhenSelectionIsEmpty() = runBlocking {
+        val self = entry(Endpoints.APP_PACKAGE).toRow()
         val removable = entry("com.example.remove").toRow()
-        val catalog = MemoryCatalog(removable)
-        val sync = catalog.sync(mainCompanionInstalled = true)
-        val installed = entry("com.example.identity").copy(name = "Identity", source = 7)
-        val payload = AppListPayload(listOf(installed, entry(Endpoints.APP_PACKAGE, version = 99)), emptyList())
+        val catalog = MemoryCatalog(self, removable)
+        val incoming = entry("com.example.insert")
+        val payload = AppListPayload(listOf(incoming), emptyList())
 
-        val result = sync.apply(
-            AppListApply(
-                listOf(
-                    AppListChangeKey(installed.packageName, INSERT),
-                    AppListChangeKey(removable.packageName, DELETE),
-                    AppListChangeKey(Endpoints.APP_PACKAGE, INSERT),
-                ),
-            ),
-        ) { payload }
+        val result = catalog.sync().apply(AppListApply(emptyList())) { payload }
 
-        assertEquals(AppListSyncResult(synced = 2, inserted = 1, updated = 0, deleted = 1, rows = 2), result)
-        assertEquals(
-            listOf(installed.toRow(), SelfRegistration.row(METADATA, "Identity" to 7)),
-            catalog.rows,
-        )
-        assertEquals(
-            listOf(
-                "query", "upsert:${installed.packageName}", "delete:${removable.packageName}",
-                "query", "upsert:${Endpoints.APP_PACKAGE}", "refresh", "query",
-            ),
-            catalog.calls,
-        )
+        assertEquals(AppListSyncResult(synced = 1, inserted = 0, updated = 0, deleted = 0, rows = 2), result)
+        assertEquals(listOf(self, removable), catalog.rows)
+        assertEquals(listOf("query", "refresh", "query"), catalog.calls)
     }
 
     @Test
@@ -124,7 +139,7 @@ class AppListSyncTest {
         val payload = AppListPayload(listOf(first, second), emptyList())
         val params = AppListApply(listOf(first, second).map { AppListChangeKey(it.packageName, INSERT) })
         val catalog = MemoryCatalog()
-        val sync = catalog.sync(mainCompanionInstalled = false)
+        val sync = catalog.sync()
         val providerError = RpcException(ErrorCode.UNAVAILABLE, "test catalogue write failed")
         catalog.beforeUpsert = { row -> if (row.packageName == second.packageName) throw providerError }
 
@@ -141,14 +156,13 @@ class AppListSyncTest {
         assertEquals(AppListSyncResult(synced = 2, inserted = 1, updated = 0, deleted = 0, rows = 2), result)
         assertEquals(listOf("query", "upsert:${second.packageName}", "refresh", "query"), catalog.calls)
         assertEquals(listOf(first.toRow(), second.toRow()), catalog.rows)
-        assertFalse(catalog.rows.any { it.packageName == Endpoints.APP_PACKAGE })
     }
 
     @Test
     fun requiresAnAttachedSessionBeforeReadingTheUploadOrCatalogue() {
         val provider = MemoryCatalog()
         val unavailable = RpcException(ErrorCode.UNAVAILABLE, "test session unavailable")
-        val sync = provider.sync(mainCompanionInstalled = false, requireAttachedMetadata = { throw unavailable })
+        val sync = provider.sync(requireAttachedPrimary = { throw unavailable })
 
         assertSame(unavailable, assertThrows(RpcException::class.java) { sync.plan { error("upload read") } })
         assertSame(unavailable, assertThrows(RpcException::class.java) {
@@ -163,11 +177,8 @@ class AppListSyncTest {
         var beforeUpsert: (MdmRow) -> Unit = {}
         var afterRefresh: () -> Unit = {}
 
-        fun sync(
-            mainCompanionInstalled: Boolean,
-            requireAttachedMetadata: () -> SelfRegistration.SelfMetadata = { METADATA },
-        ) = AppListSync(
-            requireAttachedMetadata = requireAttachedMetadata,
+        fun sync(requireAttachedPrimary: () -> Unit = {}) = AppListSync(
+            requireAttachedPrimary = requireAttachedPrimary,
             queryAll = {
                 calls += "query"
                 rows.toList()
@@ -184,7 +195,6 @@ class AppListSyncTest {
                 rows.removeAll { it.packageName == packageName }
                 before - rows.size
             },
-            mainCompanionInstalled = { mainCompanionInstalled },
             refresh = {
                 calls += "refresh"
                 afterRefresh()
@@ -206,8 +216,4 @@ class AppListSyncTest {
         rating = 4.5,
         source = 4,
     )
-
-    private companion object {
-        val METADATA = SelfRegistration.SelfMetadata(17, "test build", "self-signature", "self-md5", 2048L)
-    }
 }

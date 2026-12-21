@@ -20,15 +20,10 @@ import kotlinx.coroutines.sync.withLock
 internal class AppListHandlers(private val sync: AppListSync) {
     constructor(runtime: DaemonRuntime) : this(
         AppListSync(
-            requireAttachedMetadata = {
-                val session = runtime.session
-                    ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-                SelfRegistration.metadata(session)
-            },
+            requireAttachedPrimary = { runtime.requirePrimaryBinding() },
             queryAll = { runtime.mdmCatalog.queryAll() },
             upsert = { row -> runtime.mdmCatalog.upsert(row) },
             delete = { packageName -> runtime.mdmCatalog.delete(packageName) },
-            mainCompanionInstalled = { runtime.mainScope.mainCompanionInstalled },
             refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
         ),
     )
@@ -61,28 +56,27 @@ internal class AppListHandlers(private val sync: AppListSync) {
  * one mutex across upload, planning, individual row writes, refresh and readback. Plan only reads.
  */
 internal class AppListSync(
-    private val requireAttachedMetadata: () -> SelfRegistration.SelfMetadata,
+    private val requireAttachedPrimary: () -> Unit,
     private val queryAll: () -> List<MdmRow>,
     private val upsert: (MdmRow) -> Unit,
     private val delete: (String) -> Int,
-    private val mainCompanionInstalled: () -> Boolean,
     private val refresh: () -> Unit,
 ) {
     private val mutex = Mutex()
 
     fun plan(decode: () -> AppListPayload): AppListPlan {
-        val metadata = requireAttachedMetadata()
+        requireAttachedPrimary()
         val payload = decode()
-        return computePlan(queryAll(), payload, metadata)
+        return AppListPlanner.compute(queryAll(), payload)
     }
 
     suspend fun apply(
         params: AppListApply,
         decode: () -> AppListPayload,
     ): AppListSyncResult = mutex.withLock {
-        val metadata = requireAttachedMetadata()
+        requireAttachedPrimary()
         val payload = decode()
-        val plan = computePlan(queryAll(), payload, metadata)
+        val plan = AppListPlanner.compute(queryAll(), payload)
         val selected = params.selected.toHashSet()
         val desired = payload.dataList.associateBy { it.packageName }
         var inserted = 0
@@ -106,13 +100,6 @@ internal class AppListSync(
                 AppListChange.DELETE -> deleted += delete(entry.packageName)
             }
         }
-        if (mainCompanionInstalled()) {
-            SelfRegistration.write(
-                metadata = metadata,
-                borrow = { SelfRegistration.borrowDisplayIdentity(queryAll()) },
-                upsert = upsert,
-            )
-        }
         refresh()
         AppListSyncResult(
             synced = plan.synced,
@@ -122,14 +109,4 @@ internal class AppListSync(
             rows = queryAll().size,
         )
     }
-
-    private fun computePlan(
-        current: List<MdmRow>,
-        payload: AppListPayload,
-        metadata: SelfRegistration.SelfMetadata,
-    ): AppListPlan = AppListPlanner.compute(
-        current,
-        payload,
-        SelfRegistration.row(metadata, SelfRegistration.borrowDisplayIdentity(current)),
-    )
 }

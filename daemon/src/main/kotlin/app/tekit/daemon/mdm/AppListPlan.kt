@@ -21,19 +21,15 @@ import app.tekit.protocol.MdmRow
  * deletion is applied. The catalogue is the mdmservice application store, so a deletion removes the
  * store entry, not an installed package.
  *
- * tekit's own row never appears in the plan: the apply path re-asserts it separately, so a catalogue
- * list can neither overwrite nor delete it. Entries are sorted by package name; the caller's choice
- * of change per package is therefore stable too.
+ * The plan excludes `app.tekit` from every change type. Entries are sorted by package name.
  */
 internal object AppListPlanner {
-    fun compute(current: List<MdmRow>, payload: AppListPayload, selfRow: MdmRow): AppListPlan {
-        val selfPackage = selfRow.packageName.ifBlank { Endpoints.APP_PACKAGE }
+    fun compute(current: List<MdmRow>, payload: AppListPayload): AppListPlan {
         val currentByPackage = current.associateBy { it.packageName }
         val desired = payload.dataList
-            .filterNot { it.packageName == selfPackage || it.packageName == Endpoints.APP_PACKAGE }
+            .filterNot { it.packageName == Endpoints.APP_PACKAGE }
             .associateBy { it.packageName }
         val keep = payload.keepPackages.toHashSet()
-        val planned = HashSet<String>(desired.size + current.size)
         val entries = ArrayList<AppListPlanEntry>(desired.size + current.size)
 
         for (entry in desired.values) {
@@ -47,7 +43,6 @@ internal object AppListPlanner {
                     incoming = AppListVersion(entry.versionName, entry.versionCode),
                     fields = emptyList(),
                 )
-                planned += entry.packageName
                 continue
             }
             val fields = changes(existing, entry)
@@ -62,17 +57,16 @@ internal object AppListPlanner {
                 incoming = AppListVersion(entry.versionName, entry.versionCode),
                 fields = fields,
             )
-            planned += entry.packageName
         }
 
+        val plannedDeletions = HashSet<String>()
         for (row in current) {
             val packageName = row.packageName
             if (packageName.isBlank() ||
                 packageName in desired ||
                 packageName in keep ||
-                packageName == selfPackage ||
                 packageName == Endpoints.APP_PACKAGE ||
-                !planned.add(packageName)
+                !plannedDeletions.add(packageName)
             ) {
                 continue
             }

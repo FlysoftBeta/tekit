@@ -400,10 +400,10 @@ The tekit package follows its own setup, update and removal paths.
 ### tekit catalogue row, install allowlist and refresh
 
 The tekit catalogue row is the Main User registration. Companion setup uses metadata from the
-Primary session to register the APK it installs. Applying reviewed catalogue changes also uses
-that session's metadata when Companion is installed. Sync candidates exclude the row, and
-Companion removal handles its deletion. Registration status comes from Provider and Main User
-package service readback.
+Primary session to register the APK it installs. Companion removal deletes that row. Catalogue
+sync excludes `app.tekit` from planning and applies only the selected changes. Primary updates
+leave the registration intact. The Provider reports registration and the Main User package
+service reports the installed version.
 
 The install allowlist belongs to the installation operation, including Primary's update.
 Operations that make MDM-visible changes explicitly request catalogue refresh.

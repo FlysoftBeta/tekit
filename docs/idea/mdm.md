@@ -32,6 +32,6 @@ Primary gets the app list for the signed-in OEM account and device model. It pre
 
 ## tekit's catalogue registration
 
-Companion setup and removal handle tekit's Main User registration. Applying a reviewed app list also writes the registration when Companion is installed. The list of changes shown for review excludes the tekit entry.
+Companion setup and removal handle tekit's Main User registration. Review and Apply both exclude tekit's own entry.
 
 [MDM catalogue implementation](../implementation/mdm.md) · [Package operations](../implementation/installation.md) · [Companion setup](companion.md) · [Installing an update](update.md) · [Removal](removal.md)

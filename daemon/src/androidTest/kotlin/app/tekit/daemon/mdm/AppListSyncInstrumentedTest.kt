@@ -37,7 +37,7 @@ class AppListSyncInstrumentedTest {
     @Test
     fun plansAndAppliesAnAndroidPipeUploadThroughTheCatalogue() = runBlocking {
         assertTrue(Process.myUid() >= 10_000)
-        val fixture = Fixture(mainCompanionInstalled = true)
+        val fixture = Fixture()
         val removed = "com.example.delete"
         val kept = "com.example.keep"
         val inserted = entry("com.example.insert")
@@ -45,6 +45,8 @@ class AppListSyncInstrumentedTest {
         fixture.provider.seed(removed)
         fixture.provider.seed(kept)
         fixture.provider.seed(updated.packageName)
+        fixture.provider.seed(Endpoints.APP_PACKAGE)
+        val self = ContentValues(fixture.provider.rows.getValue(Endpoints.APP_PACKAGE))
         val payload = AppListPayload(listOf(inserted, updated), listOf(kept))
         val changes = listOf(
             AppListChangeKey(removed, DELETE),
@@ -59,23 +61,20 @@ class AppListSyncInstrumentedTest {
         assertEquals(listOf("query"), fixture.provider.calls)
         assertTrue(fixture.provider.lastCursor!!.isClosed)
 
-        val applied = upload(payload) { fixture.handlers.apply(AppListApply(changes), listOf(it)) }
+        val selected = changes + AppListChangeKey(Endpoints.APP_PACKAGE, DELETE)
+        val applied = upload(payload) { fixture.handlers.apply(AppListApply(selected), listOf(it)) }
 
         assertEquals(AppListSyncResult(synced = 2, inserted = 1, updated = 1, deleted = 1, rows = 4), applied)
         assertEquals(
             listOf(
                 "query", "query", "delete:$removed", "update:${inserted.packageName}",
-                "insert:${inserted.packageName}", "update:${updated.packageName}", "query",
-                "update:${Endpoints.APP_PACKAGE}", "insert:${Endpoints.APP_PACKAGE}", "refresh", "query",
+                "insert:${inserted.packageName}", "update:${updated.packageName}", "refresh", "query",
             ),
             fixture.provider.calls,
         )
         assertEquals(inserted.toRow(), fixture.catalog.queryByPackage(inserted.packageName))
         assertEquals(updated.toRow().copy(iconUrl = null), fixture.catalog.queryByPackage(updated.packageName))
-        val self = fixture.catalog.queryByPackage(Endpoints.APP_PACKAGE)!!
-        val borrowed = self.name to self.type
-        assertTrue(borrowed in setOf("Existing entry" to 0, inserted.name to inserted.source))
-        assertEquals(SelfRegistration.row(METADATA, borrowed), self)
+        assertEquals(self, fixture.provider.rows.getValue(Endpoints.APP_PACKAGE))
         assertNull(fixture.catalog.queryByPackage(removed))
         val values = fixture.provider.rows.getValue(updated.packageName)
         assertEquals(COLUMNS.values.toSet() + "isLimitVersion", values.keySet())
@@ -163,16 +162,15 @@ class AppListSyncInstrumentedTest {
         assertTrue(fixture.provider.lastCursor!!.isClosed)
     }
 
-    private class Fixture(mainCompanionInstalled: Boolean = false) {
+    private class Fixture {
         val provider = TestCatalogueProvider()
         val catalog = MdmCatalog(provider)
         val handlers = AppListHandlers(
             AppListSync(
-                requireAttachedMetadata = { METADATA },
+                requireAttachedPrimary = {},
                 queryAll = catalog::queryAll,
                 upsert = catalog::upsert,
                 delete = catalog::delete,
-                mainCompanionInstalled = { mainCompanionInstalled },
                 refresh = { provider.calls += "refresh" },
             ),
         )
@@ -276,7 +274,6 @@ class AppListSyncInstrumentedTest {
     )
 
     private companion object {
-        val METADATA = SelfRegistration.SelfMetadata(5, "test build", "sig", "md5", 100L)
         val COLUMNS = linkedMapOf(
             "APP_ID" to "appId",
             "NAME" to "name",

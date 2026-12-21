@@ -41,9 +41,9 @@ An upsert updates matching rows, then inserts if the update matched none. The UR
 
 ## tekit catalogue row
 
-`SelfRegistration` builds the `app.tekit` row using build metadata from an attached session or install readback. The metadata includes version code and name, size, signature and file digest. Android's per-user package queries establish whether Primary and Companion are installed and which version each user sees.
+`SelfRegistration` builds the `app.tekit` row using build metadata from the attached Primary session. The metadata includes version code and name, size, signature and file digest. Android's per-user package queries establish whether Primary and Companion are installed and which version each user sees.
 
-Companion setup, update, catalogue sync and Companion removal coordinate their own row changes and refreshes. Catalogue sync excludes the row from review and rebuilds it from the attached Primary session when Companion is installed. [SelfRegistration.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) · [Companion setup](daemon.md) · [Update order and recovery](installation.md#installation-order-and-recovery) · [Companion removal](removal.md)
+Companion setup registers this row and Companion removal deletes it. Both catalogue sync and Primary updates leave the row untouched. [SelfRegistration.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) · [Companion setup](daemon.md) · [Update order and recovery](installation.md#installation-order-and-recovery) · [Companion removal](removal.md)
 
 <a id="应用列表计划与提交"></a>
 
@@ -61,4 +61,4 @@ Primary reads OEM login information through `ifly.login` and requests the catalo
 
 Plan is read-only and sorts changes by package name. Primary retains the exact plan, uploaded entries and Daemon session for review. A new fetch replaces the previous plan, and a session change expires the review. An empty plan goes straight to Apply with no selections. For Apply, Primary serializes the submission with Main User app operations and rebuilds the keep set from current records.
 
-Daemon serializes Apply, recomputes the plan against a fresh Provider read and applies only selected `(packageName, change)` pairs present in that plan. It then maintains the tekit row when applicable, requests a refresh and reads the Provider again. `synced` counts uploaded entries, `inserted` and `updated` count applied candidates, `deleted` counts removed rows, and `rows` counts all rows from the final Provider read. [AppListPlan.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt) · [AppListHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListHandlers.kt) · [AppListReviewState.kt](../../app/src/main/kotlin/app/tekit/ui/AppListReviewState.kt)
+Daemon serializes Apply, recomputes the plan against a fresh Provider read and applies only selected `(packageName, change)` pairs present in that plan. The plan excludes `app.tekit` from all three change types. An empty selection writes no rows. Daemon requests a refresh and reads the Provider again. `synced` counts uploaded entries, `inserted` and `updated` count applied candidates, `deleted` counts removed rows, and `rows` counts all rows from the final Provider read. [AppListPlan.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt) · [AppListHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListHandlers.kt) · [AppListReviewState.kt](../../app/src/main/kotlin/app/tekit/ui/AppListReviewState.kt)

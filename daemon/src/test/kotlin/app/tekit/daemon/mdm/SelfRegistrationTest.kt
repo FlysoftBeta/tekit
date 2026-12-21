@@ -4,7 +4,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelfRegistrationTest {
@@ -46,22 +45,6 @@ class SelfRegistrationTest {
     }
 
     @Test
-    fun writesTheRowFromBuildMetadataWithoutASession() {
-        val written = mutableListOf<MdmRow>()
-
-        val row = SelfRegistration.write(
-            metadata = metadata,
-            borrow = { null },
-            upsert = { written += it },
-        )
-
-        assertEquals(listOf(row), written)
-        assertEquals(Endpoints.APP_PACKAGE, row.packageName)
-        assertEquals(metadata.versionCode, row.versionCode)
-        assertEquals(metadata.md5, row.md5)
-    }
-
-    @Test
     fun borrowsTheDisplayIdentityOnlyFromAnotherNamedCatalogueRow() {
         val self = row(Endpoints.APP_PACKAGE, name = "tekit", type = 0)
         val unnamed = row("com.example.unnamed", name = " ", type = 3)
@@ -72,13 +55,6 @@ class SelfRegistrationTest {
             SelfRegistration.borrowDisplayIdentity(listOf(self, unnamed, other)),
         )
         assertNull(SelfRegistration.borrowDisplayIdentity(listOf(self)))
-    }
-
-    @Test
-    fun theSelfRowOwnsTheDisplayIdentityPolicy() {
-        assertTrue(
-            SelfRegistration::class.java.declaredMethods.any { it.name == "borrowDisplayIdentity" },
-        )
     }
 
     private fun row(packageName: String, name: String, type: Int): MdmRow = MdmRow(
