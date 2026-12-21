@@ -1,6 +1,5 @@
 package app.tekit.ui
 
-import android.content.Intent
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -64,8 +63,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import app.tekit.primary.apps.PackageVersion
 import app.tekit.R
+import app.tekit.primary.apps.PackageVersion
 import app.tekit.primary.apps.Split
 import app.tekit.primary.apps.SplitKind
 import java.util.Locale
@@ -81,17 +80,10 @@ import java.util.Locale
 internal fun InstallScreen(
     state: InstallUiState,
     selected: Set<String>,
-    connected: Boolean,
-    outside: Boolean,
+    mode: InstallMode,
     onToggleSplit: (String) -> Unit,
     onResetSplits: () -> Unit,
-    onReview: () -> Unit,
-    onInstall: () -> Unit,
-    onRegister: (() -> Unit)?,
-    onConfirmRegistration: () -> Unit,
-    onOpenTekit: () -> Unit,
-    onLaunch: (Intent) -> Unit,
-    onClose: () -> Unit,
+    onAction: (InstallAction) -> Unit,
 ) {
     var splitsOpen by rememberSaveable { mutableStateOf(false) }
     val choosing = splitsOpen && state is InstallUiState.Ready
@@ -103,7 +95,7 @@ internal fun InstallScreen(
                 .fillMaxSize()
                 .pointerInput(working, choosing) {
                     detectTapGestures {
-                        if (choosing) splitsOpen = false else if (!working) onClose()
+                        if (choosing) splitsOpen = false else if (!working) onAction(InstallAction.Close)
                     }
                 }
                 .safeDrawingPadding()
@@ -131,7 +123,7 @@ internal fun InstallScreen(
                 ) {
                     if (!choosing) {
                         Text(
-                            stringResource(if (outside) R.string.apps_tab_outside else R.string.apps_inside_title),
+                            stringResource(mode.target.title),
                             style = MaterialTheme.typography.labelLarge,
                         )
                         state.facts?.let { Identity(it) }
@@ -152,7 +144,7 @@ internal fun InstallScreen(
                         if (choosingShown && facts != null) {
                             SplitChooser(facts, selected, onToggleSplit)
                         } else {
-                            Status(shown, selected, connected, outside, onChooseSplits = { splitsOpen = true })
+                            Status(shown, selected, mode, onChooseSplits = { splitsOpen = true })
                         }
                     }
                     if (choosing) {
@@ -161,21 +153,15 @@ internal fun InstallScreen(
                             Action(R.string.install_splits_reset, onResetSplits)
                         }
                     } else {
-                        Actions(
-                            state = state,
-                            connected = connected,
-                            onInstall = onInstall,
-                            onRegister = onRegister,
-                            onConfirmRegistration = onConfirmRegistration,
-                            onReview = onReview,
-                            onChangeSplits = {
-                                onReview()
-                                splitsOpen = true
-                            },
-                            onOpenTekit = onOpenTekit,
-                            onLaunch = onLaunch,
-                            onClose = onClose,
-                        )
+                        val buttons = mode.buttons(state)
+                        if (buttons.isNotEmpty()) ActionGroup {
+                            for (button in buttons) {
+                                Action(button.label) {
+                                    onAction(button.action)
+                                    if (button.action == InstallAction.ChangeSplits) splitsOpen = true
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -254,13 +240,12 @@ private fun InfoLine(text: String, color: Color = Color.Unspecified) {
 private fun Status(
     state: InstallUiState,
     selected: Set<String>,
-    connected: Boolean,
-    outside: Boolean,
+    mode: InstallMode,
     onChooseSplits: () -> Unit,
 ) {
     when (state) {
         InstallUiState.Preparing -> Progress(stringResource(R.string.install_preparing))
-        is InstallUiState.Ready -> ReadyStatus(state.facts, selected, connected, outside, onChooseSplits)
+        is InstallUiState.Ready -> ReadyStatus(state.facts, selected, mode, onChooseSplits)
         is InstallUiState.Installing -> Progress(stringResource(R.string.install_running))
         is InstallUiState.Registering -> Progress(stringResource(R.string.apps_register_running))
         is InstallUiState.Registered -> CenteredText(stringResource(R.string.apps_register_done))
@@ -315,8 +300,7 @@ private fun FailureDetails(title: Int?, message: String) {
 private fun ReadyStatus(
     facts: InstallFacts,
     selected: Set<String>,
-    connected: Boolean,
-    outside: Boolean,
+    mode: InstallMode,
     onChooseSplits: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -349,7 +333,7 @@ private fun ReadyStatus(
         }
         MissingSplits(facts, selected)
         when {
-            !outside -> CenteredText(stringResource(R.string.install_profile_version_shared))
+            mode.target == InstallTarget.PROFILE -> CenteredText(stringResource(R.string.install_profile_version_shared))
             facts.outsideVersionUnknown -> CenteredText(stringResource(R.string.install_outside_version_unobserved))
             facts.current != null && facts.current.code != facts.version.code -> {
                 CenteredText(stringResource(R.string.apps_register_version_conflict))
@@ -361,7 +345,7 @@ private fun ReadyStatus(
                 MaterialTheme.colorScheme.error,
             )
         }
-        if (!connected) {
+        if (mode.needsDaemon) {
             CenteredText(stringResource(R.string.install_needs_daemon), MaterialTheme.colorScheme.error)
         }
     }
@@ -547,73 +531,6 @@ private fun CenteredText(text: String, color: Color = Color.Unspecified) {
     )
 }
 
-/** Buttons for the current stage. */
-@Composable
-private fun Actions(
-    state: InstallUiState,
-    connected: Boolean,
-    onInstall: () -> Unit,
-    onRegister: (() -> Unit)?,
-    onConfirmRegistration: () -> Unit,
-    onReview: () -> Unit,
-    onChangeSplits: () -> Unit,
-    onOpenTekit: () -> Unit,
-    onLaunch: (Intent) -> Unit,
-    onClose: () -> Unit,
-) {
-    if (state is InstallUiState.Working) return
-    ActionGroup {
-        when (state) {
-            InstallUiState.Preparing -> Action(R.string.cancel, onClose)
-            is InstallUiState.Ready -> {
-                if (connected) {
-                    Action(versionChangeOf(state.facts.version, state.facts.current).action, onInstall)
-                    onRegister?.let { Action(R.string.apps_register, it) }
-                } else {
-                    Action(R.string.install_open_tekit, onOpenTekit)
-                }
-                Action(R.string.cancel, onClose)
-            }
-            is InstallUiState.ConfirmRegistration -> {
-                if (connected) Action(R.string.apps_register_confirm_action, onConfirmRegistration)
-                Action(R.string.cancel, onReview)
-            }
-            is InstallUiState.Registered -> {
-                Action(R.string.apps_review_package, onReview)
-                Action(R.string.install_finish, onClose)
-            }
-            is InstallUiState.Done -> {
-                state.launch?.let { launch -> Action(R.string.install_open_app) { onLaunch(launch) } }
-                Action(R.string.install_finish, onClose)
-            }
-            is InstallUiState.InstallFailed -> {
-                if (connected) {
-                    Action(R.string.install_retry, onInstall)
-                    if (onRegister != null) Action(R.string.apps_review_package, onReview)
-                }
-                if (state.facts.plan.splits.isNotEmpty()) {
-                    Action(R.string.install_splits_change, onChangeSplits)
-                }
-                Action(R.string.install_close, onClose)
-            }
-            is InstallUiState.RegistrationFailed -> {
-                if (connected && onRegister != null) {
-                    Action(R.string.install_retry, onRegister)
-                    Action(R.string.apps_review_package, onReview)
-                }
-                if (state.facts.plan.splits.isNotEmpty()) {
-                    Action(R.string.install_splits_change, onChangeSplits)
-                }
-                Action(R.string.install_close, onClose)
-            }
-            is InstallUiState.PreparationFailed, is InstallUiState.OutsideInstallPending ->
-                Action(R.string.install_close, onClose)
-            is InstallUiState.ProfileInstallUnconfirmed -> Action(R.string.install_finish, onClose)
-            is InstallUiState.Working -> Unit
-        }
-    }
-}
-
 /** Buttons as one rounded group. */
 @Composable
 private fun ActionGroup(content: @Composable ColumnScope.() -> Unit) {
@@ -637,23 +554,6 @@ private fun Action(label: Int, onClick: () -> Unit) {
         contentPadding = PaddingValues(Spacing.Medium),
     ) {
         Text(stringResource(label))
-    }
-}
-
-/** How the opened version relates to the installed one, with the texts that say so. */
-internal enum class VersionChangeKind(val version: Int, val action: Int) {
-    NEW(R.string.install_version, R.string.install_action_install),
-    UPGRADE(R.string.install_version_upgrade, R.string.install_action_upgrade),
-    REINSTALL(R.string.install_version_reinstall, R.string.install_action_reinstall),
-    DOWNGRADE(R.string.install_version_downgrade, R.string.install_action_downgrade),
-}
-
-internal fun versionChangeOf(version: PackageVersion, current: PackageVersion?): VersionChangeKind {
-    if (current == null) return VersionChangeKind.NEW
-    return when {
-        version.code > current.code -> VersionChangeKind.UPGRADE
-        version.code == current.code -> VersionChangeKind.REINSTALL
-        else -> VersionChangeKind.DOWNGRADE
     }
 }
 

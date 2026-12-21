@@ -10,7 +10,14 @@ Bootstrap handles first deployment. It installs one base APK in the Managed Prof
 
 ## Import an app package
 
-Both file install windows run in Primary. `InstallActivity` targets the Managed Profile. `OutsideInstallActivity` offers Main User catalogue registration and installation as separate actions.
+Both file install windows run in Primary. The [entry Activity](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) selects the target when it creates `InstallViewModel`. The target stays fixed through file inspection, confirmation, Activity recreation and retries.
+
+| Entry | Target | Available actions |
+| --- | --- | --- |
+| `InstallActivity` | Managed Profile | Primary can submit the package and handle Android confirmation with Daemon online or offline. |
+| `OutsideInstallActivity` | Main User | A ready Daemon enables separate installation and MDM catalogue registration actions. When Daemon is offline, the preview offers Open tekit. |
+
+Only the Main User window observes Daemon readiness. [InstallMode](../../app/src/main/kotlin/app/tekit/ui/InstallTarget.kt) combines that availability with the workflow state to select the buttons. Retry repeats the failed operation. A pending installation result offers only Close.
 
 The Managed Profile window uses Android's full `longVersionCode` to distinguish upgrades, reinstalls and downgrades. It displays that number when the version name is blank or missing. The Main User catalogue accepts version codes from 1 through 2,147,483,647. Primary rejects files outside that range before saving a catalogue entry or an install claim.
 

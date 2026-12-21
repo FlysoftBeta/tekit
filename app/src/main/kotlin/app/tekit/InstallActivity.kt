@@ -10,15 +10,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import app.tekit.ui.InstallAction
+import app.tekit.ui.InstallMode
 import app.tekit.ui.InstallScreen
+import app.tekit.ui.InstallTarget
 import app.tekit.ui.InstallViewModel
 import app.tekit.ui.ManagementGatedActivity
 import kotlinx.coroutines.launch
 
 /** Opens a package for installation in the current profile. */
-open class InstallActivity : ManagementGatedActivity() {
-    private val model: InstallViewModel by viewModels()
-    internal open val outside: Boolean get() = false
+open class InstallActivity internal constructor(private val target: InstallTarget) : ManagementGatedActivity() {
+    constructor() : this(InstallTarget.PROFILE)
+
+    private val model: InstallViewModel by viewModels {
+        viewModelFactory { initializer { InstallViewModel(application, target) } }
+    }
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
         val tekit = application as TekitApplication
@@ -28,52 +36,58 @@ open class InstallActivity : ManagementGatedActivity() {
             finish()
             return
         }
-        model.prepare(uri, outside)
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                model.confirmation.pending.collect { request ->
-                    if (request == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@collect
-                    model.confirmation.launch(request) { prompt ->
-                        if (!checkManagementAccess()) {
-                            throw SecurityException(getString(R.string.management_reinstall_primary))
+        model.prepare(uri)
+        if (model.target == InstallTarget.PROFILE) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    model.confirmation.pending.collect { request ->
+                        if (request == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@collect
+                        model.confirmation.launch(request) { prompt ->
+                            if (!checkManagementAccess()) {
+                                throw SecurityException(getString(R.string.management_reinstall_primary))
+                            }
+                            startActivity(prompt)
                         }
-                        startActivity(prompt)
                     }
                 }
             }
         }
-        val runtime = tekit.primaryRuntime
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
             val selected by model.selected.collectAsStateWithLifecycle()
-            val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
+            val mode = when (model.target) {
+                InstallTarget.PROFILE -> InstallMode.PROFILE
+                InstallTarget.OUTSIDE -> {
+                    val snapshot by tekit.primaryRuntime.snapshotFlow.collectAsStateWithLifecycle()
+                    if (snapshot.daemonReady) InstallMode.OUTSIDE_READY else InstallMode.OUTSIDE_OFFLINE
+                }
+            }
             InstallScreen(
                 state = state,
                 selected = selected,
-                connected = !outside || snapshot.daemonReady,
-                outside = outside,
+                mode = mode,
                 onToggleSplit = model::toggleSplit,
                 onResetSplits = model::resetSplits,
-                onReview = model::review,
-                onInstall = if (outside) model::installOutside else model::installInProfile,
-                onRegister = if (outside) model::registerOutside else null,
-                onConfirmRegistration = model::confirmOutsideRegistration,
-                onOpenTekit = {
-                    startActivity(
-                        Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                onAction = { action ->
+                    when (action) {
+                        InstallAction.Install -> model.install()
+                        InstallAction.Register -> model.registerOutside()
+                        InstallAction.ConfirmRegistration -> model.confirmOutsideRegistration()
+                        InstallAction.Review, InstallAction.ChangeSplits -> model.review()
+                        InstallAction.OpenTekit -> startActivity(
+                            Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        is InstallAction.OpenApp -> {
+                            startActivity(action.intent)
+                            finish()
+                        }
+                        InstallAction.Close -> finish()
+                    }
                 },
-                onLaunch = { launch ->
-                    startActivity(launch)
-                    finish()
-                },
-                onClose = ::finish,
             )
         }
     }
 }
 
 /** Opens packages selected by the outside apps page. */
-class OutsideInstallActivity : InstallActivity() {
-    override val outside: Boolean get() = true
-}
+class OutsideInstallActivity : InstallActivity(InstallTarget.OUTSIDE)

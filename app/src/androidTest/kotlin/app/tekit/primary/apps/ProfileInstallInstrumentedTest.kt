@@ -29,6 +29,7 @@ import androidx.test.uiautomator.Until
 import app.tekit.BuildConfig
 import app.tekit.DockActivity
 import app.tekit.InstallActivity
+import app.tekit.OutsideInstallActivity
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
@@ -343,6 +344,7 @@ class ProfileInstallInstrumentedTest {
             assertFalse("Another policy source controls $restriction", users.hasUserRestriction(restriction))
             assertFalse("The confirmation test requires a fresh installation-source choice", packages.canRequestPackageInstalls())
             allowInstallSource(app, device)
+            assertOutsideInstallOffline(app, fixtureUri, device)
             assertInstallActivity(app, fixtureUri, device, installerPackage)
             assertFixtureInstalled(app)
             assertUninstallAndReinstallInMyApps(app, prepared, device, installerPackage)
@@ -352,6 +354,27 @@ class ProfileInstallInstrumentedTest {
         }
         assertTrue("The test administrator must restore $restriction", policy.getUserRestrictions(admin).getBoolean(restriction))
         assertTrue("The restored restriction must apply to the test profile", users.hasUserRestriction(restriction))
+    }
+
+    private fun assertOutsideInstallOffline(app: TekitApplication, fixtureUri: Uri, device: UiDevice) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(
+            Intent(Intent.ACTION_VIEW, fixtureUri, app, OutsideInstallActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        try {
+            requireObject(device, By.pkg(app.packageName).text(FIXTURE_LABEL), "Outside install fixture")
+            requireObject(
+                device,
+                By.pkg(app.packageName).text(app.getString(R.string.install_open_tekit)),
+                "Offline outside install action",
+            )
+            for (id in listOf(R.string.install_action_install, R.string.apps_register)) {
+                assertFalse(device.hasObject(By.pkg(app.packageName).text(app.getString(id))))
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
     }
 
     private fun assertInstallActivity(
@@ -393,6 +416,9 @@ class ProfileInstallInstrumentedTest {
                 app.getString(R.string.install_version, FIXTURE_VERSION_NAME, FIXTURE_VERSION_CODE),
                 "Tekit install fixture version",
             )
+            for (id in listOf(R.string.install_open_tekit, R.string.apps_register)) {
+                assertFalse(device.hasObject(By.pkg(app.packageName).text(app.getString(id))))
+            }
             tapAction(R.string.install_action_install, "Tekit Install action")
             val originalCancel = requireFixtureInstallerButton(device, installerPackage, "Cancel", "Initial install")
             activity = recreateInstallActivity(activity)

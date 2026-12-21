@@ -103,8 +103,8 @@ internal sealed interface InstallUiState {
 }
 
 /** Owns the prepared files, so an Activity recreation neither repeats nor interrupts the work. */
-internal class InstallViewModel(application: Application) : AndroidViewModel(application) {
-    private val runtime = (application as TekitApplication).primaryRuntime
+internal class InstallViewModel(application: Application, val target: InstallTarget) : AndroidViewModel(application) {
+    private val runtime get() = getApplication<TekitApplication>().primaryRuntime
     private val packageManager = application.packageManager
     private val mutableState = MutableStateFlow<InstallUiState>(InstallUiState.Preparing)
     val state: StateFlow<InstallUiState> = mutableState.asStateFlow()
@@ -114,21 +114,21 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     val selected: StateFlow<Set<String>> = mutableSelected.asStateFlow()
     val confirmation = InstallConfirmation<Intent>()
     private var started = false
-    private var outside = false
     private var prepared: PreparedInstall? = null
 
     /** Opens and inspects [uri] in place; only the first call of this model does anything. */
-    fun prepare(uri: Uri, outside: Boolean) {
+    fun prepare(uri: Uri) {
         if (started) return
         started = true
-        this.outside = outside
         viewModelScope.launch {
             var opened: PreparedInstall? = null
             mutableState.value = try {
                 val (files, facts) = withContext(Dispatchers.IO) {
-                    val files = InstallPackages.prepare(getApplication(), uri, useInstalledSplits = !outside)
+                    val files = InstallPackages.prepare(
+                        getApplication(), uri, useInstalledSplits = target == InstallTarget.PROFILE,
+                    )
                     opened = files
-                    if (outside) files.requireOutsideCompatible()
+                    if (target == InstallTarget.OUTSIDE) files.requireOutsideCompatible()
                     files to factsOf(files)
                 }
                 prepared = files
@@ -162,8 +162,12 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         mutableState.value = InstallUiState.Ready(current.facts)
     }
 
-    fun installInProfile() {
-        check(!outside)
+    fun install() = when (target) {
+        InstallTarget.PROFILE -> installInProfile()
+        InstallTarget.OUTSIDE -> installOutside()
+    }
+
+    private fun installInProfile() {
         val facts = installableFacts() ?: return
         val splits = mutableSelected.value
         val context = getApplication<Application>()
@@ -202,8 +206,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun installOutside() {
-        check(outside)
+    private fun installOutside() {
         val facts = installableFacts() ?: return
         val splits = mutableSelected.value
         runWithPrepared(InstallUiState.Installing(facts)) { files ->
@@ -229,7 +232,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun registerOutside() {
-        check(outside)
+        check(target == InstallTarget.OUTSIDE)
         val facts = when (val current = mutableState.value) {
             is InstallUiState.Ready -> current.facts
             is InstallUiState.RegistrationFailed -> current.facts
@@ -293,15 +296,19 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private suspend fun factsOf(files: PreparedInstall): InstallFacts {
         val base = files.base
         val icon = files.loadIcon(packageManager).toImageBitmap()
-        val observed = if (outside) runtime.mainUserApps.observeOutsideInstall(base.packageName) else null
+        val observed = if (target == InstallTarget.OUTSIDE) {
+            runtime.mainUserApps.observeOutsideInstall(base.packageName)
+        } else null
         return InstallFacts(
             packageName = base.packageName,
             label = base.label,
             icon = icon,
             seed = TileColor.seed(icon),
             version = PackageVersion(base.versionName, base.longVersionCode),
-            current = if (outside) (observed as? OutsideInstallObservation.Installed)?.version
-            else installedProfileVersion(base.packageName),
+            current = when (target) {
+                InstallTarget.PROFILE -> installedProfileVersion(base.packageName)
+                InstallTarget.OUTSIDE -> (observed as? OutsideInstallObservation.Installed)?.version
+            },
             outsideVersionUnknown = observed == OutsideInstallObservation.Unknown,
             baseSize = base.size,
             plan = files.plan,
