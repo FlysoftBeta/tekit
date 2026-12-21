@@ -55,6 +55,10 @@ data class AppState(
     val companionInstalled: Boolean = false,
     val dockOpenMode: DockOpenMode = DockOpenMode.OFF,
 ) {
+    /** Controls both the Assistant assignment and Dock requests from a live Companion. */
+    internal val homeDockEnabled: Boolean
+        get() = dockOpenMode == DockOpenMode.HOME && companionInstalled
+
     /**
      * Primary submits these settings to Daemon for Main User policy reconciliation.
      * VPN intent travels through the cross-profile session. Primary handles telemetry,
@@ -67,7 +71,7 @@ data class AppState(
             allowBluetooth = config.allowBluetooth,
             autoActivation = config.autoActivation,
             alwaysRunApps = config.alwaysRunApps,
-            dockAssistant = dockOpenMode == DockOpenMode.HOME && companionInstalled,
+            dockAssistant = homeDockEnabled,
         )
 }
 

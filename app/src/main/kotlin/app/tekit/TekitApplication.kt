@@ -8,6 +8,7 @@ import app.tekit.companion.CompanionRuntime
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
+import app.tekit.sharing.PrimaryStatusSharing
 import app.tekit.ui.PrimaryUx
 
 internal interface MainProcessRuntime {
@@ -19,6 +20,9 @@ internal interface MainProcessRuntime {
 class TekitApplication : Application() {
     @Volatile
     private var runtime: MainProcessRuntime? = null
+    @Volatile
+    private var companionDockRequest: (() -> Boolean)? = null
+
     internal val managementChanges by lazy { ManagementChanges(this) }
 
     internal val role: RuntimeRole
@@ -27,8 +31,13 @@ class TekitApplication : Application() {
     internal val primaryRuntime: PrimaryRuntime
         get() = checkNotNull(runtime as? PrimaryRuntime)
 
+    internal val primaryStatusSharing: PrimaryStatusSharing?
+        get() = (runtime as? PrimaryRuntime)?.statusSharing
+
     internal val companionRuntime: CompanionRuntime?
         get() = runtime as? CompanionRuntime
+
+    internal fun openDockFromCompanion(): Boolean = companionDockRequest?.invoke() ?: false
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +57,7 @@ class TekitApplication : Application() {
                 runtime = primary
                 primary.start(ux::startFloatingDock)
                 ux.startDock()
+                companionDockRequest = { primary.openDockFromCompanion(ux::launchAssistDock) }
             }
             RuntimeRole.COMPANION -> {
                 val companion = CompanionRuntime(this)

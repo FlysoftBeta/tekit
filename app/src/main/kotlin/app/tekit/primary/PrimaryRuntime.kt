@@ -190,6 +190,13 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         }
     }
 
+    /** Dispatches an authorized Companion request if the saved record enables Home opening. */
+    fun openDockFromCompanion(launchDock: () -> Unit): Boolean {
+        if (record.loadedState?.homeDockEnabled != true) return false
+        launchDock()
+        return true
+    }
+
     /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() = daemonSession.stop(::reportError)
 

@@ -2,18 +2,13 @@ package app.tekit.sharing
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
-import app.tekit.DockActivity
-import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
-import app.tekit.primary.PrimaryRuntime
-import app.tekit.state.DockOpenMode
 import app.tekit.state.SharedPrimaryPreferences
 
 class ProfileStatusProvider : ContentProvider() {
@@ -28,18 +23,16 @@ class ProfileStatusProvider : ContentProvider() {
         cancellationSignal: CancellationSignal?,
     ): Cursor {
         val app = context?.applicationContext as? TekitApplication
-        if (app == null || app.role != RuntimeRole.PRIMARY) {
-            throw SecurityException("Status sharing grant required")
-        }
-        val runtime = app.primaryRuntime
+            ?: throw SecurityException("Status sharing grant required")
+        val sharing = app.primaryStatusSharing ?: throw SecurityException("Status sharing grant required")
         require(projection == null && (queryArgs == null || queryArgs.isEmpty))
         cancellationSignal?.throwIfCanceled()
         val uid = Binder.getCallingUid()
         val pid = Binder.getCallingPid()
         val caller = callingPackage
         val primary = withLocalStatusIdentity {
-            runtime.statusSharing.readForCaller(uri, caller, uid, pid, allowPending = true) { preferences, _ ->
-                if (preferences == null) null else primaryBridge(runtime, uri, caller, uid)
+            sharing.readForCaller(uri, caller, uid, pid, allowPending = true) { preferences, _ ->
+                if (preferences == null) null else primaryBridge(sharing, uri, caller, uid, app::openDockFromCompanion)
             }
         }
         cancellationSignal?.throwIfCanceled()
@@ -49,15 +42,21 @@ class ProfileStatusProvider : ContentProvider() {
     }
 
     // Called under PrimaryStatusSharing's grant lock after rechecking the query URI.
-    private fun primaryBridge(runtime: PrimaryRuntime, uri: Uri, caller: String?, uid: Int): PrimaryBridge =
-        bridge?.takeIf { it.uri == uri && it.authorizedUid == uid }
-            ?: PrimaryBridge(runtime, uri, caller, uid).also { bridge = it }
+    private fun primaryBridge(
+        sharing: PrimaryStatusSharing,
+        uri: Uri,
+        caller: String?,
+        uid: Int,
+        openDockFromCompanion: () -> Boolean,
+    ): PrimaryBridge = bridge?.takeIf { it.uri == uri && it.authorizedUid == uid }
+        ?: PrimaryBridge(sharing, uri, caller, uid, openDockFromCompanion).also { bridge = it }
 
-    private inner class PrimaryBridge(
-        private val runtime: PrimaryRuntime,
+    private class PrimaryBridge(
+        private val sharing: PrimaryStatusSharing,
         val uri: Uri,
         private val caller: String?,
         val authorizedUid: Int,
+        private val openDockFromCompanion: () -> Boolean,
     ) : IPrimaryBridge.Stub() {
         override fun readPreferences(nonce: String?): LongArray {
             if (!hasLiveCompanion(nonce)) return longArrayOf()
@@ -68,7 +67,7 @@ class ProfileStatusProvider : ContentProvider() {
 
         private fun hasLiveCompanion(nonce: String?): Boolean {
             val connectionId = authorizedConnectionId() ?: return false
-            return nonce != null && runtime.profileConnection.hasActiveCompanion(connectionId, nonce)
+            return nonce != null && sharing.profileConnection.hasActiveCompanion(connectionId, nonce)
         }
 
         private fun authorizedConnectionId(): String? = readAuthorized { preferences, token ->
@@ -79,14 +78,14 @@ class ProfileStatusProvider : ContentProvider() {
             val uid = requireCaller()
             val pid = Binder.getCallingPid()
             return withLocalStatusIdentity {
-                runtime.statusSharing.readForCaller(uri, caller, uid, pid, allowPending = false, result = result)
+                sharing.readForCaller(uri, caller, uid, pid, allowPending = false, result = result)
             }
         }
 
         override fun sync(nonce: String?, companion: ICompanionEndpoint?, accessibilityConnected: Boolean): Bundle? {
             val connectionId = authorizedConnectionId() ?: return null
             if (nonce == null || companion == null) return null
-            val reply = runtime.profileConnection.syncCompanion(connectionId, nonce, companion, accessibilityConnected)
+            val reply = sharing.profileConnection.syncCompanion(connectionId, nonce, companion, accessibilityConnected)
                 ?: return null
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, reply.preferences.encodeStatusValues())
@@ -97,18 +96,7 @@ class ProfileStatusProvider : ContentProvider() {
         override fun openDock(nonce: String?): Boolean {
             if (!hasLiveCompanion(nonce)) return false
             return withLocalStatusIdentity {
-                statusOperation(false) {
-                    val primary = checkNotNull(context)
-                    val state = runtime.state
-                    if (!state.companionInstalled || state.dockOpenMode != DockOpenMode.HOME) {
-                        return@statusOperation false
-                    }
-                    val intent = Intent(primary, DockActivity::class.java)
-                        .setAction(Intent.ACTION_ASSIST)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    primary.startActivity(intent)
-                    true
-                }
+                statusOperation(false, openDockFromCompanion)
             }
         }
 
