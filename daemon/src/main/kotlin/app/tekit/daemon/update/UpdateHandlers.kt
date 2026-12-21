@@ -28,7 +28,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
         val binding = runtime.requirePrimaryBinding()
         val request = UpdateRequest.validate(params, files.size)
-        if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE)) {
+        if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE, binding.session.userId)) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "tekit 仍是系统常驻进程，请重启设备后再更新",

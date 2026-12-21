@@ -30,12 +30,10 @@ import kotlinx.serialization.json.JsonNull
 /**
  * The daemon binder the App receives through the bridge.
  *
- * Generic calls are authenticated against the attached sessions: the caller must run as the primary
- * session's [AppSession.appUid] or the main-user companion's, or the reply is PERMISSION_DENIED.
- * The primary session keeps every generic method; the companion session may call only the methods
- * in [CompanionMethods]. A caller UID that matches neither session, or both, is refused. Each
- * typed binder method checks the role it requires directly: task snapshots and log streams belong
- * to the primary. Typed methods bypass [handlers] and the exclusive gate.
+ * Generic calls match the caller UID to the [AppSession.appUid] of Primary in the Managed Profile
+ * or Companion in Main User. Primary can call every generic method. Companion may call only the
+ * methods in [CompanionMethods]. A caller UID that matches neither session, or both, is refused.
+ * Task snapshots and log streams require Primary and bypass [handlers] and the exclusive gate.
  *
  * Generic mutating methods take the lifecycle exclusively and revalidate the caller's attachment
  * before dispatch. A failed gate acquisition returns UNAVAILABLE. Read-only methods are
@@ -125,7 +123,7 @@ internal class DaemonServer(
      */
     override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
         if (!dispatcher.isPrimaryCaller(Binder.getCallingUid())) {
-            return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
+            return encodeFailure(ErrorCode.PERMISSION_DENIED, "only an attached Primary may open task snapshots")
         }
         if (snapshot == null || snapshot.size != 1) {
             return encodeFailure(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")
@@ -186,7 +184,7 @@ internal class DaemonServer(
                 callback,
                 Frame.Failure(
                     0,
-                    RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+                    RpcError(ErrorCode.PERMISSION_DENIED, "only an attached Primary may stream system logs"),
                 ),
             )
             return
@@ -297,7 +295,7 @@ internal class DaemonCallDispatcher(
         if (caller.role == CallerRole.COMPANION && requiresFile) {
             return Frame.Failure(
                 0,
-                RpcError(ErrorCode.PERMISSION_DENIED, "the companion session may not use file calls"),
+                RpcError(ErrorCode.PERMISSION_DENIED, "the Companion session may not use file calls"),
             )
         }
         if (requiresFile && files.isEmpty()) {
@@ -322,7 +320,7 @@ internal class DaemonCallDispatcher(
 
     private fun deniedCaller(): Frame.Failure = Frame.Failure(
         0,
-        RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+        RpcError(ErrorCode.PERMISSION_DENIED, "the caller does not match the required App attachment"),
     )
 
     private suspend fun dispatchHandler(

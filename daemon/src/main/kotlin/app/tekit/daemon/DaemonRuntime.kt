@@ -19,7 +19,6 @@ import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.PackageVersionHandlers
-import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
@@ -40,8 +39,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Everything the daemon instance owns: the instance lock, the system Context, the provider and
- * package services, the lifecycle, the RPC surface and the App sessions.
+ * Owns the instance lock, lifecycle, system Context, provider access and RPC surface. App
+ * attachments and their package services are published by [DaemonAppSessions].
  *
  * [lastError] is the most recent unexpected handler failure and is reported by `system.status`.
  */
@@ -49,26 +48,24 @@ internal class DaemonRuntime {
     @Volatile
     private var appSessions: DaemonAppSessions? = null
 
+    /** The Managed Profile attachment and the package services obtained through it. */
     val primaryBinding: PrimaryBinding?
         get() = appSessions?.primaryBinding
 
-    val session: AppSession?
+    val primarySession: AppSession?
         get() = primaryBinding?.session
 
-    /** The main-user companion App session. */
+    /** The independently published Main User attachment. */
     val companionSession: AppSession?
         get() = appSessions?.companionSession
 
-    /** The managed user the Primary App runs as. Set before the instance lock is claimed. */
+    /** The selected Managed Profile. Set before the instance lock is claimed. */
     @Volatile
     var targetUserId: Int = -1
         private set
 
-    val packages: Packages?
-        get() = primaryBinding?.packages
-
     fun requirePrimaryBinding(): PrimaryBinding = primaryBinding
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        ?: throw RpcException(ErrorCode.UNAVAILABLE, "Primary is not attached")
 
     fun requireCurrentPrimary(binding: PrimaryBinding) {
         if (primaryBinding !== binding) {
@@ -88,9 +85,9 @@ internal class DaemonRuntime {
     lateinit var providers: ProviderClient
         private set
 
-    private lateinit var settings: SettingsStore
+    private lateinit var managedSettings: SettingsStore
 
-    /** The fixed main-user scope every main-scope operation uses. */
+    /** Resources for operations targeting Main User. */
     lateinit var mainScope: MainScope
         private set
 
@@ -127,12 +124,12 @@ internal class DaemonRuntime {
         val mainSettings = SettingsStore(providers, Endpoints.USER_ID)
         DaemonTarget.requireSelected(targetUserId, system, mainSettings)
         val acquired = DaemonLock.acquire()
-        settings = SettingsStore(providers, targetUserId)
+        managedSettings = SettingsStore(providers, bridgeTargets.primaryUserId)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         val display = DisplayDensity(
-            { (companionSession ?: session)?.windowManager },
-            Endpoints.USER_ID,
+            windowManager = { companionSession?.windowManager ?: primarySession?.windowManager },
+            userId = Endpoints.USER_ID,
         )
         mainScope = MainScope(
             settings = mainSettings,
@@ -156,8 +153,8 @@ internal class DaemonRuntime {
             fileHandlers = FileHandlers(),
             openSnapshot = tasks::openSnapshot,
             logs = LogStreams(),
-            session = { session },
-            companionSession = { companionSession },
+            session = ::primarySession,
+            companionSession = ::companionSession,
             firstSession = firstPrimary,
         ) { method ->
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
@@ -187,29 +184,28 @@ internal class DaemonRuntime {
         appSessions = sessions
         handlers.registerDaemonQueries(
             state = { lifecycle.state },
-            session = { session },
+            session = ::primarySession,
             cgroupDetached = { cgroupDetached },
             lastError = { lastError },
         )
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
-        // Restoring an open trial needs the window manager from a live App session.
+        // Restore an open trial while the sessions can still supply a window manager.
         lifecycle.onExit("main display density", display::close)
-        lifecycle.onExit("App bridge", sessions::stopPrimary)
-        lifecycle.onExit("Companion App bridge", sessions::stopCompanion)
+        lifecycle.onExit("Primary bridge", sessions::stopPrimary)
+        lifecycle.onExit("Companion bridge", sessions::stopCompanion)
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
-        // Announce the replacement before asking the holder to leave so the App can switch to it.
+        // Announce the replacement before asking the holder to leave so Primary can switch to it.
         val announcement = if (acquired == null) sessions.announce(ANNOUNCE_TIMEOUT_MS) else null
         if (announcement == Announcement.NO_ANSWER) {
-            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms")
+            Log.w(TAG, "Primary did not answer within ${ANNOUNCE_TIMEOUT_MS}ms")
         }
         lock = acquired ?: run {
             DaemonTarget.requireSelected(targetUserId, system, mainSettings)
             DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS)
         }
         DaemonTarget.requireSelected(targetUserId, system, mainSettings)
-        // Serving starts before the first attach can arrive, so the App's policy push is not
-        // refused as "still starting".
+        // Start serving before the first Primary attachment so its policy push can run.
         lifecycle.startServing()
         lock.serve { handoff.onYieldRequested(lifecycle::stop) }
         if (announcement == Announcement.PERSISTENT) {
@@ -310,7 +306,7 @@ internal class DaemonRuntime {
     }
 
     /**
-     * Ends a persistent App process that runs a replaced APK. tekit leaves the OEM list first, so the
+     * Ends a persistent Primary process that runs a replaced APK. tekit leaves the OEM list first, so the
      * record the system creates next is an ordinary one. That record still has the replaced APK path:
      * its process crashes on start, and as an ordinary process it is then given up and started from
      * the installed APK. While tekit cannot be removed from the list the process is left alone,
@@ -318,18 +314,18 @@ internal class DaemonRuntime {
      */
     private fun rebuildAppProcess() {
         try {
-            settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE))
+            managedSettings.removePersistentApps(listOf(Endpoints.APP_PACKAGE))
             SystemClock.sleep(PERSISTENT_LIST_GRACE_MS)
-            if (settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE)) != null) {
+            if (managedSettings.removePersistentApps(listOf(Endpoints.APP_PACKAGE)) != null) {
                 throw RpcException(ErrorCode.INTERNAL, "tekit was still in the persistent-app list")
             }
-            val dropped = providers.dropProcessRecords(Endpoints.APP_PACKAGE)
-            Log.i(TAG, "rebuilding the persistent App process that runs a replaced APK: $dropped")
+            val dropped = providers.dropProcessRecords(Endpoints.APP_PACKAGE, targetUserId)
+            Log.i(TAG, "rebuilding the persistent Primary process that runs a replaced APK: $dropped")
         } catch (failure: RpcException) {
             recordError(
-                "the App still runs a replaced APK; restart the device: ${failure.describe()}",
+                "Primary still runs a replaced APK. Restart the device. ${failure.describe()}",
             )
-            Log.e(TAG, "could not rebuild the App process: ${failure.describe()}", failure)
+            Log.e(TAG, "could not rebuild the Primary process: ${failure.describe()}", failure)
         }
     }
 

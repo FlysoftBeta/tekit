@@ -263,52 +263,46 @@ internal class ProviderClient {
     }
 
     /**
-     * Ends the running main process of [packageName]. Only the process dies: the system restarts
-     * its services and reconnects a bound accessibility service, which a package kill or force stop
-     * would leave unbound. Returns false when no such process runs.
+     * Ends the running main process of [packageName] in [userId]. The system restarts the process's
+     * services and reconnects a bound accessibility service. Returns false when no such process runs.
      */
-    fun endProcess(packageName: String): Boolean = mapped("end $packageName") {
+    fun endProcess(packageName: String, userId: Int): Boolean = mapped("end $packageName in user $userId") {
         val activityManager = activityManager()
-        val process = mainProcess(activityManager, packageName) ?: return@mapped false
+        val process = mainProcess(activityManager, packageName, userId) ?: return@mapped false
         activityManager.killApplicationProcess(packageName, process.uid)
         true
     }
 
     /**
-     * Whether the running main process of [packageName] is persistent. The system decides that when
-     * it creates the process record from the OEM list; a later list change does not reach it. False
-     * when no such process runs.
+     * Whether the running main process of [packageName] in [userId] is persistent. The system reads
+     * the OEM list when it creates a process record. Returns false when no such process runs.
      */
-    fun isPersistent(packageName: String): Boolean = mapped("read the process of $packageName") {
-        val process = mainProcess(activityManager(), packageName) ?: return@mapped false
+    fun isPersistent(packageName: String, userId: Int): Boolean = mapped("read $packageName in user $userId") {
+        val process = mainProcess(activityManager(), packageName, userId) ?: return@mapped false
         // The field is public but hidden, so the SDK stubs do not have it.
         val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags").getInt(process)
         flags and FLAG_PERSISTENT != 0
     }
 
     /**
-     * Drops the process records of [packageName]'s UID, persistent ones included, which neither
-     * [endProcess] nor a force stop does. The system restarts a persistent process from a new record
-     * that keeps the old APK path but reads the OEM list again. Returns false when no main process
-     * of the package runs.
+     * Drops the process records of [packageName]'s UID in [userId], including persistent records.
+     * The system restarts a persistent process from a new record that keeps the old APK path and
+     * reads the OEM list again. Returns false when no main process of the package runs in [userId].
      */
-    fun dropProcessRecords(packageName: String): Boolean = mapped("drop the processes of $packageName") {
-        val activityManager = activityManager()
-        val process = mainProcess(activityManager, packageName) ?: return@mapped false
-        activityManager.killUid(
-            process.uid % PER_USER_RANGE,
-            process.uid / PER_USER_RANGE,
-            "tekit: replaced APK",
-        )
-        true
-    }
+    fun dropProcessRecords(packageName: String, userId: Int): Boolean =
+        mapped("drop the processes of $packageName in user $userId") {
+            val activityManager = activityManager()
+            val process = mainProcess(activityManager, packageName, userId) ?: return@mapped false
+            activityManager.killUid(process.uid % Endpoints.USER_ID_RANGE, userId, "tekit: replaced APK")
+            true
+        }
 
     /**
      * Kills every process of exactly [uid]'s appId in its user. The caller passes the full package
      * UID from the package service, so the kill is bounded to that appId/user scope.
      */
     fun killUid(uid: Int, reason: String): Unit = mapped("kill uid $uid") {
-        activityManager().killUid(uid % PER_USER_RANGE, uid / PER_USER_RANGE, reason)
+        activityManager().killUid(uid % Endpoints.USER_ID_RANGE, uid / Endpoints.USER_ID_RANGE, reason)
     }
 
     /** Whether any process of exactly [uid] is running. */
@@ -319,8 +313,15 @@ internal class ProviderClient {
     private fun mainProcess(
         activityManager: IActivityManager,
         packageName: String,
-    ): ActivityManager.RunningAppProcessInfo? =
-        activityManager.runningAppProcesses.orEmpty().firstOrNull { it.processName == packageName }
+        userId: Int,
+    ): ActivityManager.RunningAppProcessInfo? {
+        val namedProcesses = activityManager.runningAppProcesses.orEmpty().filter { it.processName == packageName }
+        val process = uniqueProcessInUser(namedProcesses, userId) { it.uid } ?: return null
+        if (process.pkgList?.contains(packageName) != true) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "process ${process.pid} does not identify $packageName")
+        }
+        return process
+    }
 
     private fun activityManager(): IActivityManager =
         IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
@@ -370,9 +371,16 @@ internal class ProviderClient {
         /** ActivityManager.RunningAppProcessInfo.FLAG_PERSISTENT, hidden. */
         const val FLAG_PERSISTENT = 1 shl 1
 
-        /** UserHandle.PER_USER_RANGE, hidden. */
-        const val PER_USER_RANGE = 100_000
         const val OPEN_RETRY_DELAY_MS = 200L
         val STRINGS: Class<*> = Array<String>::class.java
     }
+}
+
+/** Selects a single candidate from the requested user before any process operation is dispatched. */
+internal fun <T> uniqueProcessInUser(processes: List<T>, userId: Int, uidOf: (T) -> Int): T? {
+    val matches = processes.filter { process -> uidOf(process) / Endpoints.USER_ID_RANGE == userId }
+    if (matches.size > 1) {
+        throw RpcException(ErrorCode.UNAVAILABLE, "more than one matching App process in user $userId")
+    }
+    return matches.firstOrNull()
 }

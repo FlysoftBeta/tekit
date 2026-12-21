@@ -18,7 +18,7 @@ internal class ManagedProfileDeleteHandlers(private val runtime: DaemonRuntime) 
     }
 
     private fun delete(): ManagedProfileDeleteResult {
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        runtime.requirePrimaryBinding()
         if (!DaemonTarget.isValid(runtime.targetUserId)) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,

@@ -1,12 +1,10 @@
 package app.tekit.daemon
 
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
-import app.tekit.protocol.RpcException
 
 /**
- * The recents and usage surface the App drives: read the system recents list, start or remove one
+ * The recents and usage surface Primary drives: read the system recents list, start or remove one
  * task, and read the foreground switches of a time window.
  *
  * [SystemTasks] and [ForegroundUsage] own the system calls; this class only binds them to the wire
@@ -19,12 +17,8 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
         on(Methods.TasksStart) { params -> runtime.tasks.startTask(params.taskId) }
         on(Methods.TasksRemove) { params -> runtime.tasks.removeTask(params.taskId) }
         on(Methods.UsageForeground) { params ->
-            val manager = runtime.session?.usageStatsManager
-                ?: throw RpcException(
-                    ErrorCode.UNAVAILABLE,
-                    "the App is not attached; usage stats are unavailable",
-                )
-            ForegroundUsage.switches(manager, params, runtime.targetUserId)
+            val primary = runtime.requirePrimaryBinding().session
+            ForegroundUsage.switches(primary.usageStatsManager, params, primary.userId)
         }
     }
 }

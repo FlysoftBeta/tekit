@@ -28,14 +28,14 @@ internal fun Handlers.registerDaemonQueries(
         )
     }
     on(Methods.SystemStatus) {
-        val attached = session()
+        val attachedPrimary = session()
         DaemonStatus(
             pid = Process.myPid(),
             uid = Process.myUid(),
             state = state(),
             daemonVersion = DaemonVersion.productVersion,
-            appUid = attached?.appUid ?: -1,
-            appConnected = attached != null,
+            appUid = attachedPrimary?.appUid ?: -1,
+            appConnected = attachedPrimary != null,
             cgroupDetached = cgroupDetached(),
             lastError = lastError(),
         )
@@ -50,17 +50,17 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
             runtime.scheduleShutdown()
         }
         on(Methods.SystemRestart) {
-            val session = runtime.session
-            if (session == null || session.sourceDir.isBlank()) {
+            val sourceDir = runtime.primarySession?.sourceDir
+            if (sourceDir.isNullOrBlank()) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "there is no attached App APK to restart the daemon from",
+                    "system.restart requires an attached Primary with an APK path",
                 )
             }
             // The dispatcher's exclusive gate holds the instance for this method. This instance
             // exits only after the child asked for the lock; a failed restart keeps it serving and
             // is reported as INTERNAL because the reply has not left yet.
-            if (!runtime.restartFrom(session.sourceDir)) {
+            if (!runtime.restartFrom(sourceDir)) {
                 throw RpcException(
                     ErrorCode.INTERNAL,
                     runtime.lastError ?: "the daemon restart failed",

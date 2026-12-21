@@ -7,13 +7,13 @@ import android.content.pm.IPackageManager
 import android.view.IWindowManager
 
 /**
- * The App process this daemon is currently attached to.
+ * One App process attachment, for Primary in the selected Managed Profile or Companion in Main User.
  *
  * [packageManager], [packageInstaller], [windowManager], [activityTaskManager] and
  * [usageStatsManager] are the system services the daemon may use: its vendor domain cannot look
- * them up, so the App passes the binders through the bridge reply. [appUid] is likewise the reply
- * value, not a package-name lookup. [userId] is the daemon target that opened this provider and is
- * validated against the reply. [sourceDir] is the installed APK the App process runs.
+ * them up, so the App passes the binders through the bridge reply. [appUid] is the validated
+ * reply UID. [userId] is the Android user in which this attachment opened the Provider.
+ * [sourceDir] is the installed APK the App process runs.
  */
 internal data class AppSession(
     override val appUid: Int,

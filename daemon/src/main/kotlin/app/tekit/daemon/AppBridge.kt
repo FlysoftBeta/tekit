@@ -81,7 +81,7 @@ internal class AppBridge(
                 unlink(attachment)
                 AppProcessAnswer.CURRENT
             } catch (failure: RpcException) {
-                Log.i(TAG, "could not announce to the App yet: ${failure.describe()}")
+                Log.i(TAG, "could not announce to the App in user $appUserId: ${failure.describe()}")
                 appProcessFailure(failure)
             }
             if (answer == AppProcessAnswer.CURRENT) {
@@ -107,18 +107,18 @@ internal class AppBridge(
 
     /** An unreadable process counts as persistent: the steps for that also end an ordinary one. */
     private fun isPersistent(): Boolean = try {
-        providers.isPersistent(Endpoints.APP_PACKAGE)
+        providers.isPersistent(Endpoints.APP_PACKAGE, appUserId)
     } catch (failure: RpcException) {
-        Log.w(TAG, "could not read the App process: ${failure.describe()}", failure)
+        Log.w(TAG, "could not read the App process in user $appUserId: ${failure.describe()}", failure)
         true
     }
 
     private fun endReplacedProcess() {
         try {
-            val ended = providers.endProcess(Endpoints.APP_PACKAGE)
-            Log.i(TAG, "the App process runs a replaced APK; ended: $ended")
+            val ended = providers.endProcess(Endpoints.APP_PACKAGE, appUserId)
+            Log.i(TAG, "the App process in user $appUserId runs a replaced APK (ended=$ended)")
         } catch (failure: RpcException) {
-            Log.w(TAG, "could not end the replaced App process: ${failure.describe()}", failure)
+            Log.w(TAG, "could not end the replaced App process in user $appUserId: ${failure.describe()}", failure)
         }
     }
 
@@ -132,10 +132,10 @@ internal class AppBridge(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: RpcException) {
-                Log.d(TAG, "App bridge attach pending: ${failure.describe()}")
+                Log.d(TAG, "App bridge attach pending for user $appUserId: ${failure.describe()}")
                 null
             } catch (failure: Throwable) {
-                Log.w(TAG, "App bridge attach failed: ${failure.describe()}", failure)
+                Log.w(TAG, "App bridge attach failed for user $appUserId: ${failure.describe()}", failure)
                 null
             }
             if (next == null || !publish(next)) {
@@ -143,9 +143,8 @@ internal class AppBridge(
                 continue
             }
             try {
-                Log.i(TAG, "attached to ${next.session.packageName} (uid ${next.session.appUid})")
                 next.gone.await()
-                Log.i(TAG, "the App went away; attaching again")
+                Log.i(TAG, "the App bridge in user $appUserId went away")
             } finally {
                 connection.detach(next)
             }
@@ -155,7 +154,7 @@ internal class AppBridge(
     private fun publish(attachment: Attachment): Boolean = try {
         connection.publish(attachment)
     } catch (failure: Throwable) {
-        Log.e(TAG, "could not publish the App session: ${failure.describe()}", failure)
+        Log.e(TAG, "could not publish the App session for user $appUserId: ${failure.describe()}", failure)
         false
     }
 
@@ -163,7 +162,7 @@ internal class AppBridge(
         try {
             onDetached()
         } catch (failure: Throwable) {
-            Log.e(TAG, "could not withdraw the App session: ${failure.describe()}", failure)
+            Log.e(TAG, "could not withdraw the App session for user $appUserId: ${failure.describe()}", failure)
         }
     }
 

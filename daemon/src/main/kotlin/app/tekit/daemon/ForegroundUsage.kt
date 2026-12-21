@@ -14,9 +14,9 @@ import app.tekit.protocol.describe
 /**
  * Which package came to the foreground when, read from UsageStats.
  *
- * The App supplies the `usagestats` binder and the target user of the Primary session. The call is
- * made by this process (uid 1000), which UsageStatsService authorizes without the
- * PACKAGE_USAGE_STATS app op; the daemon's vendor domain cannot look the service up itself.
+ * The Primary session supplies the `usagestats` binder and the Managed Profile user. Daemon's
+ * vendor domain cannot look up the service. UsageStatsService authorizes the call from Daemon
+ * (uid 1000) without the PACKAGE_USAGE_STATS app op.
  */
 internal object ForegroundUsage {
     /** MOVE_TO_FOREGROUND, renamed ACTIVITY_RESUMED in Android 10 with the same value. */

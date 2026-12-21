@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit
  * A process without an ActivityManager ProcessRecord cannot start an activity itself, so
  * `system.startActivity` runs `/system/bin/am start -W` and maps its exit code and output; this is
  * the daemon's only `am` use. `system.reboot` goes through the system Context's PowerManager, which
- * uid 1000 may call because it holds REBOOT. Both are App-facing; the server has authenticated the
- * caller against the App session before dispatch, so the handlers do not consult it themselves.
+ * uid 1000 may call because it holds REBOOT. The server authorizes both calls against the Primary
+ * attachment before dispatch.
  */
 internal class SystemHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {

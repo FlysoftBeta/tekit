@@ -27,9 +27,8 @@ import java.lang.reflect.InvocationTargetException
  * `IActivityTaskManager`. Both check the caller's UID only, and uid 1000 holds REAL_GET_TASKS,
  * START_TASKS_FROM_RECENTS and REMOVE_TASKS.
  *
- * The package check goes through the App-supplied [app.tekit.daemon.system.Packages] binder: this
- * process cannot look up the `package` service itself. A package service that is unavailable keeps
- * the task, because a stale recents row is better than dropping a live one.
+ * The package check uses the Managed Profile package service from [PrimaryBinding]. If the
+ * service is unavailable, the task stays in the list.
  */
 internal class SystemTasks(private val runtime: DaemonRuntime) {
     fun recentTasks(max: Int = MAX_TASKS): RecentTasks {
@@ -175,7 +174,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
     }
 
     private fun isInstalled(packageName: String): Boolean {
-        val packages = runtime.packages ?: return true
+        val packages = runtime.primaryBinding?.packages ?: return true
         return try {
             packages.getPackageUid(packageName)
             true
@@ -233,10 +232,10 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
 
     private fun taskManager(): IActivityTaskManager =
-        runtime.session?.activityTaskManager
+        runtime.primarySession?.activityTaskManager
             ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,
-                "the App did not pass the activity task manager",
+                "the activity task manager is unavailable from Primary",
             )
 
     private companion object {

@@ -17,7 +17,7 @@ internal interface DisplayDensityAccess {
     fun clearForcedDensity()
 }
 
-/** Uses the attached App's window manager binder because the Daemon cannot look up `window_service`. */
+/** Uses a window manager binder supplied through an App attachment. */
 internal class WindowManagerDisplayDensity(
     private val windowManager: () -> IWindowManager?,
     private val userId: Int,
@@ -38,7 +38,7 @@ internal class WindowManagerDisplayDensity(
         val manager = windowManager()
             ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,
-                "the App is not attached; the window manager is unavailable",
+                "the window manager is unavailable from Companion or Primary",
             )
         return try {
             manager.block()

@@ -60,7 +60,7 @@ internal class DaemonAppSessions(
         Log.i(
             TAG,
             "Primary ${session.packageName} ${DaemonVersion.productVersion} (versionCode ${session.versionCode}) " +
-                "attached as uid ${session.appUid}",
+                "attached as uid ${session.appUid} in Managed Profile user ${session.userId}",
         )
     }
 
@@ -68,7 +68,7 @@ internal class DaemonAppSessions(
         val detached = primaryBinding
         primaryBinding = null
         if (detached != null) {
-            Log.i(TAG, "the App session is gone")
+            Log.i(TAG, "Primary detached from Managed Profile user ${detached.session.userId}")
         }
     }
 
@@ -77,14 +77,14 @@ internal class DaemonAppSessions(
         Log.i(
             TAG,
             "Companion ${session.packageName} ${DaemonVersion.productVersion} " +
-                "(versionCode ${session.versionCode}) attached as uid ${session.appUid}",
+                "(versionCode ${session.versionCode}) attached as uid ${session.appUid} in Main User",
         )
         onCompanionAttached(session)
     }
 
     private fun detachCompanion() {
         if (companionSession != null) {
-            Log.i(TAG, "the main-user companion App session is gone")
+            Log.i(TAG, "Companion detached from Main User")
         }
         companionSession = null
     }
