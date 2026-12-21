@@ -111,7 +111,7 @@ flowchart LR
 | Save VPN process lookup, Rewriter preferences or log collection settings | No | Primary saves the record locally. A log settings change refreshes capture configuration. Log streams that read from Daemon require a ready session. |
 | Load Dock's recent tasks, usage history and snapshots, or act on tasks | Yes | Primary binds task operations to its ready session. The local app grid stays usable when that session ends. |
 | List, launch and uninstall apps in the Managed Profile | No | Primary uses the profile's package service and Android's uninstall UI. It checks for package absence after a successful uninstall receipt. |
-| Install an app in the Managed Profile | No | Primary always submits a local `PackageInstaller` session, regardless of Daemon connection state. Android decides whether user confirmation is required. After a successful receipt, Primary verifies the installed package name and version in the profile. |
+| Install an app in the Managed Profile | No | Primary submits a local `PackageInstaller` session in either Daemon state. Android decides whether user confirmation is required. Primary checks the receipt and verifies the installed package name, version and selected splits in the profile. |
 | Read a Main User package's installed version | Yes | Daemon queries the Main User package service. Primary can check a package even when it has no catalogue row. |
 | Install or uninstall an app in Main User | Yes | Daemon uses Main User package services. Installation requires an OEM catalogue row matching package name and version. Uninstall leaves the row in place. |
 | Read, register or delete OEM MDM catalogue rows, apply reviewed changes and refresh the catalogue | Yes | Daemon uses the Main User OEM Provider and refresh interface. Registration writes catalogue metadata. Primary owns the scope and approves changes. |
@@ -391,8 +391,10 @@ and Android's configured Lockdown can limit Main User networking.
 
 ## App installation and the MDM catalogue
 
-**My Apps** lists Managed Profile apps. For local installs and uninstalls, Primary combines
-Android's receipt with readback from the profile's package service. **Outside Apps** shows the
+**My Apps** lists non-system Managed Profile apps other than tekit. Primary uses the full
+package inventory to confirm removal, including packages excluded from the list.
+For installation, Primary uses the selected target to inspect the APKs, check the installed
+version and choose split defaults. **Outside Apps** shows the
 Main User packages Primary tracks and their registration and installation status. **System Apps**
 shows OEM catalogue entries outside the tracked scope. The OEM Provider owns catalogue rows,
 and the Main User package service owns installation status.

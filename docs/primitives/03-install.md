@@ -7,6 +7,8 @@ Android 的公开 `PackageInstaller` 接口为 APK 创建安装会话。调用�
 `STATUS_FAILURE_BLOCKED` 表示安装被系统或策略阻止。失败回执可用 `EXTRA_STATUS_MESSAGE` 取得说明。
 [Android PackageInstaller 状态](https://developer.android.com/reference/android/content/pm/PackageInstaller#STATUS_PENDING_USER_ACTION)
 
+On [AOSP Android 9](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/services/core/java/com/android/server/pm/PackageInstallerService.java#L801-L847), the pending user action carries `PackageInstaller.EXTRA_SESSION_ID` and `Intent.EXTRA_INTENT`. The terminal callback also has an `EXTRA_PACKAGE_NAME` field for the base package. [`PackageInfo.splitNames`](https://developer.android.com/reference/android/content/pm/PackageInfo#splitNames) lists the installed split APK names. These are the manifest split names, independent of the filenames used to write a session.
+
 公开安装会话作用于调用者所在的 Android 用户。系统按用户记录软件包的安装状态，并可在设备上的多个用户之间共享同包名应用的代码和版本。用当前用户的 `PackageManager` 读取本用户的安装状态。
 
 ### 工作资料的安装策略
