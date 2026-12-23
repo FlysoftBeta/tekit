@@ -190,8 +190,27 @@ fun enableViewIds(automation: UiAutomation): Boolean = runCatching {
 finally。`app_process` 里还要先 `Looper.prepareMainLooper()`（没有 ActivityThread）。
 超时和重试由调用方负责。
 
-## 6.7 工程模式 task 与 cgroup
+## 6.7 Engineering-mode tasks and cgroups
 
-强制停止可能终止同包的其他进程，移除 task 也可能终止该 task 所在 cgroup 的进程。当
-`pid_<pid>` cgroup 已与启动器分离时才可移除 task。cgroup 无法核实时保留任务卡片。
-Android 9 和 Android 10+ 的 task 接口分属两个 Binder 服务，见 [隐藏 API](07-hidden-api.md#73-按-sdk-选签名)。
+`libprocessgroup` places a process in a `uid_<uid>/pid_<pid>` group below the process-group
+hierarchy. Android 9 normally uses `/acct`, the `cpuacct` mount, and uses `/dev/memcg/apps` when
+per-app memory cgroups are enabled. ActivityManager kills a process group by reading
+`<hierarchy>/uid_<uid>/pid_<initial pid>/cgroup.procs`; it does not kill processes that sit
+directly in the `uid_<uid>` parent.
+
+Force-stopping the package may terminate other processes of the same package, and removing the
+engineering-mode task can terminate every process in the task's `pid_<pid>` group. A process
+started from the engineering-mode page inherits that group. To leave it, tekit writes its pid to
+the existing `<hierarchy>/uid_<uid>/cgroup.procs` for every hierarchy in which it is in a
+`pid_<pid>` group. It does not create a cgroup directory: the engineering-mode app domain has
+`cgroup:file` write and `cgroup:dir` search, but no directory `add_name`/`create` permission.
+Per-pid `/proc` files, including `/proc/self/cgroup` and `/proc/self/mountinfo`, carry the calling
+process's own domain, so the daemon can read them to find its groups.
+
+Remove the task only after the daemon reports that it left every `pid_<pid>` group. If the move
+cannot be verified, keep the task card. On a unified cgroup v2 hierarchy the `uid_<uid>` parent can
+be an internal cgroup with controllers enabled; the move remains best effort and a rejected move
+leaves the task in place.
+
+Android 9 and Android 10+ expose task operations through different Binder services; see
+[Hidden API](07-hidden-api.md#73-按-sdk-选签名).

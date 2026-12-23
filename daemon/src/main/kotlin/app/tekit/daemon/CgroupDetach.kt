@@ -12,19 +12,20 @@ import java.io.RandomAccessFile
  *
  * Android kills a process together with its `uid_<uid>/pid_<pid>` group and freezes cached apps per
  * group, so a daemon started from the engineering-mode process would die or freeze with it;
- * `setsid()` does not change the cgroup. The daemon moves into a sibling group named after itself
- * under the same `uid_<uid>` directory, which the platform does not manage. This is best effort:
- * failure only means the daemon keeps the launcher's lifetime, so [detach] never throws and reports
- * whether every pid group hierarchy it found was left. A partial move, or no move at all, counts as
- * failure, so the caller does not remove the engineering-mode task while the daemon is still in one
- * of the launcher's groups.
+ * `setsid()` does not change the cgroup. The daemon moves into the existing `uid_<uid>` parent
+ * group, which is outside the platform's `pid_<pid>` kill group. The parent already exists, and
+ * the engineering-mode domain can write an existing cgroup file, so no cgroup directory is
+ * created. This is best effort: failure only means the daemon keeps the launcher's lifetime, so
+ * [detach] never throws and reports whether every pid group hierarchy it found was left. A partial
+ * move, or no move at all, counts as failure, so the caller does not remove the engineering-mode
+ * task while the daemon is still in one of the launcher's groups.
  */
 internal object CgroupDetach {
     data class Move(val source: String, val target: String)
 
-    fun detach(name: String): Boolean {
+    fun detach(): Boolean {
         val moves = try {
-            plan(File(SELF_CGROUP).readText(), File(SELF_MOUNTINFO).readText(), name)
+            plan(File(SELF_CGROUP).readText(), File(SELF_MOUNTINFO).readText())
         } catch (failure: IOException) {
             Log.e(TAG, "cannot read the process cgroups: ${failure.describe()}", failure)
             return false
@@ -41,10 +42,9 @@ internal object CgroupDetach {
         for (move in moves) {
             try {
                 val target = File(move.target)
-                // cgroup directories may be created, but cgroup files may not: create the
-                // directory best-effort and only open the existing cgroup.procs. `isDirectory`
-                // and `writeText` would require cgroup:dir getattr and cgroup:file create.
-                target.mkdirs()
+                // The target is the existing uid_<uid> parent. Writing an existing cgroup.procs
+                // needs cgroup:file write and cgroup:dir search, which the engineering-mode
+                // domain has; creating a sibling would also need cgroup:dir add_name and create.
                 RandomAccessFile(File(target, PROCS), "rw").use { it.write(pid) }
                 moved++
                 Log.i(TAG, "left cgroup ${move.source} for ${move.target}")
@@ -69,7 +69,7 @@ internal object CgroupDetach {
      * Plans one move for every hierarchy in which the process sits in a `pid_<n>` group.
      * [cgroups] is `/proc/self/cgroup`, [mountinfo] is `/proc/self/mountinfo`.
      */
-    fun plan(cgroups: String, mountinfo: String, name: String): List<Move> {
+    fun plan(cgroups: String, mountinfo: String): List<Move> {
         val mounts = mountinfo.lineSequence().mapNotNull(::parseMount).toList()
         return cgroups.lineSequence().mapNotNull { line ->
             val fields = line.split(':', limit = 3)
@@ -85,7 +85,7 @@ internal object CgroupDetach {
             val base = mount.point.trimEnd('/')
             Move(
                 source = base + relative,
-                target = base + relative.substringBeforeLast('/') + "/" + name,
+                target = base + relative.substringBeforeLast('/'),
             )
         }.toList()
     }

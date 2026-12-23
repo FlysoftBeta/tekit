@@ -120,7 +120,7 @@ internal class DaemonRuntime {
     fun start(targetUserId: Int) {
         val bridgeTargets = daemonBridgeTargets(targetUserId)
         this.targetUserId = bridgeTargets.primaryUserId
-        val cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
+        val cgroupDetached = CgroupDetach.detach()
         if (!cgroupDetached) {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
