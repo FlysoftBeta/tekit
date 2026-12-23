@@ -162,7 +162,7 @@ internal class DaemonRuntime {
             return false
         }
         this.mode = mode
-        cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
+        cgroupDetached = CgroupDetach.detach()
         if (!cgroupDetached) {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }

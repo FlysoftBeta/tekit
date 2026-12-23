@@ -7,21 +7,21 @@ import org.junit.Test
 class CgroupDetachTest {
     @Test
     fun plansOneMovePerPidGroupHierarchy() {
-        val moves = CgroupDetach.plan(CGROUPS, MOUNTINFO, "tekit-daemon")
+        val moves = CgroupDetach.plan(CGROUPS, MOUNTINFO)
 
         assertEquals(
             listOf(
                 CgroupDetach.Move(
                     source = "/sys/fs/cgroup/cpu,cpuacct/uid_1000/pid_4321",
-                    target = "/sys/fs/cgroup/cpu,cpuacct/uid_1000/tekit-daemon",
+                    target = "/sys/fs/cgroup/cpu,cpuacct/uid_1000",
                 ),
                 CgroupDetach.Move(
                     source = "/sys/fs/cgroup/memory/uid_1000/pid_4321",
-                    target = "/sys/fs/cgroup/memory/uid_1000/tekit-daemon",
+                    target = "/sys/fs/cgroup/memory/uid_1000",
                 ),
                 CgroupDetach.Move(
                     source = "/sys/fs/cgroup/uid_1000/pid_4321",
-                    target = "/sys/fs/cgroup/uid_1000/tekit-daemon",
+                    target = "/sys/fs/cgroup/uid_1000",
                 ),
             ),
             moves,
@@ -33,7 +33,6 @@ class CgroupDetachTest {
         val moves = CgroupDetach.plan(
             "4:cpu,cpuacct:/uid_1000/top-app\n0::/uid_1000/top-app\n",
             MOUNTINFO,
-            "tekit-daemon",
         )
 
         assertTrue(moves.isEmpty())
@@ -44,26 +43,24 @@ class CgroupDetachTest {
         val moves = CgroupDetach.plan(
             "4:cpuset:/uid_1000/pid_4321\n",
             MOUNTINFO,
-            "tekit-daemon",
         )
 
         assertTrue(moves.isEmpty())
     }
 
     @Test
-    fun aNonRootMountRootIsRemovedFromTheTarget() {
+    fun aNonRootMountRootBecomesTheTargetParent() {
         val moves = CgroupDetach.plan(
             "4:cpu:/uid_1000/pid_1\n",
             "200 1 0:40 /uid_1000 /sys/fs/cgroup/cpu rw,nosuid,nodev,noexec,relatime " +
                 "- cgroup cgroup rw,cpu\n",
-            "tekit-daemon",
         )
 
         assertEquals(
             listOf(
                 CgroupDetach.Move(
                     source = "/sys/fs/cgroup/cpu/pid_1",
-                    target = "/sys/fs/cgroup/cpu/tekit-daemon",
+                    target = "/sys/fs/cgroup/cpu",
                 ),
             ),
             moves,
