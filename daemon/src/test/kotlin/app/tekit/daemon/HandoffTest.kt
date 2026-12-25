@@ -78,4 +78,12 @@ class HandoffTest {
         assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101))
         assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101))
     }
+
+    @Test
+    fun aHydrateEntryHandsTheRequestToAnEqualOrNewerHolder() {
+        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.HYDRATE, null, 101))
+        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.HYDRATE, 100, 101))
+        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, 101, 101))
+        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, 102, 101))
+    }
 }

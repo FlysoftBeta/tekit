@@ -316,27 +316,30 @@ The RPC gate accepts:
 
 The independent AIDL entries (log streams and `openTaskSnapshot`) are served only in `HYDRATED`.
 `system.hydrateApps` and `system.hydrateComplete` require an attached App and `HYDRATING`;
-`system.hydrateComplete` also requires that the App pushed a policy during hydration. A full
-hydrate that cannot register, refresh or unhide tekit returns the daemon to `DEHYDRATED` and
-records the failure in `system.status`.
+`system.hydrateComplete` also requires that the App pushed a policy during hydration. A
+retained-binder full hydrate that cannot register, refresh or unhide tekit returns the daemon to
+`DEHYDRATED` and records the failure in `system.status`; the boot-entry branch records a refresh
+failure there and still launches the App.
 
 `dehydrate` takes the App's package list and, in order: pauses Ensure and resets its policy;
 releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
 revoking permission or AppOps grants; hides the listed packages and then `app.tekit`; removes the
-helper policy rows and install-whitelist entries and refreshes mdmservice; retains the `APP_INFO` rows and writes
-`/sdcard/tekit/hydration-catalogue.json`; deletes all catalogue rows and refreshes mdmservice. The
-daemon stays alive in `DEHYDRATED` and Ensure stays stopped.
+helper policy rows and install-whitelist entries and refreshes mdmservice; retains the `APP_INFO`
+rows of the packages it hid and writes `/sdcard/tekit/hydration-catalogue.json`; deletes those
+catalogue rows and refreshes mdmservice. A package whose hide fails keeps its row, and rows of
+packages that stayed visible remain in the provider. The daemon stays alive in `DEHYDRATED` and
+Ensure stays stopped.
 
 The daemon keeps the package binder from the last App attachment after detach so a later hydrate can
 write tekit's self row and whitelist, refresh MDM, unhide tekit and launch the App without an
 attached App. The retained binder is replaced by a newer App session and is not an RPC capability.
-The App restores its owned MDM rows and pushes its normal policy, then calls
-`system.hydrateApps`; the daemon unhides those packages. The daemon must register tekit and refresh
-MDM before it unhides tekit, and the App must restore a managed package's row before asking for
-its unhide because MDM ignores hidden packages. After `system.hydrateComplete` succeeds the daemon
-clears the retained catalogue and snapshot and starts Ensure with the App's policy; Ensure never
-uses the default policy to resume hydration.
+The App pushes its normal policy and restores its owned MDM rows, then calls
+`system.hydrateApps`; the daemon verifies each package's provider row and unhides it. The daemon
+must register tekit and refresh MDM before it unhides tekit, and the App must restore a managed
+package's row before asking for its unhide because MDM ignores hidden packages. After
+`system.hydrateComplete` succeeds the daemon clears the retained catalogue and snapshot and starts
+Ensure with the App's policy; Ensure never uses the default policy to resume hydration.
 
 The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true the App
 shows only the waiting screen and observes `system.hydration`; it runs no normal handshake,
@@ -344,7 +347,11 @@ automatic activation, VPN watch, dock, install activity or log collection, and i
 hydrate action. It publishes no VPN configuration (`null`) until the flag clears. A failed hydrate
 or handshake leaves the flag true. When the daemon reports
 `HYDRATING`, a launched App pushes its policy and restores its rows, calls `system.hydrateApps`,
-then `system.hydrateComplete`, and clears the flag only after completion succeeds.
+then `system.hydrateComplete`, and clears the flag only after completion succeeds. A dehydrate
+request that leaves the daemon `HYDRATED` clears the flag and resumes the App. A process that
+starts with the flag set and finds `HYDRATED` clears the flag only after that state outlasts the
+daemon's exclusive wait, so a dehydrate queued by the previous process is not mistaken for an
+abandoned one.
 
 An ordinary hydrated App also reads `system.hydration` at the end of its normal handshake. If the
 daemon is `HYDRATING`, the App calls `system.hydrateComplete` with the policy it already pushed and
@@ -546,9 +553,11 @@ The default record:
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
   collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
-- `notHydrated` is persisted before the App sends `system.dehydrate` and cleared only after its
-  hydration handshake succeeds. The daemon's `HydrationState` is a separate in-memory value and is
-  not stored in this file.
+- `notHydrated` is persisted before the App sends `system.dehydrate` and cleared after its hydration
+  handshake succeeds, or when the daemon is still `HYDRATED` after an attempted dehydrate (timed
+  out or not executed) or after a process-start observation of `HYDRATED` that outlasts the
+  daemon's exclusive wait. The daemon's `HydrationState` is a separate in-memory value and is not
+  stored in this file.
 - `installClaims` record an install whose result is unknown. A claim whose package reaches the
   target version is settled at once; one whose package is absent or below the target is settled
   after 10 minutes (`InstallClaimSettlement.CLAIM_TTL_MS`); an unknown PackageManager query keeps

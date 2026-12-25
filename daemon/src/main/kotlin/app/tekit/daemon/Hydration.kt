@@ -145,32 +145,46 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         // yet; treating that binder as a daemon-led full hydrate would fail on the missing row.
         // The entry branch stays active until the first hydration completes; a launch alone does
         // not consume it, so a dead or never-attached App can be launched again.
-        val entry = entryBranchAvailable()
-        val hasBinder = runtime.retainedPackages() != null
         val gate = try {
             runtime.lifecycle.exclusive(HYDRATE_OPERATION, HYDRATE_EXCLUSIVE_TIMEOUT_MS)
         } catch (failure: RpcException) {
             failed("could not start hydrate: ${failure.describe()}")
             return
         }
+        var aborted = false
         val restoreFailure = try {
-            when {
-                entry -> refreshEntryBringUp()
-                hasBinder -> restoreTekit()
-                else -> "there is no retained package service binder to hydrate tekit"
+            // The App may have completed hydration while this job waited for the gate, and a stop
+            // may own the instance now; neither branch may restore or launch after that.
+            if (closing() || state != HydrationState.HYDRATING) {
+                aborted = true
+                null
+            } else {
+                val entry = entryBranchAvailable()
+                val hasBinder = runtime.retainedPackages() != null
+                when {
+                    entry -> refreshEntryBringUp()
+                    hasBinder -> restoreTekit()
+                    else -> "there is no retained package service binder to hydrate tekit"
+                }
             }
         } finally {
             gate.close()
         }
+        if (aborted) return
         if (restoreFailure != null) {
             failed(restoreFailure)
             return
         }
+        if (closing() || state != HydrationState.HYDRATING) return
         val launchFailure = launchApp()
         if (launchFailure != null) {
             failed(launchFailure)
         }
     }
+
+    /** True while the instance is stopping or this hydration owner is closed. */
+    private fun closing(): Boolean =
+        runtime.lifecycle.state == DaemonState.STOPPING || synchronized(guard) { closed }
 
     /**
      * Restores tekit's own registration and visibility with the retained package binder. It never

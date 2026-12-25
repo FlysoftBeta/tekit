@@ -40,9 +40,9 @@ uid 1000 执行（见 [06](06-engineer-mode.md)）。
 - `INSTALL_TIME` / `UNINSTALL_TIME` 不写（保留原值）；`SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写 key。
 - 更新 0 行命中就改走 insert，重试幂等。
 - `MdmCatalog.upsert/delete` 本身不发广播；refresh 由调用方发：`mdm.rowDelete`（确实删行时）、
-  `mdm.install`、`update.install`、`mdm.appListApply`、`mdm.ownedWrite`（要求 refresh 时）与
-  teardown 发，`mdm.rowWrite` 不发。发送后固定等 2 s；服务没有完成信号，这是启发式等待，
-  provider 是权威，下一次读决定结果。
+  `mdm.install`、`update.install`、`mdm.appListApply`、`mdm.ownedWrite`（要求 refresh 时）、
+  `system.dehydrate`、hydration 的自举/入口恢复与 teardown 发，`mdm.rowWrite` 不发。发送后固定等
+  2 s；服务没有完成信号，这是启发式等待，provider 是权威，下一次读决定结果。
 
 refresh 广播形状：
 

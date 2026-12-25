@@ -450,9 +450,8 @@ internal class DaemonRuntime {
                 "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
                     "attached as uid ${session.appUid}",
             )
-            // Both entrypoints run the same idempotent startup: the self row and whitelist must be
-            // asserted for an instance started by the restart path too, and the baseline is measured
-            // once per process (BootCoordinator skips a recorded one).
+            // Measure the baseline once per process (BootCoordinator skips a recorded one); the App
+            // writes the self row and install whitelist through the owned-row path.
             bootCoordinator.onAppAttached(session)
         } else {
             Log.i(

@@ -38,6 +38,19 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         val report = LifecycleReport()
         for (packageName in targets) {
             try {
+                // The retained snapshot is only a recovery hint; the provider row is what mdmservice
+                // matches. A package must not become visible before its own row is restored.
+                if (runtime.mdmCatalog.queryByPackage(packageName) == null) {
+                    report.record(
+                        "hydrate_apps",
+                        "unhide $packageName",
+                        RpcException(
+                            ErrorCode.NOT_FOUND,
+                            "the catalogue has no row for $packageName",
+                        ),
+                    )
+                    continue
+                }
                 if (!packages.isApplicationHidden(packageName)) {
                     continue
                 }

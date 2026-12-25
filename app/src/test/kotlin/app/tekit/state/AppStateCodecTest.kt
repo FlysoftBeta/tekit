@@ -161,6 +161,19 @@ class AppStateCodecTest {
     }
 
     @Test
+    fun versionThreeRecordWithNotHydratedIsResetToFalse() {
+        val text =
+            record()
+                .with("version", JsonPrimitive(3))
+                .with("notHydrated", JsonPrimitive(true))
+                .toString()
+
+        val state = AppStateCodec.decode(text)
+
+        assertEquals(false, state.notHydrated)
+    }
+
+    @Test
     fun malformedJsonIsRejected() {
         val error =
             assertThrows(IllegalArgumentException::class.java) {

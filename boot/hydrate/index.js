@@ -15,7 +15,7 @@ const {
 
 const USAGE = `Usage: node boot/hydrate/index.js [options]
 
-Uses the installed tekit App APK (never a pushed or installed one) to run the shell-side helper
+Uses the installed tekit App APK (never a pushed or freshly installed one) to run the shell-side helper
 app.tekit.adb.HydrateMain. The helper registers the tekit MDM row and install whitelist, unhides
 and re-enables tekit, checks the storage prerequisites and submits DaemonMain hydrate through the
 engineering mode. It never stops an existing daemon, grants a permission or writes daemon.sh.

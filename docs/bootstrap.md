@@ -218,8 +218,8 @@ and does not call `system.hydrateApps`, because its packages were not hidden.
   starts the daemon; check the `tekit-daemon` logcat lines.
 - **Hydrate cannot find `app.tekit`:** the package is not installed. Run the installer first; hydrate
   never pushes or installs an APK.
-- **Hydrate reports a missing storage permission:** restore the permission through the App, then
-  rerun. The hydrate helper checks the grant and never grants it.
+- **Hydrate reports a missing storage permission:** grant it in Android app settings, then rerun.
+  The hydrate helper checks the grant and never grants it.
 - **Hydrate helper times out or the engineering mode does not submit:** read
   `/sdcard/tekit/hydrate.log` and the `tekit-adb`/`tekit-daemon` logcat lines. The helper waits for
   `/sdcard/tekit/hydrate.started`; the host times out the helper after `hydrateSec`.

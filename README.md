@@ -24,7 +24,8 @@ it.
   VPN/rewriter/proxy.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
-- `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run.
+- `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain` (install bootstrap) or
+  `app.tekit.adb.HydrateMain` (hydrate bring-up).
 - Host boot suite and release — `boot/installer`, `boot/hydrate`, `boot/rewriter`,
   `tools/release/package.js`; they run on the build machine, not on the device.
 

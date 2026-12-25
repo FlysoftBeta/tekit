@@ -246,7 +246,7 @@ class DaemonLock private constructor(
          * Asks the running daemon to hydrate. Null when the holder cannot be reached; an ack
          * otherwise tells the caller whether a job was scheduled or hydration was already active.
          */
-        fun requestHydrate(): HydrateAck? = try {
+        internal fun requestHydrate(): HydrateAck? = try {
             LocalSocket().use { socket ->
                 socket.connect(address())
                 socket.soTimeout = READ_TIMEOUT_MS

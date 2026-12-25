@@ -38,13 +38,7 @@ object AppStateCodec {
         },
         2 to { record -> JsonObject(record + ("version" to JsonPrimitive(3))) },
         3 to { record ->
-            val upgraded =
-                if ("notHydrated" in record) {
-                    record
-                } else {
-                    record + ("notHydrated" to JsonPrimitive(false))
-                }
-            JsonObject(upgraded + ("version" to JsonPrimitive(4)))
+            JsonObject(record + ("notHydrated" to JsonPrimitive(false)) + ("version" to JsonPrimitive(4)))
         },
     )
 

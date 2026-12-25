@@ -60,7 +60,7 @@ internal object ShellPermissions {
             if (!granted) {
                 throw BootstrapFailure(
                     "$permission is not granted to ${Endpoints.APP_PACKAGE}; hydrate never " +
-                        "grants permissions. Restore the permission through the App, then rerun",
+                        "grants permissions. Grant it in Android app settings, then rerun",
                 )
             }
         }

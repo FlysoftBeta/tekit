@@ -67,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -352,10 +353,12 @@ class ProductRuntime(
                         lastError = loadError,
                         stateLoaded = true,
                     )
+                    // Set before the flow emits, so a collector never sees normal state while
+                    // the blocked gate still reports the old flag.
+                    stateLoaded = true
                     mutableSnapshot.value = snapshot
                     publishVpnConfig(loaded)
                 }
-                stateLoaded = true
             } finally {
                 // Also reached on a failed publication, so a waiting [applyInstallerConfig] never
                 // blocks the Activity forever.
@@ -1365,6 +1368,17 @@ class ProductRuntime(
                     reportError("有进行中的操作，无法暂停 tekit")
                     return@launch
                 }
+                // The suspension needs a daemon that knows the hydration lifecycle. Check that
+                // before persisting the flag, because an older daemon would leave the App blocked
+                // with no RPC that can end the state.
+                val capability = readHydrationStatus()
+                if (capability == null ||
+                    capability.state == HydrationState.HYDRATING ||
+                    capability.state == HydrationState.DEHYDRATING
+                ) {
+                    reportError("daemon 当前无法开始暂停，请稍后重试")
+                    return@launch
+                }
                 val apps = lifecycleApps(current, PendingInstalls.snapshot())
                 try {
                     persistState { state -> state.copy(notHydrated = true) }
@@ -1373,7 +1387,6 @@ class ProductRuntime(
                     return@launch
                 }
                 onNotHydratedEntered()
-                var definiteFailure = false
                 try {
                     val result =
                         daemonClient.call(Methods.SystemDehydrate, DehydrateParams(apps))
@@ -1381,19 +1394,18 @@ class ProductRuntime(
                         reportHydrationError(
                             "暂停未完成：${lifecycleFailures(result.failures)}",
                         )
-                        definiteFailure = true
                     }
                 } catch (failure: RpcException) {
                     reportHydrationError("暂停失败：${failure.describe()}")
-                    definiteFailure = !failure.code.mayHaveExecuted
                 } catch (failure: RuntimeException) {
                     reportHydrationError("暂停失败：${failure.describe()}")
                 }
-                if (definiteFailure) {
-                    val observed = readHydrationStatus()
-                    if (observed?.state == HydrationState.HYDRATED) {
-                        clearNotHydratedAndResume()
-                    }
+                // A request that never took effect leaves the daemon HYDRATED; clear the flag and
+                // resume instead of keeping the App blocked. A daemon that entered DEHYDRATING or
+                // DEHYDRATED keeps the flag, as does a hydrate already pending.
+                val observed = readHydrationStatus()
+                if (observed?.state == HydrationState.HYDRATED) {
+                    clearNotHydratedAndResume()
                 }
             } finally {
                 synchronized(dehydrateLock) { dehydrateRequested = false }
@@ -1434,6 +1446,7 @@ class ProductRuntime(
      * Arms the single read-only hydration observer. It is the only daemon traffic while the App is
      * blocked, apart from the explicit dehydrate request and the hydration recovery calls.
      */
+    @Synchronized
     private fun startHydrationObserver() {
         if (!stateLoaded || !snapshot.state.notHydrated) return
         if (hydrationJob?.isActive == true) return
@@ -1448,8 +1461,9 @@ class ProductRuntime(
     }
 
     private suspend fun observeHydration() {
+        var hydratedSince: Long? = null
         while (true) {
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             if (!stateLoaded || !snapshot.state.notHydrated) return
             val daemon = DaemonRegistry.daemon()
             if (daemon == null) {
@@ -1479,16 +1493,28 @@ class ProductRuntime(
             }
             when (status.state) {
                 HydrationState.HYDRATING -> {
+                    hydratedSince = null
                     if (recoverHydration(daemon)) return
                     awaitHydrationWake(HYDRATION_RETRY_MS)
                 }
                 HydrationState.HYDRATED -> {
-                    if (mayClearOnHydrated()) {
+                    if (hydrationCompletion != HydrationCompletion.NONE) {
+                        hydratedSince = null
                         if (clearNotHydratedAndResume()) return
+                    } else if (startupNotHydrated) {
+                        // A process restarted during a dehydrate sees HYDRATED while the daemon is
+                        // still waiting on the exclusive gate. Clear only after HYDRATED outlasts
+                        // that wait, so a queued dehydrate is not mistaken for an abandoned one.
+                        val now = System.currentTimeMillis()
+                        val since = hydratedSince ?: now.also { hydratedSince = now }
+                        if (now - since >= HYDRATION_SETTLE_MS) {
+                            if (clearNotHydratedAndResume()) return
+                        }
                     }
                     awaitHydrationWake(HYDRATION_POLL_MS)
                 }
                 HydrationState.DEHYDRATED, HydrationState.DEHYDRATING -> {
+                    hydratedSince = null
                     if (hydrationCompletion != HydrationCompletion.NONE) {
                         hydrationCompletion = HydrationCompletion.NONE
                     }
@@ -1586,14 +1612,6 @@ class ProductRuntime(
         hydrateResume()
         return true
     }
-
-    /**
-     * HYDRATED may clear the blocked state when this App sent a completion request or when the
-     * blocked value came from the process-start state. The latter has no dehydrate request in
-     * flight; a dehydrate initiated by this process is deliberately not covered here.
-     */
-    private fun mayClearOnHydrated(): Boolean =
-        hydrationCompletion != HydrationCompletion.NONE || startupNotHydrated
 
     /** Re-arms the ordinary startup tracks after a controlled clear of the blocked state. */
     private fun hydrateResume() {
@@ -2042,10 +2060,13 @@ class ProductRuntime(
         if (!isCurrentAndNormal(daemon)) return null
         settleInstallClaims()
         val state = snapshot.state
+        // An open claim's row is not an orphan: its install may still commit, and mdmservice
+        // uninstalls a package whose row is missing. Only settled scope packages are deletable.
+        val openClaims = state.installClaims.mapTo(HashSet()) { it.packageName }
         val result = daemonClient.call(
             Methods.MdmReconcile,
             MdmReconcileParams(
-                scope = state.mdmScope.distinct(),
+                scope = state.mdmScope.filterNot { it in openClaims }.distinct(),
                 managed = state.managedApps.distinct(),
             ),
         )
@@ -2320,6 +2341,8 @@ class ProductRuntime(
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 
         private const val HYDRATION_POLL_MS = 1_000L
+        /** Outlasts the daemon's five-second exclusive gate wait. */
+        private const val HYDRATION_SETTLE_MS = 6_000L
         private const val HYDRATION_RETRY_MS = 2_000L
         private const val HYDRATION_RPC_TIMEOUT_MS = 10_000L
         private const val NORMAL_HYDRATION_RETRY_MS = 5_000L

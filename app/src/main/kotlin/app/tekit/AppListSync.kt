@@ -115,7 +115,7 @@ internal class AppListSync(
                 throw RpcException(ErrorCode.BAD_REQUEST, "应用列表计划已过期，请重新获取")
             }
             val payload = appListPayload(runtime.state, entries)
-            try {
+            val result = try {
                 withPayloadFile(payload) { descriptor ->
                     runtime.daemonClient.callWithFile(
                         Methods.SystemdAppListApply,
@@ -124,15 +124,16 @@ internal class AppListSync(
                         APPLY_TIMEOUT_MS,
                     )
                 }
-                val removed = selected
-                    .filter { it.change == AppListChange.DELETE }
-                    .map { it.packageName }
-                if (removed.isNotEmpty()) {
-                    OwnedApps.sync(runtime, refresh = true)
-                }
             } finally {
                 plannedEntries = null
             }
+            val removed = selected
+                .filter { it.change == AppListChange.DELETE }
+                .map { it.packageName }
+            if (removed.isNotEmpty()) {
+                OwnedApps.sync(runtime, refresh = true)
+            }
+            result
         }
     }
 

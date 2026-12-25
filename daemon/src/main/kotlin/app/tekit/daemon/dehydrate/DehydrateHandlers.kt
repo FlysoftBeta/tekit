@@ -14,6 +14,7 @@ import app.tekit.protocol.DehydrateResult
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -110,11 +111,17 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
 
         // Hide every app before any MDM policy/whitelist cleanup so no visible app is exposed to
-        // mdmservice with its policy already removed.
+        // mdmservice with its policy already removed. Only a package this run knows is hidden may
+        // lose its catalogue row: mdmservice uninstalls a visible package that has no row.
+        val hidden = LinkedHashSet<String>()
         for (packageName in targets) {
-            hidePackage(packages, packageName, report)
+            if (hidePackage(packages, packageName, report)) {
+                hidden += packageName
+            }
         }
-        hidePackage(packages, Endpoints.APP_PACKAGE, report)
+        if (hidePackage(packages, Endpoints.APP_PACKAGE, report)) {
+            hidden += Endpoints.APP_PACKAGE
+        }
 
         if (mdmInstalled) {
             policyCleanup.removeHelperPolicies { device, failure ->
@@ -129,27 +136,34 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
                 runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
             }
-            deleteCatalogue(report)
+            deleteCatalogue(hidden, report)
         }
     }
 
     /**
-     * Reads the catalogue before deleting it, keeps the rows for hydration, then deletes every
-     * package row and refreshes once. The snapshot is what a daemon-led hydrate returns from
+     * Reads the catalogue before deleting the rows of the packages this run hid, keeps those rows
+     * for hydration, then refreshes once. Rows of packages that stayed visible, or that are not
+     * installed, remain in the provider. The snapshot is what a daemon-led hydrate returns from
      * `mdm.apps` until the App rebuilds the rows.
      */
-    private fun deleteCatalogue(report: LifecycleReport) {
+    private fun deleteCatalogue(hidden: Set<String>, report: LifecycleReport) {
         val rows = try {
             runtime.mdmCatalog.queryAll()
         } catch (failure: Exception) {
             report.record("mdm_rows", "read the MDM catalogue", failure)
             return
         }
+        val selected = catalogueRowsToDelete(rows, hidden)
+        // Keep the self row that is about to leave the provider: a daemon-led hydrate restores
+        // tekit from this cache before the App can write its own row.
+        selected.firstOrNull { it.packageName == Endpoints.APP_PACKAGE }?.let {
+            runtime.selfRow = it
+        }
         // A retry after a partially completed cleanup must not replace a good snapshot with the
         // now-empty provider; keep both when the provider still has rows.
         val previous = runtime.mdmCatalog.retainedCatalogue()
-        if (previous == null || rows.isNotEmpty()) {
-            runtime.mdmCatalog.retainCatalogue((previous.orEmpty() + rows).distinct())
+        if (previous == null || selected.isNotEmpty()) {
+            runtime.mdmCatalog.retainCatalogue((previous.orEmpty() + selected).distinct())
         }
         try {
             HydrationCatalogueFile.write(runtime.mdmCatalog.retainedCatalogue().orEmpty())
@@ -159,7 +173,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             // Keep the provider rows: a restarted hydrate daemon must still be able to read them.
             return
         }
-        for (packageName in rows.map { it.packageName }.filter { it.isNotBlank() }.distinct()) {
+        for (packageName in selected.map { it.packageName }.distinct()) {
             try {
                 runtime.mdmCatalog.delete(packageName)
             } catch (failure: Exception) {
@@ -169,21 +183,29 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         }
-        runtime.markSelfUnregistered()
+        if (Endpoints.APP_PACKAGE in hidden) {
+            runtime.markSelfUnregistered()
+        }
     }
 
-    private fun hidePackage(packages: Packages, packageName: String, report: LifecycleReport) {
-        try {
+    /**
+     * Hides [packageName] when it is installed. Returns true only when the package is hidden by the
+     * end of the call (newly hidden or already hidden); a failed hide returns false so the caller
+     * keeps its catalogue row.
+     */
+    private fun hidePackage(packages: Packages, packageName: String, report: LifecycleReport): Boolean {
+        return try {
             if (packages.installedPackageInfo(packageName) == null) {
-                return
+                return false
             }
-            if (packages.isApplicationHidden(packageName)) {
-                return
+            if (!packages.isApplicationHidden(packageName)) {
+                packages.setApplicationHidden(packageName, true)
             }
-            packages.setApplicationHidden(packageName, true)
+            true
         } catch (failure: Exception) {
             report.record("hide_packages", "hide $packageName", failure)
             Log.w(TAG, "hide $packageName failed: ${failure.describe()}", failure)
+            false
         }
     }
 
@@ -205,3 +227,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-dehydrate"
     }
 }
+
+/**
+ * The catalogue rows dehydrate may delete: only rows of packages the run left hidden. Every other
+ * row belongs to a package that stayed visible or is not installed and keeps it.
+ */
+internal fun catalogueRowsToDelete(rows: List<MdmRow>, hidden: Set<String>): List<MdmRow> =
+    rows.filter { row -> row.packageName.isNotBlank() && row.packageName in hidden }

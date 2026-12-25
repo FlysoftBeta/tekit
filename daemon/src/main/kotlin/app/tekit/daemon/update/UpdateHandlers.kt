@@ -76,6 +76,8 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         if (actual != current) {
             services.catalog.upsert(actual)
         }
+        // Hydration and teardown restore this cached row; it must describe the installed build.
+        runtime.selfRow = actual
         val sourceDir = installed.applicationInfo?.sourceDir
         if (sourceDir.isNullOrBlank()) {
             throw RpcException(

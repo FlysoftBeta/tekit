@@ -45,8 +45,8 @@ instance when the holder is older or reports no version.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, start the bridge attach loop and enter `SERVING`. A `hydrate`
    start then loads the retained catalogue snapshot and enters `HYDRATING`.
-6. On every App attach while `HYDRATED`, `BootCoordinator` asserts the self MDM row and the install
-   whitelist, requests the OEM catalogue refresh, and measures the display baseline once per process.
+6. On every App attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
+   process; the App writes the self MDM row and the install whitelist through the owned-row path.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` attach and
    applies the default policy until the App pushes `system.policy`. While `HYDRATING` it records
    the App's policy but runs no pass until `system.hydrateComplete`.
@@ -141,7 +141,7 @@ the instance is starting/stopping. `system.stop` moves to `STOPPING` immediately
 500 ms reply grace; a successful teardown schedules its self-uninstall 1 s after the reply, and the
 daemon shuts down after the uninstall completes; a failed `system.restart` keeps the old instance
 serving. Exit hooks are bounded at 10 s
-each and are the only cleanup point (bridge, Ensure, display trial).
+each and are the only cleanup point (bridge, Ensure, display trial, hydration).
 
 ### Instance handoff
 
@@ -189,24 +189,28 @@ before sending the request. The daemon pauses Ensure, resets the App policy, and
 1. Releases tekit's system associations through the shared restore primitives: accessibility,
    always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
    persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
-2. Hides every package in the request, then hides `app.tekit` last.
+2. Hides every package in the request, then hides `app.tekit` last. A package whose hide fails
+   keeps its catalogue row.
 3. Removes the USB/Bluetooth helper rows and the app install-whitelist entries, then refreshes
    mdmservice.
-4. Reads the `APP_INFO` rows, retains them and writes `/sdcard/tekit/hydration-catalogue.json`.
-5. Deletes every catalogue row and refreshes mdmservice; the daemon stays alive in `DEHYDRATED`
-   with Ensure stopped.
+4. Reads the `APP_INFO` rows of the packages it hid, retains them and writes
+   `/sdcard/tekit/hydration-catalogue.json`.
+5. Deletes those catalogue rows and refreshes mdmservice; the daemon stays alive in `DEHYDRATED`
+   with Ensure stopped. Rows of packages that stayed visible remain in the provider.
 
-MDM ignores hidden packages, so deleting all rows after every package is hidden does not uninstall
-them. The App's normal app list and configuration remain the source of truth; the snapshot is a
-recovery hint.
+MDM ignores hidden packages, so a hidden package can lose its row without being uninstalled. A
+package that stayed visible keeps its row, and with it a disguise target the App can still use. The
+App's normal app list and configuration remain the source of truth; the snapshot is a recovery
+hint.
 
 The daemon keeps the package binder from the last App attachment across detach. A hydrate request
 to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tekit and launches the
 App; the daemon enters `HYDRATING`. The App then pushes its normal policy and restores its owned
 MDM rows, asks the daemon to unhide the other packages with `system.hydrateApps`, and calls
 `system.hydrateComplete`. The daemon clears the retained catalogue and snapshot and starts Ensure
-with the App's policy. A managed package is not unhidden before its row is restored, and `app.tekit`
-is registered before it is unhidden.
+with the App's policy. A managed package is not unhidden before its own provider row is restored:
+`system.hydrateApps` verifies the row in the provider, not only in the retained snapshot.
+`app.tekit` is registered before it is unhidden.
 
 When no daemon survives, the boot hydrate helper has already written tekit's self row and install
 whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
@@ -232,7 +236,10 @@ While `notHydrated` is true the App shows only the waiting screen, which observe
 VPN watch, dock, install, activity or log collection. It publishes no VPN configuration (`null`) to
 `VpnStateSource`, so a sticky VPN restart receives no configuration; the normal configuration
 returns after the flag clears. A failed hydration or handshake keeps the flag set and the App
-blocked.
+blocked. A dehydrate request that leaves the daemon `HYDRATED` clears the flag and resumes the
+App. A process that starts with the flag set and finds a daemon reporting `HYDRATED` clears the
+flag only after that state outlasts the daemon's exclusive wait, so a dehydrate queued by the
+previous process is not mistaken for an abandoned one.
 
 Teardown keeps its own uninstall plan and self-uninstall path. It shares the system-association,
 MDM-policy and VPN restore primitives with dehydrate; dehydrate has no uninstall step.
@@ -523,11 +530,11 @@ stores the App's already-disguised owned rows, `mdm.rowDelete` deletes every row
 refreshes mdmservice, and `mdm.apps` returns the store view (one row per package plus the installed
 version). None of them installs or uninstalls a package.
 
-MDM ignores hidden packages, so dehydrate hides every package before it deletes all catalogue rows;
-the hidden packages stay installed. During `HYDRATING`, `mdm.apps` merges the retained catalogue
-rows with the provider rows so the App can see and restore the managed rows before it asks the
-daemon to unhide those packages. The retained rows come from the dehydrate snapshot and are
-cleared when hydration completes.
+MDM ignores hidden packages, so dehydrate deletes only the catalogue rows of the packages it hid;
+a hidden package stays installed, and a package that remained visible keeps its row. During
+`HYDRATING`, `mdm.apps` merges the retained catalogue rows with the provider rows so the App can
+see and restore the managed rows before it asks the daemon to unhide those packages. The retained
+rows come from the dehydrate snapshot and are cleared when hydration completes.
 
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
 deletes rows that are inside `scope`, not managed and not tekit; a managed package with no row is
