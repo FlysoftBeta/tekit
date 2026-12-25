@@ -8,7 +8,10 @@ Starting `tekit-daemon` after a first install is the App's job, not the bootstra
 
 The separate hydrate command restores a dehydrated tekit. It never pushes or installs an APK: it
 works on the already installed App, brings tekit's package registration and visibility back through
-the shell helper, and submits the `DaemonMain hydrate` entry.
+the shell helper, and submits the `DaemonMain hydrate` entry. Both flows follow the same ownership
+rule: bring the App up coarsely first (install it, then enable and unhide it when needed), because
+the daemon needs the App's valid classpath and bridge binders; the App then applies its own
+configuration and state. Product state stays in the App, not in these helpers.
 
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and shows the output in a `Command result:` area.

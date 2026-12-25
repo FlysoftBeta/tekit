@@ -69,6 +69,36 @@ re-enables tekit, checks that the storage permissions are already granted, then 
 `DaemonMain hydrate`. The helper never grants a permission, stops a running daemon or writes
 `daemon.sh`; the host command only observes the daemon pid.
 
+## State ownership and bring-up order
+
+The App is the sole owner of product configuration and state. `app-state.json` holds the user's
+configuration, VPN intent, managed and scoped packages, install claims, disguise assignments,
+display record, self-update phase and the `notHydrated` flag; the log buffer, mihomo profile and
+dock history are also App-owned.
+
+The daemon keeps only derived, disposable in-memory data needed to serve RPCs and to bring tekit up
+before the App is available: the bridge binders, the last self `APP_INFO` row, the App's last
+`DevicePolicy`, the hydration state and the display baseline. It persists no state file, keeps no
+catalogue rows of other packages, no hidden-package set and no hydration configuration. A row the
+App needs is rebuilt by the App from its own state and the installed packages. The boot helpers are
+stateless as well: the scripts, logs and markers under `/sdcard/tekit` are operational artifacts,
+not state.
+
+The dependency is one-way: the App supplies, the daemon consumes. The daemon has no package-service
+lookup and needs the App's bridge for the package manager binders; it cannot apply the App's policy,
+restore owned rows or drive hydration without the App. Bring-up therefore goes from coarse to fine:
+
+1. Ensure the App is installed. An absent App cannot provide a valid `CLASSPATH` for the daemon or
+   the package binder; installing it is the installer's bring-up.
+2. Enable and unhide the App when it is disabled or hidden, so the daemon can obtain the complete
+   service binders and start the App. This is the hydrate helper's or activation's bring-up.
+3. Start the daemon and hand control to the App. Only then does the App push its configuration and
+   run the state-dependent work: `system.policy`, Ensure, owned rows, the package list it asks to
+   unhide, and hydration completion.
+
+Bring-up paths do not reconstruct App configuration from daemon-side snapshots or side files; the
+App applies its own state after it is running.
+
 ## Module graph
 
 `settings.gradle.kts` includes:

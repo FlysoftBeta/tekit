@@ -584,8 +584,11 @@ clash) and starts from defaults. Writes use a sibling `app-state.json.tmp`, `fsy
 rename. The store serializes reads, writes and `update {}` with one lock, and `ProductRuntime`
 publishes an immutable snapshot after each write.
 
-Daemon statelessness: the daemon never reads `app-state.json`; its in-memory state, the in-memory
-hydration state and retained package binder are described in
+Daemon statelessness: the daemon never reads `app-state.json`; it keeps only derived in-memory data
+needed to execute RPCs and bring tekit up before the App attaches. The ownership principle and the
+coarse-to-fine bring-up order are in
+[architecture.md](architecture.md#state-ownership-and-bring-up-order); the daemon's in-memory state
+and the in-memory hydration state are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
 ## Version identity
