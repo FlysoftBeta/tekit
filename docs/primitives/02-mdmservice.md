@@ -145,7 +145,8 @@ withProvider(authority) { provider ->
 
 - 行按 `PACKAGE_NAME` 匹配；已有行原地 update（保留 `_id`），没有行 insert。
 - 两边都有时，只有 `NAME` 或 `VERSION_CODE` 不同才产生 UPDATE；UPDATE 写整行新值，包括 `APP_INFO`
-  里的其它列。字段完全相同则不产生变更。
+  里的其它列。字段完全相同则不产生变更。tekit-owned 行（`keepPackages` 内）的 `NAME` 是
+  disguise，不参与比较，只有版本变化驱动 UPDATE。
 - 当前行不在 `dataList`、不在 `keepPackages`、且不是 `app.tekit` → DELETE 候选；apply 只删除 App
   review 选中的条目。`app.tekit` 不在 plan 中，apply 结束后重写自己的行。
 - 一次 plan/apply 针对调用时的目录重新计算；批量不是事务，逐包写入；update 命中 0 行改走 insert，

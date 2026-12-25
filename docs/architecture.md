@@ -425,8 +425,11 @@ refresh broadcast and wait 2 s; the provider remains authoritative.
 tekit's own row is asserted by
 [`SelfRegistration`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) with
 `appId=1922656`, package `app.tekit`, download URL
-`https://api.changyan.com/tekit/apk/<md5>.apk`, and `rating=5.0`. It borrows `NAME`/`TYPE` from a
-random other catalogue row (fallback `tekit`/`0`), and `icon` stays NULL.
+`https://api.changyan.com/tekit/apk/<md5>.apk`, and `rating=5.0`. Every tekit-owned row, self and
+managed apps alike, is finished by [`MdmOwnedRows`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmOwnedRows.kt):
+`TYPE` is fixed to `2`, and `NAME`/`ICON` are taken from a non-tekit catalogue row. The disguise
+stays on the same target while it remains eligible; `mdm.reconcile` and the catalogue refresh
+replace it when that target becomes a tekit-managed package or disappears.
 
 The daemon exposes three catalogue methods: `mdm.rowWrite` upserts one row, `mdm.rowDelete`
 deletes every row of one package and refreshes mdmservice, and `mdm.apps` returns the store view

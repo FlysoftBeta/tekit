@@ -26,7 +26,12 @@ import app.tekit.protocol.MdmRow
  * of change per package is therefore stable too.
  */
 internal object AppListPlanner {
-    fun compute(current: List<MdmRow>, payload: AppListPayload, selfRow: MdmRow): AppListPlan {
+    fun compute(
+        current: List<MdmRow>,
+        payload: AppListPayload,
+        selfRow: MdmRow,
+        tekitPackages: Set<String> = emptySet(),
+    ): AppListPlan {
         val selfPackage = selfRow.packageName.ifBlank { Endpoints.APP_PACKAGE }
         val currentByPackage = current.associateBy { it.packageName }
         val desired = payload.dataList
@@ -50,7 +55,7 @@ internal object AppListPlanner {
                 planned += entry.packageName
                 continue
             }
-            val fields = changes(existing, entry)
+            val fields = changes(existing, entry, tekitPackages)
             if (fields.isEmpty()) {
                 continue
             }
@@ -93,8 +98,13 @@ internal object AppListPlanner {
     }
 
     /** The columns an application-list update is allowed to report: the display name and version. */
-    private fun changes(current: MdmRow, incoming: AppListEntry): List<AppListFieldChange> = buildList {
-        if (current.name != incoming.name) {
+    private fun changes(
+        current: MdmRow,
+        incoming: AppListEntry,
+        tekitPackages: Set<String>,
+    ): List<AppListFieldChange> = buildList {
+        // tekit-owned rows keep their disguise name; only the installed version drives an update.
+        if (incoming.packageName !in tekitPackages && current.name != incoming.name) {
             add(AppListFieldChange(AppListField.NAME, current.name, incoming.name))
         }
         if (current.versionCode != incoming.versionCode) {

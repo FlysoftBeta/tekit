@@ -1,6 +1,7 @@
 package app.tekit.daemon.update
 
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.MdmDisguise
 import app.tekit.protocol.MdmRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,14 +10,14 @@ import org.junit.Test
 class UpdateRowTest {
     @Test
     fun mapsTheTargetApkOntoTheSelfRow() {
-        val row = UpdateRow.target(request(), borrowed = null)
+        val row = UpdateRow.target(request())
 
         assertEquals(Endpoints.SELF_APP_ID, row.appId)
         assertEquals("tekit", row.name)
         assertNull(row.iconUrl)
         assertEquals(Endpoints.APP_PACKAGE, row.packageName)
         assertEquals(Endpoints.SELF_DOWNLOAD_PREFIX + MD5 + ".apk", row.downloadUrl)
-        assertEquals(0, row.type)
+        assertEquals(MdmDisguise.TYPE_TEKIT, row.type)
         assertEquals(SIZE, row.size)
         assertEquals(VERSION_CODE, row.versionCode)
         assertEquals(VERSION_NAME, row.versionName)
@@ -26,11 +27,31 @@ class UpdateRowTest {
     }
 
     @Test
-    fun borrowsTheDisplayIdentityOfAnotherRow() {
-        val row = UpdateRow.target(request(), borrowed = "Some Classroom App" to 2)
+    fun appliesTheSharedDisguise() {
+        val row = MdmDisguise.row(
+            UpdateRow.target(request()),
+            listOf(
+                MdmRow(
+                    appId = 1,
+                    name = "Some Classroom App",
+                    iconUrl = "https://example.test/icon.png",
+                    packageName = "com.example.classroom",
+                    downloadUrl = "",
+                    type = 1,
+                    size = 0,
+                    versionCode = 1,
+                    versionName = "1",
+                    signature = "",
+                    md5 = "",
+                    rating = 0f,
+                ),
+            ),
+            setOf(Endpoints.APP_PACKAGE),
+        )
 
         assertEquals("Some Classroom App", row.name)
-        assertEquals(2, row.type)
+        assertEquals("https://example.test/icon.png", row.iconUrl)
+        assertEquals(MdmDisguise.TYPE_TEKIT, row.type)
         assertEquals(Endpoints.SELF_APP_ID, row.appId)
         assertEquals(Endpoints.APP_PACKAGE, row.packageName)
         assertEquals(VERSION_CODE, row.versionCode)
@@ -60,7 +81,26 @@ class UpdateRowTest {
 
     @Test
     fun rewriteKeepsTheTargetIdentityAndDownloadUrl() {
-        val target = targetRow(borrowed = "Some Classroom App" to 2)
+        val target = MdmDisguise.row(
+            targetRow(),
+            listOf(
+                MdmRow(
+                    appId = 1,
+                    name = "Some Classroom App",
+                    iconUrl = "https://example.test/icon.png",
+                    packageName = "com.example.classroom",
+                    downloadUrl = "",
+                    type = 1,
+                    size = 0,
+                    versionCode = 1,
+                    versionName = "1",
+                    signature = "",
+                    md5 = "",
+                    rating = 0f,
+                ),
+            ),
+            setOf(Endpoints.APP_PACKAGE),
+        )
 
         val actual = UpdateRow.rewrite(target, installedVersionCode = 56, installedVersionName = "1.6.1")
 
@@ -81,8 +121,7 @@ class UpdateRowTest {
         assertEquals(target, actual)
     }
 
-    private fun targetRow(borrowed: Pair<String, Int>? = null): MdmRow =
-        UpdateRow.target(request(), borrowed)
+    private fun targetRow(): MdmRow = UpdateRow.target(request())
 
     private fun request(): UpdateRequest = UpdateRequest(
         versionCode = VERSION_CODE,

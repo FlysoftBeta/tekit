@@ -41,11 +41,12 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
-        val selfRow = SelfRegistration.row(
-            services.session,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
+        val tekitPackages = (payload.keepPackages + Endpoints.APP_PACKAGE).toSet()
+        val selfRow = runtime.mdmOwned.row(
+            SelfRegistration.row(services.session),
+            tekitPackages,
         )
-        return AppListPlanner.compute(current, payload, selfRow)
+        return AppListPlanner.compute(current, payload, selfRow, tekitPackages)
     }
 
     private suspend fun apply(
@@ -55,11 +56,13 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
-        val selfRow = SelfRegistration.row(
-            services.session,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
+        val tekitPackages = (payload.keepPackages + Endpoints.APP_PACKAGE).toSet()
+        runtime.mdmOwned.updateTekitPackages(tekitPackages)
+        val selfRow = runtime.mdmOwned.row(
+            SelfRegistration.row(services.session),
+            tekitPackages,
         )
-        val plan = AppListPlanner.compute(current, payload, selfRow)
+        val plan = AppListPlanner.compute(current, payload, selfRow, tekitPackages)
         val selected = params.selected.toHashSet()
         val desired = payload.dataList.associateBy { it.packageName }
         var inserted = 0
@@ -72,18 +75,42 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
             when (entry.change) {
                 AppListChange.INSERT -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    val stored = row.toRow()
+                    services.catalog.upsert(
+                        if (stored.packageName in tekitPackages) {
+                            runtime.mdmOwned.row(stored, tekitPackages)
+                        } else {
+                            stored
+                        },
+                    )
                     inserted += 1
                 }
                 AppListChange.UPDATE -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    val stored = row.toRow()
+                    services.catalog.upsert(
+                        if (stored.packageName in tekitPackages) {
+                            runtime.mdmOwned.row(stored, tekitPackages)
+                        } else {
+                            stored
+                        },
+                    )
                     updated += 1
                 }
                 AppListChange.DELETE -> deleted += services.catalog.delete(entry.packageName)
             }
         }
-        SelfRegistration.assert(services.session, services.catalog)
+        for (packageName in tekitPackages) {
+            if (packageName == Endpoints.APP_PACKAGE) {
+                continue
+            }
+            val row = services.catalog.queryByPackage(packageName) ?: continue
+            val disguised = runtime.mdmOwned.row(row, tekitPackages)
+            if (disguised != row) {
+                services.catalog.upsert(disguised)
+            }
+        }
+        SelfRegistration.assert(services.session, runtime.mdmOwned)
         services.catalog.sendRefreshBroadcast(services.context)
         AppListSyncResult(
             synced = plan.synced,

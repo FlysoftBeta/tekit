@@ -32,6 +32,7 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
         try {
             val row = SelfRegistration.ensure(
                 session,
+                runtime.mdmOwned,
                 runtime.mdmCatalog,
                 runtime.settings,
                 runtime.system,

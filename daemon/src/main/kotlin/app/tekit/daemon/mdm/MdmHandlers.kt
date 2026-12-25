@@ -31,12 +31,20 @@ internal class MdmHandlers(private val runtime: DaemonRuntime) {
         val session = runtime.session
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val catalog = runtime.mdmCatalog
+        runtime.mdmOwned.updateTekitPackages(params.scope + params.managed)
         val plan = ReconcilePlan.compute(catalog.queryAll(), params.scope, params.managed)
         var deleted = 0
         for (packageName in plan.deletePackages) {
             deleted += catalog.delete(packageName)
         }
-        SelfRegistration.assert(session, catalog)
+        SelfRegistration.assert(session, runtime.mdmOwned)
+        for (packageName in params.managed.distinct()) {
+            val row = catalog.queryByPackage(packageName) ?: continue
+            val disguised = runtime.mdmOwned.row(row)
+            if (disguised != row) {
+                catalog.upsert(disguised)
+            }
+        }
         return MdmReconcileResult(
             deleted = deleted,
             rows = catalog.queryAll().size,

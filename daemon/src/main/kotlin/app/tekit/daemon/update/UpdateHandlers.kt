@@ -55,11 +55,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 "tekit 仍是系统常驻进程，请重启设备后再更新",
             )
         }
-        val target = UpdateRow.target(
-            request,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
-        )
-        services.catalog.upsert(target)
+        val target = runtime.mdmOwned.write(UpdateRow.target(request))
         services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
         services.catalog.sendRefreshBroadcast(services.system)
         try {
@@ -105,7 +101,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         val old = runtime.session
         if (old != null && old === services.session) {
             try {
-                SelfRegistration.assert(old, services.catalog)
+                SelfRegistration.assert(old, runtime.mdmOwned)
                 Log.i(
                     TAG,
                     "restored the self row of ${old.versionName} (${old.versionCode}) " +
@@ -232,7 +228,7 @@ internal data class UpdateRequest(
  * borrowed display identity stay those of the target APK.
  */
 internal object UpdateRow {
-    fun target(request: UpdateRequest, borrowed: Pair<String, Int>?): MdmRow =
+    fun target(request: UpdateRequest): MdmRow =
         SelfRegistration.row(
             SelfRegistration.SelfMetadata(
                 versionCode = request.versionCode,
@@ -241,7 +237,6 @@ internal object UpdateRow {
                 md5 = request.md5,
                 size = request.size,
             ),
-            borrowed,
         )
 
     fun rewrite(

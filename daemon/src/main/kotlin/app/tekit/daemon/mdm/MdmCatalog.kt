@@ -88,22 +88,6 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     }
 
     /**
-     * The display identity (`NAME` and `TYPE`) an owned row borrows so the catalogue lists tekit
-     * under another app's name. [excludePackage] is the row's own package, so a re-assert does not
-     * borrow from the previous stale row; tekit's own row is never a source either. Returns null
-     * when the catalogue has no other named row, in which case the caller keeps its base identity.
-     */
-    fun borrowDisplayIdentity(excludePackage: String): Pair<String, Int>? = queryAll()
-        .filter { candidate ->
-            candidate.packageName.isNotBlank() &&
-                candidate.packageName != Endpoints.APP_PACKAGE &&
-                candidate.packageName != excludePackage &&
-                candidate.name.isNotBlank()
-        }
-        .randomOrNull()
-        ?.let { candidate -> candidate.name to candidate.type }
-
-    /**
      * Asks mdmservice to re-read the catalogue after a write. The service offers no completion
      * signal for the broadcast, so this waits a fixed two seconds before returning. The wait is a
      * heuristic, not a confirmation: the provider is authoritative and the next read decides.

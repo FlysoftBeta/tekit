@@ -14,6 +14,7 @@ import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
+import app.tekit.daemon.mdm.MdmOwnedRows
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -108,6 +109,9 @@ internal class DaemonRuntime {
     lateinit var mdmCatalog: MdmCatalog
         private set
 
+    lateinit var mdmOwned: MdmOwnedRows
+        private set
+
     lateinit var helperPolicy: HelperPolicyStore
         private set
 
@@ -170,6 +174,7 @@ internal class DaemonRuntime {
         providers = ProviderClient()
         settings = SettingsStore(providers)
         mdmCatalog = MdmCatalog(providers)
+        mdmOwned = MdmOwnedRows(mdmCatalog)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity { session?.windowManager }

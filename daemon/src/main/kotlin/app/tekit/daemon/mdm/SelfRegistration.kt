@@ -4,18 +4,18 @@ import android.content.Context
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.MdmDisguise
 import app.tekit.protocol.MdmRow
 
 /**
  * tekit's own `APP_INFO` row. The row is derived from the APK metadata the attached App supplies
  * over the bridge and is asserted before the OEM catalogue can decide the package is unlisted.
  *
- * The row borrows the display identity (`NAME` and `TYPE`) of another catalogue entry, so the OEM
- * list shows tekit under an existing app's identity. `icon` is tekit's own and stays NULL.
+ * The row uses the same disguise derivation as every other tekit-owned row: `NAME`/`ICON` come
+ * from a non-tekit catalogue entry, and `TYPE` is fixed to [MdmDisguise.TYPE_TEKIT].
  */
 internal object SelfRegistration {
     private const val FALLBACK_NAME = "tekit"
-    private const val FALLBACK_TYPE = 0
     private const val SELF_RATING = 5.0f
 
     /** The build metadata of the running App; [AppSession] carries it from the bridge reply. */
@@ -27,14 +27,14 @@ internal object SelfRegistration {
         val size: Long,
     )
 
-    /** The row written for [metadata] with the borrowed display identity, if any. */
-    fun row(metadata: SelfMetadata, borrowed: Pair<String, Int>?): MdmRow = MdmRow(
+    /** The base row for [metadata], before the shared disguise is applied. */
+    fun row(metadata: SelfMetadata): MdmRow = MdmRow(
         appId = Endpoints.SELF_APP_ID,
-        name = borrowed?.first ?: FALLBACK_NAME,
+        name = FALLBACK_NAME,
         iconUrl = null,
         packageName = Endpoints.APP_PACKAGE,
         downloadUrl = Endpoints.SELF_DOWNLOAD_PREFIX + metadata.md5 + ".apk",
-        type = borrowed?.second ?: FALLBACK_TYPE,
+        type = MdmDisguise.TYPE_TEKIT,
         size = metadata.size,
         versionCode = metadata.versionCode,
         versionName = metadata.versionName,
@@ -43,18 +43,15 @@ internal object SelfRegistration {
         rating = SELF_RATING,
     )
 
-    /** The row of the attached App; the plan paths use it without writing anything. */
-    fun row(session: AppSession, borrowed: Pair<String, Int>?): MdmRow = row(metadata(session), borrowed)
+    /** The base row of the attached App; the plan paths disguise and use it without writing. */
+    fun row(session: AppSession): MdmRow = row(metadata(session))
 
     /**
-     * Builds the self row from the attached App and upserts it. The identity is borrowed after the
-     * catalogue has been read, so a row is never borrowed from tekit's own previous entry.
+     * Builds the self row from the attached App and upserts it. The disguise is derived after the
+     * catalogue has been read, so a row is never disguised from tekit's own previous entry.
      */
-    fun assert(session: AppSession, catalog: MdmCatalog): MdmRow {
-        val row = row(metadata(session), catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE))
-        catalog.upsert(row)
-        return row
-    }
+    fun assert(session: AppSession, owned: MdmOwnedRows): MdmRow =
+        owned.write(row(metadata(session)))
 
     /**
      * Asserts the self row, keeps `app.tekit` in the install whitelist and asks mdmservice to
@@ -63,11 +60,12 @@ internal object SelfRegistration {
      */
     fun ensure(
         session: AppSession,
+        owned: MdmOwnedRows,
         catalog: MdmCatalog,
         settings: SettingsStore,
         context: Context,
     ): MdmRow {
-        val row = assert(session, catalog)
+        val row = assert(session, owned)
         settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
         catalog.sendRefreshBroadcast(context)
         return row

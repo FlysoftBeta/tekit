@@ -151,7 +151,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      */
     private fun reassertSelfRegistration(session: AppSession, report: TeardownReport) {
         attemptStep(TeardownStep.MDM_ROWS, "re-assert tekit's MDM row", report) {
-            SelfRegistration.assert(session, runtime.mdmCatalog)
+            SelfRegistration.assert(session, runtime.mdmOwned)
         }
         attemptStep(TeardownStep.MDM_POLICY, "restore tekit's install whitelist entry", report) {
             runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
@@ -189,7 +189,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     /** Best-effort registration restore before an exit that follows a failed self-uninstall. */
     private fun reassertSelfRegistrationQuietly(session: AppSession) {
         try {
-            SelfRegistration.assert(session, runtime.mdmCatalog)
+            SelfRegistration.assert(session, runtime.mdmOwned)
             runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
             Log.i(TAG, "kept tekit registered because the self-uninstall failed")
         } catch (failure: Exception) {

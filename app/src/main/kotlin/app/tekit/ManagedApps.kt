@@ -9,6 +9,8 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
+import app.tekit.protocol.MdmDisguise
+import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
@@ -119,7 +121,10 @@ object ManagedApps {
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmRow =
         PackageOperations.withLock {
-            val row = toMdmRow(prepared.base)
+            val catalogue = runtime.daemonClient.call(Methods.MdmApps, Unit).apps.map { it.row }
+            val tekitPackages =
+                (runtime.state.managedApps + runtime.state.mdmScope + Endpoints.APP_PACKAGE).toSet()
+            val row = MdmDisguise.row(toMdmRow(prepared.base), catalogue, tekitPackages)
             val apks = prepared.apks(selected)
             recordClaim(runtime, row)
             PendingInstalls.add(row.packageName)
@@ -145,6 +150,7 @@ object ManagedApps {
                     onStep = { step = it },
                 )
                 completeInstall(runtime, row.packageName)
+                reconcile(runtime)
                 PendingInstalls.remove(row.packageName)
                 runtime.refreshVpnConfig()
                 written
@@ -204,6 +210,7 @@ object ManagedApps {
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
+            reconcile(runtime)
             PendingInstalls.remove(packageName)
             runtime.refreshVpnConfig()
         }
@@ -294,6 +301,22 @@ object ManagedApps {
             state.copy(
                 installClaims = state.installClaims.filterNot { it.packageName == packageName },
             )
+        }
+    }
+
+    /** Re-checks the shared disguise after the managed list changes. */
+    private suspend fun reconcile(runtime: ProductRuntime) {
+        val state = runtime.state
+        try {
+            runtime.daemonClient.call(
+                Methods.MdmReconcile,
+                MdmReconcileParams(
+                    scope = state.mdmScope.distinct(),
+                    managed = state.managedApps.distinct(),
+                ),
+            )
+        } catch (_: RpcException) {
+            // The next attach reconciles the catalogue again.
         }
     }
 
