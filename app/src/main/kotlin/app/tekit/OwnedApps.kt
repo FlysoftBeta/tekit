@@ -34,9 +34,9 @@ internal object OwnedApps {
     /**
      * App entry point: selects missing disguises, applies pending rows and re-registers self.
      *
-     * [rewriteAll] is used during hydration, where the provider lost every tekit-owned row and the
-     * daemon returns the retained catalogue rows as candidates; every owner row is written again
-     * instead of only the rows whose mapping changed.
+     * [rewriteAll] is used during hydration, where the provider lost the tekit-owned rows; every
+     * owner row is written again from its base (self from the App APK, managed packages from their
+     * installed APK) instead of only the rows whose mapping changed.
      */
     suspend fun ensure(runtime: ProductRuntime, rewriteAll: Boolean = false): Unit = lock.withLock {
         val self = selfBaseRow(runtime)
@@ -67,7 +67,7 @@ internal object OwnedApps {
         val state = runtime.state
         val remaining = ownerPackages(state) - packageName
         val catalogue = catalogue(runtime)
-        val bases = baseRows(remaining, catalogue, selfBaseRow(runtime))
+        val bases = baseRows(runtime, remaining, selfBaseRow(runtime), catalogue)
         val mapping = computePlan(
             current = state.mdmDisguises,
             currentPending = state.mdmDisguisePending,
@@ -109,7 +109,7 @@ internal object OwnedApps {
         val state = runtime.state
         val owners = ownerPackages(state)
         val catalogue = catalogue(runtime)
-        val bases = baseRows(owners, catalogue, self) + baseOverrides
+        val bases = baseRows(runtime, owners, self, catalogue) + baseOverrides
         val mapping = computePlan(
             current = state.mdmDisguises,
             currentPending = state.mdmDisguisePending,
@@ -286,14 +286,19 @@ internal object OwnedApps {
             .toSet()
 
     private fun baseRows(
+        runtime: ProductRuntime,
         owners: Set<String>,
-        catalogue: List<MdmRow>,
         self: MdmRow,
+        catalogue: List<MdmRow>,
     ): Map<String, MdmRow> = buildMap {
         put(SELF, self)
         val rows = catalogue.associateBy { it.packageName }
         for (owner in owners) {
-            rows[owner]?.let { put(owner, it) }
+            if (owner == SELF) continue
+            // A live provider row is the base when one exists. A row that dehydrate removed is
+            // rebuilt from the installed APK; a listed package that is not installed has no base.
+            val base = rows[owner] ?: ManagedApps.installedMdmRow(runtime.appContext, owner)
+            base?.let { put(owner, it) }
         }
     }
 

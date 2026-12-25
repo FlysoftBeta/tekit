@@ -25,24 +25,6 @@ import app.tekit.protocol.describe
  * Every write is one provider call: a sequence of row changes is not a transaction.
  */
 internal class MdmCatalog(private val providers: ProviderClient) {
-    @Volatile
-    private var retained: List<MdmRow>? = null
-
-    /**
-     * Keeps the rows read before dehydrate deletes the catalogue. The snapshot is daemon process
-     * state only: it is replaced by the next dehydrate and cleared when hydration completes.
-     */
-    fun retainCatalogue(rows: List<MdmRow>) {
-        retained = rows.toList()
-    }
-
-    /** The catalogue rows dehydrate deleted, or null before a dehydrate read them. */
-    fun retainedCatalogue(): List<MdmRow>? = retained
-
-    fun clearRetainedCatalogue() {
-        retained = null
-    }
-
     /** Every row of the catalogue, in the provider's order. */
     fun queryAll(): List<MdmRow> = providers.withProvider(AUTHORITY) { provider ->
         query(provider, selection = null, selectionArgs = null).use { rows ->

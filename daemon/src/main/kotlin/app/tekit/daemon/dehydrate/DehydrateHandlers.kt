@@ -4,7 +4,6 @@ import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LifecycleReport
 import app.tekit.daemon.ensure.EnsureTargets
-import app.tekit.daemon.mdm.HydrationCatalogueFile
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.lifecyclePackages
 import app.tekit.daemon.system.Packages
@@ -21,9 +20,9 @@ import app.tekit.protocol.describe
 
 /**
  * `system.dehydrate`: a reversible suspension that releases tekit's system associations, hides the
- * App's packages and tekit, and deletes the MDM catalogue without touching permission or AppOps
- * grants. The daemon stays alive in `DEHYDRATED`; it never shuts down, uninstalls itself or restarts
- * Ensure.
+ * App's packages and tekit, and deletes the catalogue rows of the packages it hid without touching
+ * permission or AppOps grants. The daemon stays alive in `DEHYDRATED`; it never shuts down,
+ * uninstalls itself or restarts Ensure.
  */
 internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -141,10 +140,9 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Reads the catalogue before deleting the rows of the packages this run hid, keeps those rows
-     * for hydration, then refreshes once. Rows of packages that stayed visible, or that are not
-     * installed, remain in the provider. The snapshot is what a daemon-led hydrate returns from
-     * `mdm.apps` until the App rebuilds the rows.
+     * Reads the catalogue before deleting the rows of the packages this run hid, then refreshes
+     * once. Rows of packages that stayed visible, or that are not installed, remain in the provider.
+     * The App rebuilds its owned rows from its own state and the installed packages.
      */
     private fun deleteCatalogue(hidden: Set<String>, report: LifecycleReport) {
         val rows = try {
@@ -158,20 +156,6 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         // tekit from this cache before the App can write its own row.
         selected.firstOrNull { it.packageName == Endpoints.APP_PACKAGE }?.let {
             runtime.selfRow = it
-        }
-        // A retry after a partially completed cleanup must not replace a good snapshot with the
-        // now-empty provider; keep both when the provider still has rows.
-        val previous = runtime.mdmCatalog.retainedCatalogue()
-        if (previous == null || selected.isNotEmpty()) {
-            runtime.mdmCatalog.retainCatalogue((previous.orEmpty() + selected).distinct())
-        }
-        try {
-            HydrationCatalogueFile.write(runtime.mdmCatalog.retainedCatalogue().orEmpty())
-        } catch (failure: Exception) {
-            report.record("mdm_snapshot", "write the hydration catalogue", failure)
-            Log.w(TAG, "hydration catalogue write failed: ${failure.describe()}", failure)
-            // Keep the provider rows: a restarted hydrate daemon must still be able to read them.
-            return
         }
         for (packageName in selected.map { it.packageName }.distinct()) {
             try {

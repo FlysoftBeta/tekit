@@ -68,11 +68,10 @@ internal class Hydration(private val runtime: DaemonRuntime) {
 
     /**
      * The fresh `DaemonMain hydrate` process after the boot helper's package bring-up. It has no
-     * retained package binder; the daemon loads the persisted catalogue snapshot at startup if one
-     * exists. It notifies MDM once and launches the App; package work belongs to the helper and
-     * missing catalogue rows are left for the App to detect and fail hydration. The entry branch
-     * stays active until the first hydration completes, so a dead or never-attached App can be
-     * launched again by a repeated hydrate request.
+     * retained package binder. It notifies MDM once and launches the App; package work belongs to
+     * the helper and the App restores its owned rows from its own state and the installed packages.
+     * The entry branch stays active until the first hydration completes, so a dead or never-attached
+     * App can be launched again by a repeated hydrate request.
      */
     fun startEntryHydration() {
         synchronized(guard) {

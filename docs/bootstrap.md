@@ -192,8 +192,8 @@ enabled setting and storage-permission check all succeeded and the script was su
 The helper never pushes or installs an APK, grants or revokes a permission, or stops a running
 daemon. A `DaemonMain hydrate` start forwards the request to an equal or newer running daemon
 through the instance lock, so that daemon performs the retained-binder hydrate, or takes over an
-older holder. A new process becomes the daemon, enters `HYDRATING` with the retained catalogue
-snapshot, refreshes MDM once and launches the App. The host `daemon` phase only observes its pid.
+older holder. A new process becomes the daemon, enters `HYDRATING`, refreshes MDM once and launches
+the App. The host `daemon` phase only observes its pid.
 
 The command also serves a normal, hydrated App whose daemon was lost: after the daemon starts, the
 App's ordinary handshake reads `system.hydration`, calls `system.hydrateComplete` with its policy

@@ -44,7 +44,7 @@ instance when the holder is older or reports no version.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, start the bridge attach loop and enter `SERVING`. A `hydrate`
-   start then loads the retained catalogue snapshot and enters `HYDRATING`.
+   start then enters `HYDRATING`.
 6. On every App attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` attach and
@@ -193,32 +193,29 @@ before sending the request. The daemon pauses Ensure, resets the App policy, and
    keeps its catalogue row.
 3. Removes the USB/Bluetooth helper rows and the app install-whitelist entries, then refreshes
    mdmservice.
-4. Reads the `APP_INFO` rows of the packages it hid, retains them and writes
-   `/sdcard/tekit/hydration-catalogue.json`.
-5. Deletes those catalogue rows and refreshes mdmservice; the daemon stays alive in `DEHYDRATED`
-   with Ensure stopped. Rows of packages that stayed visible remain in the provider.
+4. Deletes the `APP_INFO` rows of the packages it hid and refreshes mdmservice; the daemon stays
+   alive in `DEHYDRATED` with Ensure stopped. Rows of packages that stayed visible remain in the
+   provider.
 
 MDM ignores hidden packages, so a hidden package can lose its row without being uninstalled. A
 package that stayed visible keeps its row, and with it a disguise target the App can still use. The
-App's normal app list and configuration remain the source of truth; the snapshot is a recovery
-hint.
+App's normal app list and configuration remain the source of truth; the App rebuilds its owned rows
+from its own state and the installed packages during hydration.
 
 The daemon keeps the package binder from the last App attachment across detach. A hydrate request
 to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tekit and launches the
 App; the daemon enters `HYDRATING`. The App then pushes its normal policy and restores its owned
 MDM rows, asks the daemon to unhide the other packages with `system.hydrateApps`, and calls
-`system.hydrateComplete`. The daemon clears the retained catalogue and snapshot and starts Ensure
-with the App's policy. The App's state is the source of truth for this part: it decides the policy,
-the owned rows and the package list, and Ensure starts only after its completion request. A managed
-package is not unhidden before its own provider row is restored: `system.hydrateApps` verifies the
-row in the provider, not only in the retained snapshot. `app.tekit` is registered before it is
-unhidden.
+`system.hydrateComplete`. The daemon then starts Ensure with the App's policy. The App's state is
+the source of truth for this part: it decides the policy, the owned rows and the package list, and
+Ensure starts only after its completion request. A managed package is not unhidden before its own
+provider row is restored: `system.hydrateApps` verifies the row in the provider. `app.tekit` is
+registered before it is unhidden.
 
 When no daemon survives, the boot hydrate helper has already written tekit's self row and install
 whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
-hydrate` process enters `HYDRATING`, refreshes MDM once, loads the catalogue snapshot as retained
-candidates and launches the App; package work stays with the helper and the App completes the same
-handshake. The host command only observes and checks for the daemon pid; its success means the
+hydrate` process enters `HYDRATING`, refreshes MDM once and launches the App; package work stays
+with the helper and the App completes the same handshake from its own state. The host command only observes and checks for the daemon pid; its success means the
 helper exited 0 and the daemon process exists, not that the App finished hydration. There is no
 `system.hydrate` RPC and no manual hydrate UI: the boot/adb command is the external trigger.
 
@@ -226,12 +223,12 @@ A repeated hydrate request while `HYDRATING` with no attached App and no running
 current entry or retained-binder branch again. The boot entry branch remains until the first
 hydration completes, so a dead App can be launched again.
 
-An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost
-while a hydration snapshot existed. At the end of its normal handshake it reads `system.hydration`;
-when the daemon is `HYDRATING` it calls `system.hydrateComplete` with the policy it already pushed
-and does not call `system.hydrateApps`, because its packages were not hidden on this path. A failure
-keeps the daemon reported as hydrating and retries the normal handshake without publishing the full
-connected state. A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
+An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost.
+At the end of its normal handshake it reads `system.hydration`; when the daemon is `HYDRATING` it
+calls `system.hydrateComplete` with the policy it already pushed and does not call
+`system.hydrateApps`, because its packages were not hidden on this path. A failure keeps the daemon
+reported as hydrating and retries the normal handshake without publishing the full connected state.
+A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
 
 While `notHydrated` is true the App shows only the waiting screen, which observes the read-only
 `system.hydration` state and offers a refresh. It runs no normal handshake, automatic activation,
@@ -264,8 +261,7 @@ device-protected `files/mihomo/`, and the dock history in credential-encrypted s
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
 
-Apart from the hydration catalogue snapshot, the daemon persists no state file. It keeps
-in-memory state: the attached
+The daemon persists no state file. It keeps in-memory state: the attached
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
 and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
 flags, the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
@@ -275,14 +271,11 @@ the restart schedule in
 The hydration state (`HYDRATED`, `HYDRATING`, `DEHYDRATED`, `DEHYDRATING`) is an in-memory
 exception owned by [`Hydration`](../daemon/src/main/kotlin/app/tekit/daemon/Hydration.kt), not part
 of `DaemonState`, `HelloResult` or the App state. The daemon also retains the last package binder
-and the catalogue rows from dehydrate for a later hydrate.
+for a later daemon-led hydrate.
 
-The only hydration file is `/sdcard/tekit/hydration-catalogue.json`: the retained `APP_INFO` rows
-written by dehydrate, read by a fresh `DaemonMain hydrate` process as recovery hints, and deleted
-when hydration completes. A normal daemon start does not read it. It exists only for the
-dehydrate-to-hydrate interval and is not authoritative MDM data. A daemon restart loses the
-in-memory state; the App re-attaches, pushes policy and reconciles, or the boot hydrate path
-rebuilds the process.
+The daemon keeps no hydration file. The App's `app-state.json` and the installed packages are the
+source for rebuilding the owned rows. A daemon restart loses the in-memory state; the App
+re-attaches, pushes policy and reconciles, or the boot hydrate path rebuilds the process.
 
 ## Startup and activation
 
@@ -535,10 +528,9 @@ refreshes mdmservice, and `mdm.apps` returns the store view (one row per package
 version). None of them installs or uninstalls a package.
 
 MDM ignores hidden packages, so dehydrate deletes only the catalogue rows of the packages it hid;
-a hidden package stays installed, and a package that remained visible keeps its row. During
-`HYDRATING`, `mdm.apps` merges the retained catalogue rows with the provider rows so the App can
-see and restore the managed rows before it asks the daemon to unhide those packages. The retained
-rows come from the dehydrate snapshot and are cleared when hydration completes.
+a hidden package stays installed, and a package that remained visible keeps its row. The App
+rebuilds its owned rows from its own state and the installed packages before it asks the daemon to
+unhide the managed packages; `mdm.apps` reads the provider only, in every hydration state.
 
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
 deletes rows that are inside `scope`, not managed and not tekit; a managed package with no row is

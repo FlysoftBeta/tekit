@@ -13,7 +13,6 @@ import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
-import app.tekit.daemon.mdm.HydrationCatalogueFile
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
@@ -249,7 +248,6 @@ internal class DaemonRuntime {
         // refused as "still starting".
         lifecycle.startServing()
         if (mode == StartMode.HYDRATE) {
-            loadHydrationCatalogue()
             hydration.startEntryHydration()
         }
         if (rebuildAppProcess) {
@@ -389,21 +387,6 @@ internal class DaemonRuntime {
     /** Records that tekit's own MDM row is no longer present. */
     fun markSelfUnregistered() {
         selfRegistered = false
-    }
-
-    /**
-     * A fresh hydrate entry loads the catalogue snapshot persisted by dehydrate before its first
-     * hydration. A missing file is simply no snapshot; a malformed file is recorded and ignored.
-     */
-    private fun loadHydrationCatalogue() {
-        try {
-            val rows = HydrationCatalogueFile.read() ?: return
-            mdmCatalog.retainCatalogue(rows)
-            Log.i(TAG, "loaded ${rows.size} retained MDM catalogue rows for hydrate")
-        } catch (failure: RpcException) {
-            recordError("hydration catalogue: ${failure.describe()}")
-            Log.w(TAG, "could not load the hydration catalogue: ${failure.describe()}", failure)
-        }
     }
 
     /** The package service kept for daemon-led hydration; null before the first App attach. */

@@ -1,12 +1,10 @@
 package app.tekit.daemon.mdm
 
-import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
-import app.tekit.protocol.HydrationState
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.MdmDisguise
@@ -14,7 +12,6 @@ import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.OwnedRowWriteParams
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.describe
 
 /**
  * `mdm.apps`, `mdm.rowWrite`, `mdm.rowDelete` and `mdm.ownedWrite`: the system-app store's view of
@@ -36,25 +33,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     private fun apps(): MdmApps {
         val packages = runtime.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-        val hydrating = runtime.hydration.state == HydrationState.HYDRATING
-        val retained = if (hydrating) runtime.mdmCatalog.retainedCatalogue() else null
-        val providerRows = try {
-            runtime.mdmCatalog.queryAll()
-        } catch (failure: RpcException) {
-            if (hydrating && retained != null) {
-                Log.w(
-                    TAG,
-                    "could not read the MDM catalogue during hydration; using the retained rows: " +
-                        failure.describe(),
-                    failure,
-                )
-                emptyList()
-            } else {
-                throw failure
-            }
-        }
-        // The rows dehydrate deleted are candidates until the App restores the catalogue.
-        val rows = if (retained != null) providerRows + retained else providerRows
+        val rows = runtime.mdmCatalog.queryAll()
         return MdmAppCatalog.apps(rows) { packageName ->
             installedVersion(packages, packageName)
         }
@@ -136,10 +115,6 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (runtime.mdmCatalog.delete(packageName) > 0) {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         }
-    }
-
-    private companion object {
-        const val TAG = "tekit-daemon-mdm-apps"
     }
 }
 

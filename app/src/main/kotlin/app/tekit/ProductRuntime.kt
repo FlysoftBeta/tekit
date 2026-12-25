@@ -1530,8 +1530,8 @@ class ProductRuntime(
 
     /**
      * The App's part of a daemon-led hydrate. It pushes the normal policy, restores the owned MDM
-     * rows from the daemon's retained catalogue, asks the daemon to unhide the other managed apps,
-     * and only then signals completion. Any failure keeps the App blocked.
+     * rows from its own state and the installed packages, asks the daemon to unhide the other
+     * managed apps, and only then signals completion. Any failure keeps the App blocked.
      */
     private suspend fun recoverHydration(daemon: IDaemonService): Boolean {
         if (!isBlockedForNormal()) return true

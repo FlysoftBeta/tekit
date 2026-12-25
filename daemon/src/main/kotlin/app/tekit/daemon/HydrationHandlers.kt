@@ -1,7 +1,6 @@
 package app.tekit.daemon
 
 import android.util.Log
-import app.tekit.daemon.mdm.HydrationCatalogueFile
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -11,7 +10,6 @@ import app.tekit.protocol.HydrateAppsResult
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.describe
 
 /**
  * The two hydration methods the attached App drives: unhide the managed packages with the App's
@@ -38,8 +36,8 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         val report = LifecycleReport()
         for (packageName in targets) {
             try {
-                // The retained snapshot is only a recovery hint; the provider row is what mdmservice
-                // matches. A package must not become visible before its own row is restored.
+                // The provider row is what mdmservice matches. A package must not become visible
+                // before its own row is restored.
                 if (runtime.mdmCatalog.queryByPackage(packageName) == null) {
                     report.record(
                         "hydrate_apps",
@@ -78,30 +76,8 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
                 "the daemon cannot complete hydration from ${runtime.hydration.state}",
             )
         }
-        runtime.mdmCatalog.clearRetainedCatalogue()
-        clearHydrationCatalogue()
         runtime.resumeEnsureAfterHydration()
         Log.i(TAG, "hydration completed with the App's policy")
-    }
-
-    /**
-     * Removes the dehydrate-to-hydrate snapshot after the App restored the rows. A failed delete is
-     * recorded but never turns the completed hydration into a failure.
-     */
-    private fun clearHydrationCatalogue() {
-        try {
-            if (!HydrationCatalogueFile.delete()) {
-                val message =
-                    "could not delete ${HydrationCatalogueFile.PATH} after hydration completed"
-                runtime.recordError(message)
-                Log.w(TAG, message)
-            }
-        } catch (failure: Exception) {
-            val message =
-                "could not delete ${HydrationCatalogueFile.PATH}: ${failure.describe()}"
-            runtime.recordError(message)
-            Log.w(TAG, message, failure)
-        }
     }
 
     private fun requireHydrating(method: String) {

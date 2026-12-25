@@ -103,6 +103,50 @@ object ManagedApps {
         )
 
     /**
+     * The base catalogue row of an installed package, rebuilt from the installed APK and the package
+     * manager. Null when the package is not installed or its metadata cannot be read.
+     */
+    @Suppress("DEPRECATION")
+    internal fun installedMdmRow(context: Context, packageName: String): MdmRow? {
+        val packageManager = context.packageManager
+        val flags = PackageManager.MATCH_UNINSTALLED_PACKAGES or
+            PackageManager.GET_SIGNATURES or
+            PackageManager.GET_SIGNING_CERTIFICATES
+        val info = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                )
+            } else {
+                packageManager.getPackageInfo(packageName, flags)
+            }
+        } catch (failure: PackageManager.NameNotFoundException) {
+            return null
+        } catch (failure: RuntimeException) {
+            return null
+        }
+        val applicationInfo = info.applicationInfo ?: return null
+        val sourceDir = applicationInfo.sourceDir ?: return null
+        val file = File(sourceDir)
+        if (!file.isFile) return null
+        val signature = signatureMd5(info) ?: return null
+        val versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString()
+        val local = LocalApk(
+            packageName = packageName,
+            versionCode = versionCode,
+            versionName = versionName,
+            signature = signature,
+            md5 = md5Hex(file),
+            size = file.length(),
+            label = packageManager.getApplicationLabel(applicationInfo).toString(),
+            file = file,
+        )
+        return toMdmRow(local)
+    }
+
+    /**
      * Installs one package with the [selected] splits through `mdm.rowWrite` and `mdm.install`. The
      * row describes the base APK; the splits travel only as descriptors. The claim and scope are persisted before the row write;
      * the returned row carries the version PackageManager actually reports, which may differ from the
