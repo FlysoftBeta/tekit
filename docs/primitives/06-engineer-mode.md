@@ -37,6 +37,7 @@ tekit 有两条驱动路径：
 - `;` 不是命令分隔符，`if ...; then ...; fi` 不会被当成一条 shell 命令；
 - 页面把输出显示在 `Command result:` 区域，但这不是可靠的结果通道；
 - 页面可能在上一条命令运行时把 `start_btn1` 显示成 `END`；`END` 只表示按钮状态，不是完成回执；
+  点击它只让页面重新接受命令，不会向上一条命令发送信号，也不会终止上一条命令的进程；
 - 页面上的 `CLEAR DATA` 不是结束命令，也不是页面重置；不要把它当完成信号。
 
 所以页面只提交一个绝对可执行文件加一个参数：
@@ -144,8 +145,10 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   `present=yes`；`row.started` 缺失表示页面根本没执行脚本。
 - App 激活的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
   `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。
-- 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。
+- 如果进入输入页时 `start_btn1` 显示 `END`，点一次只让页面重新接受命令；它不会结束上一条命令，
+  也不会向该进程发送信号。页面背后的命令可能继续运行，不要依赖这次点击做清理。
   不要用 `CLEAR DATA` 结束命令，也不要用 `END`/`START` 的切换推断结果。
+- daemon 自身在启动时 `setsid` 并脱离 launcher 的 cgroup，页面状态与 daemon 的生命周期无关。
 - 每一步都重新读树纠偏：点击返回 true 不代表页面变了。
 
 ## 6.4 EngineerModeAutomator

@@ -12,7 +12,10 @@ internal object EngineerModeNodes {
     const val DEBUG_LOG_TAB = "DEBUG&LOG"
     const val ADB_SHELL_ROW = "Adb shell"
 
-    /** Label of `id/start_btn1` while a command runs. */
+    /**
+     * Label of `id/start_btn1` while a command runs. Clicking it only returns the page to a state
+     * that accepts a new command; it sends no signal and does not stop the previous process.
+     */
     const val RUNNING_LABEL = "END"
 
     /** Label of `id/start_btn1` while no command runs. */

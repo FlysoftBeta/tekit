@@ -312,9 +312,11 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
 3. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 4. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
-   `/system/bin/sh /sdcard/tekit/daemon.sh`; the automator clicks an `END` button once to end a
-   running command, enters the text, clicks `start_btn1` once and presses Home. The engineering-mode
-   page is only a launcher, not a result channel.
+   `/system/bin/sh /sdcard/tekit/daemon.sh`; when the page still shows the previous command, the
+   automator clicks `END` once, enters the text, clicks `start_btn1` once and presses Home. The
+   `END` click only returns the page to a state that accepts a new command: it sends no signal and
+   does not stop the previous process. The engineering-mode page is only a launcher, not a result
+   channel.
 5. A daemon attach while the bridge runs is the success signal. The overlay is removed only after
    the active window is no longer `com.sprd.engineermode`, so Home has taken effect; a 5 s fallback
    presses Home again and removes it. Ten taps on the overlay and the system's interrupt path are

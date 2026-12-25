@@ -118,8 +118,10 @@ order:
    `versionName`, `appSignature`, `md5`, `rating=5.0`. Then connect `UiAutomation`, drive
    `DEBUG&LOG -> Adb shell`, and submit exactly `/system/bin/sh /sdcard/tekit/row.sh` through
    [`EngineerModeAutomator`](../activation/src/main/kotlin/app/tekit/activation/EngineerModeAutomator.kt):
-   click an `END` button once to end a running command, enter the text, click `start_btn1` once and
-   press Home. The engineering-mode page is only a launcher; no result is read from it. Poll
+   click `END` once when the page still shows the previous command, enter the text, click
+   `start_btn1` once and press Home. The `END` click only returns the page to a state that accepts a
+   new command; it sends no signal to the previous process. The engineering-mode page is only a
+   launcher; no result is read from it. Poll
    `/sdcard/tekit/row.started` and `/sdcard/tekit/row.status` for up to 60 s. A present status must
    read `rc=0` and `present=yes`; a missing `row.started` means the page never ran the script. A
    timeout or a failed status is reported with the tail of `row.log`. `UiAutomation` is disconnected
