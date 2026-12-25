@@ -240,11 +240,11 @@ and a failed post-install row correction keeps it.
 | `ifly.login` | `Unit` | `IflyLoginState` | — | no |
 | `mdm.apps` | `Unit` | `MdmApps` | — | no |
 | `mdm.rowWrite` | `MdmRow` | `Unit` | — | yes |
+| `mdm.ownedWrite` | `OwnedRowWriteParams` | `Unit` | — | yes |
 | `mdm.rowDelete` | `PackageParams` | `Unit` | — | yes |
 | `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles`, App→daemon | yes |
 | `mdm.uninstall` | `PackageParams` | `Unit` | — | yes |
 | `mdm.reconcile` | `MdmReconcileParams` | `MdmReconcileResult` | — | yes |
-| `mdm.refreshDisguise` | `MdmReconcileParams` | `Unit` | — | yes |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile`, App→daemon | no |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile`, App→daemon | yes |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile`, App→daemon | yes |
@@ -261,8 +261,9 @@ A mutating method waits up to 5 s (`EXCLUSIVE_TIMEOUT_MS`) for a running exclusi
 refused with `UNAVAILABLE` while another exclusive holds the instance or the instance is
 starting/stopping. Read-only methods bypass the gate.
 
-The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
-`APP_INFO`, `mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
+The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
+`mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),
+`mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
 whose row already exists with the same version, and `mdm.uninstall` uninstalls only the package. A
 system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
 `mdm.rowDelete`. `mdm.appListPlan` only reads the catalogue and computes the plan;
@@ -270,8 +271,8 @@ system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uni
 package.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
-`managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
-from `dataList`, not in `keepPackages` and not `app.tekit` is a deletion candidate;
+`managedApps + mdmScope + installClaims` package names as the keep set. `keepPackages` rows and
+`app.tekit` are outside the plan. Every other catalogue row absent from `dataList` is a deletion candidate;
 `mdm.appListApply` deletes only the selected ones. `mdm.reconcile` applies its own narrower scope
 rule for the startup cleanup.
 
@@ -307,7 +308,7 @@ afterwards.
 `ProductRuntime.applyInstallerConfig`, which decodes standard Base64
 ([`InstallerAppConfig`](../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt)) and then a
 strict [`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt) JSON document (the `config`
-object of [the state file](#state-file-app-statejson-version-2)). Unknown fields and malformed JSON
+object of [the state file](#state-file-app-statejson-version-3)). Unknown fields and malformed JSON
 are errors; absent fields keep their defaults; `logCollect.postTriggerSeconds` and
 `logCollect.retentionDays` are accepted and ignored. The decoded config is applied only when
 `app-state.json` did not exist when the App process started, and at most once per process; an
@@ -331,7 +332,7 @@ are 404 and other methods 405. The device-side
 different certificate, a non-200 answer or a body that does not match the three fields is
 `Uncertain`; only a matching body is `Connected`.
 
-## State file: `app-state.json` version 2
+## State file: `app-state.json` version 3
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
@@ -343,7 +344,7 @@ The default record:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -373,6 +374,8 @@ The default record:
   "managedApps": [],
   "mdmScope": [],
   "installClaims": [],
+  "mdmDisguises": {},
+  "mdmDisguisePending": [],
   "appListBlocklist": [],
   "display": {"baseDensity": null, "targetDensity": null, "trial": null},
   "update": {
@@ -388,7 +391,7 @@ The default record:
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `version` | `Int` | `2` | `AppStateCodec.CURRENT_VERSION` |
+| `version` | `Int` | `3` | `AppStateCodec.CURRENT_VERSION` |
 | `config.blockTelemetry` | `Boolean` | `true` | App-side |
 | `config.useLocalPolicy` | `Boolean` | `true` | App-side |
 | `config.localPolicy.{teaManage,userStrategy,devStrategy,wobSite,appSite}` | `Boolean` | `true` | App-side local-policy routes |
@@ -408,6 +411,8 @@ The default record:
 | `managedApps` | `List<String>` | `[]` | Managed packages |
 | `mdmScope` | `List<String>` | `[]` | Packages in the MDM scope |
 | `installClaims` | `List<{packageName: String, versionCode: Int, claimedAt: Long}>` | `[]` | Installs whose result is unknown |
+| `mdmDisguises` | `Map<String, {targetPackage: String, name: String, iconUrl: String?}>` | `{}` | Stable disguise targeting for tekit-owned rows |
+| `mdmDisguisePending` | `List<String>` | `[]` | Owned packages whose disguise still has to be written |
 | `appListBlocklist` | `List<String>` | `[]` | Application-list review blocklist |
 | `display.baseDensity` | `Int?` | `null` | Panel baseline |
 | `display.targetDensity` | `Int?` | `null` | Chosen density |
@@ -446,9 +451,10 @@ The default record:
   `keepPackages` and does not change the catalogue directly.
 
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) decodes strictly:
-malformed JSON, unknown fields, a missing or non-integer version, a version newer than 2, or a
-version with no upgrade step are errors; absent fields take their defaults. The only upgrade is
-version 1 → 2, which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`.
+malformed JSON, unknown fields, a missing or non-integer version, a version newer than 3, or a
+version with no upgrade step are errors; absent fields take their defaults. The upgrades are
+version 1 → 2 (which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`) and
+version 2 → 3 (which adds the empty disguise maps; the App selects their first entries).
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) moves an upgraded
 original to `files/backup/app-state.json.v<old>` before writing the new record, and moves an
 unreadable record to `files/backup/app-state.json.corrupt-<epochMs>` (with a `-<n>` suffix on a name

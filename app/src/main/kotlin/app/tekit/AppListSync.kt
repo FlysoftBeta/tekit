@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.protocol.AppListApply
+import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
@@ -122,6 +123,12 @@ internal class AppListSync(
                         descriptor,
                         APPLY_TIMEOUT_MS,
                     )
+                }
+                val removed = selected
+                    .filter { it.change == AppListChange.DELETE }
+                    .map { it.packageName }
+                if (removed.isNotEmpty()) {
+                    OwnedApps.sync(runtime, refresh = true)
                 }
             } finally {
                 plannedEntries = null

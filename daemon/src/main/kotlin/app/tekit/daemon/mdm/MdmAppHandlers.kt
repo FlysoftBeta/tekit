@@ -7,13 +7,15 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
+import app.tekit.protocol.MdmDisguise
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
+import app.tekit.protocol.OwnedRowWriteParams
 import app.tekit.protocol.RpcException
 
 /**
- * `mdm.apps`, `mdm.rowWrite` and `mdm.rowDelete`: the system-app store's view of the catalogue and
- * its single-row writes.
+ * `mdm.apps`, `mdm.rowWrite`, `mdm.rowDelete` and `mdm.ownedWrite`: the system-app store's view of
+ * the catalogue and its row writes.
  *
  * `mdm.apps` pairs every distinct catalogue package with the version the App's package service
  * reports; tekit's own row is not part of the store listing. Neither write touches an installed
@@ -25,6 +27,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         on(Methods.MdmApps) { apps() }
         on(Methods.MdmRowWrite) { row -> writeRow(row) }
         on(Methods.MdmRowDelete) { params -> deleteRow(params.packageName) }
+        on(Methods.MdmOwnedWrite) { params -> writeOwned(params) }
     }
 
     private fun apps(): MdmApps {
@@ -53,14 +56,42 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun writeRow(row: MdmRow) {
-        if (row.packageName.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
-        }
+        validateRow(row)
         if (row.packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is written by the self registration, not by mdm.rowWrite",
+                "app.tekit's row is written by the owned-row path, not by mdm.rowWrite",
             )
+        }
+        runtime.mdmCatalog.upsert(row)
+    }
+
+    private fun writeOwned(params: OwnedRowWriteParams) {
+        for (row in params.rows) {
+            validateRow(row)
+            if (row.type != MdmDisguise.TYPE_TEKIT) {
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "owned row ${row.packageName} has type ${row.type}, expected ${MdmDisguise.TYPE_TEKIT}",
+                )
+            }
+            runtime.mdmCatalog.upsert(row)
+            if (row.packageName == Endpoints.APP_PACKAGE) {
+                runtime.selfRow = row
+                runtime.markSelfRegistered()
+            }
+        }
+        if (params.whitelist) {
+            runtime.settings.addInstallWhitelist(params.rows.map { it.packageName })
+        }
+        if (params.refresh) {
+            runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+        }
+    }
+
+    private fun validateRow(row: MdmRow) {
+        if (row.packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
         if (row.versionCode <= 0) {
             throw RpcException(
@@ -74,14 +105,13 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (!row.rating.isFinite()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "rating ${row.rating} is not finite")
         }
-        runtime.mdmCatalog.upsert(row)
     }
 
     private fun deleteRow(packageName: String) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is removed by the self registration or teardown, " +
+                "app.tekit's row is removed by the owned-row path or teardown, " +
                     "not by mdm.rowDelete",
             )
         }

@@ -263,6 +263,14 @@ object SelfUpdate {
                 markFailed(runtime, "无法打开更新文件：${failure.describe()}")
                 throw failure
             }
+        try {
+            OwnedApps.writeSelfTarget(runtime, apk)
+        } catch (failure: Exception) {
+            runCatching { descriptor.close() }
+            markFailed(runtime, "无法写入 tekit 的 MDM 行：${failure.describe()}")
+            restoreSelfQuietly(runtime)
+            throw failure
+        }
         return try {
             runtime.daemonClient.callWithFile(
                 Methods.UpdateInstall,
@@ -279,6 +287,7 @@ object SelfUpdate {
                 installRpcTimeout(timeoutMs),
             )
         } catch (failure: RpcException) {
+            restoreSelfQuietly(runtime)
             if (!failure.code.mayHaveExecuted) {
                 markFailed(runtime, failure.describe())
             }
@@ -287,8 +296,17 @@ object SelfUpdate {
             // The daemon may still be installing; INSTALLING is settled from the installed version.
             throw failure
         } catch (failure: Exception) {
+            restoreSelfQuietly(runtime)
             markFailed(runtime, failure.describe())
             throw failure
+        }
+    }
+
+    private suspend fun restoreSelfQuietly(runtime: ProductRuntime) {
+        try {
+            OwnedApps.restoreSelf(runtime)
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not restore tekit's MDM row: ${failure.describe()}", failure)
         }
     }
 

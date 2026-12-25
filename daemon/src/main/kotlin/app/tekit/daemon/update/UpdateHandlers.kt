@@ -4,34 +4,27 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.mdm.MdmCatalog
-import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateInstallParams
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
-import app.tekit.protocol.describe
 
 /**
  * `update.install`: replaces `app.tekit` with the APK the App streams through one descriptor and then
  * restarts tekit-daemon from the installed path.
  *
- * The OEM row rules are the same as for any managed package: mdmservice removes a package whose
- * `APP_INFO` row no longer matches the installed version, so the row of the *target* APK is written
- * before the install session starts. If the install fails while the old App is still attached, the
- * old row is re-asserted from the current session metadata; if the App is already gone (the install
- * may have committed), the target row is left in place and the failure is reported.
+ * The App writes the target self row before this call; this handler only requires that the row
+ * matches the requested version, installs, and follows the version PackageManager actually reports.
  *
  * A persistent App process is refused before anything is written: it would survive the install and
  * the system would restart it from the replaced APK. tekit is kept out of the persistent list, so a
@@ -55,27 +48,34 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 "tekit 仍是系统常驻进程，请重启设备后再更新",
             )
         }
-        val target = runtime.mdmOwned.write(UpdateRow.target(request))
+        val current = services.catalog.queryByPackage(Endpoints.APP_PACKAGE)
+            ?: throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue has no row for ${Endpoints.APP_PACKAGE}; write it first",
+            )
+        if (current.versionCode != request.versionCode) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue row for ${Endpoints.APP_PACKAGE} has version code " +
+                    "${current.versionCode}, installing ${request.versionCode}; write the " +
+                    "matching row first",
+            )
+        }
         services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
         services.catalog.sendRefreshBroadcast(services.system)
-        try {
-            services.installer.installFromFds(
-                files,
-                InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode, request.size),
-                request.timeoutMs,
-            )
-        } catch (failure: RpcException) {
-            rollback(services, failure)
-            throw failure
-        }
-        val installed = services.packages.getPackageInfo(Endpoints.APP_PACKAGE)
-        services.catalog.upsert(
-            UpdateRow.rewrite(
-                target,
-                installed.longVersionCode.toInt(),
-                installed.installedVersionName(),
-            ),
+        services.installer.installFromFds(
+            files,
+            InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode, request.size),
+            request.timeoutMs,
         )
+        val installed = services.packages.getPackageInfo(Endpoints.APP_PACKAGE)
+        val actual = current.copy(
+            versionCode = installed.longVersionCode.toInt(),
+            versionName = installed.installedVersionName(),
+        )
+        if (actual != current) {
+            services.catalog.upsert(actual)
+        }
         val sourceDir = installed.applicationInfo?.sourceDir
         if (sourceDir.isNullOrBlank()) {
             throw RpcException(
@@ -92,44 +92,14 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         return UpdateStatus(phase = UpdatePhase.INSTALLED, targetVersionCode = request.versionCode)
     }
 
-    /**
-     * Re-asserts the old self row after a failed install, but only while the old App is still the
-     * attached session: a replaced App has its own metadata and the install may have committed.
-     * A failure here leaves the target row, so it is reported without hiding the install failure.
-     */
-    private fun rollback(services: Services, failure: RpcException) {
-        val old = runtime.session
-        if (old != null && old === services.session) {
-            try {
-                SelfRegistration.assert(old, runtime.mdmOwned)
-                Log.i(
-                    TAG,
-                    "restored the self row of ${old.versionName} (${old.versionCode}) " +
-                        "after the failed update",
-                )
-            } catch (restore: Exception) {
-                runtime.recordError(
-                    "update.install failed and the self row was not restored: ${restore.describe()}",
-                )
-            }
-            return
-        }
-        runtime.recordError(
-            "update.install failed after the target self row was written and the App session " +
-                "has changed or ended; the target row stays: ${failure.describe()}",
-        )
-    }
-
     /** All services are captured once, so replacing the App mid-install cannot null them. */
     private fun attachedServices(): Services {
-        val session = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val installer = runtime.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
         val packages = runtime.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         return Services(
-            session = session,
             installer = installer,
             packages = packages,
             catalog = runtime.mdmCatalog,
@@ -142,7 +112,6 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
 
     private class Services(
-        val session: AppSession,
         val installer: Installer,
         val packages: Packages,
         val catalog: MdmCatalog,
@@ -220,31 +189,4 @@ internal data class UpdateRequest(
         private fun String.isHex(): Boolean =
             isNotEmpty() && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
     }
-}
-
-/**
- * tekit's own catalogue row around an update: [target] is the row of the APK about to be installed,
- * [rewrite] follows the version PackageManager actually reports. The signature, md5, size and
- * borrowed display identity stay those of the target APK.
- */
-internal object UpdateRow {
-    fun target(request: UpdateRequest): MdmRow =
-        SelfRegistration.row(
-            SelfRegistration.SelfMetadata(
-                versionCode = request.versionCode,
-                versionName = request.versionName,
-                signature = request.signature,
-                md5 = request.md5,
-                size = request.size,
-            ),
-        )
-
-    fun rewrite(
-        target: MdmRow,
-        installedVersionCode: Int,
-        installedVersionName: String,
-    ): MdmRow = target.copy(
-        versionCode = installedVersionCode,
-        versionName = installedVersionName,
-    )
 }

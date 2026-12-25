@@ -167,7 +167,7 @@ latest one and falls back to the survivor when that one exits.
 
 ## App state and daemon statelessness
 
-`app-state.json` version 2 is the App-owned product state record
+`app-state.json` version 3 is the App-owned product state record
 ([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
@@ -176,7 +176,7 @@ unlock. Only the main App process writes it: `TekitApplication` returns early fo
 name, otherwise constructs one `ProductRuntime` with one store. Writes are `tmp -> fsync -> atomic
 rename` under a store lock; the runtime publishes an immutable `Snapshot` after each write.
 
-The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-2); the upgrade map
+The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-3); the upgrade map
 is in the codec.
 The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
@@ -186,7 +186,8 @@ only keeps the live ten-second timer.
 The daemon persists no file of its own. It keeps only in-memory state: the attached
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
 and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
-flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart schedule in
+flags, the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
+the restart schedule in
 [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
 A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
@@ -349,12 +350,13 @@ and directories are ignored, unsafe entry paths are rejected, and the APK is cap
 [`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) accepts only `app.tekit`, requires a
 version not lower than the installed one and the same signing certificate, copies the extracted APK
 to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
-read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. The daemon
-refuses the update while the App process is persistent and asks for a device restart; otherwise it
-writes the target self row first, keeps the whitelist, installs, confirms the version, rewrites the
-row to the installed version, and schedules a restart from the installed `sourceDir`; the reply
-leaves before the restart. On a failed install it re-asserts the old row if the old App session is
-still attached.
+read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. Before the
+call the App writes the target self row through the same owner path as every other owned row. The
+daemon refuses the update while the App process is persistent and asks for a device restart;
+otherwise it requires that row and version, keeps the whitelist, installs, confirms the version,
+rewrites the row to the installed version, and schedules a restart from the installed `sourceDir`;
+the reply leaves before the restart. On a failed install the App rewrites the self row from the
+version PackageManager reports.
 
 The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
 660 s; then a version below the target becomes `FAILED`, but a later observed success turns
@@ -419,30 +421,29 @@ The catalogue is the OEM `APP_INFO` table behind `AppInfoProvider`
 provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
-`mdm.install`, `update.install`, `mdm.appListApply`, self registration and teardown send the OEM
-refresh broadcast and wait 2 s; the provider remains authoritative.
+`mdm.ownedWrite` refreshes when its caller asks, as do `mdm.install`, `update.install`,
+`mdm.appListApply` and teardown; the provider remains authoritative.
 
-tekit's own row is asserted by
-[`SelfRegistration`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) with
-`appId=1922656`, package `app.tekit`, download URL
-`https://api.changyan.com/tekit/apk/<md5>.apk`, and `rating=5.0`. Every tekit-owned row, self and
-managed apps alike, is finished by [`MdmOwnedRows`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmOwnedRows.kt):
-`TYPE` is fixed to `2`, and `NAME`/`ICON` are taken from a non-tekit catalogue row. The disguise
-stays on the same target while it remains eligible; `mdm.reconcile` and the catalogue refresh
-replace it when that target becomes a tekit-managed package or disappears.
+`app.tekit` and every managed/scope package are the same kind of owner on the App side
+([`OwnedApps`](../app/src/main/kotlin/app/tekit/OwnedApps.kt)). Each owner has a base row (self from
+the installed APK and fixed self metadata, managed apps from their APK) plus a stable disguise
+target package in `app-state.json`. `NAME`/`ICON` are cached when that target is selected and are
+not refreshed afterwards. The App sends rows through `mdm.ownedWrite`; `TYPE` is always `2`. When a
+package joins the owner set, rows that used it as their target are rewritten first. The App writes
+only the affected owners.
 
-The daemon exposes three catalogue methods: `mdm.rowWrite` upserts one row, `mdm.rowDelete`
-deletes every row of one package and refreshes mdmservice, and `mdm.apps` returns the store view
-(one row per package plus the installed version). None of them installs or uninstalls a package.
+The daemon exposes the catalogue methods: `mdm.rowWrite` upserts one raw row, `mdm.ownedWrite`
+stores the App's already-disguised owned rows, `mdm.rowDelete` deletes every row of one package and
+refreshes mdmservice, and `mdm.apps` returns the store view (one row per package plus the installed
+version). None of them installs or uninstalls a package.
 
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
-deletes rows that are inside `scope`, not managed and not tekit, then re-asserts the self row and
-refreshes the disguise of the scope's existing rows; a managed package with no row is returned in
-`missing`. When the App's `scope`/`managed` set changes it uses `mdm.refreshDisguise` for just that
-refresh, without the reconcile deletes. The App settles claims first (installed
+deletes rows that are inside `scope`, not managed and not tekit; a managed package with no row is
+returned in `missing`. The App settles claims first (installed
 version at or above target joins `managedApps`; missing/old claims remain until the 10 min TTL; an
 unreadable package state keeps the claim), then collapses `mdmScope` to `managedApps + open
-claims`. Reconcile is scope-limited; the explicit application-list update is not.
+claims`. After that the App syncs its owner rows and repeats the self row/install-whitelist
+write. Reconcile is scope-limited; the explicit application-list update is not.
 
 The App-side application list
 ([`AppListSync`](../app/src/main/kotlin/app/tekit/AppListSync.kt),
@@ -467,11 +468,11 @@ the compressed response at 4 MiB and its decompressed body at 16 MiB; the passth
 at most 32 MiB and its decoded body at most 16 MiB. Both upload one gzip payload as
 `mdm.appListPlan`, then re-upload the same list for `mdm.appListApply`. Plan is read-only and computed
 against the current catalogue; apply recomputes it and executes only the selected
-`(package, change)` keys, always re-asserting the self row.
+`(package, change)` keys.
 
 The payload carries `dataList` and `keepPackages`; `keepPackages` is
-`managedApps + mdmScope + installClaims`. Every current row absent from `dataList`, not in
-`keepPackages` and not `app.tekit` is a `DELETE` candidate, including OEM rows: the update list is
+`managedApps + mdmScope + installClaims`. `keepPackages` rows and `app.tekit` are outside the plan.
+Every other current row absent from `dataList` is a `DELETE` candidate, including OEM rows: the update list is
 the catalogue sync, and the review decides which deletions are applied. The `Apps` page's system tab
 is the UI for this flow and for the catalogue rows themselves.
 

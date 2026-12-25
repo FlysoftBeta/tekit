@@ -23,7 +23,7 @@ uid 1000 执行（见 [06](06-engineer-mode.md)）。
 | `icon` | `ICON` | URL；空串写 null |
 | `packageName` | `PACKAGE_NAME` | 行的匹配键 |
 | `downloadUrl` | `DOWNLOAD_URL` | |
-| `type` | `TYPE` | OEM 列表的 `type`（`source` 落在这里） |
+| `type` | `TYPE` | OEM 列表的 `type`（`source` 落在这里）；tekit-owned 行固定 `2` |
 | `size` | `SIZE` | |
 | `versionCode` | `VERSION_CODE` | |
 | `versionName` | `VERSION_NAME` | |
@@ -40,8 +40,9 @@ uid 1000 执行（见 [06](06-engineer-mode.md)）。
 - `INSTALL_TIME` / `UNINSTALL_TIME` 不写（保留原值）；`SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写 key。
 - 更新 0 行命中就改走 insert，重试幂等。
 - `MdmCatalog.upsert/delete` 本身不发广播；refresh 由调用方发：`mdm.rowDelete`（确实删行时）、
-  `mdm.install`、`update.install`、`mdm.appListApply`、self registration 与 teardown 发，`mdm.rowWrite`
-  不发。发送后固定等 2 s；服务没有完成信号，这是启发式等待，provider 是权威，下一次读决定结果。
+  `mdm.install`、`update.install`、`mdm.appListApply`、`mdm.ownedWrite`（要求 refresh 时）与
+  teardown 发，`mdm.rowWrite` 不发。发送后固定等 2 s；服务没有完成信号，这是启发式等待，
+  provider 是权威，下一次读决定结果。
 
 refresh 广播形状：
 
@@ -145,10 +146,10 @@ withProvider(authority) { provider ->
 
 - 行按 `PACKAGE_NAME` 匹配；已有行原地 update（保留 `_id`），没有行 insert。
 - 两边都有时，只有 `NAME` 或 `VERSION_CODE` 不同才产生 UPDATE；UPDATE 写整行新值，包括 `APP_INFO`
-  里的其它列。字段完全相同则不产生变更。tekit-owned 行（`keepPackages` 内）的 `NAME` 是
-  disguise，不参与比较，只有版本变化驱动 UPDATE。
-- 当前行不在 `dataList`、不在 `keepPackages`、且不是 `app.tekit` → DELETE 候选；apply 只删除 App
-  review 选中的条目。`app.tekit` 不在 plan 中，apply 结束后重写自己的行。
+  里的其它列。字段完全相同则不产生变更。
+- `keepPackages` 内和 `app.tekit` 的 tekit-owned 行不进入 plan：列表同步既不更新它们，也不删除
+  它们。当前行不在 `dataList`、不在 `keepPackages`、且不是 `app.tekit` → DELETE 候选；apply 只
+  删除 App review 选中的条目。
 - 一次 plan/apply 针对调用时的目录重新计算；批量不是事务，逐包写入；update 命中 0 行改走 insert，
   重复 apply 幂等。
 - `keepPackages` 的组成和启动 `mdm.reconcile` 的范围规则是业务状态，见
@@ -156,5 +157,6 @@ withProvider(authority) { provider ->
   [contracts.md](../contracts.md#method-table)。
 - 行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须描述实际要装的那个 APK（安装
   前置条件与 MDM 的 `PACKAGE_ADDED` 校验见 [03](03-install.md)）。
-- 目录与安装是两套接口：`mdm.rowWrite` / `mdm.rowDelete` / `mdm.appListApply` 只改 `APP_INFO`，
-  `mdm.install` / `mdm.uninstall` 只动包；方法表见 [contracts.md](../contracts.md#method-table)。
+- 目录与安装是两套接口：`mdm.rowWrite` / `mdm.ownedWrite` / `mdm.rowDelete` / `mdm.appListApply`
+  只改 `APP_INFO`，`mdm.install` / `mdm.uninstall` 只动包；方法表见
+  [contracts.md](../contracts.md#method-table)。

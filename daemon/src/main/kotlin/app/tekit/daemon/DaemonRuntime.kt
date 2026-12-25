@@ -14,7 +14,6 @@ import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
-import app.tekit.daemon.mdm.MdmOwnedRows
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -31,6 +30,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.IOException
@@ -77,7 +77,7 @@ internal class DaemonRuntime {
     var cgroupDetached: Boolean = false
         private set
 
-    /** True once the startup path has asserted tekit's own MDM row for the attached App build. */
+    /** True once the App has written tekit's own MDM row for the attached App build. */
     @Volatile
     var selfRegistered: Boolean = false
         private set
@@ -109,8 +109,9 @@ internal class DaemonRuntime {
     lateinit var mdmCatalog: MdmCatalog
         private set
 
-    lateinit var mdmOwned: MdmOwnedRows
-        private set
+    /** The last self row written by the App; teardown uses it to restore a still-installed tekit. */
+    @Volatile
+    var selfRow: MdmRow? = null
 
     lateinit var helperPolicy: HelperPolicyStore
         private set
@@ -174,7 +175,6 @@ internal class DaemonRuntime {
         providers = ProviderClient()
         settings = SettingsStore(providers)
         mdmCatalog = MdmCatalog(providers)
-        mdmOwned = MdmOwnedRows(mdmCatalog)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity { session?.windowManager }
@@ -347,7 +347,7 @@ internal class DaemonRuntime {
         return false
     }
 
-    /** Records that the startup path asserted tekit's own MDM row. */
+    /** Records that the App wrote tekit's own MDM row. */
     fun markSelfRegistered() {
         selfRegistered = true
     }

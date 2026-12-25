@@ -12,8 +12,9 @@ App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。安装与更新�
 [architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
 [bootstrap.md](../bootstrap.md)。
 
-写行和装包是分开的接口：`mdm.rowWrite` / `mdm.rowDelete` 只改目录，`mdm.install` / `mdm.uninstall`
-只动包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，由调用方先写。安装前置条件与
+写行和装包是分开的接口：`mdm.rowWrite` / `mdm.ownedWrite` / `mdm.rowDelete` 只改目录，
+`mdm.install` / `mdm.uninstall` 只动包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，
+由调用方先写。安装前置条件与
 `PACKAGE_ADDED` 校验见 3.3。
 
 ## 3.1 APK 元数据与签名
@@ -24,7 +25,7 @@ tekit 里由发起安装的一侧读：
 - App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的 APK；
 - `tekit-adb` 的 `ApkMetadata` 用 shell 的 `PackageManager` 读推送到 `/data/local/tmp` 的 APK；
 - `tekit-daemon` 不读 APK，只接收 `packageName` / `versionCode` / `size` 元数据，在装完后用
-  `IPackageManager` 回读实际版本；实际版本与目标不同时由 App 再 `mdm.rowWrite` 修正行。
+  `IPackageManager` 回读实际版本；实际版本与目标不同时由 App 再写入修正后的自有行。
 
 ```kotlin
 // Android 9 只靠 GET_SIGNATURES 收集归档签名
@@ -68,7 +69,8 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 ## 3.3 先写应用目录行
 
 `mdm.install` 只装包，前置条件是目录里已有同包、同 `versionCode` 的行；写行由调用方用
-`mdm.rowWrite`（列与写入规则见 [02](02-mdmservice.md)）或应用列表 apply 完成。安装接口自己只做：
+`mdm.ownedWrite`（自带缓存的 disguise，列与写入规则见 [02](02-mdmservice.md)）完成。系统应用的行
+写用 `mdm.rowWrite`；应用列表 apply 不触碰 tekit-owned 行。安装接口自己只做：
 加 `install_whitelist`、发 mdmservice refresh、创建并提交 session、回读版本。
 
 MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的 `versionCode` 与已装版本不符，包会被

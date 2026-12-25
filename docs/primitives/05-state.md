@@ -183,7 +183,7 @@ fun setAdbEnabled(enabled: Boolean) {
 ## 5.7 谁负责什么
 
 - App 只持久化用户意图，通过 `system.policy` 把 `DevicePolicy` 推给 daemon；App 本身不改这些系统
-  开关。字段与状态文件见 [contracts.md](../contracts.md#state-file-app-statejson-version-2)。
+  开关。字段与状态文件见 [contracts.md](../contracts.md#state-file-app-statejson-version-3)。
 - `tekit-daemon` 的 Ensure 每轮按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
   （无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的职责表见
   [architecture.md#ensure](../architecture.md#ensure)。

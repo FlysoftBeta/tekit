@@ -1,37 +1,24 @@
 package app.tekit.protocol
 
-/**
- * The display identity every tekit-owned `APP_INFO` row carries under.
- *
- * The row keeps [TYPE] as [TYPE_TEKIT], and borrows `NAME`/`ICON` from a non-tekit catalogue row.
- * A row that already uses a still-valid disguise keeps it; the disguise is replaced only when the
- * previous target is gone or has joined the tekit-managed packages.
- */
+/** The fixed type and the package-based target selection of a tekit-owned `APP_INFO` row. */
 object MdmDisguise {
     /** `APP_INFO.TYPE` of every tekit-owned row. */
     const val TYPE_TEKIT = 2
 
-    fun row(
-        base: MdmRow,
+    /** A non-tekit catalogue row that [ownerPackage] may use as its disguise. */
+    fun select(
+        ownerPackage: String,
         catalogue: List<MdmRow>,
-        tekitPackages: Set<String>,
-    ): MdmRow {
-        val excluded = tekitPackages + Endpoints.APP_PACKAGE + base.packageName
-        val previous = catalogue.firstOrNull { it.packageName == base.packageName }
-        val target = previous?.let { current ->
-            catalogue.firstOrNull { candidate ->
-                candidate.name == current.name &&
-                    candidate.iconUrl == current.iconUrl &&
-                    candidate.eligible(excluded)
-            }
-        } ?: catalogue.filter { it.eligible(excluded) }.randomOrNull()
-        return base.copy(
-            name = target?.name ?: base.name,
-            iconUrl = target?.iconUrl ?: base.iconUrl,
-            type = TYPE_TEKIT,
-        )
-    }
+        excludedPackages: Set<String>,
+    ): MdmRow? = catalogue.filter { candidate ->
+        candidate.packageName.isNotBlank() &&
+            candidate.packageName != Endpoints.APP_PACKAGE &&
+            candidate.packageName != ownerPackage &&
+            candidate.packageName !in excludedPackages &&
+            candidate.name.isNotBlank()
+    }.randomOrNull()
 
-    private fun MdmRow.eligible(excluded: Set<String>): Boolean =
-        packageName.isNotBlank() && packageName !in excluded && name.isNotBlank()
+    /** Applies the cached display identity and the fixed tekit type to one owned row. */
+    fun apply(base: MdmRow, name: String, iconUrl: String?): MdmRow =
+        base.copy(name = name, iconUrl = iconUrl, type = TYPE_TEKIT)
 }

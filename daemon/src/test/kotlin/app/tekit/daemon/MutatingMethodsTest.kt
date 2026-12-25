@@ -26,6 +26,7 @@ class MutatingMethodsTest {
             Methods.IflyLogin.name to false,
             Methods.MdmApps.name to false,
             Methods.MdmRowWrite.name to true,
+            Methods.MdmOwnedWrite.name to true,
             Methods.MdmRowDelete.name to true,
             Methods.MdmInstall.name to true,
             Methods.MdmUninstall.name to true,

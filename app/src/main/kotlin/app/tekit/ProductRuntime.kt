@@ -89,7 +89,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class ProductRuntime(
     private val store: AppStateStore,
-    private val appContext: Context,
+    internal val appContext: Context,
     private val logBufferFile: File,
 ) {
     data class Snapshot(
@@ -1515,6 +1515,16 @@ class ProductRuntime(
                     Log.w(TAG, "mdm.reconcile is unavailable: ${error.describe()}")
                 }
             }
+        }
+        if (!isCurrent(daemon)) return
+        try {
+            OwnedApps.ensure(this)
+        } catch (error: RpcException) {
+            if (error.code != ErrorCode.UNKNOWN_METHOD) {
+                failure = failure ?: "同步 MDM 自有行失败：${error.describe()}"
+            }
+        } catch (error: RuntimeException) {
+            failure = failure ?: "同步 MDM 自有行失败：${error.describe()}"
         }
         if (status.cgroupDetached) {
             cleanupEngineerModeTasks()

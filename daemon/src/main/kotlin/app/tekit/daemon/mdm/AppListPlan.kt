@@ -21,23 +21,20 @@ import app.tekit.protocol.MdmRow
  * deletion is applied. The catalogue is the mdmservice application store, so a deletion removes the
  * store entry, not an installed package.
  *
- * tekit's own row never appears in the plan: the apply path re-asserts it separately, so a catalogue
- * list can neither overwrite nor delete it. Entries are sorted by package name; the caller's choice
- * of change per package is therefore stable too.
+ * Rows of tekit-owned packages (`keepPackages` and `app.tekit`) never appear in the plan, so a
+ * catalogue list can neither overwrite nor delete them. Entries are sorted by package name; the
+ * caller's choice of change per package is therefore stable too.
  */
 internal object AppListPlanner {
     fun compute(
         current: List<MdmRow>,
         payload: AppListPayload,
-        selfRow: MdmRow,
-        tekitPackages: Set<String> = emptySet(),
     ): AppListPlan {
-        val selfPackage = selfRow.packageName.ifBlank { Endpoints.APP_PACKAGE }
         val currentByPackage = current.associateBy { it.packageName }
-        val desired = payload.dataList
-            .filterNot { it.packageName == selfPackage || it.packageName == Endpoints.APP_PACKAGE }
-            .associateBy { it.packageName }
         val keep = payload.keepPackages.toHashSet()
+        val desired = payload.dataList
+            .filterNot { it.packageName in keep || it.packageName == Endpoints.APP_PACKAGE }
+            .associateBy { it.packageName }
         val planned = HashSet<String>(desired.size + current.size)
         val entries = ArrayList<AppListPlanEntry>(desired.size + current.size)
 
@@ -55,7 +52,7 @@ internal object AppListPlanner {
                 planned += entry.packageName
                 continue
             }
-            val fields = changes(existing, entry, tekitPackages)
+            val fields = changes(existing, entry)
             if (fields.isEmpty()) {
                 continue
             }
@@ -75,7 +72,6 @@ internal object AppListPlanner {
             if (packageName.isBlank() ||
                 packageName in desired ||
                 packageName in keep ||
-                packageName == selfPackage ||
                 packageName == Endpoints.APP_PACKAGE ||
                 !planned.add(packageName)
             ) {
@@ -101,10 +97,8 @@ internal object AppListPlanner {
     private fun changes(
         current: MdmRow,
         incoming: AppListEntry,
-        tekitPackages: Set<String>,
     ): List<AppListFieldChange> = buildList {
-        // tekit-owned rows keep their disguise name; only the installed version drives an update.
-        if (incoming.packageName !in tekitPackages && current.name != incoming.name) {
+        if (current.name != incoming.name) {
             add(AppListFieldChange(AppListField.NAME, current.name, incoming.name))
         }
         if (current.versionCode != incoming.versionCode) {

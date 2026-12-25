@@ -9,8 +9,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
-import app.tekit.protocol.MdmDisguise
-import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
@@ -121,20 +119,22 @@ object ManagedApps {
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmRow =
         PackageOperations.withLock {
-            val catalogue = runtime.daemonClient.call(Methods.MdmApps, Unit).apps.map { it.row }
-            val tekitPackages =
-                (runtime.state.managedApps + runtime.state.mdmScope + Endpoints.APP_PACKAGE).toSet()
-            val row = MdmDisguise.row(toMdmRow(prepared.base), catalogue, tekitPackages)
+            val baseRow = toMdmRow(prepared.base)
             val apks = prepared.apks(selected)
-            recordClaim(runtime, row)
-            refreshDisguise(runtime)
-            PendingInstalls.add(row.packageName)
+            recordClaim(runtime, baseRow)
+            PendingInstalls.add(baseRow.packageName)
             runtime.refreshVpnConfig()
             var step = InstallStep.WRITE_ROW
+            lateinit var row: MdmRow
             val installedRow = try {
+                row = OwnedApps.own(runtime, baseRow)
                 val written = installCatalogueRow(
                     row = row,
-                    writeRow = { target -> runtime.daemonClient.call(Methods.MdmRowWrite, target) },
+                    writeRow = { target ->
+                        if (target != row) {
+                            OwnedApps.writeOwnerRow(runtime, target)
+                        }
+                    },
                     install = {
                         runtime.daemonClient.callWithFiles(
                             Methods.MdmInstall,
@@ -156,8 +156,8 @@ object ManagedApps {
                 written
             } catch (failure: RpcException) {
                 if (!installClaimSurvives(step, failure.code)) {
-                    dropClaim(runtime, row.packageName)
-                    PendingInstalls.remove(row.packageName)
+                    dropClaim(runtime, baseRow.packageName)
+                    PendingInstalls.remove(baseRow.packageName)
                     runtime.refreshVpnConfig()
                 }
                 throw failure
@@ -165,12 +165,12 @@ object ManagedApps {
                 // The daemon may still be installing; the claim reconciles it on the next run.
                 throw failure
             } catch (failure: Exception) {
-                dropClaim(runtime, row.packageName)
-                PendingInstalls.remove(row.packageName)
+                dropClaim(runtime, baseRow.packageName)
+                PendingInstalls.remove(baseRow.packageName)
                 runtime.refreshVpnConfig()
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "cannot install ${row.packageName}: ${failure.describe()}",
+                    "cannot install ${baseRow.packageName}: ${failure.describe()}",
                     failure,
                 )
             }
@@ -202,6 +202,7 @@ object ManagedApps {
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
+            OwnedApps.release(runtime, packageName)
             runtime.daemonClient.call(Methods.MdmRowDelete, PackageParams(packageName))
             runtime.updateState { state ->
                 state.copy(
@@ -210,7 +211,6 @@ object ManagedApps {
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
-            refreshDisguise(runtime)
             PendingInstalls.remove(packageName)
             runtime.refreshVpnConfig()
         }
@@ -301,22 +301,6 @@ object ManagedApps {
             state.copy(
                 installClaims = state.installClaims.filterNot { it.packageName == packageName },
             )
-        }
-    }
-
-    /** Re-disguises tekit-owned rows after the scope/managed set changed; no reconcile deletes. */
-    private suspend fun refreshDisguise(runtime: ProductRuntime) {
-        val state = runtime.state
-        try {
-            runtime.daemonClient.call(
-                Methods.MdmRefreshDisguise,
-                MdmReconcileParams(
-                    scope = state.mdmScope.distinct(),
-                    managed = state.managedApps.distinct(),
-                ),
-            )
-        } catch (_: RpcException) {
-            // The next reconcile derives the disguises again.
         }
     }
 

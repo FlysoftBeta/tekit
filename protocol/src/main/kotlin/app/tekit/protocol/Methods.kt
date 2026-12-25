@@ -40,6 +40,9 @@ object Methods {
     /** Catalogue row write; never installs or uninstalls a package. */
     val MdmRowWrite = Method("mdm.rowWrite", MdmRow.serializer(), Unit.serializer())
 
+    /** High-level owned rows; the caller supplies the already-disguised row values. */
+    val MdmOwnedWrite = Method("mdm.ownedWrite", OwnedRowWriteParams.serializer(), Unit.serializer())
+
     /** Catalogue row delete plus the mdmservice refresh; never uninstalls a package. */
     val MdmRowDelete = Method("mdm.rowDelete", PackageParams.serializer(), Unit.serializer())
 
@@ -47,9 +50,6 @@ object Methods {
     val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), MdmInstalled.serializer())
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
     val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
-
-    /** Re-derives the disguise of tekit-owned rows; never deletes rows or touches packages. */
-    val MdmRefreshDisguise = Method("mdm.refreshDisguise", MdmReconcileParams.serializer(), Unit.serializer())
 
     /** The gzip application list travels as the `IDaemonService.callWithFile` descriptor. */
     val SystemdAppListPlan = Method("mdm.appListPlan", Unit.serializer(), AppListPlan.serializer())

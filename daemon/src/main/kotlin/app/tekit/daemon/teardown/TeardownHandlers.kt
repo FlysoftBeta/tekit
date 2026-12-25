@@ -7,7 +7,6 @@ import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.HelperPolicyStore
-import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
 import app.tekit.daemon.system.VpnRestore
@@ -67,7 +66,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Settles self removal after the steps ran: on a failure it re-asserts the self registration and
+ * Settles self removal after the steps ran: on a failure it re-asserts the self row and
      * restarts Ensure; on success it removes the selected self row/whitelist and schedules the
      * uninstall. The row and whitelist are removed only here, after everything else succeeded.
      */
@@ -75,7 +74,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         val removal = TeardownSelfRemoval.of(plan, report.succeeded)
         if (removal == null) {
             if (!report.succeeded) {
-                reassertSelfRegistration(session, report)
+                reassertSelfRow(session, report)
                 restartEnsure()
             }
             // A successful run without self removal keeps the engine stopped: restarting it would
@@ -88,12 +87,12 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 TeardownStep.UNINSTALL_SELF,
                 RpcException(ErrorCode.UNAVAILABLE, "the installer is not available").toError(),
             )
-            reassertSelfRegistration(session, report)
+            reassertSelfRow(session, report)
             restartEnsure()
             return
         }
-        if (!removeSelfRegistration(removal, report)) {
-            reassertSelfRegistration(session, report)
+        if (!removeSelfRow(removal, report)) {
+            reassertSelfRow(session, report)
             restartEnsure()
             return
         }
@@ -108,7 +107,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * Removes the self row/whitelist the successful run selected. False when any part failed; the
      * caller then re-asserts both so tekit stays registered while it is still installed.
      */
-    private fun removeSelfRegistration(removal: TeardownSelfRemoval, report: TeardownReport): Boolean {
+    private fun removeSelfRow(removal: TeardownSelfRemoval, report: TeardownReport): Boolean {
         var removed = true
         // A device without mdmservice has no catalogue to update; a row/refresh failure is recorded
         // and checked at the end.
@@ -145,13 +144,15 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Puts tekit's self registration back after a failure. mdmservice removes an installed package
+     * Puts tekit's self row back after a failure. mdmservice removes an installed package
      * whose row is missing, so the row and whitelist must exist before Ensure restarts and the run
      * returns. A failure here is recorded on the report; there is no state left to roll back.
      */
-    private fun reassertSelfRegistration(session: AppSession, report: TeardownReport) {
+    private fun reassertSelfRow(session: AppSession, report: TeardownReport) {
         attemptStep(TeardownStep.MDM_ROWS, "re-assert tekit's MDM row", report) {
-            SelfRegistration.assert(session, runtime.mdmOwned)
+            val row = runtime.selfRow
+                ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
+            runtime.mdmCatalog.upsert(row)
         }
         attemptStep(TeardownStep.MDM_POLICY, "restore tekit's install whitelist entry", report) {
             runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
@@ -161,7 +162,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     /**
      * Removes tekit itself, then exits even when the removal failed: the App may survive, but a
      * daemon whose App is being removed has nothing left to serve. A failed removal is logged and
-     * re-asserts the self registration before the exit, because the App is then still installed
+     * re-asserts the self row before the exit, because the App is then still installed
      * without the row/whitelist this run already removed.
      */
     private fun selfUninstall(installer: Installer, session: AppSession) {
@@ -181,15 +182,17 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             Log.e(TAG, "self-uninstall failed: ${failure.describe()}", failure)
         }
         if (!removed) {
-            reassertSelfRegistrationQuietly(session)
+            reassertSelfRowQuietly(session)
         }
         runtime.shutdown()
     }
 
     /** Best-effort registration restore before an exit that follows a failed self-uninstall. */
-    private fun reassertSelfRegistrationQuietly(session: AppSession) {
+    private fun reassertSelfRowQuietly(session: AppSession) {
         try {
-            SelfRegistration.assert(session, runtime.mdmOwned)
+            val row = runtime.selfRow
+                ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
+            runtime.mdmCatalog.upsert(row)
             runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
             Log.i(TAG, "kept tekit registered because the self-uninstall failed")
         } catch (failure: Exception) {

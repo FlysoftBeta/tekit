@@ -67,7 +67,7 @@ class AppStateStoreTest {
     fun newerVersionIsPreservedAndLoadsDefaults() {
         val file = stateFile()
         val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
-        val newer = JsonObject(record + ("version" to JsonPrimitive(3)))
+        val newer = JsonObject(record + ("version" to JsonPrimitive(4)))
         file.writeText(newer.toString())
 
         val state = AppStateStore(file).load()
@@ -76,7 +76,7 @@ class AppStateStoreTest {
         assertFalse(file.exists())
         val backup = backupFiles().single()
         assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
-        assertEquals(3, AppStateCodec.versionOf(backup.readText()))
+        assertEquals(4, AppStateCodec.versionOf(backup.readText()))
     }
 
     private fun stateFile(): File = File(temp.root, "app-state.json")

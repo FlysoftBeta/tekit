@@ -11,18 +11,29 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AppState(
-    val version: Int = 2,
+    val version: Int = 3,
     val config: AppConfig = AppConfig(),
     /** The user wants the VPN enabled; only the Network page's master switch changes it. */
     val vpnWanted: Boolean = true,
     val managedApps: List<String> = emptyList(),
     val mdmScope: List<String> = emptyList(),
     val installClaims: List<InstallClaim> = emptyList(),
+    /** Stable disguise package and its cached display values, keyed by tekit-owned package. */
+    val mdmDisguises: Map<String, MdmDisguiseAssignment> = emptyMap(),
+    /** Owned packages whose cached disguise still has to be applied to their catalogue row. */
+    val mdmDisguisePending: List<String> = emptyList(),
     val appListBlocklist: List<String> = emptyList(),
     val display: DisplayState = DisplayState(),
     val update: UpdateState = UpdateState(),
     /** The filter the log page was left with. */
     val logFilter: LogFilter = LogFilter(),
+)
+
+@Serializable
+data class MdmDisguiseAssignment(
+    val targetPackage: String,
+    val name: String,
+    val iconUrl: String? = null,
 )
 
 /** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */

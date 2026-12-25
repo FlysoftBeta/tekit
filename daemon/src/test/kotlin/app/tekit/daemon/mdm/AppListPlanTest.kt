@@ -20,7 +20,6 @@ class AppListPlanTest {
         val plan = AppListPlanner.compute(
             current = emptyList(),
             payload = payload(entry("com.example.two"), entry("com.example.one")),
-            selfRow = selfRow(),
         )
 
         assertEquals(2, plan.synced)
@@ -39,7 +38,7 @@ class AppListPlanTest {
         val current = row("com.example.one", name = "Old", versionCode = 1, versionName = "1.0")
         val incoming = entry("com.example.one", name = "New", versionCode = 2, versionName = "2.0")
 
-        val plan = AppListPlanner.compute(listOf(current), payload(incoming), selfRow())
+        val plan = AppListPlanner.compute(listOf(current), payload(incoming))
 
         val entry = plan.entries.single()
         assertEquals(AppListChange.UPDATE, entry.change)
@@ -71,7 +70,7 @@ class AppListPlanTest {
             rating = 1.0,
         )
 
-        val plan = AppListPlanner.compute(listOf(current), payload(incoming), selfRow())
+        val plan = AppListPlanner.compute(listOf(current), payload(incoming))
 
         assertTrue(plan.entries.isEmpty())
     }
@@ -89,7 +88,7 @@ class AppListPlanTest {
             keepPackages = listOf("com.example.kept"),
         )
 
-        val plan = AppListPlanner.compute(current, payload, selfRow())
+        val plan = AppListPlanner.compute(current, payload)
 
         assertEquals(listOf("com.example.old", "com.oem.app"), plan.entries.deletePackages())
         assertEquals("Old", plan.entries.first().name)
@@ -106,7 +105,6 @@ class AppListPlanTest {
         val plan = AppListPlanner.compute(
             listOf(row(Endpoints.APP_PACKAGE, name = "tekit")),
             payload,
-            selfRow(),
         )
 
         assertTrue(plan.entries.isEmpty())
@@ -120,7 +118,7 @@ class AppListPlanTest {
             entry("com.example.one"),
         )
 
-        val plan = AppListPlanner.compute(current, payload, selfRow())
+        val plan = AppListPlanner.compute(current, payload)
 
         assertEquals(2, plan.synced)
         assertEquals(listOf("com.example.one"), plan.entries.map { it.packageName })
@@ -135,7 +133,7 @@ class AppListPlanTest {
             keepPackages = emptyList(),
         )
 
-        val plan = AppListPlanner.compute(current, payload, selfRow())
+        val plan = AppListPlanner.compute(current, payload)
 
         assertEquals(
             listOf("com.example.a", "com.example.b", "com.example.z"),
@@ -162,8 +160,6 @@ class AppListPlanTest {
 
     private fun List<AppListPlanEntry>.deletePackages(): List<String> =
         filter { it.change == AppListChange.DELETE }.map { it.packageName }
-
-    private fun selfRow(): MdmRow = row(Endpoints.APP_PACKAGE, name = "tekit")
 
     private fun payload(vararg entries: AppListEntry): AppListPayload = AppListPayload(
         dataList = entries.toList(),

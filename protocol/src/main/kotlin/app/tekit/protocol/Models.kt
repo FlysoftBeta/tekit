@@ -162,6 +162,17 @@ data class MdmInstallParams(
     val timeoutMs: Long,
 )
 
+/**
+ * High-level owned-row writes. The App has already chosen the disguise package and cached its
+ * display identity; the daemon only stores the supplied rows.
+ */
+@Serializable
+data class OwnedRowWriteParams(
+    val rows: List<MdmRow>,
+    val whitelist: Boolean = false,
+    val refresh: Boolean = false,
+)
+
 /** The version PackageManager reports after an install; the App may rewrite the row to match. */
 @Serializable
 data class MdmInstalled(

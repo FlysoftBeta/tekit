@@ -40,6 +40,16 @@ class AppStateCodecTest {
                 managedApps = listOf("com.example.managed"),
                 mdmScope = listOf("com.example.managed", "com.example.scope"),
                 installClaims = listOf(InstallClaim("com.example.claim", 12, 1234L)),
+                mdmDisguises =
+                    mapOf(
+                        "app.tekit" to
+                            MdmDisguiseAssignment(
+                                targetPackage = "com.example.camouflage",
+                                name = "Camouflage",
+                                iconUrl = "https://example.test/icon.png",
+                            ),
+                    ),
+                mdmDisguisePending = listOf("app.tekit"),
                 appListBlocklist = listOf("com.example.blocked"),
                 display =
                     DisplayState(
@@ -58,7 +68,7 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":2"))
+        assertTrue(text.contains("\"version\":3"))
         assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
@@ -105,11 +115,11 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(3)).toString()
+        val text = record().with("version", JsonPrimitive(4)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 2"))
+        assertTrue(error.message!!.contains("newer than the supported 3"))
     }
 
     @Test
