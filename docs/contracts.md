@@ -244,6 +244,7 @@ and a failed post-install row correction keeps it.
 | `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles`, App→daemon | yes |
 | `mdm.uninstall` | `PackageParams` | `Unit` | — | yes |
 | `mdm.reconcile` | `MdmReconcileParams` | `MdmReconcileResult` | — | yes |
+| `mdm.refreshDisguise` | `MdmReconcileParams` | `Unit` | — | yes |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile`, App→daemon | no |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile`, App→daemon | yes |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile`, App→daemon | yes |

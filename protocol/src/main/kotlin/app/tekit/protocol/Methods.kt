@@ -48,6 +48,9 @@ object Methods {
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
     val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
 
+    /** Re-derives the disguise of tekit-owned rows; never deletes rows or touches packages. */
+    val MdmRefreshDisguise = Method("mdm.refreshDisguise", MdmReconcileParams.serializer(), Unit.serializer())
+
     /** The gzip application list travels as the `IDaemonService.callWithFile` descriptor. */
     val SystemdAppListPlan = Method("mdm.appListPlan", Unit.serializer(), AppListPlan.serializer())
     val SystemdAppListApply = Method("mdm.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())

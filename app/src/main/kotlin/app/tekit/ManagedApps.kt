@@ -10,6 +10,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmDisguise
+import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
@@ -126,6 +127,7 @@ object ManagedApps {
             val row = MdmDisguise.row(toMdmRow(prepared.base), catalogue, tekitPackages)
             val apks = prepared.apks(selected)
             recordClaim(runtime, row)
+            refreshDisguise(runtime)
             PendingInstalls.add(row.packageName)
             runtime.refreshVpnConfig()
             var step = InstallStep.WRITE_ROW
@@ -208,6 +210,7 @@ object ManagedApps {
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
+            refreshDisguise(runtime)
             PendingInstalls.remove(packageName)
             runtime.refreshVpnConfig()
         }
@@ -298,6 +301,22 @@ object ManagedApps {
             state.copy(
                 installClaims = state.installClaims.filterNot { it.packageName == packageName },
             )
+        }
+    }
+
+    /** Re-disguises tekit-owned rows after the scope/managed set changed; no reconcile deletes. */
+    private suspend fun refreshDisguise(runtime: ProductRuntime) {
+        val state = runtime.state
+        try {
+            runtime.daemonClient.call(
+                Methods.MdmRefreshDisguise,
+                MdmReconcileParams(
+                    scope = state.mdmScope.distinct(),
+                    managed = state.managedApps.distinct(),
+                ),
+            )
+        } catch (_: RpcException) {
+            // The next reconcile derives the disguises again.
         }
     }
 

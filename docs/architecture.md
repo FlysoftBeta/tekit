@@ -436,8 +436,10 @@ deletes every row of one package and refreshes mdmservice, and `mdm.apps` return
 (one row per package plus the installed version). None of them installs or uninstalls a package.
 
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
-deletes rows that are inside `scope`, not managed and not tekit, then re-asserts the self row; a
-managed package with no row is returned in `missing`. The App settles claims first (installed
+deletes rows that are inside `scope`, not managed and not tekit, then re-asserts the self row and
+refreshes the disguise of the scope's existing rows; a managed package with no row is returned in
+`missing`. When the App's `scope`/`managed` set changes it uses `mdm.refreshDisguise` for just that
+refresh, without the reconcile deletes. The App settles claims first (installed
 version at or above target joins `managedApps`; missing/old claims remain until the 10 min TTL; an
 unreadable package state keeps the claim), then collapses `mdmScope` to `managedApps + open
 claims`. Reconcile is scope-limited; the explicit application-list update is not.
