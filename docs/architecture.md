@@ -224,12 +224,12 @@ A repeated hydrate request while `HYDRATING` with no attached App and no running
 current entry or retained-binder branch again. The boot entry branch remains until the first
 hydration completes, so a dead App can be launched again.
 
-An ordinary hydrated App can attach to a boot hydrate daemon that is `HYDRATING` because its own
-daemon was lost. At the end of its normal handshake it reads `system.hydration`; when the daemon is
-`HYDRATING` it calls `system.hydrateComplete` with the policy it already pushed and does not call
-`system.hydrateApps`, because its packages were not hidden on this path. A failure keeps the daemon
-reported as hydrating and retries the normal handshake without publishing the full connected state.
-A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
+An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost
+while a hydration snapshot existed. At the end of its normal handshake it reads `system.hydration`;
+when the daemon is `HYDRATING` it calls `system.hydrateComplete` with the policy it already pushed
+and does not call `system.hydrateApps`, because its packages were not hidden on this path. A failure
+keeps the daemon reported as hydrating and retries the normal handshake without publishing the full
+connected state. A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
 
 While `notHydrated` is true the App shows only the waiting screen, which observes the read-only
 `system.hydration` state and offers a refresh. It runs no normal handshake, automatic activation,
