@@ -11,8 +11,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AppState(
-    val version: Int = 3,
+    val version: Int = 4,
     val config: AppConfig = AppConfig(),
+    /** The App is in the dehydrated suspension and only the hydration flow may run. */
+    val notHydrated: Boolean = false,
     /** The user wants the VPN enabled; only the Network page's master switch changes it. */
     val vpnWanted: Boolean = true,
     val managedApps: List<String> = emptyList(),

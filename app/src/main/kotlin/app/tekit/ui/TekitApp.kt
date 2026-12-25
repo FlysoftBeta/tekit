@@ -2,14 +2,11 @@ package app.tekit.ui
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,25 +51,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.tekit.ActivationAttempts
 import app.tekit.ActivationController
-import app.tekit.DaemonCommand
 import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
 import app.tekit.InstallPackages
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.UpdatePackage
-import app.tekit.engineerModeIntent
-import app.tekit.protocol.describe
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
-import app.tekit.writeActivationScript
-import java.io.IOException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
@@ -81,6 +70,11 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 internal fun TekitApp(runtime: ProductRuntime) {
+    val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
+    if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
+        HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
+        return
+    }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
@@ -88,7 +82,6 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val ui = remember(runtime, snackbarHostState) {
         TekitUiState(runtime, context, scope, snackbarHostState)
     }
-    val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val kernelReload by VpnController.kernelReload.collectAsStateWithLifecycle()
 
@@ -188,48 +181,6 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     context.getString(R.string.accessibility_settings_unavailable),
                 )
             }
-        }
-    }
-    // The manual command runs the script, so the page opens only once the script is in place. The
-    // confirmation is a toast because the page covers the App's snackbar.
-    val openEngineerMode: () -> Unit = {
-        scope.launch {
-            val writeFailure = withContext(Dispatchers.IO) {
-                try {
-                    writeActivationScript(DaemonCommand.script(context.applicationInfo.sourceDir))
-                    null
-                } catch (failure: IOException) {
-                    failure
-                } catch (failure: SecurityException) {
-                    failure
-                }
-            }
-            val error = if (writeFailure != null) {
-                context.getString(
-                    R.string.activation_script_failed,
-                    DaemonCommand.SCRIPT_PATH,
-                    writeFailure.describe(),
-                )
-            } else {
-                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
-                    ClipData.newPlainText(
-                        context.getString(R.string.activation_manual),
-                        DaemonCommand.command(),
-                    ),
-                )
-                try {
-                    context.startActivity(engineerModeIntent())
-                    ActivationAttempts.mark(context)
-                    Toast.makeText(context, R.string.activation_command_copied, Toast.LENGTH_LONG)
-                        .show()
-                    null
-                } catch (failure: ActivityNotFoundException) {
-                    context.getString(R.string.engineer_mode_missing)
-                } catch (failure: SecurityException) {
-                    context.getString(R.string.engineer_mode_failed, failure.describe())
-                }
-            }
-            if (error != null) snackbarHostState.showSnackbar(error)
         }
     }
     val activate: () -> Unit = {
@@ -376,11 +327,11 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     activation = activation,
                     onActivate = activate,
                     onOpenAccessibility = openAccessibilitySettings,
-                    onOpenEngineerMode = openEngineerMode,
                     onOpenNetwork = { navigator.select(Destination.Network) },
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = ui::updateConfig,
                     onStopDaemon = ui::stopDaemon,
+                    onDehydrate = { runtime.dehydrate() },
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {

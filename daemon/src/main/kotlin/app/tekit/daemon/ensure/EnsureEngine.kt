@@ -5,6 +5,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.AppOps
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.HydrationState
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.describe
 import java.util.concurrent.locks.ReentrantLock
@@ -99,13 +100,13 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
     fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
         synchronized(guard) { this.policy = policy }
-        runPassLocked()
+        if (hydrated()) runPassLocked()
         readSnapshotLocked()
     }
 
     /** Applies the current policy now; used by `system.repair`. */
     fun repair(): PermissionSnapshot = passLock.withLock {
-        runPassLocked()
+        if (hydrated()) runPassLocked()
         readSnapshotLocked()
     }
 
@@ -114,6 +115,24 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** The policy the App last pushed, or null before the first `system.policy`. */
     fun currentPolicy(): DevicePolicy? = synchronized(guard) { policy }
+
+    /**
+     * Captures the current policy and stops the loop. The caller decides whether the policy is
+     * cleared (dehydrate) or kept for a later [restart] (teardown).
+     */
+    fun pause(): DevicePolicy? {
+        val current = currentPolicy()
+        stop()
+        return current
+    }
+
+    /** Drops the App's policy after [pause]; only a stopped engine may clear it. */
+    fun clearPolicy() {
+        synchronized(guard) {
+            check(stopped) { "the ensure engine must be stopped before its policy is cleared" }
+            policy = null
+        }
+    }
 
     /**
      * Stops the loop and waits for a pass that is already running. Idempotent, so calling it both
@@ -132,12 +151,14 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     private fun runPassLocked() {
-        if (stopped) return
+        if (stopped || !hydrated()) return
         val desired = synchronized(guard) { policy } ?: DEFAULT_POLICY
         for (ensurer in ensurers) {
             ensurer.apply(desired)
         }
     }
+
+    private fun hydrated(): Boolean = runtime.hydration.state == HydrationState.HYDRATED
 
     private fun readSnapshotLocked(): PermissionSnapshot {
         val session = runtime.session ?: return NOTHING_SET

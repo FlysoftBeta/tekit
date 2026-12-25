@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -16,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.tekit.dock.TileColor
 import app.tekit.protocol.describe
+import app.tekit.ui.HydrationWaitScreen
 import app.tekit.ui.InstallScreen
 import app.tekit.ui.toImageBitmap
 import kotlinx.coroutines.CancellationException
@@ -43,12 +45,16 @@ class InstallActivity : ComponentActivity() {
             finish()
             return
         }
-        model.prepare(uri)
         val runtime = (application as TekitApplication).runtime
         setContent {
+            val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
+            if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
+                HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
+                return@setContent
+            }
+            LaunchedEffect(Unit) { model.prepare(uri) }
             val state by model.state.collectAsStateWithLifecycle()
             val selected by model.selected.collectAsStateWithLifecycle()
-            val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
             InstallScreen(
                 state = state,
                 selected = selected,

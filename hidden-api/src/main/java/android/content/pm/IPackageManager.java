@@ -24,6 +24,11 @@ public interface IPackageManager extends IInterface {
 
     int getApplicationEnabledSetting(String packageName, int userId) throws RemoteException;
 
+    boolean setApplicationHiddenSettingAsUser(String packageName, boolean hidden, int userId)
+            throws RemoteException;
+
+    boolean getApplicationHiddenSettingAsUser(String packageName, int userId) throws RemoteException;
+
     void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId)
             throws RemoteException;
 

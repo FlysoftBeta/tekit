@@ -14,6 +14,20 @@ object Methods {
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
 
+    /** Read-only lifecycle state; answerable by an attached App in every hydration state. */
+    val SystemHydration = Method("system.hydration", Unit.serializer(), HydrationStatus.serializer())
+
+    /** Starts the reversible dehydrate transition. */
+    val SystemDehydrate =
+        Method("system.dehydrate", DehydrateParams.serializer(), DehydrateResult.serializer())
+
+    /** Unhides the listed packages during hydration with the attached App's package service. */
+    val SystemHydrateApps =
+        Method("system.hydrateApps", HydrateAppsParams.serializer(), HydrateAppsResult.serializer())
+
+    /** Finishes hydration once the App has pushed its normal policy. */
+    val SystemHydrateComplete = Method("system.hydrateComplete", Unit.serializer(), Unit.serializer())
+
     /** The one-shot undo of the VPN state after the App turns the desired VPN off. */
     val VpnRestore = Method("vpn.restore", Unit.serializer(), VpnRestoreResult.serializer())
 

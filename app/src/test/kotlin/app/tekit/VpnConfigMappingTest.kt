@@ -6,6 +6,8 @@ import app.tekit.state.AppState
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.VpnConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +89,11 @@ class VpnConfigMappingTest {
         )
         assertTrue(config.hiddenPackages.isEmpty())
         assertTrue(config.pendingInstalls.isEmpty())
+    }
+
+    @Test
+    fun aNotHydratedStatePublishesNoConfiguration() {
+        assertNull(vpnConfigForState(AppState(notHydrated = true), emptySet()))
+        assertNotNull(vpnConfigForState(AppState(), emptySet()))
     }
 }

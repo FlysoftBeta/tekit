@@ -26,3 +26,7 @@ internal fun vpnConfigOf(state: AppState, pendingInstalls: Set<String>): VpnConf
         pendingInstalls = pendingInstalls,
     )
 }
+
+/** The VPN snapshot the App publishes; a dehydrated App publishes no configuration at all. */
+internal fun vpnConfigForState(state: AppState, pendingInstalls: Set<String>): VpnConfig? =
+    if (state.notHydrated) null else vpnConfigOf(state, pendingInstalls)

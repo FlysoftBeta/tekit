@@ -59,6 +59,7 @@ class AppStateCodecTest {
                     ),
                 update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
                 logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
+                notHydrated = true,
             )
 
         assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
@@ -68,7 +69,8 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":3"))
+        assertTrue(text.contains("\"version\":4"))
+        assertTrue(text.contains("\"notHydrated\":false"))
         assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
@@ -115,11 +117,11 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(4)).toString()
+        val text = record().with("version", JsonPrimitive(5)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 3"))
+        assertTrue(error.message!!.contains("newer than the supported 4"))
     }
 
     @Test
@@ -143,6 +145,19 @@ class AppStateCodecTest {
             ),
             state,
         )
+    }
+
+    @Test
+    fun versionThreeIsUpgradedWithNotHydratedFalse() {
+        val text =
+            record()
+                .with("version", JsonPrimitive(3))
+                .without("notHydrated")
+                .toString()
+
+        val state = AppStateCodec.decode(text)
+
+        assertEquals(AppState(), state)
     }
 
     @Test

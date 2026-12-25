@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
  * is rejected instead of guessed.
  */
 object AppStateCodec {
-    const val CURRENT_VERSION: Int = 3
+    const val CURRENT_VERSION: Int = 4
 
     val json: Json = Json {
         encodeDefaults = true
@@ -27,7 +27,8 @@ object AppStateCodec {
     /**
      * The upgrade chain, keyed by source version: `n` maps to a function producing a `n + 1`
      * record. Version 2 measures log windows in lines and bounds the log by size. Version 3 adds
-     * the MDM disguise assignments; their first-run selection is done by the App.
+     * the MDM disguise assignments; their first-run selection is done by the App. Version 4 adds
+     * the dehydrated suspension flag.
      */
     val upgrades: Map<Int, (JsonObject) -> JsonObject> = mapOf(
         1 to { record ->
@@ -36,6 +37,15 @@ object AppStateCodec {
             JsonObject(upgraded + ("version" to JsonPrimitive(2)))
         },
         2 to { record -> JsonObject(record + ("version" to JsonPrimitive(3))) },
+        3 to { record ->
+            val upgraded =
+                if ("notHydrated" in record) {
+                    record
+                } else {
+                    record + ("notHydrated" to JsonPrimitive(false))
+                }
+            JsonObject(upgraded + ("version" to JsonPrimitive(4)))
+        },
     )
 
     /** Drops the `logCollect` fields of a version 1 config that have no counterpart. */

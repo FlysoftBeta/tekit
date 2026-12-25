@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import app.tekit.R
+import app.tekit.protocol.Endpoints
 import app.tekit.dock.AppGrid
 import app.tekit.dock.BLUETOOTH_SHORTCUT
 
@@ -98,7 +99,10 @@ internal fun loadLauncherApps(context: Context): List<LauncherApp> {
     }
     val others = infos
         .mapNotNull { info -> info.activityInfo?.applicationInfo }
-        .filter { it.packageName != context.packageName }
+        .filter {
+            it.packageName != context.packageName &&
+                it.packageName != Endpoints.ENGINEER_MODE_PACKAGE
+        }
         .distinctBy { it.packageName }
         .map { appInfo ->
             LauncherApp(

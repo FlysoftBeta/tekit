@@ -146,6 +146,10 @@ internal object DockController {
     private var packagesJob: Job? = null
     private var thumbnailJob: Job? = null
 
+    /** True until the persisted state is loaded and while the App is in dehydration. */
+    private fun blocked(): Boolean =
+        !::runtime.isInitialized || !runtime.configLoaded || runtime.state.notHydrated
+
     /** [label] is null for a package that is not installed. */
     private data class PackageLabel(val label: String?)
 
@@ -169,6 +173,21 @@ internal object DockController {
         }
         reloadPackages()
         runWhenUnlocked(app) { scope.launch { openHistory() } }
+        scope.launch {
+            runtime.snapshotFlow
+                .map { it.stateLoaded && !it.state.notHydrated }
+                .distinctUntilChanged()
+                .collect { normal ->
+                    if (!normal) {
+                        refreshJob?.cancel()
+                        packagesJob?.cancel()
+                        thumbnailJob?.cancel()
+                        return@collect
+                    }
+                    reloadPackages()
+                    if (DaemonRegistry.isConnected()) refresh()
+                }
+        }
         // A handshake publishes the daemon status only after the App session exists, so the first
         // refresh runs when the daemon can actually answer.
         scope.launch {
@@ -189,12 +208,19 @@ internal object DockController {
     fun beginOpening() {
         refreshJob?.cancel()
         mutableState.update { it.copy(tasks = DockTasks.Loading) }
+        if (blocked()) return
     }
 
     fun refresh() {
         refreshJob?.cancel()
+        if (blocked()) {
+            refreshJob = null
+            mutableState.update { it.copy(tasks = DockTasks.Loading) }
+            return
+        }
         refreshJob = scope.launch {
             try {
+                if (blocked()) return@launch
                 coroutineScope {
                     val now = System.currentTimeMillis()
                     val switches = async { store?.let { foregroundSwitches(now) } }
@@ -202,9 +228,11 @@ internal object DockController {
                     ingest(switches.await(), now)
                 }
             } catch (failure: RpcException) {
+                if (blocked()) return@launch
                 mutableState.update { it.copy(tasks = DockTasks.Unavailable(unavailableMessage(failure))) }
                 return@launch
             }
+            if (blocked()) return@launch
             presentApps()
             present()
         }
@@ -212,6 +240,7 @@ internal object DockController {
 
     /** Brings a task card to the front or launches a recent app's card again. */
     fun open(card: DockCard, onDone: () -> Unit) {
+        if (blocked()) return
         scope.launch {
             when (val state = card.state) {
                 is DockCardState.Task -> try {
@@ -318,7 +347,9 @@ internal object DockController {
     /** Re-reads labels, icons and the app grid; one app update sends several broadcasts. */
     private fun reloadPackages() {
         packagesJob?.cancel()
+        if (blocked()) return
         packagesJob = scope.launch {
+            if (blocked()) return@launch
             if (launcherApps != null) delay(PACKAGE_SETTLE_MS)
             val apps = withContext(Dispatchers.IO) { loadLauncherApps(app) }
             launcherApps = apps
@@ -331,6 +362,7 @@ internal object DockController {
     }
 
     private fun presentApps() {
+        if (blocked()) return
         val loaded = launcherApps ?: return
         val bluetooth = runtime.state.config.allowBluetooth
         val apps = loaded.filter { bluetooth || it.packageName != BLUETOOTH_SHORTCUT }
@@ -339,9 +371,11 @@ internal object DockController {
 
     /** Drops the tasks from the dock at once and removes them; the list is re-read if one fails. */
     private fun removeTasks(taskIds: List<Int>) {
+        if (blocked()) return
         val ids = taskIds.toSet()
         tasks = tasks.filterNot { it.taskId in ids }
         scope.launch {
+            if (blocked()) return@launch
             present()
             var failed = false
             for (taskId in taskIds) {
@@ -385,6 +419,7 @@ internal object DockController {
     }
 
     private suspend fun present() {
+        if (blocked()) return
         val input = DockInput(
             tasks = tasks,
             history = history,
@@ -395,6 +430,7 @@ internal object DockController {
             installed = ::isInstalled,
         )
         val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
+        if (blocked()) return
         val keys = board.cards.map { it.key }.toSet()
         thumbnailTimes.keys.retainAll(keys)
         // A quiet refresh produces an equal board; keeping the instance avoids a recomposition and

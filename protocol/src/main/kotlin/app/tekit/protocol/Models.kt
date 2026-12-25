@@ -59,6 +59,36 @@ data class DaemonStatus(
     val lastError: String?,
 )
 
+/** The daemon's reversible lifecycle state; independent of [DaemonState]. */
+@Serializable
+enum class HydrationState {
+    HYDRATED,
+    HYDRATING,
+    DEHYDRATED,
+    DEHYDRATING,
+}
+
+@Serializable
+data class HydrationStatus(val state: HydrationState)
+
+/** One failed item of a dehydrate or hydrate-apps transition. */
+@Serializable
+data class LifecycleFailure(val step: String, val error: RpcError)
+
+/** The packages to hide during dehydrate; tekit itself is always handled separately. */
+@Serializable
+data class DehydrateParams(val apps: List<String>)
+
+@Serializable
+data class DehydrateResult(val failures: List<LifecycleFailure>)
+
+/** The packages to unhide during hydration; tekit itself is already visible. */
+@Serializable
+data class HydrateAppsParams(val apps: List<String>)
+
+@Serializable
+data class HydrateAppsResult(val failures: List<LifecycleFailure>)
+
 @Serializable
 data class DevicePolicy(
     val usbDebugging: Boolean,

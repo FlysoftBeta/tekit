@@ -70,6 +70,11 @@ object ActivationController {
      * device is refused with a message.
      */
     fun activate(activity: Activity) {
+        val runtime = (activity.application as? TekitApplication)?.runtime
+        if (runtime == null || !runtime.configLoaded || runtime.state.notHydrated) {
+            setMessage(MSG_NOT_HYDRATED)
+            return
+        }
         if (!UnlockState.isScreenUnlocked(activity)) {
             setMessage(MSG_LOCKED)
             return
@@ -98,6 +103,7 @@ object ActivationController {
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
         val service = EngineerModeActivationService.current() ?: return
+        if (hydrationBlocked(service)) return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
@@ -138,7 +144,14 @@ object ActivationController {
             }
             Thread.sleep(ATTACH_POLL_MS)
         }
+        if (runtime.state.notHydrated) return false
         return runtime.state.config.autoActivation
+    }
+
+    /** Whether a loaded App is suspended; an unloaded state is handled after the config wait. */
+    private fun hydrationBlocked(service: EngineerModeActivationService): Boolean {
+        val runtime = (service.application as TekitApplication).runtime
+        return runtime.configLoaded && runtime.state.notHydrated
     }
 
     /**
@@ -161,6 +174,7 @@ object ActivationController {
 
     private fun startAutoActivation() {
         val service = EngineerModeActivationService.current() ?: return
+        if (hydrationBlocked(service)) return
         if (!mayAutoActivate(service)) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()
@@ -273,4 +287,5 @@ object ActivationController {
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
     private const val MSG_LOCKED = "解锁后才能激活"
+    private const val MSG_NOT_HYDRATED = "tekit 已暂停，等待 hydrate 恢复"
 }

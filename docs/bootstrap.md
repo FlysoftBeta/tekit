@@ -4,7 +4,11 @@ First install of tekit without root: the host installer pushes the signed App AP
 configured, the opaque installer `appConfig`, runs the shell-side `tekit-adb` helper, and the helper
 writes tekit's self MDM row through the vendor engineering mode before installing the App. The
 helper starts the App with the `appConfig` intent extra; the App applies it only on a fresh install.
-Starting `tekit-daemon` is the App's job, not the bootstrap's.
+Starting `tekit-daemon` after a first install is the App's job, not the bootstrap's.
+
+The separate hydrate command restores a dehydrated tekit. It never pushes or installs an APK: it
+works on the already installed App, brings tekit's package registration and visibility back through
+the shell helper, and submits the `DaemonMain hydrate` entry.
 
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and shows the output in a `Command result:` area.
@@ -15,7 +19,8 @@ deletes the APK after the install, and the installer removes both after the boot
 fails.
 
 The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the device side is the
-`adb` Gradle module ([`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)).
+`adb` Gradle module (`BootstrapMain` for install and
+[`HydrateMain`](../adb/src/main/kotlin/app/tekit/adb/HydrateMain.kt) for hydrate).
 
 ## Prerequisites
 
@@ -25,6 +30,8 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
   `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
 - An App APK. In the composite package it is `update/tekit.apk`; from the source tree set `"apk"` in
   the installer config, for example `app/build/outputs/apk/debug/app-debug.apk`.
+- For hydrate, the App is already installed on the device; the command uses that installed APK and
+  takes no APK path.
 - For the rewriter's HTTPS and private TLS listeners, the combined PEM shipped at
   `cert/iflytek.pem` in the package; the APK embeds the same PEM for the device rewriter.
 
@@ -56,6 +63,34 @@ in [`boot/README.md`](../boot/README.md#installer). What the phases rely on:
 
 The `appConfig` value is opaque to the installer and the helper; the App is its only validator. The
 contract is in [contracts.md](contracts.md#installer-appconfig).
+
+## Hydrate command
+
+The hydrate host entry is [`boot/hydrate/index.js`](../boot/hydrate/index.js). It reads the installed
+`app.tekit` APK path from the device and never pushes, installs or replaces an APK. From the project
+root:
+
+```powershell
+node boot/hydrate/index.js
+node boot/hydrate/index.js --config C:\path\to\hydrate.json
+```
+
+The default config is `boot/config/hydrate.json`. A missing default file uses `serial = null` and
+the default timeouts; an explicitly passed config must exist. The config has only `serial` and
+`timeouts` (`deviceSec 30`, `unlockSec 120`, `hydrateSec 240`, `daemonSec 120`); an installed
+example is [`boot/config.example/hydrate.json`](../boot/config.example/hydrate.json). The phases are
+`device`, `unlock`, `package`, `hydrate`, `daemon` and `done`:
+
+- `package` resolves the installed APK with `pm path` or `dumpsys package`; an absent package fails
+  the run and never falls back to a pushed file.
+- `hydrate` runs the shell helper below over adb with the installed APK path.
+- `daemon` observes `tekit-daemon` (`pidof`, then `dumpsys activity processes`); the host does not
+  perform the App's hydration handshake or control recovery after the daemon starts.
+
+The run exits 0 only when every phase passes: the helper exited 0 after its package bring-up and
+the daemon process exists. It does not wait for the App to finish hydration; the App or device
+continues that handshake. A failure prints the failed phase, the helper output and a filtered
+logcat tail to stderr and writes no file.
 
 ## Device helper
 
@@ -133,6 +168,35 @@ The helper never opens the OEM provider, never runs `content` through `ProcessBu
 `su`/root, never starts the daemon and keeps no deployment state. Only the engineering-mode `Adb
 shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
 
+### Hydrate helper
+
+[`HydrateMain`](../adb/src/main/kotlin/app/tekit/adb/HydrateMain.kt) runs as uid 2000 from the boot
+hydrate command with the installed APK path. [`HydrateFlow`](../adb/src/main/kotlin/app/tekit/adb/HydrateFlow.kt)
+reads the installed package metadata and fails when `app.tekit` is not installed. It then:
+
+1. Writes tekit's self `APP_INFO` row through the engineering mode `Adb shell` page using the same
+   row script and markers as the install helper.
+2. Ensures `app.tekit` is in `Settings.Global.install_whitelist`.
+3. Unhides tekit and returns its enabled setting to `DEFAULT`, reading both states back.
+4. Checks `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE`; a missing grant fails the helper
+   instead of granting it.
+5. Writes `/sdcard/tekit/hydrate.sh` and submits it through the engineering mode. The script
+   records `hydrate.started`, logs to `hydrate.log`, and starts
+   `DaemonMain hydrate` with the installed APK as `CLASSPATH`. It never writes `daemon.sh`.
+
+The helper waits for `hydrate.started` and exits 0 only after the self row, whitelist, unhide,
+enabled setting and storage-permission check all succeeded and the script was submitted.
+
+The helper never pushes or installs an APK, grants or revokes a permission, or stops a running
+daemon. A `DaemonMain hydrate` start forwards the request to an equal or newer running daemon
+through the instance lock, so that daemon performs the retained-binder hydrate, or takes over an
+older holder. A new process becomes the daemon, enters `HYDRATING` with the retained catalogue
+snapshot, refreshes MDM once and launches the App. The host `daemon` phase only observes its pid.
+
+The command also serves a normal, hydrated App whose daemon was lost: after the daemon starts, the
+App's ordinary handshake reads `system.hydration`, calls `system.hydrateComplete` with its policy
+and does not call `system.hydrateApps`, because its packages were not hidden.
+
 ## Failure modes
 
 - **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed. The
@@ -152,6 +216,13 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
   `pm path` output; read the PackageManager/ActivityManager lines in the logcat tail.
 - **App installed but `tekit-daemon` missing:** open the App once so the accessibility activation
   starts the daemon; check the `tekit-daemon` logcat lines.
+- **Hydrate cannot find `app.tekit`:** the package is not installed. Run the installer first; hydrate
+  never pushes or installs an APK.
+- **Hydrate reports a missing storage permission:** restore the permission through the App, then
+  rerun. The hydrate helper checks the grant and never grants it.
+- **Hydrate helper times out or the engineering mode does not submit:** read
+  `/sdcard/tekit/hydrate.log` and the `tekit-adb`/`tekit-daemon` logcat lines. The helper waits for
+  `/sdcard/tekit/hydrate.started`; the host times out the helper after `hydrateSec`.
 - **Invalid appConfig payload:** the App logs the decode error and keeps its default config; the
   install is not undone. A missing, unreadable or oversized file fails the bootstrap instead, before
   the row is written.
@@ -160,9 +231,11 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
   release blocker, not something to hide with retries.
 - **Several devices online:** the installer refuses without `serial`; it does not guess.
 - **Locked device:** the helper and the activation drive the screen, so the user must be unlocked and
-  the lock screen dismissed; the run fails at `unlock`, or at `bootstrap` when the device locks again.
-- **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck; the CLI
-  report carries the helper output and the `tekit-adb` lines from the logcat tail.
+  the lock screen dismissed; the run fails at `unlock`, or at `bootstrap`/`hydrate` when the device
+  locks again.
+- **Helper timeout:** the 180 s installer default or 240 s hydrate default usually means the
+  engineering-mode UI is stuck; the CLI report carries the helper output and the `tekit-adb` lines
+  from the logcat tail.
 
 ## Rewriter
 
@@ -180,3 +253,5 @@ The release package ([release.md](release.md#build-and-package)) carries `boot/`
 and `update/tekit.apk` under one `tekit/` root, so the installer finds the APK without an `apk`
 field and the rewriter example already points at `../../cert/iflytek.pem`. The steps to run it
 from an extracted package are in [`boot/README.md`](../boot/README.md#composite-release-package).
+The same package runs `node boot/hydrate/index.js` with the optional
+`boot/config/hydrate.json`; hydrate uses the installed `update/tekit.apk` and never pushes it.

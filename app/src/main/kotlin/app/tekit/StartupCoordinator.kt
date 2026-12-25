@@ -83,6 +83,10 @@ internal object StartupCoordinator {
             skip("the App config is not loaded yet")
             return
         }
+        if (runtime.state.notHydrated) {
+            skip("tekit is suspended until hydration completes")
+            return
+        }
         if (!runtime.vpnWanted) {
             skip("the user stopped the VPN")
             return

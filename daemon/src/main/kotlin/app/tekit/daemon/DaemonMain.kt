@@ -10,8 +10,10 @@ import kotlin.system.exitProcess
 
 /**
  * The `app_process` entrypoint. `boot` is the first activation after installation, `daemon` a later
- * one (including the process the restart path spawns); both build the same runtime and run the same
- * idempotent startup. The class name is wire-visible because the App's activation command starts
+ * one (including the process the restart path spawns), and `hydrate` the boot/adb-side hydration
+ * entry after package bring-up. All build the same runtime; `hydrate` joins a running holder by
+ * forwarding the hydrate request and otherwise becomes the daemon and starts hydration. The class
+ * name is wire-visible because the App's activation command starts
  * `app.tekit.daemon.DaemonMain`.
  */
 object DaemonMain {
@@ -47,6 +49,7 @@ object DaemonMain {
         when (val entrypoint = args.firstOrNull()) {
             null, "daemon" -> StartMode.DAEMON
             "boot" -> StartMode.BOOT
+            "hydrate" -> StartMode.HYDRATE
             else -> {
                 Log.e(TAG, "unknown tekit-daemon entrypoint: $entrypoint")
                 null

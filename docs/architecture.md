@@ -1,7 +1,7 @@
 # tekit architecture
 
 Current design of this tekit project: one APK, one App process, one uid-1000
-`app_process` daemon, and a shell-side bootstrap helper. Contracts are in
+`app_process` daemon, and shell-side bootstrap and hydrate helpers. Contracts are in
 [contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md);
 release and upload steps are in [release.md](release.md).
 
@@ -18,19 +18,20 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
-| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot hydrate daemon launch, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate]` | 1000 | App's accessibility activation, the boot hydrate command, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
+| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` or `app.tekit.adb.HydrateMain` | 2000 | `boot/installer` or `boot/hydrate` over adb | self `APP_INFO` row via the engineering-mode shell, App install or hydrate bring-up, shell-side settings, storage permission check, installer appConfig extra |
 
-Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
+Host-side boot and release tooling (`boot/installer`, `boot/hydrate`, `boot/rewriter`,
 `tools/release/package.js`) run on the build machine, not on the device.
 
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
-class selects the entrypoint. `DaemonMain` accepts `boot` or `daemon`; both build the same runtime
-and run the same idempotent startup, and a missing argument means `daemon`. The App's activation
-command always sends `boot`
+class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or `hydrate`; all build the
+same runtime, and a missing argument means `daemon`. The App's activation command always sends `boot`
 ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the update/restart path
-spawns `daemon`.
+spawns `daemon`; the boot hydrate command submits `hydrate`. A `hydrate` start forwards its request
+to a running holder of the same or newer build through the instance lock and exits; it takes the
+instance when the holder is older or reports no version.
 
 `tekit-daemon` startup order
 ([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
@@ -42,14 +43,16 @@ spawns `daemon`.
    daemon keeps the launcher's lifetime.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
-   primitives, register handlers, start the bridge attach loop and enter `SERVING`.
-6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist,
-   requests the OEM catalogue refresh, and measures the display baseline once per process.
-7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
-   default policy until the App pushes `system.policy`.
+   primitives, register handlers, start the bridge attach loop and enter `SERVING`. A `hydrate`
+   start then loads the retained catalogue snapshot and enters `HYDRATING`.
+6. On every App attach while `HYDRATED`, `BootCoordinator` asserts the self MDM row and the install
+   whitelist, requests the OEM catalogue refresh, and measures the display baseline once per process.
+7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` attach and
+   applies the default policy until the App pushes `system.policy`. While `HYDRATING` it records
+   the App's policy but runs no pass until `system.hydrateComplete`.
 
-The daemon has no boot service and no root; the App's activation and the daemon's own
-update/restart path are its only starts.
+The daemon has no boot service and no root; the App's activation, the boot hydrate command and the
+daemon's own update/restart path are its starts.
 
 `tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
@@ -58,6 +61,13 @@ the install whitelist, installs the App with a shell-owned PackageInstaller sess
 storage permissions, allows `android:activate_vpn`, enables the accessibility service and starts
 the App with the opaque installer appConfig extra. It never opens the OEM provider itself and never
 starts the daemon. See [bootstrap.md](bootstrap.md).
+
+`HydrateMain` runs as uid 2000 from the boot hydrate command and works on the installed APK; it
+never pushes or installs one. It writes tekit's self row and install whitelist, unhides and
+re-enables tekit, checks that the storage permissions are already granted, then writes
+`/sdcard/tekit/hydrate.sh` and submits it through the engineering mode. The script starts
+`DaemonMain hydrate`. The helper never grants a permission, stops a running daemon or writes
+`daemon.sh`; the host command only observes the daemon pid.
 
 ## Module graph
 
@@ -77,14 +87,14 @@ rewriter -> okhttp (api), protocol
 | [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties` |
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
-| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
-| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
+| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
+| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, `HydrateMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
 | [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and response rewrites |
 | [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
 | [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
-| [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer and rewriter, `tools/release/package.js` |
+| [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer, hydrate and rewriter, `tools/release/package.js` |
 
 ## App ↔ daemon bridge
 
@@ -97,7 +107,9 @@ protocol version, and receives the package binders, the `window`, `activity_task
 [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
 and falls back to a superseded attachment while a handoff is in progress. The daemon publishes the
 session only in `DaemonRuntime`: `onAppAttached` builds the package and installer wrappers and sets
-the session, `onAppDetached` withdraws it, and `DaemonServer` serves calls only while it exists.
+the session, `onAppDetached` withdraws it, and `DaemonServer` serves calls only while it exists. The
+package binder from the last attachment is retained after detach for a daemon-led hydrate; it is
+never an RPC capability.
 
 Only the attached App uid may call the daemon. Every reply is a JSON frame on the one-shot
 callback; the method table, attach keys and frame shapes are frozen in [contracts.md](contracts.md).
@@ -113,10 +125,12 @@ stream once accepted.
 
 The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
-byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield; `0x56`
-is answered with the holder's version code as a big-endian int. Only uid 1000 may ask for a yield,
-and only uid 1000 or the attached App uid may send the other requests. The App only
-probes: a refused connect tells it that no daemon exists. `DaemonLock.acquire`
+byte is a probe; `0x41` asks the daemon to attach to the App; `0x48` asks it to run its hydrate
+entry and is answered with one ack byte (`0x01` scheduled or pending, `0x02` already hydrated or
+hydrating, `0x03` unavailable); `0x59` asks it to yield; `0x56` is answered with the holder's
+version code as a big-endian int. Only uid 1000 may ask for a yield, and only uid 1000 or the
+attached App uid may send the other requests. The App only probes: a refused connect tells it that
+no daemon exists. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
 
@@ -160,14 +174,72 @@ If the new process dies or never asks, the running instance stays in charge and 
 
 A `boot` start that finds the lock held takes over the same way when the holder is older than its
 own build or reports no version; otherwise it asks the holder to attach to the App again and exits.
+A `hydrate` start takes over from an older holder or one that reports no version; otherwise it
+sends the hydrate request and leaves the holder in charge.
 
 The App detects a stale daemon from `system.hello`'s `daemonVersionCode` and asks it to restart at
 most once per attach. When two daemons are attached during a handoff, `DaemonRegistry` uses the
 latest one and falls back to the survivor when that one exits.
 
+## Dehydrate and hydrate
+
+`system.dehydrate` suspends tekit without uninstalling it. The App persists `notHydrated = true`
+before sending the request. The daemon pauses Ensure, resets the App policy, and then:
+
+1. Releases tekit's system associations through the shared restore primitives: accessibility,
+   always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
+   persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
+2. Hides every package in the request, then hides `app.tekit` last.
+3. Removes the USB/Bluetooth helper rows and the app install-whitelist entries, then refreshes
+   mdmservice.
+4. Reads the `APP_INFO` rows, retains them and writes `/sdcard/tekit/hydration-catalogue.json`.
+5. Deletes every catalogue row and refreshes mdmservice; the daemon stays alive in `DEHYDRATED`
+   with Ensure stopped.
+
+MDM ignores hidden packages, so deleting all rows after every package is hidden does not uninstall
+them. The App's normal app list and configuration remain the source of truth; the snapshot is a
+recovery hint.
+
+The daemon keeps the package binder from the last App attachment across detach. A hydrate request
+to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tekit and launches the
+App; the daemon enters `HYDRATING`. The App then pushes its normal policy and restores its owned
+MDM rows, asks the daemon to unhide the other packages with `system.hydrateApps`, and calls
+`system.hydrateComplete`. The daemon clears the retained catalogue and snapshot and starts Ensure
+with the App's policy. A managed package is not unhidden before its row is restored, and `app.tekit`
+is registered before it is unhidden.
+
+When no daemon survives, the boot hydrate helper has already written tekit's self row and install
+whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
+hydrate` process enters `HYDRATING`, refreshes MDM once, loads the catalogue snapshot as retained
+candidates and launches the App; package work stays with the helper and the App completes the same
+handshake. The host command only observes and checks for the daemon pid; its success means the
+helper exited 0 and the daemon process exists, not that the App finished hydration. There is no
+`system.hydrate` RPC and no manual hydrate UI: the boot/adb command is the external trigger.
+
+A repeated hydrate request while `HYDRATING` with no attached App and no running job starts the
+current entry or retained-binder branch again. The boot entry branch remains until the first
+hydration completes, so a dead App can be launched again.
+
+An ordinary hydrated App can attach to a boot hydrate daemon that is `HYDRATING` because its own
+daemon was lost. At the end of its normal handshake it reads `system.hydration`; when the daemon is
+`HYDRATING` it calls `system.hydrateComplete` with the policy it already pushed and does not call
+`system.hydrateApps`, because its packages were not hidden on this path. A failure keeps the daemon
+reported as hydrating and retries the normal handshake without publishing the full connected state.
+A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
+
+While `notHydrated` is true the App shows only the waiting screen, which observes the read-only
+`system.hydration` state and offers a refresh. It runs no normal handshake, automatic activation,
+VPN watch, dock, install, activity or log collection. It publishes no VPN configuration (`null`) to
+`VpnStateSource`, so a sticky VPN restart receives no configuration; the normal configuration
+returns after the flag clears. A failed hydration or handshake keeps the flag set and the App
+blocked.
+
+Teardown keeps its own uninstall plan and self-uninstall path. It shares the system-association,
+MDM-policy and VPN restore primitives with dehydrate; dehydrate has no uninstall step.
+
 ## App state and daemon statelessness
 
-`app-state.json` version 3 is the App-owned product state record
+`app-state.json` version 4 is the App-owned product state record
 ([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
@@ -176,29 +248,43 @@ unlock. Only the main App process writes it: `TekitApplication` returns early fo
 name, otherwise constructs one `ProductRuntime` with one store. Writes are `tmp -> fsync -> atomic
 rename` under a store lock; the runtime publishes an immutable `Snapshot` after each write.
 
-The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-3); the upgrade map
-is in the codec.
+The record carries `notHydrated`. The schema is in
+[contracts.md](contracts.md#state-file-app-statejson-version-4); the upgrade map is in the codec.
 The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
 
-The daemon persists no file of its own. It keeps only in-memory state: the attached
+Apart from the hydration catalogue snapshot, the daemon persists no state file. It keeps
+in-memory state: the attached
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
 and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
 flags, the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
 the restart schedule in
 [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
-A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
+The hydration state (`HYDRATED`, `HYDRATING`, `DEHYDRATED`, `DEHYDRATING`) is an in-memory
+exception owned by [`Hydration`](../daemon/src/main/kotlin/app/tekit/daemon/Hydration.kt), not part
+of `DaemonState`, `HelloResult` or the App state. The daemon also retains the last package binder
+and the catalogue rows from dehydrate for a later hydrate.
+
+The only hydration file is `/sdcard/tekit/hydration-catalogue.json`: the retained `APP_INFO` rows
+written by dehydrate, read by a fresh `DaemonMain hydrate` process as recovery hints, and deleted
+when hydration completes. A normal daemon start does not read it. It exists only for the
+dehydrate-to-hydrate interval and is not authoritative MDM data. A daemon restart loses the
+in-memory state; the App re-attaches, pushes policy and reconciles, or the boot hydrate path
+rebuilds the process.
 
 ## Startup and activation
 
 `TekitApplication.onCreate` loads the state off the main thread, adopts the persisted VPN intent,
 registers the daemon listener, settles an interrupted update and opens log storage after the first
-unlock. The
+unlock. When the record has `notHydrated = true`, the runtime starts the read-only hydration
+observer and shows the waiting screen; the normal handshake, activation, VPN watch, dock, install
+and log tracks do not run. The
 [`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
-`BOOT_COMPLETED` and re-arms the idempotent startup tracks. `UnlockState` gates both background
+`BOOT_COMPLETED` and re-arms the idempotent startup tracks unless the App is not hydrated.
+`UnlockState` gates both background
 tracks on the first `ACTION_USER_UNLOCKED`; activation also needs the lock screen dismissed.
 
 [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) watches the VPN every
@@ -230,22 +316,18 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
    `tasks.remove` would kill a daemon still in the launcher's cgroup.
 
-The manual path is the engineering-mode button on the `Status` page. It writes the same `daemon.sh`,
-copies the command to the clipboard and opens the engineering-mode page, where the user runs the
-command; it needs no accessibility service. A failed write is reported and the page stays closed.
-
 The automatic activation has one rule and makes one attempt per period. A period starts with a system
 boot or a package replacement, so a self update and a boot install start a new one. The attempt runs
 when all of these hold:
 
-- `autoActivation` is on, the accessibility service is connected and the lock screen is dismissed;
+- `autoActivation` is on, the accessibility service is connected, the lock screen is dismissed and
+  the App is hydrated;
 - no daemon exists: for 3 s on end, none attaches and a connect to the instance lock is refused. A
   denied connect means that a daemon holds the lock, because SELinux checks the peer only after the
   kernel has found it. The App sends nothing over that socket;
 - [`ActivationAttempts`](../app/src/main/kotlin/app/tekit/ActivationAttempts.kt) has no mark for the
-  period. Every started script, automatic or requested, sets it, and so do opening the
-  engineering-mode page from `Status`, stopping the daemon and the teardown. A failed, stopped or
-  crashed daemon is then started again only by the user.
+  period. Every started script, automatic or requested, sets it, and so do stopping the daemon and
+  the teardown. A failed, stopped or crashed daemon is then started again only by the user.
 
 The mark is the boot count and the package's update time in the device-protected `activation`
 preferences. The rule is evaluated after the unlock at process start, on `BOOT_COMPLETED`,
@@ -384,7 +466,9 @@ the per-step failures.
 Without a daemon, the App still opens the same plan: the daemon steps are shown greyed with `Daemon
 未连接`, and the available path asks the system uninstaller for each managed package, then for
 `app.tekit` itself. This partial uninstall cannot restore system settings or MDM state, and the plan
-says so.
+says so. The system and MDM-policy steps use the same `SystemAssociationRestore`,
+`MdmPolicyCleanup` and `VpnRestore` primitives as dehydrate; only teardown uninstalls packages and
+schedules its self-uninstall.
 
 ## Ensure
 
@@ -392,7 +476,9 @@ says so.
 over all ensurers under one lock, immediately on `system.policy`/`system.repair` and every 10 s.
 Before the App's first policy it uses the default policy (`usbDebugging=false`,
 `allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=false`, `alwaysRunApps=[]`); the App is
-attached and pushes its desired state immediately.
+attached and pushes its desired state immediately. It runs only while the daemon is `HYDRATED`.
+During `HYDRATING`, `system.policy` records the App's policy without applying it; Ensure starts at
+`system.hydrateComplete`. Ensure stays stopped while dehydrating and dehydrated.
 Each ensurer owns one setting and never touches another ensurer's key:
 
 | Ensurer | Write |
@@ -436,6 +522,12 @@ The daemon exposes the catalogue methods: `mdm.rowWrite` upserts one raw row, `m
 stores the App's already-disguised owned rows, `mdm.rowDelete` deletes every row of one package and
 refreshes mdmservice, and `mdm.apps` returns the store view (one row per package plus the installed
 version). None of them installs or uninstalls a package.
+
+MDM ignores hidden packages, so dehydrate hides every package before it deletes all catalogue rows;
+the hidden packages stay installed. During `HYDRATING`, `mdm.apps` merges the retained catalogue
+rows with the provider rows so the App can see and restore the managed rows before it asks the
+daemon to unhide those packages. The retained rows come from the dehydrate snapshot and are
+cleared when hydration completes.
 
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
 deletes rows that are inside `scope`, not managed and not tekit; a managed package with no row is
@@ -575,6 +667,8 @@ Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt). `Na
 ([`Navigation.kt`](../app/src/main/kotlin/app/tekit/ui/Navigation.kt)) is the only owner of the
 navigation state: one `Destination` plus a saveable stack of `Route` pages opened on top of it. Back
 closes the top page, then returns to `Overview`; selecting a destination closes its pages.
+When `notHydrated` is true, `TekitApp`, `DockActivity` and `InstallActivity` show only
+[`HydrationWaitScreen`](../app/src/main/kotlin/app/tekit/ui/HydrationWait.kt).
 
 Destinations:
 
@@ -599,9 +693,9 @@ Destinations:
 
 Routes:
 
-- `Status`: daemon activation (button, auto activation, accessibility service, manual command with a
-  shortcut to engineering mode), the VPN state leading to `Network`, the four permission gates and
-  their repair, session facts, stop;
+- `Status`: daemon activation (button, auto activation, accessibility service), the dehydrate
+  action, the VPN state leading to `Network`, the four permission gates and their repair, session
+  facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers
   with their line windows, the buffer size and clearing;
@@ -634,7 +728,7 @@ finishes. `DockActivity` shows the dock over the current app; the daemon also re
 `Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
 bootstrap starts it with the installer appConfig, and the dock opens it as tekit's own app entry.
 Neither `DockActivity` nor `MainActivity` becomes a dock card, and the vendor engineering mode
-(`com.sprd.engineermode`) gets no card from a task or from the use history. A second ASSIST while the dock is
+(`com.sprd.engineermode`) gets no card from a task or from the use history and no all-apps entry. A second ASSIST while the dock is
 resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
 history, and holds pins/frecency in credential-encrypted history storage. A task thumbnail comes

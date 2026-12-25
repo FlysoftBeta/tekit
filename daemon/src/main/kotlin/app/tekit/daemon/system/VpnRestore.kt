@@ -1,9 +1,7 @@
 package app.tekit.daemon.system
 
 import android.app.AppOpsManager
-import android.content.pm.PackageManager
 import android.util.Log
-import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcError
@@ -29,22 +27,15 @@ internal class VpnRestore(
 ) {
     fun run(): List<VpnRestoreFailure> {
         val failures = mutableListOf<VpnRestoreFailure>()
-        clearAlwaysOnVpn(failures)
-        restoreAppOps(failures)
-        restoreConfirmDialog(failures)
-        return failures
-    }
-
-    /** Clears always-on VPN only while tekit is still the always-on package. */
-    private fun clearAlwaysOnVpn(failures: MutableList<VpnRestoreFailure>) {
+        val associations = SystemAssociationRestore(settings, packages)
         attempt(VpnRestoreStep.ALWAYS_ON, "clear tekit's always-on VPN", failures) {
-            if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
-                return@attempt
-            }
-            // Lockdown first: if the package write fails, a retry still sees tekit as the VPN app.
-            settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, null)
-            settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, null)
+            associations.clearAlwaysOnVpn()
         }
+        restoreAppOps(failures)
+        attempt(VpnRestoreStep.CONFIRM_DIALOG, "restore the VPN confirmation dialog", failures) {
+            associations.restoreVpnConfirmDialog()
+        }
+        return failures
     }
 
     /** Restores the App's and, when installed, mdmservice's `activate_vpn` op. */
@@ -94,31 +85,6 @@ internal class VpnRestore(
                 Endpoints.MDM_SERVICE_PACKAGE,
                 AppOpsManager.MODE_DEFAULT,
             )
-        }
-    }
-
-    /** Restores the system VPN consent dialog; an absent dialog package is already restored. */
-    private fun restoreConfirmDialog(failures: MutableList<VpnRestoreFailure>) {
-        attempt(VpnRestoreStep.CONFIRM_DIALOG, "restore the VPN confirmation dialog", failures) {
-            val manager = packages
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-            try {
-                if (manager.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                ) {
-                    manager.setComponentEnabledSetting(
-                        EnsureTargets.VPN_CONFIRM_DIALOG,
-                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                        0,
-                    )
-                }
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) {
-                    throw failure
-                }
-            } catch (failure: IllegalArgumentException) {
-                // The dialog package is not installed; there is no component state to restore.
-            }
         }
     }
 

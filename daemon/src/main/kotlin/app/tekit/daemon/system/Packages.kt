@@ -154,6 +154,45 @@ internal class Packages(private val manager: IPackageManager) {
         }
     }
 
+    /**
+     * Reads the installed metadata of a package that may currently be hidden for the user.
+     * `MATCH_UNINSTALLED_PACKAGES` makes the package service report hidden packages instead of
+     * treating them as absent; null means the package is really not installed.
+     */
+    fun installedPackageInfo(packageName: String): PackageInfo? {
+        requirePackageName(packageName)
+        return try {
+            getPackageInfo(packageName, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        } catch (failure: RpcException) {
+            if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
+        }
+    }
+
+    /** Whether the package is currently hidden for the daemon user. */
+    fun isApplicationHidden(packageName: String): Boolean {
+        requirePackageName(packageName)
+        return binderCall("read the hidden state of $packageName") {
+            manager.getApplicationHiddenSettingAsUser(packageName, Endpoints.USER_ID)
+        }
+    }
+
+    /**
+     * Hides or unhides [packageName] for the daemon user. PackageManager returns false when it
+     * refuses the change, which is an error rather than a successful no-op.
+     */
+    fun setApplicationHidden(packageName: String, hidden: Boolean) {
+        requirePackageName(packageName)
+        val changed = binderCall("set $packageName hidden to $hidden") {
+            manager.setApplicationHiddenSettingAsUser(packageName, hidden, Endpoints.USER_ID)
+        }
+        if (!changed) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "PackageManager refused to set $packageName hidden=$hidden",
+            )
+        }
+    }
+
     fun getComponentEnabledSetting(component: ComponentName): Int =
         binderCall("read the enabled state of $component") {
             manager.getComponentEnabledSetting(component, Endpoints.USER_ID)

@@ -10,6 +10,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Method
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
@@ -54,6 +55,7 @@ internal class DaemonServer(
     private val session: () -> AppSession?,
     private val firstSession: Job,
     private val exclusive: (String) -> AutoCloseable,
+    private val hydration: () -> HydrationState,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
         submit(
@@ -119,6 +121,13 @@ internal class DaemonServer(
         if (session()?.appUid != Binder.getCallingUid()) {
             return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
         }
+        val state = hydration()
+        if (!HydrationGate.allowsAidl(state)) {
+            return encodeFailure(
+                ErrorCode.UNAVAILABLE,
+                "tekit-daemon is $state and does not serve task snapshots",
+            )
+        }
         if (snapshot == null || snapshot.size != 1) {
             return encodeFailure(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")
         }
@@ -179,6 +188,18 @@ internal class DaemonServer(
                 Frame.Failure(
                     0,
                     RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+                ),
+            )
+            return
+        }
+        val state = hydration()
+        if (!HydrationGate.allowsAidl(state)) {
+            sink?.let(::closeFd)
+            reply(
+                callback,
+                Frame.Failure(
+                    0,
+                    RpcError(ErrorCode.UNAVAILABLE, "tekit-daemon is $state and does not serve logs"),
                 ),
             )
             return
@@ -252,6 +273,10 @@ internal class DaemonServer(
         if (requiresFile && files.isEmpty()) {
             return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a file descriptor is required"))
         }
+        val before = hydration()
+        if (!HydrationGate.allows(name, before)) {
+            return unavailable(name, before)
+        }
         // A write is refused before its handler runs while another exclusive operation holds the
         // instance, the instance is starting or stopping, or the wait times out. Read-only methods
         // bypass the gate so status and hello stay answerable during a long operation.
@@ -264,12 +289,26 @@ internal class DaemonServer(
         } else {
             null
         }
+        val after = hydration()
+        if (!HydrationGate.allows(name, after)) {
+            gate?.close()
+            return unavailable(name, after)
+        }
         return try {
             dispatchHandler(name, paramsJson, files, requiresFile)
         } finally {
             gate?.close()
         }
     }
+
+    private fun unavailable(method: String, state: HydrationState): Frame =
+        Frame.Failure(
+            0,
+            RpcError(
+                ErrorCode.UNAVAILABLE,
+                "$method is not available while tekit-daemon is $state",
+            ),
+        )
 
     private suspend fun dispatchHandler(
         name: String,

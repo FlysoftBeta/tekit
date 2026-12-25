@@ -1,6 +1,7 @@
 # tekit
 
-The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side bootstrap helper.
+The design: one signed APK, one uid-1000 `app_process` daemon and shell-side bootstrap and hydrate
+helpers.
 This directory is a self-contained Gradle project; the build, signing and release inputs live below
 it.
 
@@ -9,9 +10,9 @@ it.
 - [Architecture](docs/architecture.md) — processes, modules, bridge, state, install/update,
   MDM, VPN/rewriter/proxy, UI and build.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
-  frames, errors, `app-state.json` version 2 and daemon version constants.
-- [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
-  package, the CLI failure report and failure modes.
+  frames, errors, hydration lifecycle, `app-state.json` version 4 and daemon version constants.
+- [Bootstrap and boot host](docs/bootstrap.md) — install and hydrate helper flows, installer and
+  hydrate phases, rewriter, composite package, the CLI failure report and failure modes.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.
@@ -24,8 +25,8 @@ it.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run.
-- Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
-  run on the build machine, not on the device.
+- Host boot suite and release — `boot/installer`, `boot/hydrate`, `boot/rewriter`,
+  `tools/release/package.js`; they run on the build machine, not on the device.
 
 ## Build and test
 
@@ -64,6 +65,22 @@ node boot/installer/index.js
 From the source tree set `"apk"` in that config; the composite package has `update/tekit.apk` at its
 root and needs no `apk`. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases
 and failure report in [boot/README.md](boot/README.md).
+
+## Boot hydrate
+
+The host hydrate command starts the hydrate bring-up for a dehydrated tekit without pushing or
+installing an APK. It uses the installed App, runs the shell helper that registers tekit, unhides it
+and submits the daemon hydrate entry, then checks that `tekit-daemon` exists. The run does not wait
+for the App to finish hydration; the App or device continues that handshake:
+
+```powershell
+node boot/hydrate/index.js
+```
+
+The config `boot/config/hydrate.json` is optional; create it from
+`boot/config.example/hydrate.json` only for a serial or timeout override. The flow is in
+[docs/bootstrap.md](docs/bootstrap.md#hydrate-command); the command and phases are in
+[boot/README.md](boot/README.md#hydrate).
 
 ## Versions
 

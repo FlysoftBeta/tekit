@@ -127,6 +127,11 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         if (running || finishing || DaemonRegistry.isConnected()) {
             return
         }
+        val runtime = (application as TekitApplication).runtime
+        if (!runtime.configLoaded || runtime.state.notHydrated) {
+            ActivationController.finished("tekit 已暂停，等待 hydrate 恢复")
+            return
+        }
         if (!UnlockState.isScreenUnlocked(this)) {
             ActivationController.finished(MSG_LOCKED)
             return

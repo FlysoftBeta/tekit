@@ -1,6 +1,7 @@
 package app.tekit.adb
 
 import android.content.pm.IPackageManager
+import android.content.pm.PackageManager
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.util.Log
@@ -31,6 +32,39 @@ internal object ShellPermissions {
             invoke(grant, packageManager, permission)
             Log.i(TAG, "granted $permission to ${Endpoints.APP_PACKAGE}")
         }
+    }
+
+    /**
+     * Fails when either storage permission is missing from [Endpoints.APP_PACKAGE], without
+     * granting or revoking anything. Hydrate runs against an installed App whose permissions the
+     * user may have changed, so a missing permission is reported instead of being restored.
+     */
+    fun requireStorageGranted(packageManager: PackageManager) {
+        for (permission in STORAGE_PERMISSIONS) {
+            val granted = try {
+                packageManager.checkPermission(permission, Endpoints.APP_PACKAGE) ==
+                    PackageManager.PERMISSION_GRANTED
+            } catch (failure: SecurityException) {
+                throw BootstrapFailure(
+                    "not allowed to check $permission for ${Endpoints.APP_PACKAGE}: " +
+                        failure.describe(),
+                    failure,
+                )
+            } catch (failure: RuntimeException) {
+                throw BootstrapFailure(
+                    "could not check $permission for ${Endpoints.APP_PACKAGE}: " +
+                        failure.describe(),
+                    failure,
+                )
+            }
+            if (!granted) {
+                throw BootstrapFailure(
+                    "$permission is not granted to ${Endpoints.APP_PACKAGE}; hydrate never " +
+                        "grants permissions. Restore the permission through the App, then rerun",
+                )
+            }
+        }
+        Log.i(TAG, "the storage permissions are granted to ${Endpoints.APP_PACKAGE}")
     }
 
     private fun grantRuntimePermission(): Method = try {

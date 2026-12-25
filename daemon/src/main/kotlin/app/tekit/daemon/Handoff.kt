@@ -73,16 +73,25 @@ internal enum class HeldLockAction {
 
     /** Leave the holder in place and ask it to attach to the App again. */
     REATTACH,
+
+    /** Ask the holder to run the hydrate entry and leave it in charge. */
+    HYDRATE_HOLDER,
 }
 
 /**
  * A `daemon` start is the replacement its holder spawned, so it always takes over. A `boot` start
  * is an activation: it replaces a holder that is older than this build or reports no version, and
- * otherwise only makes the running holder attach again.
+ * otherwise only makes the running holder attach again. A `hydrate` start replaces an older holder
+ * and otherwise asks the running holder to hydrate.
  */
 internal fun heldLockAction(mode: StartMode, holderVersion: Int?, ownVersion: Int): HeldLockAction =
     when {
         mode == StartMode.DAEMON -> HeldLockAction.TAKE_OVER
+        mode == StartMode.HYDRATE -> if (holderVersion == null || holderVersion < ownVersion) {
+            HeldLockAction.TAKE_OVER
+        } else {
+            HeldLockAction.HYDRATE_HOLDER
+        }
         holderVersion == null || holderVersion < ownVersion -> HeldLockAction.TAKE_OVER
         else -> HeldLockAction.REATTACH
     }

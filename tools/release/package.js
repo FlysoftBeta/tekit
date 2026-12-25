@@ -31,7 +31,7 @@ const skipBuild = process.argv.includes('--skip-build');
 
 // The staged boot suite: no tests, no node_modules, no local boot/config, no build output.
 const BOOT_EXCLUDED_DIRECTORIES = new Set(['test', 'node_modules', 'config', 'build', 'coverage']);
-const BOOT_DIRECTORIES = ['installer', 'rewriter', 'scripts'];
+const BOOT_DIRECTORIES = ['installer', 'hydrate', 'rewriter', 'scripts'];
 
 function fail(message) {
     console.error(`release: ${message}`);
@@ -210,7 +210,7 @@ function bootReadme(versionName) {
         '# tekit boot suite',
         '',
         `Pure Node.js host suite bundled with tekit ${versionName}. CommonJS, Node.js >= 20, no`,
-        'third-party dependencies. Both tools run on the host, not on the device.',
+        'third-party dependencies. The tools run on the host, not on the device.',
         '',
         '## installer/',
         '',
@@ -218,6 +218,12 @@ function bootReadme(versionName) {
         'on-device `app.tekit.adb.BootstrapMain` helper and waits for `tekit-daemon`. The default APK',
         'is `update/tekit.apk` at the package root. `appConfig` in the installer config is opaque:',
         'the installer passes it through unchanged.',
+        '',
+        '## hydrate/',
+        '',
+        '`node boot/hydrate/index.js` brings an installed tekit back after the daemon was',
+        'lost. It never pushes, installs or replaces an APK; it uses adb for the package-side',
+        'bring-up and starts or hands off to the uid 1000 hydrate entry.',
         '',
         '## rewriter/',
         '',
@@ -618,7 +624,7 @@ function readmeText({ versionName, versionCode, applicationId, apkSha256, certif
         'This package is self-contained: Node.js 20 or newer and adb are the only host tools.',
         '',
         'Layout:',
-        '  boot/                 pure-JS boot suite (installer, rewriter, config examples)',
+        '  boot/                 pure-JS boot suite (installer, hydrate, rewriter, config examples)',
         '  cert/iflytek.pem      combined PEM for the device and host rewriters',
         '  update/tekit.apk      signed release APK (embeds the same PEM for the device rewriter)',
         '  README.txt',
@@ -639,6 +645,18 @@ function readmeText({ versionName, versionCode, applicationId, apkSha256, certif
         '   filtered logcat tail to stderr; it writes no diagnostics directory or',
         '   files. On success it prints the serial, the installed version and the',
         '   daemon pid.',
+        '',
+        'Hydrate (when the daemon was lost):',
+        '',
+        '1. Copy boot/config.example/hydrate.json to boot/config/hydrate.json if a serial',
+        '   or timeout override is needed. The hydrate command never pushes an APK and',
+        '   never installs or replaces the App; app.tekit must already be installed.',
+        '2. From the package root run:',
+        '',
+        '     node boot/hydrate/index.js',
+        '',
+        '   It handles the package-permission bring-up, then starts or hands the hydrate',
+        '   request to tekit-daemon. The default config is boot/config/hydrate.json.',
         '',
         'Rewriter (a separate host process):',
         '',
@@ -793,8 +811,10 @@ const requiredEntries = [
     `${packageName}/update/tekit.apk`,
     `${packageName}/cert/iflytek.pem`,
     `${packageName}/boot/installer/index.js`,
+    `${packageName}/boot/hydrate/index.js`,
     `${packageName}/boot/rewriter/index.js`,
     `${packageName}/boot/config.example/installer.json`,
+    `${packageName}/boot/config.example/hydrate.json`,
     `${packageName}/boot/config.example/rewriter.json`,
     `${packageName}/SHA256SUMS`,
 ];

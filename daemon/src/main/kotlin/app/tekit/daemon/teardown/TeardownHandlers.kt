@@ -1,14 +1,12 @@
 package app.tekit.daemon.teardown
 
-import android.content.ComponentName
-import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
-import app.tekit.daemon.mdm.HelperPolicyStore
+import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.system.Installer
-import app.tekit.daemon.system.ListCodec
+import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -49,7 +47,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         val plan = TeardownPlan.of(params.steps)
         val session = requireAttached()
         // The ensure loop would re-add the settings that the SYSTEM step is about to remove.
-        runtime.ensureEngine?.stop()
+        runtime.ensureEngine?.pause()
         val report = TeardownReport()
         for (step in plan.steps) {
             when (step) {
@@ -252,12 +250,15 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * refreshes MDM. tekit's own whitelist entry is deferred to [finish].
      */
     private fun restoreMdmPolicy(params: TeardownParams, report: TeardownReport) {
+        val cleanup = MdmPolicyCleanup(runtime.settings, runtime.helperPolicy)
         val mdmInstalled = mdmServiceInstalled(TeardownStep.MDM_POLICY, report)
         if (mdmInstalled) {
-            for (device in MDM_POLICY_ROWS) {
-                attempt(TeardownStep.MDM_POLICY, "remove tekit's MDM policy $device", report) {
-                    runtime.helperPolicy.remove(device)
-                }
+            cleanup.removeHelperPolicies { device, failure ->
+                report.record(
+                    TeardownStep.MDM_POLICY,
+                    "remove tekit's MDM policy $device",
+                    failure,
+                )
             }
         }
         val whitelist = TeardownPackages.clean(params.managedApps)
@@ -268,7 +269,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 "remove the managed apps from the install whitelist",
                 report,
             ) {
-                runtime.settings.removeInstallWhitelist(whitelist)
+                cleanup.removeInstallWhitelist(whitelist)
             }
         }
         if (mdmInstalled) {
@@ -284,12 +285,27 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * shared [VpnRestore], which reports every failed item on its own.
      */
     private fun restoreSystem(params: TeardownParams, report: TeardownReport) {
-        removeAccessibility(report)
+        val associations = SystemAssociationRestore(runtime.settings, runtime.packages)
+        attempt(TeardownStep.SYSTEM, "remove tekit's accessibility service", report) {
+            associations.removeAccessibility()
+        }
         restoreVpn(report)
-        removeVpnIcon(report)
-        clearAssistant(report)
-        restoreDocumentsUi(report)
-        removePersistentApps(params, report)
+        attempt(TeardownStep.SYSTEM, "remove the VPN icon from the blacklist", report) {
+            associations.removeVpnIcon()
+        }
+        attempt(TeardownStep.SYSTEM, "clear tekit's assistant", report) {
+            associations.clearAssistant()
+        }
+        attempt(TeardownStep.SYSTEM, "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}", report) {
+            associations.restoreDocumentsUi()
+        }
+        val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
+        val apps = TeardownPackages.clean(
+            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + params.managedApps + alwaysRun,
+        )
+        attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {
+            associations.removePersistentApps(apps)
+        }
         attempt(TeardownStep.SYSTEM, "revert the display density trial", report) {
             runtime.display.cancel()
         }
@@ -308,73 +324,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    private fun removeAccessibility(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "remove tekit's accessibility service", report) {
-            val remaining = runtime.settings
-                .removeAccessibilityComponent(Endpoints.ACCESSIBILITY_COMPONENT)
-            val services = remaining
-                ?: runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES)
-            if (ListCodec.values(services, ':').isEmpty() &&
-                runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED) != "0"
-            ) {
-                runtime.settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "0")
-            }
-        }
-    }
-
-    private fun removeVpnIcon(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "remove the VPN icon from the blacklist", report) {
-            runtime.settings.removeIconBlacklist(EnsureTargets.VPN_ICON)
-        }
-    }
-
-    private fun clearAssistant(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "clear tekit's assistant", report) {
-            if (isTekitAssistant(runtime.settings.secure(EnsureTargets.ASSISTANT))) {
-                runtime.settings.putSecure(EnsureTargets.ASSISTANT, null)
-            }
-        }
-    }
-
-    private fun isTekitAssistant(value: String?): Boolean {
-        val component = value?.let(ComponentName::unflattenFromString) ?: return false
-        return component == ASSISTANT_TARGET
-    }
-
-    private fun restoreDocumentsUi(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}", report) {
-            val packages = runtime.packages
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-            try {
-                if (packages.getApplicationEnabledSetting(EnsureTargets.DOCUMENTS_UI_PACKAGE) !=
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                ) {
-                    packages.setApplicationEnabledSetting(
-                        EnsureTargets.DOCUMENTS_UI_PACKAGE,
-                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                        0,
-                    )
-                }
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) {
-                    throw failure
-                }
-            } catch (failure: IllegalArgumentException) {
-                // The package is not installed; there is no enabled state to restore.
-            }
-        }
-    }
-
-    private fun removePersistentApps(params: TeardownParams, report: TeardownReport) {
-        val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
-        val apps = TeardownPackages.clean(
-            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + params.managedApps + alwaysRun,
-        )
-        attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {
-            runtime.settings.removePersistentApps(apps)
-        }
-    }
-
     /** True when mdmservice is installed; a missing MDM is skipped, an unreadable state is recorded. */
     private fun mdmServiceInstalled(step: TeardownStep, report: TeardownReport): Boolean {
         val packages = runtime.packages
@@ -386,16 +335,10 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             return false
         }
         return try {
-            packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
-            true
+            MdmPolicyCleanup.mdmServiceInstalled(packages)
         } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) {
-                Log.i(TAG, "${Endpoints.MDM_SERVICE_PACKAGE} is not installed; skipping its state")
-                false
-            } else {
-                report.record(step, "look up ${Endpoints.MDM_SERVICE_PACKAGE}", failure)
-                false
-            }
+            report.record(step, "look up ${Endpoints.MDM_SERVICE_PACKAGE}", failure)
+            false
         }
     }
 
@@ -437,13 +380,5 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-teardown"
         const val SELF_UNINSTALL_DELAY_MS = 1_000L
 
-        val MDM_POLICY_ROWS = listOf(
-            HelperPolicyStore.USB_ADB_DEVICE,
-            HelperPolicyStore.BLUETOOTH_DEVICE,
-        )
-
-        val ASSISTANT_TARGET: ComponentName =
-            ComponentName.unflattenFromString(EnsureTargets.ASSISTANT_COMPONENT)
-                ?: throw IllegalStateException("the ensure assistant component is malformed")
     }
 }

@@ -32,50 +32,7 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
      * failure (`Error: Activity class ... does not exist`, a security exception, ...).
      */
     private fun startActivity(params: StartActivityParams) {
-        val component = requireActivityComponent(params.component)
-        val process = try {
-            ProcessBuilder(AM, "start", "-W", "-n", component, "--user", "0")
-                .redirectErrorStream(true)
-                .start()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not run $AM: ${failure.describe()}", failure)
-        } catch (failure: SecurityException) {
-            throw RpcException(
-                ErrorCode.PERMISSION_DENIED,
-                "not allowed to run $AM: ${failure.describe()}",
-                failure,
-            )
-        }
-        val finished = try {
-            process.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (failure: InterruptedException) {
-            Thread.currentThread().interrupt()
-            process.destroy()
-            throw RpcException(ErrorCode.INTERNAL, "interrupted while starting $component", failure)
-        }
-        if (!finished) {
-            process.destroy()
-            throw RpcException(
-                ErrorCode.TIMEOUT,
-                "am did not start $component in ${AM_TIMEOUT_SECONDS}s",
-            )
-        }
-        val output = try {
-            process.inputStream.bufferedReader().use { it.readText() }
-        } catch (failure: IOException) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "could not read the am output for $component: ${failure.describe()}",
-                failure,
-            )
-        }
-        val exitCode = process.exitValue()
-        if (exitCode != 0) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "am failed for $component: ${outputTail(output)} (exit $exitCode)",
-            )
-        }
+        startActivityWithAm(requireActivityComponent(params.component))
     }
 
     /**
@@ -102,9 +59,56 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    private companion object {
-        const val AM = "/system/bin/am"
-        const val AM_TIMEOUT_SECONDS = 30L
+}
+
+/**
+ * Starts an already validated flattened component as uid 1000 and waits for `am -W` to report that
+ * it is in the foreground. Hydration uses this directly to launch the App without asking the App
+ * to start itself.
+ */
+internal fun startActivityWithAm(component: String) {
+    val process = try {
+        ProcessBuilder(AM, "start", "-W", "-n", component, "--user", "0")
+            .redirectErrorStream(true)
+            .start()
+    } catch (failure: IOException) {
+        throw RpcException(ErrorCode.INTERNAL, "could not run $AM: ${failure.describe()}", failure)
+    } catch (failure: SecurityException) {
+        throw RpcException(
+            ErrorCode.PERMISSION_DENIED,
+            "not allowed to run $AM: ${failure.describe()}",
+            failure,
+        )
+    }
+    val finished = try {
+        process.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    } catch (failure: InterruptedException) {
+        Thread.currentThread().interrupt()
+        process.destroy()
+        throw RpcException(ErrorCode.INTERNAL, "interrupted while starting $component", failure)
+    }
+    if (!finished) {
+        process.destroy()
+        throw RpcException(
+            ErrorCode.TIMEOUT,
+            "am did not start $component in ${AM_TIMEOUT_SECONDS}s",
+        )
+    }
+    val output = try {
+        process.inputStream.bufferedReader().use { it.readText() }
+    } catch (failure: IOException) {
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "could not read the am output for $component: ${failure.describe()}",
+            failure,
+        )
+    }
+    val exitCode = process.exitValue()
+    if (exitCode != 0) {
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "am failed for $component: ${outputTail(output)} (exit $exitCode)",
+        )
     }
 }
 
@@ -140,3 +144,5 @@ private fun outputTail(output: String): String {
 }
 
 private const val MAX_OUTPUT_TAIL = 1_000
+private const val AM = "/system/bin/am"
+private const val AM_TIMEOUT_SECONDS = 30L

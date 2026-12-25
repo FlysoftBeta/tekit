@@ -7,6 +7,8 @@
 VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 `DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭后的清理是 App 触发的 `vpn.restore`
 一次性 op，不进入 Ensure 循环。
+Ensure 只在 daemon 的 hydration 状态为 `HYDRATED` 时运行。`dehydrate` 释放这些系统关联但保留
+权限与 AppOps，daemon 进入 `DEHYDRATED`；`teardown` 复用同一组清理原语但保留自己的卸载流程。
 
 ## 5.1 状态与键
 
@@ -183,7 +185,8 @@ fun setAdbEnabled(enabled: Boolean) {
 ## 5.7 谁负责什么
 
 - App 只持久化用户意图，通过 `system.policy` 把 `DevicePolicy` 推给 daemon；App 本身不改这些系统
-  开关。字段与状态文件见 [contracts.md](../contracts.md#state-file-app-statejson-version-3)。
+  开关，并持久化 `notHydrated` 表示暂停状态。字段与状态文件见
+  [contracts.md](../contracts.md#state-file-app-statejson-version-4)。
 - `tekit-daemon` 的 Ensure 每轮按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
   （无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的职责表见
   [architecture.md#ensure](../architecture.md#ensure)。

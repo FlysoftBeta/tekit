@@ -266,19 +266,28 @@
     <string name="daemon_stop_confirm">停止后需要重新激活才能继续使用 daemon。确定停止？</string>
     <string name="daemon_stop_action">停止</string>
 
+    <string name="daemon_dehydrate_section">暂停</string>
+    <string name="daemon_dehydrate">暂停 tekit</string>
+    <string name="daemon_dehydrate_summary">停止正常控制和自动激活，隐藏受管应用，等待 hydrate 恢复</string>
+    <string name="daemon_dehydrate_confirm">暂停后 tekit 只显示等待页面；daemon 会继续运行并隐藏受管应用，自动激活、握手、VPN 和 dock 都会停止，直到通过 hydrate 恢复。此操作不是卸载。确定暂停？</string>
+    <string name="daemon_dehydrate_action">暂停</string>
+
+    <string name="hydration_wait_loading">正在启动</string>
+    <string name="hydration_wait_title">tekit 已暂停</string>
+    <string name="hydration_wait_reading">正在读取本地状态…</string>
+    <string name="hydration_wait_daemon">等待 tekit-daemon…</string>
+    <string name="hydration_wait_dehydrated">tekit 已暂停，等待通过 hydrate 恢复</string>
+    <string name="hydration_wait_dehydrating">正在暂停 tekit…</string>
+    <string name="hydration_wait_hydrating">正在恢复 tekit 和受管应用…</string>
+    <string name="hydration_wait_hydrated">daemon 已可恢复，等待处理结果</string>
+    <string name="hydration_wait_refresh">重新读取状态</string>
+
     <string name="activation_title">激活</string>
     <string name="activation_start">激活 Daemon</string>
     <string name="activation_auto">自动激活</string>
     <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
     <string name="activation_service">激活服务</string>
     <string name="activation_service_summary">在系统无障碍设置中开启，用于操作工程模式</string>
-    <string name="activation_manual">手动激活</string>
-    <string name="activation_manual_script">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会写入脚本 %1$s 并复制命令</string>
-    <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>
-    <string name="activation_script_failed">无法写入激活脚本 %1$s：%2$s</string>
-    <string name="activation_open_engineer_mode">打开工程模式</string>
-    <string name="engineer_mode_missing">设备上没有工程模式</string>
-    <string name="engineer_mode_failed">无法打开工程模式：%1$s</string>
 
     <string name="session_title">会话信息</string>
     <string name="session_app_version">App 版本</string>

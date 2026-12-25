@@ -31,10 +31,16 @@ internal object OwnedApps {
 
     private data class CachedSelf(val sourceDir: String, val size: Long, val row: MdmRow)
 
-    /** App entry point: selects missing disguises, applies pending rows and re-registers self. */
-    suspend fun ensure(runtime: ProductRuntime): Unit = lock.withLock {
+    /**
+     * App entry point: selects missing disguises, applies pending rows and re-registers self.
+     *
+     * [rewriteAll] is used during hydration, where the provider lost every tekit-owned row and the
+     * daemon returns the retained catalogue rows as candidates; every owner row is written again
+     * instead of only the rows whose mapping changed.
+     */
+    suspend fun ensure(runtime: ProductRuntime, rewriteAll: Boolean = false): Unit = lock.withLock {
         val self = selfBaseRow(runtime)
-        syncLocked(runtime, self, emptyMap())
+        syncLocked(runtime, self, emptyMap(), refresh = rewriteAll, rewriteAll = rewriteAll)
         writeSelfLocked(runtime, self, whitelist = true, refresh = true)
     }
 
@@ -98,6 +104,7 @@ internal object OwnedApps {
         self: MdmRow,
         baseOverrides: Map<String, MdmRow>,
         refresh: Boolean = false,
+        rewriteAll: Boolean = false,
     ): Map<String, MdmDisguiseAssignment> {
         val state = runtime.state
         val owners = ownerPackages(state)
@@ -112,7 +119,7 @@ internal object OwnedApps {
             bases = bases,
         )
         persistMappings(runtime, mapping)
-        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh)
+        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh, rewriteAll)
         return mapping.assignments
     }
 
@@ -173,8 +180,14 @@ internal object OwnedApps {
         plan: MappingPlan,
         bases: Map<String, MdmRow>,
         refresh: Boolean = false,
+        rewriteAll: Boolean = false,
     ) {
-        val writable = plan.pending.filter { plan.assignments.containsKey(it) && bases.containsKey(it) }
+        val writable =
+            if (rewriteAll) {
+                plan.assignments.keys.filter { bases.containsKey(it) }
+            } else {
+                plan.pending.filter { plan.assignments.containsKey(it) && bases.containsKey(it) }
+            }
         if (writable.isEmpty()) {
             return
         }

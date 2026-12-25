@@ -12,6 +12,7 @@ import app.tekit.dock.DockController
 import app.tekit.dock.launchPackage
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
+import app.tekit.ui.HydrationWaitScreen
 import app.tekit.ui.LauncherApp
 import app.tekit.ui.TekitTheme
 
@@ -40,11 +41,17 @@ class DockActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        DockController.beginOpening()
+        val runtime = (application as TekitApplication).runtime
+        if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
         setContent {
             TekitTheme {
-                val state by DockController.state.collectAsStateWithLifecycle()
-                DockScreen(state, actions)
+                val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
+                if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
+                    HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
+                } else {
+                    val state by DockController.state.collectAsStateWithLifecycle()
+                    DockScreen(state, actions)
+                }
             }
         }
     }
@@ -52,7 +59,8 @@ class DockActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         window.onResumed()
-        DockController.refresh()
+        val runtime = (application as TekitApplication).runtime
+        if (runtime.configLoaded && !runtime.state.notHydrated) DockController.refresh()
     }
 
     override fun onPause() {
@@ -69,7 +77,8 @@ class DockActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (window.resetOnNewIntent()) {
-            DockController.beginOpening()
+            val runtime = (application as TekitApplication).runtime
+            if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
         }
     }
 

@@ -1,16 +1,19 @@
 package app.tekit.daemon
 
 import android.content.Context
+import android.content.pm.IPackageManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
+import app.tekit.daemon.dehydrate.DehydrateHandlers
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
+import app.tekit.daemon.mdm.HydrationCatalogueFile
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
@@ -29,6 +32,7 @@ import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
@@ -45,6 +49,7 @@ import kotlin.system.exitProcess
 internal enum class StartMode {
     BOOT,
     DAEMON,
+    HYDRATE,
 }
 
 /**
@@ -63,6 +68,13 @@ internal class DaemonRuntime {
     @Volatile
     var packages: Packages? = null
         private set
+
+    /**
+     * The package service binder the App supplied, kept after detach so a daemon-led hydrate can
+     * restore tekit and launch the App again. It is never exposed as an RPC capability.
+     */
+    @Volatile
+    private var retainedPackageManager: IPackageManager? = null
 
     @Volatile
     var installer: Installer? = null
@@ -95,6 +107,10 @@ internal class DaemonRuntime {
         private set
 
     lateinit var lifecycle: Lifecycle
+        private set
+
+    /** The single owner of the daemon's hydration state. */
+    lateinit var hydration: Hydration
         private set
 
     lateinit var system: Context
@@ -182,15 +198,26 @@ internal class DaemonRuntime {
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
+        hydration = Hydration(this)
         handlers = Handlers { method, failure ->
             lastError = "$method: ${failure.describe()}"
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
         val logStreams = LogStreams()
-        server = DaemonServer(scope, handlers, fileHandlers, tasks, logStreams, { session }, firstSession) { method ->
-            lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
-        }
+        server = DaemonServer(
+            scope,
+            handlers,
+            fileHandlers,
+            tasks,
+            logStreams,
+            { session },
+            firstSession,
+            exclusive = { method ->
+                lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
+            },
+            hydration = { hydration.state },
+        )
         MdmHandlers(this).register(handlers)
         MdmAppHandlers(this).register(handlers)
         AppListHandlers(this).register(server)
@@ -200,6 +227,8 @@ internal class DaemonRuntime {
         EnsureHandlers(this).register(handlers)
         VpnRestoreHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
+        DehydrateHandlers(this).register(handlers)
+        HydrationHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
@@ -209,6 +238,7 @@ internal class DaemonRuntime {
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
+        lifecycle.onExit("hydration") { hydration.close() }
         val acquired = when (claim) {
             is InstanceClaim.Held -> claim.lock
             else -> takeOver()
@@ -218,6 +248,10 @@ internal class DaemonRuntime {
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
         lifecycle.startServing()
+        if (mode == StartMode.HYDRATE) {
+            loadHydrationCatalogue()
+            hydration.startEntryHydration()
+        }
         if (rebuildAppProcess) {
             rebuildAppProcess()
         }
@@ -352,6 +386,45 @@ internal class DaemonRuntime {
         selfRegistered = true
     }
 
+    /** Records that tekit's own MDM row is no longer present. */
+    fun markSelfUnregistered() {
+        selfRegistered = false
+    }
+
+    /**
+     * A fresh hydrate entry loads the catalogue snapshot persisted by dehydrate before its first
+     * hydration. A missing file is simply no snapshot; a malformed file is recorded and ignored.
+     */
+    private fun loadHydrationCatalogue() {
+        try {
+            val rows = HydrationCatalogueFile.read() ?: return
+            mdmCatalog.retainCatalogue(rows)
+            Log.i(TAG, "loaded ${rows.size} retained MDM catalogue rows for hydrate")
+        } catch (failure: RpcException) {
+            recordError("hydration catalogue: ${failure.describe()}")
+            Log.w(TAG, "could not load the hydration catalogue: ${failure.describe()}", failure)
+        }
+    }
+
+    /** The package service kept for daemon-led hydration; null before the first App attach. */
+    internal fun retainedPackages(): Packages? = retainedPackageManager?.let(::Packages)
+
+    /**
+     * Starts Ensure with the policy the App pushed during hydration. Only [HydrationState.HYDRATED]
+     * with an actual policy may start; the default policy is never used to resume hydration.
+     */
+    internal fun resumeEnsureAfterHydration() {
+        val current = session ?: return
+        if (hydration.state != HydrationState.HYDRATED) return
+        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        if (engine.currentPolicy() == null) {
+            recordError("hydrateComplete: the App did not push a policy during hydration")
+            return
+        }
+        engine.restart(scope)
+        bootCoordinator.onAppAttached(current)
+    }
+
     /** Records the display density measured at startup as the reference for density trials. */
     fun recordDisplayBaseline(density: Int) {
         displayBaseline = density
@@ -364,21 +437,30 @@ internal class DaemonRuntime {
 
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager)
+        retainedPackageManager = session.packageManager
         val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
         this.session = session
         firstSession.complete()
-        engine.start(scope)
-        Log.i(
-            TAG,
-            "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
-                "attached as uid ${session.appUid}",
-        )
-        // Both entrypoints run the same idempotent startup: the self row and whitelist must be
-        // asserted for an instance started by the restart path too, and the baseline is measured
-        // once per process (BootCoordinator skips a recorded one).
-        bootCoordinator.onAppAttached(session)
+        if (hydration.state == HydrationState.HYDRATED) {
+            engine.start(scope)
+            Log.i(
+                TAG,
+                "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
+                    "attached as uid ${session.appUid}",
+            )
+            // Both entrypoints run the same idempotent startup: the self row and whitelist must be
+            // asserted for an instance started by the restart path too, and the baseline is measured
+            // once per process (BootCoordinator skips a recorded one).
+            bootCoordinator.onAppAttached(session)
+        } else {
+            Log.i(
+                TAG,
+                "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
+                    "attached as uid ${session.appUid} while ${hydration.state}; Ensure stays stopped",
+            )
+        }
     }
 
     private fun onAppDetached() {
@@ -392,6 +474,7 @@ internal class DaemonRuntime {
 
     private fun serveLock(lock: DaemonLock) {
         lock.onAttachRequested = { bridge.reattach() }
+        lock.onHydrateRequested = { hydration.requestHydrate() }
         lock.onYieldRequested = {
             if (!handoff.onYieldRequested()) {
                 lifecycle.stop()
@@ -402,25 +485,46 @@ internal class DaemonRuntime {
 
     /** Binds the instance lock, or decides what to do about the instance that holds it. */
     private fun claimInstance(mode: StartMode): InstanceClaim {
-        when (val acquisition = DaemonLock.acquire { session?.appUid }) {
-            is LockAcquisition.Acquired -> return InstanceClaim.Held(acquisition.lock)
-            is LockAcquisition.Failed -> throw IllegalStateException(
-                "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
-                    acquisition.cause.describe(),
-                acquisition.cause,
-            )
-            LockAcquisition.InUse -> Unit
-        }
-        val holder = DaemonLock.holderVersion()
-        return when (heldLockAction(mode, holder, DaemonVersion.code)) {
-            HeldLockAction.REATTACH -> {
-                Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
-                DaemonLock.requestAttach()
-                InstanceClaim.Leave
+        val deadline = System.nanoTime() + HYDRATE_CLAIM_TIMEOUT_MS
+        while (true) {
+            when (val acquisition = DaemonLock.acquire { session?.appUid }) {
+                is LockAcquisition.Acquired -> return InstanceClaim.Held(acquisition.lock)
+                is LockAcquisition.Failed -> throw IllegalStateException(
+                    "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
+                        acquisition.cause.describe(),
+                    acquisition.cause,
+                )
+                LockAcquisition.InUse -> Unit
             }
-            HeldLockAction.TAKE_OVER -> {
-                Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
-                InstanceClaim.TakeOver
+            val holder = DaemonLock.holderVersion()
+            when (heldLockAction(mode, holder, DaemonVersion.code)) {
+                HeldLockAction.REATTACH -> {
+                    Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
+                    DaemonLock.requestAttach()
+                    return InstanceClaim.Leave
+                }
+                HeldLockAction.TAKE_OVER -> {
+                    Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
+                    return InstanceClaim.TakeOver
+                }
+                HeldLockAction.HYDRATE_HOLDER -> {
+                    when (DaemonLock.requestHydrate()) {
+                        HydrateAck.SCHEDULED, HydrateAck.ALREADY -> {
+                            Log.i(TAG, "handed the hydrate request to tekit-daemon $holder")
+                            return InstanceClaim.Leave
+                        }
+                        HydrateAck.UNAVAILABLE, null -> {
+                            if (System.nanoTime() >= deadline) {
+                                throw IllegalStateException(
+                                    "tekit-daemon $holder did not accept the hydrate request " +
+                                        "within ${HYDRATE_CLAIM_TIMEOUT_MS}ms",
+                                )
+                            }
+                            Log.i(TAG, "tekit-daemon $holder did not accept hydrate yet; retrying")
+                            Thread.sleep(HYDRATE_CLAIM_POLL_MS)
+                        }
+                    }
+                }
             }
         }
     }
@@ -493,5 +597,9 @@ internal class DaemonRuntime {
 
         /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L
+
+        /** How long a hydrate entry waits for an equal/newer holder to accept the request. */
+        const val HYDRATE_CLAIM_TIMEOUT_MS = 10_000L
+        const val HYDRATE_CLAIM_POLL_MS = 100L
     }
 }

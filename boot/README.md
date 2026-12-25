@@ -1,12 +1,13 @@
 # tekit boot host suite
 
 Pure JavaScript host tools for tekit, run with Node.js 20 or newer. There are no third-party
-dependencies and no shell scripts: the installer and the rewriter are CommonJS programs that run on
-the build machine, never on the device.
+dependencies and no shell scripts: the installer, hydrate and rewriter are CommonJS programs that
+run on the build machine, never on the device.
 
 | Tool | Entry | Role |
 | --- | --- | --- |
 | Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` and waits for `tekit-daemon` |
+| Hydrate | `node boot/hydrate/index.js` | Uses the installed App APK, runs the device-side hydrate helper, and checks that `tekit-daemon` exists |
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
 The composite release package carries this directory under `tekit/boot/`. The end-to-end bootstrap
@@ -20,6 +21,9 @@ flow, the device helper and its failure modes are in `docs/bootstrap.md` of the 
 | [`installer/pipeline.js`](installer/pipeline.js) | Phases, helper invocation, diagnostics |
 | [`installer/config.js`](installer/config.js) | Config envelope, APK default, timeouts |
 | [`installer/adb.js`](installer/adb.js) | adb discovery and argv wrapper |
+| [`hydrate/index.js`](hydrate/index.js) | Hydrate entry: `--config`, `--help` |
+| [`hydrate/pipeline.js`](hydrate/pipeline.js) | Hydrate phases, helper invocation, diagnostics |
+| [`hydrate/config.js`](hydrate/config.js) | Hydrate config envelope and timeouts |
 | [`rewriter/index.js`](rewriter/index.js) | Rewriter entry: `--config`, `--help` |
 | [`rewriter/routes.js`](rewriter/routes.js) | Route table and per-route toggles |
 | [`rewriter/server.js`](rewriter/server.js) | HTTP, HTTPS and private TLS listeners |
@@ -28,17 +32,21 @@ flow, the device helper and its failure modes are in `docs/bootstrap.md` of the 
 | [`rewriter/cert.js`](rewriter/cert.js) | Combined PEM loader for HTTPS and the private listener |
 | [`rewriter/mock.data.js`](rewriter/mock.data.js) | Generated mock bodies |
 | [`scripts/build-mocks.js`](scripts/build-mocks.js) | `mock/*.json` to `rewriter/mock.data.js` |
-| [`config.example/`](config.example) | Example installer and rewriter configs |
+| [`config.example/`](config.example) | Example installer, hydrate and rewriter configs |
 | [`rewriter/README.md`](rewriter/README.md) | Rewriter reference |
 
 ## Configuration
 
-Both tools read JSON; the only switches are `--config <path>` and `--help`. The installer takes the
-APK path, serial, timeouts and appConfig from its config; the rewriter takes the listen ports,
-certificate, mock toggles and upstream switch from its config.
+All three tools read JSON; the only switches are `--config <path>` and `--help`. The installer takes
+the APK path, serial, timeouts and appConfig from its config; hydrate takes the serial and timeouts;
+the rewriter takes the listen ports, certificate, mock toggles and upstream switch from its config.
 
 - Installer default: `boot/config/installer.json`, resolved from this directory. The file is not
   committed; create it from [`config.example/installer.json`](config.example/installer.json).
+- Hydrate default: `boot/config/hydrate.json`. The file is optional; when absent, hydrate uses
+  `serial = null` and the default timeouts. Create it from
+  [`config.example/hydrate.json`](config.example/hydrate.json) when a serial or custom timeouts are
+  needed.
 - Rewriter default: `boot/config/rewriter.json`, searched relative to the working directory, this
   directory and the project root. Create it from
   [`config.example/rewriter.json`](config.example/rewriter.json).
@@ -49,6 +57,7 @@ certificate, mock toggles and upstream switch from its config.
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
+Copy-Item boot/config.example/hydrate.json boot/config/hydrate.json
 Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 ```
 
@@ -157,6 +166,53 @@ A failed logcat read never hides the installer error: the report keeps the prima
 `installer: logcat unavailable: <reason>`. The same applies when adb was not resolved yet, for
 example when the APK is missing.
 
+## Hydrate
+
+```powershell
+# from the project root
+node boot/hydrate/index.js
+node boot/hydrate/index.js --config C:\path\to\hydrate.json
+```
+
+Hydrate uses the installed `app.tekit` APK and never pushes, installs or replaces an APK. It runs the
+shell-side `HydrateMain` helper and then checks that `tekit-daemon` exists. `--help` prints the
+usage. The default config `boot/config/hydrate.json` is optional; when it is absent, hydrate uses
+`serial = null` and the default timeouts. An explicitly passed config must exist.
+
+### Hydrate config
+
+| Field | Meaning |
+| --- | --- |
+| `serial` | Optional adb serial. Required when more than one device is online; `null` or omitted means no serial, and a blank or non-string value is rejected. |
+| `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `hydrateSec` (240) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
+
+Hydrate accepts only `serial` and `timeouts`; other top-level fields are rejected.
+
+### Hydrate phases
+
+| Phase | What it does | Pass condition |
+| --- | --- | --- |
+| `device` | Resolves adb, waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | One device selected |
+| `unlock` | Polls `dumpsys user` and `dumpsys window policy`; checked again before the helper | User unlocked and no lock screen within `unlockSec` |
+| `package` | Resolves the installed APK from `pm path app.tekit`, then `dumpsys package app.tekit` | The package is installed |
+| `hydrate` | Runs `app_process ... app.tekit.adb.HydrateMain <installed apk>` over adb | Helper exits 0 within `hydrateSec` |
+| `daemon` | Finds a `tekit-daemon` pid with `pidof`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
+| `done` | Records completion | All previous phases passed |
+
+The helper writes tekit's self `APP_INFO` row and install whitelist, unhides and re-enables tekit,
+checks the storage permissions without granting them, and submits an internal
+`/sdcard/tekit/hydrate.sh` through the engineering mode, then waits for its `hydrate.started`
+marker. The script starts `DaemonMain hydrate`. The helper exits 0 only after the package
+bring-up actions succeeded and the script was submitted. The hydrate entry forwards to an equal or
+newer running daemon and takes over an older holder.
+The host does not wait for the App to finish hydration and does not drive the App handshake; a
+successful run means the helper exited 0 and a daemon process exists. The App or device continues
+the handshake. A normal hydrated App whose daemon was lost can use the same entry: its ordinary
+handshake sees `HYDRATING` and calls `system.hydrateComplete`.
+
+On failure the remaining phases are marked `skipped`; the CLI prints the failed phase, the helper
+output and a filtered logcat tail, and writes no files.
+
 ## Rewriter
 
 ```powershell
@@ -250,7 +306,7 @@ volumes are described in `docs/release.md` of the source tree. The archive root 
 
 ```text
 tekit/
-  boot/                 installer/, rewriter/, scripts/, package.json, config.example/
+  boot/                 installer/, hydrate/, rewriter/, scripts/, package.json, config.example/
   cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
   update/tekit.apk      signed release APK
   README.txt
@@ -269,6 +325,10 @@ New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
 # edit boot/config/installer.json; "apk" can be omitted because update/tekit.apk is present
 node boot/installer/index.js
+
+Copy-Item boot/config.example/hydrate.json boot/config/hydrate.json
+# optional: the hydrate command uses serial=null and default timeouts without this file
+node boot/hydrate/index.js
 
 Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 # the example already points at ../../cert/iflytek.pem; edit only to replace it

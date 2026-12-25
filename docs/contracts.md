@@ -58,6 +58,19 @@ sent by [`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog
 `com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry opened by
 [`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).
 
+## Instance lock requests
+
+The abstract socket `app.tekit.daemon`
+([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)) carries one-byte
+requests. A connection with no byte is a probe. `0x41` asks the daemon to attach to the App again;
+`0x48` asks it to run its hydrate entry and is answered with one ack byte; `0x59` asks it to yield
+and `0x56` requests the holder's version code as a big-endian int.
+
+The hydrate ack is `0x01` when a job is scheduled or pending, `0x02` when the daemon is already
+hydrated or hydrating, and `0x03` when it cannot accept the request. Only uid 1000 may ask for a
+yield; uid 1000 and the attached App uid may send the other requests. The lock never exposes a
+process-kill operation.
+
 ## Boot network passthrough
 
 The boot-network API client uses the private passthrough
@@ -142,6 +155,9 @@ order, which is the transaction order. New methods go at the end only.
 | 6 | `oneway void startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies one `dmesg -r` snapshot, then closes |
 | 7 | `oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies the whole logcat buffer, then closes |
 
+The three streams and `openTaskSnapshot` require `HYDRATED` and answer `UNAVAILABLE` in the other
+hydration states.
+
 [`IDaemonCallback`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) has one method:
 `oneway void onFrame(String frame)`, delivered at most once per call or stream.
 
@@ -153,8 +169,9 @@ and owns the descriptor it receives. A task without a snapshot is `NOT_FOUND`.
 [`DaemonServer`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) handles `call`,
 `callWithFile` and `callWithFiles` in this order: a call without a callback is dropped; the call
 waits up to 20 s for the first session; a caller other than the session's `appUid` is
-`PERMISSION_DENIED`; a blank method name or a missing descriptor is `BAD_REQUEST`; an exclusive
-method takes the gate ([Method table](#method-table)); then the params JSON is parsed
+`PERMISSION_DENIED`; a blank method name or a missing descriptor is `BAD_REQUEST`; the hydration
+gate ([Hydration lifecycle](#hydration-lifecycle)) is checked; an exclusive method takes the gate
+([Method table](#method-table)); the hydration gate is checked again; then the params JSON is parsed
 (`BAD_REQUEST` when unparsable) and the method is looked up (`UNKNOWN_METHOD` when absent). For a
 file method the handler lookup comes before the parse. The three log streams only check the
 callback, the caller uid and the descriptor; `openTaskSnapshot` checks the caller uid and its
@@ -228,6 +245,10 @@ and a failed post-install row correction keeps it.
 | `system.permissions` | `Unit` | `PermissionSnapshot` | — | no |
 | `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
 | `system.policy` | `DevicePolicy` | `Unit` | — | yes |
+| `system.hydration` | `Unit` | `HydrationStatus` | — | no |
+| `system.dehydrate` | `DehydrateParams` | `DehydrateResult` | — | yes |
+| `system.hydrateApps` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
+| `system.hydrateComplete` | `Unit` | `Unit` | — | yes |
 | `vpn.restore` | `Unit` | `VpnRestoreResult` | — | yes |
 | `system.startActivity` | `StartActivityParams` | `Unit` | — | yes |
 | `system.reboot` | `Unit` | `Unit` | — | yes |
@@ -261,6 +282,93 @@ A mutating method waits up to 5 s (`EXCLUSIVE_TIMEOUT_MS`) for a running exclusi
 refused with `UNAVAILABLE` while another exclusive holds the instance or the instance is
 starting/stopping. Read-only methods bypass the gate.
 
+## Hydration lifecycle
+
+[`HydrationState`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) is owned in memory by
+the daemon and is not part of `DaemonState`, `HelloResult` or `app-state.json`. A normal daemon
+starts `HYDRATED`; dehydrate moves it through `DEHYDRATING` to `DEHYDRATED`; a hydrate request
+moves it to `HYDRATING`; `system.hydrateComplete` moves it back to `HYDRATED`. The transitions are
+serialized by one daemon job, so repeated hydrate requests are idempotent and a request during
+dehydrate is pending until cleanup finishes.
+
+The protocol shapes in
+[`Models`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) are:
+
+| Shape | Fields |
+| --- | --- |
+| `HydrationStatus` | `state: HydrationState` |
+| `LifecycleFailure` | `step: String`, `error: RpcError` |
+| `DehydrateParams` / `HydrateAppsParams` | `apps: List<String>` |
+| `DehydrateResult` / `HydrateAppsResult` | `failures: List<LifecycleFailure>` |
+
+`apps` never contains `app.tekit`; the daemon handles tekit separately and rejects it in that list
+with `BAD_REQUEST`. `system.hydration` is read-only and returns the current state. There is no
+`system.hydrate` RPC.
+
+The RPC gate accepts:
+
+| State | Accepted methods |
+| --- | --- |
+| `HYDRATED` | The normal method table except `system.hydrateApps` and `system.hydrateComplete` |
+| `HYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApps`, `system.hydrateComplete` |
+| `DEHYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop` |
+| `DEHYDRATED` | The `DEHYDRATING` set plus a `system.dehydrate` retry |
+
+The independent AIDL entries (log streams and `openTaskSnapshot`) are served only in `HYDRATED`.
+`system.hydrateApps` and `system.hydrateComplete` require an attached App and `HYDRATING`;
+`system.hydrateComplete` also requires that the App pushed a policy during hydration. A full
+hydrate that cannot register, refresh or unhide tekit returns the daemon to `DEHYDRATED` and
+records the failure in `system.status`.
+
+`dehydrate` takes the App's package list and, in order: pauses Ensure and resets its policy;
+releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
+confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
+revoking permission or AppOps grants; hides the listed packages and then `app.tekit`; removes the
+helper policy rows and install-whitelist entries and refreshes mdmservice; retains the `APP_INFO` rows and writes
+`/sdcard/tekit/hydration-catalogue.json`; deletes all catalogue rows and refreshes mdmservice. The
+daemon stays alive in `DEHYDRATED` and Ensure stays stopped.
+
+The daemon keeps the package binder from the last App attachment after detach so a later hydrate can
+write tekit's self row and whitelist, refresh MDM, unhide tekit and launch the App without an
+attached App. The retained binder is replaced by a newer App session and is not an RPC capability.
+The App restores its owned MDM rows and pushes its normal policy, then calls
+`system.hydrateApps`; the daemon unhides those packages. The daemon must register tekit and refresh
+MDM before it unhides tekit, and the App must restore a managed package's row before asking for
+its unhide because MDM ignores hidden packages. After `system.hydrateComplete` succeeds the daemon
+clears the retained catalogue and snapshot and starts Ensure with the App's policy; Ensure never
+uses the default policy to resume hydration.
+
+The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true the App
+shows only the waiting screen and observes `system.hydration`; it runs no normal handshake,
+automatic activation, VPN watch, dock, install activity or log collection, and it has no manual
+hydrate action. It publishes no VPN configuration (`null`) until the flag clears. A failed hydrate
+or handshake leaves the flag true. When the daemon reports
+`HYDRATING`, a launched App pushes its policy and restores its rows, calls `system.hydrateApps`,
+then `system.hydrateComplete`, and clears the flag only after completion succeeds.
+
+An ordinary hydrated App also reads `system.hydration` at the end of its normal handshake. If the
+daemon is `HYDRATING`, the App calls `system.hydrateComplete` with the policy it already pushed and
+does not call `system.hydrateApps`; packages were not hidden on this path. If that fails, the App
+keeps the daemon reported as hydrating and retries the normal handshake without publishing the full
+connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing handshake.
+
+When no daemon exists, `boot/hydrate` runs the shell-side `HydrateMain` helper. It uses the
+installed APK, registers tekit's self row and install whitelist, unhides and re-enables tekit,
+checks that the storage permissions are granted, and submits an internal `hydrate.sh` through the
+engineering mode. That script starts `DaemonMain hydrate`. The new process enters `HYDRATING`,
+loads the catalogue snapshot as retained candidates, refreshes MDM once and launches the App;
+package bring-up stays with the helper. The host command checks the helper exit code and observes
+the daemon pid; it does not wait for the App to finish hydration or drive the recovery handshake.
+
+A repeated hydrate request while `HYDRATING` with no attached App and no running job starts the
+current entry or retained-binder branch again. The boot entry branch remains until the first
+hydration completes, so a dead App can be launched again.
+
+`/sdcard/tekit/hydration-catalogue.json` contains only the retained `APP_INFO` rows. It exists for
+the dehydrate-to-hydrate interval, is the fallback for a daemon killed before hydration, and is
+deleted after a successful hydrate. A normal daemon start does not read it. It is a recovery hint,
+not authoritative MDM data.
+
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
 `mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),
 `mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
@@ -288,6 +396,8 @@ settings behind.
 `vpnEnabled` is the App's master intent; the daemon never changes it. While it is `false`, the
 three VPN ensurers return without writing. The one-shot cleanup is the separate `vpn.restore` op: it
 returns the failed items, and the App stops its VPN only when that list is empty.
+During `HYDRATING`, `system.policy` stores the policy but Ensure applies nothing until
+`system.hydrateComplete`; the method is not accepted in `DEHYDRATING` or `DEHYDRATED`.
 `VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
 `CONFIRM_DIALOG` and `error` an `RpcError`. `PermissionSnapshot` is the four gates `accessibility`,
 `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
@@ -308,7 +418,7 @@ afterwards.
 `ProductRuntime.applyInstallerConfig`, which decodes standard Base64
 ([`InstallerAppConfig`](../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt)) and then a
 strict [`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt) JSON document (the `config`
-object of [the state file](#state-file-app-statejson-version-3)). Unknown fields and malformed JSON
+object of [the state file](#state-file-app-statejson-version-4)). Unknown fields and malformed JSON
 are errors; absent fields keep their defaults; `logCollect.postTriggerSeconds` and
 `logCollect.retentionDays` are accepted and ignored. The decoded config is applied only when
 `app-state.json` did not exist when the App process started, and at most once per process; an
@@ -332,7 +442,7 @@ are 404 and other methods 405. The device-side
 different certificate, a non-200 answer or a body that does not match the three fields is
 `Uncertain`; only a matching body is `Connected`.
 
-## State file: `app-state.json` version 3
+## State file: `app-state.json` version 4
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
@@ -344,7 +454,7 @@ The default record:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -370,6 +480,7 @@ The default record:
       "bufferMegabytes": 64
     }
   },
+  "notHydrated": false,
   "vpnWanted": true,
   "managedApps": [],
   "mdmScope": [],
@@ -391,7 +502,7 @@ The default record:
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `version` | `Int` | `3` | `AppStateCodec.CURRENT_VERSION` |
+| `version` | `Int` | `4` | `AppStateCodec.CURRENT_VERSION` |
 | `config.blockTelemetry` | `Boolean` | `true` | App-side |
 | `config.useLocalPolicy` | `Boolean` | `true` | App-side |
 | `config.localPolicy.{teaManage,userStrategy,devStrategy,wobSite,appSite}` | `Boolean` | `true` | App-side local-policy routes |
@@ -407,6 +518,7 @@ The default record:
 | `config.logCollect.presets` | `List<String>` | `[]` | Preset triggers |
 | `config.logCollect.windows` | `Map<String, {before: Int?, after: Int}>` | `{}` | Lines kept per trigger |
 | `config.logCollect.bufferMegabytes` | `Int` | `64` | Log buffer size |
+| `notHydrated` | `Boolean` | `false` | The App is in the dehydrated suspension; only the waiting screen and hydration flow run |
 | `vpnWanted` | `Boolean` | `true` | VPN master intent |
 | `managedApps` | `List<String>` | `[]` | Managed packages |
 | `mdmScope` | `List<String>` | `[]` | Packages in the MDM scope |
@@ -434,6 +546,9 @@ The default record:
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
   collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
+- `notHydrated` is persisted before the App sends `system.dehydrate` and cleared only after its
+  hydration handshake succeeds. The daemon's `HydrationState` is a separate in-memory value and is
+  not stored in this file.
 - `installClaims` record an install whose result is unknown. A claim whose package reaches the
   target version is settled at once; one whose package is absent or below the target is settled
   after 10 minutes (`InstallClaimSettlement.CLAIM_TTL_MS`); an unknown PackageManager query keeps
@@ -451,10 +566,11 @@ The default record:
   `keepPackages` and does not change the catalogue directly.
 
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) decodes strictly:
-malformed JSON, unknown fields, a missing or non-integer version, a version newer than 3, or a
+malformed JSON, unknown fields, a missing or non-integer version, a version newer than 4, or a
 version with no upgrade step are errors; absent fields take their defaults. The upgrades are
-version 1 → 2 (which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`) and
-version 2 → 3 (which adds the empty disguise maps; the App selects their first entries).
+version 1 → 2 (which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`),
+version 2 → 3 (which adds the empty disguise maps; the App selects their first entries) and
+version 3 → 4 (which adds `notHydrated = false`).
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) moves an upgraded
 original to `files/backup/app-state.json.v<old>` before writing the new record, and moves an
 unreadable record to `files/backup/app-state.json.corrupt-<epochMs>` (with a `-<n>` suffix on a name
@@ -462,8 +578,8 @@ clash) and starts from defaults. Writes use a sibling `app-state.json.tmp`, `fsy
 rename. The store serializes reads, writes and `update {}` with one lock, and `ProductRuntime`
 publishes an immutable snapshot after each write.
 
-Daemon statelessness: the daemon never reads `app-state.json`; its in-memory state and restart
-behavior are described in
+Daemon statelessness: the daemon never reads `app-state.json`; its in-memory state, the in-memory
+hydration state, retained package binder and temporary catalogue snapshot are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
 ## Version identity

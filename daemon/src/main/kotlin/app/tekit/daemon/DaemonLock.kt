@@ -22,6 +22,7 @@ import kotlin.concurrent.thread
  *
  * - a peer that only connects is probing whether the daemon runs and gets no reply;
  * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
+ * - a single [HYDRATE_REQUEST] byte asks the daemon to run its hydrate entry;
  * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it;
  * - a single [VERSION_REQUEST] byte is answered with the holder's version code as one big-endian int.
  *
@@ -38,6 +39,9 @@ class DaemonLock private constructor(
 
     @Volatile
     internal var onYieldRequested: (() -> Unit)? = null
+
+    @Volatile
+    internal var onHydrateRequested: (() -> HydrateAck)? = null
 
     private val served = AtomicBoolean(false)
 
@@ -74,6 +78,7 @@ class DaemonLock private constructor(
         }
         val app = appUid()
         val mayAttach = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
+        val mayHydrate = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
         val mayYield = uid == Endpoints.SYSTEM_UID
         if (!mayAttach && !mayYield) {
             Log.w(TAG, "ignoring a lock connection from uid $uid")
@@ -99,6 +104,12 @@ class DaemonLock private constructor(
             } else {
                 Log.w(TAG, "uid $uid may not ask the daemon to attach")
             }
+            HYDRATE_REQUEST.toInt() -> if (mayHydrate) {
+                Log.i(TAG, "the daemon was asked to hydrate")
+                answerHydrate(peer)
+            } else {
+                Log.w(TAG, "uid $uid may not ask the daemon to hydrate")
+            }
             YIELD_REQUEST.toInt() -> if (mayYield) {
                 Log.i(TAG, "the daemon was asked to yield")
                 invoke(onYieldRequested, "yield")
@@ -117,6 +128,23 @@ class DaemonLock private constructor(
         }
     }
 
+    private fun answerHydrate(peer: LocalSocket) {
+        val ack = try {
+            onHydrateRequested?.invoke() ?: HydrateAck.UNAVAILABLE
+        } catch (failure: Throwable) {
+            Log.e(TAG, "the hydrate callback failed: ${failure.describe()}", failure)
+            HydrateAck.UNAVAILABLE
+        }
+        try {
+            DataOutputStream(peer.outputStream).apply {
+                writeByte(ack.code)
+                flush()
+            }
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not answer a hydrate request: ${failure.describe()}", failure)
+        }
+    }
+
     private fun invoke(callback: (() -> Unit)?, what: String) {
         if (callback == null) {
             Log.w(TAG, "no $what callback is registered")
@@ -131,6 +159,7 @@ class DaemonLock private constructor(
 
     companion object {
         internal const val ATTACH_REQUEST: Byte = 0x41
+        internal const val HYDRATE_REQUEST: Byte = 0x48
         internal const val YIELD_REQUEST: Byte = 0x59
         internal const val VERSION_REQUEST: Byte = 0x56
 
@@ -213,6 +242,26 @@ class DaemonLock private constructor(
         /** Asks the running daemon to yield; only uid 1000's request is acted on. */
         fun requestYield(): Boolean = request(YIELD_REQUEST)
 
+        /**
+         * Asks the running daemon to hydrate. Null when the holder cannot be reached; an ack
+         * otherwise tells the caller whether a job was scheduled or hydration was already active.
+         */
+        fun requestHydrate(): HydrateAck? = try {
+            LocalSocket().use { socket ->
+                socket.connect(address())
+                socket.soTimeout = READ_TIMEOUT_MS
+                socket.outputStream.write(HYDRATE_REQUEST.toInt())
+                socket.outputStream.flush()
+                HydrateAck.fromCode(socket.inputStream.read())
+            }
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not send a hydrate request: ${failure.describe()}", failure)
+            null
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not send a hydrate request: ${failure.describe()}", failure)
+            null
+        }
+
         private fun request(value: Byte): Boolean = try {
             LocalSocket().use { socket ->
                 socket.connect(address())
@@ -246,4 +295,21 @@ internal sealed interface LockAcquisition {
     data object InUse : LockAcquisition
 
     class Failed(val cause: Throwable) : LockAcquisition
+}
+
+/** The holder's one-byte answer to a hydrate request. */
+internal enum class HydrateAck(val code: Int) {
+    /** A hydrate job is scheduled or pending. */
+    SCHEDULED(0x01),
+
+    /** The daemon is already hydrated or already hydrating. */
+    ALREADY(0x02),
+
+    /** The daemon cannot accept the request (stopping or no callback). */
+    UNAVAILABLE(0x03),
+    ;
+
+    companion object {
+        fun fromCode(code: Int): HydrateAck? = entries.firstOrNull { it.code == code }
+    }
 }

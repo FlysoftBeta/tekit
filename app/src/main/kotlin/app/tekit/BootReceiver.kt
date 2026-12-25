@@ -18,6 +18,10 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         Log.i(TAG, "received ${intent.action}")
         val application = context.applicationContext as TekitApplication
+        if (!application.runtime.configLoaded || application.runtime.state.notHydrated) {
+            Log.i(TAG, "startup is blocked until hydration completes")
+            return
+        }
         StartupCoordinator.start(context, application.runtime)
         ActivationController.autoActivate()
     }

@@ -1,27 +1,19 @@
 package app.tekit.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import app.tekit.DaemonCommand
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.state.AppConfig
+import app.tekit.protocol.UpdatePhase
 import app.tekit.vpn.VpnState
 
 /** Everything tekit needs to run: daemon activation, the VPN state, the permissions and the session. */
@@ -33,14 +25,23 @@ internal fun StatusScreen(
     activation: ActivationUi,
     onActivate: () -> Unit,
     onOpenAccessibility: () -> Unit,
-    onOpenEngineerMode: () -> Unit,
     onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
+    onDehydrate: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
+    var confirmDehydrate by remember { mutableStateOf(false) }
+    val canDehydrate = connected &&
+        snapshot.daemonStatus != null &&
+        !busy &&
+        !activation.running &&
+        snapshot.state.display.trial == null &&
+        snapshot.state.installClaims.isEmpty() &&
+        snapshot.state.update.phase != UpdatePhase.INSTALLING &&
+        snapshot.state.update.phase != UpdatePhase.INSTALLED
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.vpn_title)) {
@@ -61,6 +62,16 @@ internal fun StatusScreen(
             PermissionsSection(snapshot, onRepair)
             SessionSection(snapshot)
             if (connected) {
+                SettingsSection(stringResource(R.string.daemon_dehydrate_section)) {
+                    LinkItem(
+                        title = stringResource(R.string.daemon_dehydrate),
+                        summary = stringResource(R.string.daemon_dehydrate_summary),
+                        icon = TekitIcons.Stop,
+                        destructive = true,
+                        enabled = canDehydrate,
+                        onClick = { confirmDehydrate = true },
+                    )
+                }
                 SettingsSection(stringResource(R.string.daemon_stop_section)) {
                     LinkItem(
                         title = stringResource(R.string.daemon_stop),
@@ -121,30 +132,20 @@ internal fun StatusScreen(
                     )
                 },
             )
-            SettingsItem(
-                title = stringResource(R.string.activation_manual),
-                summary = stringResource(R.string.activation_manual_script, DaemonCommand.SCRIPT_PATH),
-                icon = TekitIcons.Terminal,
-            )
-            SectionRow {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
-                    SelectionContainer(Modifier.weight(1f)) {
-                        Text(
-                            text = DaemonCommand.command(),
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    FilledTonalButton(onClick = onOpenEngineerMode) {
-                        ButtonIcon(TekitIcons.OpenExternal)
-                        Text(stringResource(R.string.activation_open_engineer_mode))
-                    }
-                }
-            }
         }
+    }
+    if (confirmDehydrate) {
+        ConfirmDialog(
+            title = stringResource(R.string.daemon_dehydrate),
+            text = stringResource(R.string.daemon_dehydrate_confirm),
+            confirmLabel = stringResource(R.string.daemon_dehydrate_action),
+            destructive = true,
+            onConfirm = {
+                confirmDehydrate = false
+                onDehydrate()
+            },
+            onDismiss = { confirmDehydrate = false },
+        )
     }
     if (confirmStop) {
         ConfirmDialog(

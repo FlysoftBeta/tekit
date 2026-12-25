@@ -6,13 +6,14 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.HelloResult
+import app.tekit.protocol.HydrationStatus
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
  * The stable lifecycle methods. Other daemon components register their own methods through
- * [Handlers]; this class only owns `system.hello`, `system.status`, `system.stop` and
- * `system.restart`.
+ * [Handlers]; this class only owns `system.hello`, `system.status`, `system.hydration`,
+ * `system.stop` and `system.restart`.
  */
 internal class CoreHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -39,6 +40,9 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                 cgroupDetached = runtime.cgroupDetached,
                 lastError = runtime.lastError,
             )
+        }
+        on(Methods.SystemHydration) {
+            HydrationStatus(runtime.hydration.state)
         }
         on(Methods.SystemStop) {
             runtime.scheduleShutdown()
