@@ -208,9 +208,11 @@ to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tek
 App; the daemon enters `HYDRATING`. The App then pushes its normal policy and restores its owned
 MDM rows, asks the daemon to unhide the other packages with `system.hydrateApps`, and calls
 `system.hydrateComplete`. The daemon clears the retained catalogue and snapshot and starts Ensure
-with the App's policy. A managed package is not unhidden before its own provider row is restored:
-`system.hydrateApps` verifies the row in the provider, not only in the retained snapshot.
-`app.tekit` is registered before it is unhidden.
+with the App's policy. The App's state is the source of truth for this part: it decides the policy,
+the owned rows and the package list, and Ensure starts only after its completion request. A managed
+package is not unhidden before its own provider row is restored: `system.hydrateApps` verifies the
+row in the provider, not only in the retained snapshot. `app.tekit` is registered before it is
+unhidden.
 
 When no daemon survives, the boot hydrate helper has already written tekit's self row and install
 whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain

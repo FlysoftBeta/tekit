@@ -339,7 +339,9 @@ The App pushes its normal policy and restores its owned MDM rows, then calls
 must register tekit and refresh MDM before it unhides tekit, and the App must restore a managed
 package's row before asking for its unhide because MDM ignores hidden packages. After
 `system.hydrateComplete` succeeds the daemon clears the retained catalogue and snapshot and starts
-Ensure with the App's policy; Ensure never uses the default policy to resume hydration.
+Ensure with the App's policy; Ensure never uses the default policy to resume hydration. The App's
+state is the source of truth for hydration: the daemon keeps no hidden-package set or hydration
+configuration, and it executes only the policy, owned rows and package list the App sends.
 
 The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true the App
 shows only the waiting screen and observes `system.hydration`; it runs no normal handshake,
