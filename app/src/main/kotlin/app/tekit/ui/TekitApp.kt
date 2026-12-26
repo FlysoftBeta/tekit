@@ -306,9 +306,11 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     issue = issue,
                     logs = logs,
                     busy = ui.busy,
+                    activationRunning = activation.running,
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
+                    onDehydrate = runtime::dehydrate,
                     onTeardown = ui::teardown,
                 )
             }

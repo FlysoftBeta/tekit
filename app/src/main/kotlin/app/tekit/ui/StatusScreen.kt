@@ -13,7 +13,6 @@ import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.state.AppConfig
-import app.tekit.protocol.UpdatePhase
 import app.tekit.vpn.VpnState
 
 /** Everything tekit needs to run: daemon activation, the VPN state, the permissions and the session. */
@@ -33,15 +32,6 @@ internal fun StatusScreen(
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
-    var confirmDehydrate by remember { mutableStateOf(false) }
-    val canDehydrate = connected &&
-        snapshot.daemonStatus != null &&
-        !busy &&
-        !activation.running &&
-        snapshot.state.display.trial == null &&
-        snapshot.state.installClaims.isEmpty() &&
-        snapshot.state.update.phase != UpdatePhase.INSTALLING &&
-        snapshot.state.update.phase != UpdatePhase.INSTALLED
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.vpn_title)) {
@@ -62,16 +52,7 @@ internal fun StatusScreen(
             PermissionsSection(snapshot, onRepair)
             SessionSection(snapshot)
             if (connected) {
-                SettingsSection(stringResource(R.string.daemon_dehydrate_section)) {
-                    LinkItem(
-                        title = stringResource(R.string.daemon_dehydrate),
-                        summary = stringResource(R.string.daemon_dehydrate_summary),
-                        icon = TekitIcons.Stop,
-                        destructive = true,
-                        enabled = canDehydrate,
-                        onClick = { confirmDehydrate = true },
-                    )
-                }
+                DehydrateSection(snapshot, busy, activation.running, onDehydrate)
                 SettingsSection(stringResource(R.string.daemon_stop_section)) {
                     LinkItem(
                         title = stringResource(R.string.daemon_stop),
@@ -133,19 +114,6 @@ internal fun StatusScreen(
                 },
             )
         }
-    }
-    if (confirmDehydrate) {
-        ConfirmDialog(
-            title = stringResource(R.string.daemon_dehydrate),
-            text = stringResource(R.string.daemon_dehydrate_confirm),
-            confirmLabel = stringResource(R.string.daemon_dehydrate_action),
-            destructive = true,
-            onConfirm = {
-                confirmDehydrate = false
-                onDehydrate()
-            },
-            onDismiss = { confirmDehydrate = false },
-        )
     }
     if (confirmStop) {
         ConfirmDialog(

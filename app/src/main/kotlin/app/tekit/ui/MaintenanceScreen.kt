@@ -10,16 +10,18 @@ import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
 
-/** tekit itself: its services, diagnostics, updates and removal. */
+/** tekit itself: its services, diagnostics, updates, suspension and removal. */
 @Composable
 internal fun MaintenanceScreen(
     snapshot: ProductRuntime.Snapshot,
     issue: StatusIssue?,
     logs: ProductRuntime.LogsState,
     busy: Boolean,
+    activationRunning: Boolean,
     onOpenStatus: () -> Unit,
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
+    onDehydrate: () -> Unit,
     onTeardown: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -43,6 +45,7 @@ internal fun MaintenanceScreen(
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }
             }
+            DehydrateSection(snapshot, busy, activationRunning, onDehydrate)
             SettingsSection(stringResource(R.string.maintenance_remove)) {
                 LinkItem(
                     title = stringResource(R.string.maintenance_teardown),

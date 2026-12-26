@@ -267,7 +267,7 @@
     <string name="daemon_stop_action">停止</string>
 
     <string name="daemon_dehydrate_section">暂停</string>
-    <string name="daemon_dehydrate">暂停 tekit</string>
+    <string name="daemon_dehydrate">脱水（暂停 tekit）</string>
     <string name="daemon_dehydrate_summary">停止正常控制和自动激活，隐藏受管应用，等待 hydrate 恢复</string>
     <string name="daemon_dehydrate_confirm">暂停后 tekit 只显示等待页面；daemon 会继续运行并隐藏受管应用，自动激活、握手、VPN 和 dock 都会停止，直到通过 hydrate 恢复。此操作不是卸载。确定暂停？</string>
     <string name="daemon_dehydrate_action">暂停</string>

@@ -738,7 +738,7 @@ Destinations:
   local policy, controller/secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
   dialog;
-- `Maintenance`: the permanent entries to `Status` and the log pages, self update, teardown. The
+- `Maintenance`: the permanent entries to `Status` and the log pages, self update, dehydrate, teardown. The
   uninstall plan lists every step with its availability; without a daemon the daemon steps are greyed
   out and a manual sequence uninstalls each managed app, then tekit. A failed full teardown opens a
   dialog with the failed steps.
