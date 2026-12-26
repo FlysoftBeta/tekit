@@ -246,12 +246,31 @@ When no daemon survives, the boot hydrate helper has already written tekit's sel
 whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
 hydrate` process enters `HYDRATING`, refreshes MDM once and launches the App; package work stays
 with the helper and the App completes the same handshake from its own state. The host command only observes and checks for the daemon pid; its success means the
-helper exited 0 and the daemon process exists, not that the App finished hydration. There is no
-`system.hydrate` RPC and no manual hydrate UI: the boot/adb command is the external trigger.
+helper exited 0 and the daemon process exists, not that the App finished hydration. The boot/adb
+command can trigger hydration with or without a running daemon. The Action Key can trigger
+hydration while a dehydrated daemon is running.
 
 A repeated hydrate request while `HYDRATING` with no attached App and no running job starts the
 current entry or retained-binder branch again. The boot entry branch remains until the first
 hydration completes, so a dead App can be launched again.
+
+### Action Key
+
+After taking the instance lock, [`ActionKey`](../daemon/src/main/kotlin/app/tekit/daemon/ActionKey.kt)
+sets `log.tag.InputReader=VERBOSE` and reads a dedicated, PID-filtered `logcat` stream from
+`system_server`. It consumes fresh `InputReader: processEventsLocked` records for raw
+`type=1 code=63` in the main and system buffers. It ignores key repeat and discards incomplete
+gestures when the stream ends or delivers stale events. The listener uses its own filters and
+leaves the log buffers and the App's log pipes intact. On orderly exit, it restores the property
+if it changed the value and the property still reads `VERBOSE`.
+
+A short press opens the Dock in `HYDRATED` after a 400 ms quiet window. A second down in that
+window suppresses action for the press sequence. An isolated press held for at least 10 s
+toggles hydration on release. From `HYDRATED`, the daemon asks the attached App to run its
+dehydrate flow, including persisting `notHydrated` and supplying the App-owned package list.
+From `DEHYDRATED`, the daemon requests hydration directly. While a transition is active, the
+key starts no action. When a key-triggered transition starts, the daemon attempts to show “脱水”
+or “复水” through its system Context. A Toast failure does not change the transition.
 
 An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost.
 At the end of its normal handshake it reads `system.hydration`; when the daemon is `HYDRATING` it

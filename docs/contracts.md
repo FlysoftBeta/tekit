@@ -108,9 +108,9 @@ Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on
 | `uid` | `int` | Daemon uid, must equal `Binder.getCallingUid()` |
 
 [`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts only caller uid
-`1000` and requires all four extras (`SecurityException` otherwise); a protocol mismatch or a
-non-positive pid is an `IllegalStateException`. Any other provider method or operation throws
-`UnsupportedOperationException`. It stores the daemon in `DaemonRegistry` and replies with:
+`1000` for `attach` and requires all four extras (`SecurityException` otherwise); a protocol
+mismatch or a non-positive pid is an `IllegalStateException`. It stores the daemon in
+`DaemonRegistry` and replies with:
 
 | Reply key | Type | Daemon | Meaning |
 | --- | --- | --- | --- |
@@ -139,6 +139,11 @@ an `appUid < 0` or any malformed reply into `PROTOCOL`. A daemon method call is 
 `PERMISSION_DENIED`. The App links the daemon binder to death; a call or stream whose daemon binder
 dies fails with `DISCONNECTED`, and a call with no daemon registered fails with `UNAVAILABLE`. A
 re-attach makes the new session current; the previous attachment stays as a handoff fallback.
+
+The provider also accepts `call("actionKeyDehydrate", null, extras)` from uid 1000. The `daemon`
+extra must match the daemon binder currently in `DaemonRegistry`. The call returns an empty
+bundle after handing the request to the App runtime, which runs the normal dehydrate flow
+asynchronously. Other provider methods and operations throw `UnsupportedOperationException`.
 
 ## AIDL
 
@@ -298,7 +303,8 @@ The protocol shapes in
 | --- | --- |
 | `HydrationStatus` | `state: HydrationState` |
 | `LifecycleFailure` | `step: String`, `error: RpcError` |
-| `DehydrateParams` / `HydrateAppsParams` | `apps: List<String>` |
+| `DehydrateParams` | `apps: List<String>`, optional `fromActionKey: Boolean` (default `false`, omitted when false). The key path requires `HYDRATED` and requests a daemon Toast on entry. |
+| `HydrateAppsParams` | `apps: List<String>` |
 | `DehydrateResult` / `HydrateAppsResult` | `failures: List<LifecycleFailure>` |
 
 `apps` never contains `app.tekit`; the daemon handles tekit separately and rejects it in that list

@@ -1,5 +1,7 @@
 package app.tekit.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -77,7 +79,12 @@ data class LifecycleFailure(val step: String, val error: RpcError)
 
 /** The packages to hide during dehydrate; tekit itself is always handled separately. */
 @Serializable
-data class DehydrateParams(val apps: List<String>)
+@OptIn(ExperimentalSerializationApi::class)
+data class DehydrateParams(
+    val apps: List<String>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fromActionKey: Boolean = false,
+)
 
 @Serializable
 data class DehydrateResult(val failures: List<LifecycleFailure>)

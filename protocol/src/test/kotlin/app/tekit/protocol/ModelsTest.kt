@@ -9,6 +9,20 @@ import org.junit.Test
 
 class ModelsTest {
     @Test
+    fun actionKeyDehydrateKeepsTheStandardRequestShapeWhenAbsent() {
+        val apps = listOf("com.example.app")
+        val standard = """{"apps":["com.example.app"]}"""
+        val actionKey = """{"apps":["com.example.app"],"fromActionKey":true}"""
+        val serializer = DehydrateParams.serializer()
+        assertEquals(DehydrateParams(apps), WireJson.json.decodeFromString(serializer, standard))
+        assertEquals(standard, WireJson.json.encodeToString(serializer, DehydrateParams(apps)))
+        assertEquals(
+            DehydrateParams(apps, fromActionKey = true),
+            WireJson.json.decodeFromString(serializer, actionKey),
+        )
+    }
+
+    @Test
     fun devicePolicyRejectsUnknownField() {
         val result = runCatching {
             decodeDevicePolicy(

@@ -40,7 +40,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 "app.tekit is hidden separately and is not part of the apps list",
             )
         }
-        if (!runtime.hydration.beginDehydrate()) {
+        if (!runtime.hydration.beginDehydrate(onlyHydrated = params.fromActionKey)) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "the daemon cannot dehydrate from ${runtime.hydration.state}",
@@ -48,6 +48,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
         val report = LifecycleReport()
         try {
+            if (params.fromActionKey) runtime.toast.show("脱水")
             cleanup(packages, targets, report)
         } finally {
             runtime.hydration.finishDehydrate()

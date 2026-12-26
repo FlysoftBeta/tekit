@@ -33,12 +33,13 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var closed = false
     private var entryHydrationAvailable = false
 
-    /** Called from the instance-lock thread; only records the request and schedules work. */
-    fun requestHydrate(): HydrateAck = synchronized(guard) {
+    /** Records the request and schedules work. The Action Key toggles only from DEHYDRATED. */
+    fun requestHydrate(onlyDehydrated: Boolean = false): HydrateAck = synchronized(guard) {
         val lifecycleState = runtime.lifecycle.state
         if (closed ||
             lifecycleState == DaemonState.STARTING ||
-            lifecycleState == DaemonState.STOPPING
+            lifecycleState == DaemonState.STOPPING ||
+            (onlyDehydrated && (state != HydrationState.DEHYDRATED || lifecycleState != DaemonState.SERVING))
         ) {
             return HydrateAck.UNAVAILABLE
         }
@@ -84,10 +85,11 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     /** Returns false when dehydrate is not allowed from the current state. */
-    fun beginDehydrate(): Boolean = synchronized(guard) {
+    fun beginDehydrate(onlyHydrated: Boolean = false): Boolean = synchronized(guard) {
         if (closed || runtime.lifecycle.state == DaemonState.STOPPING) {
             return false
         }
+        if (onlyHydrated && state != HydrationState.HYDRATED) return false
         when (state) {
             HydrationState.HYDRATED, HydrationState.DEHYDRATED -> {
                 state = HydrationState.DEHYDRATING

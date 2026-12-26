@@ -2,6 +2,7 @@ package app.tekit.daemon
 
 import android.app.IActivityTaskManager
 import android.app.usage.IUsageStatsManager
+import android.content.IContentProvider
 import android.content.pm.IPackageInstaller
 import android.content.pm.IPackageManager
 import android.os.Bundle
@@ -44,7 +45,8 @@ internal class AppBridge(
     private val onAttached: (AppSession) -> Unit,
     private val onDetached: () -> Unit,
 ) {
-    private class Attachment(val binder: IBinder, val session: AppSession) : IBinder.DeathRecipient {
+    private class Attachment(val provider: IContentProvider, val session: AppSession) : IBinder.DeathRecipient {
+        val binder: IBinder = provider.asBinder()
         val gone = CompletableDeferred<Unit>()
 
         override fun binderDied() {
@@ -58,6 +60,18 @@ internal class AppBridge(
 
     @Volatile
     private var current: Attachment? = null
+
+    fun requestActionKeyDehydrate() {
+        val attachment = current ?: return
+        val authority = Endpoints.BRIDGE_AUTHORITY
+        providers.call(
+            attachment.provider,
+            authority,
+            Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE,
+            null,
+            Bundle().apply { putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon) },
+        )
+    }
 
     /** Starts the attach loop; a second call while it runs is ignored. */
     fun start() {
@@ -252,10 +266,9 @@ internal class AppBridge(
                 extras,
             ) ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge attach returned no reply")
             val session = sessionFrom(reply)
-            val binder = provider.asBinder()
-            val attachment = Attachment(binder, session)
+            val attachment = Attachment(provider, session)
             try {
-                binder.linkToDeath(attachment, 0)
+                attachment.binder.linkToDeath(attachment, 0)
             } catch (failure: RemoteException) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "the App died while attaching", failure)
             }

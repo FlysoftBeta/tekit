@@ -32,6 +32,7 @@ fun createSystemContext(): Context {
 | 写设置 | 不能走 `contentResolver`，走 settings provider（见 [01](01-provider.md)） | `PUT_secure` / `PUT_global`；uid 1000 用 `android` 作 calling package |
 | 发广播 | `sendBroadcast(intent)` | 只发不收：没有 ProcessRecord 时 `registerReceiver` 直接抛 |
 | 起 Activity | `/system/bin/am start -W -n <组件> --user 0`（`ProcessBuilder`） | 不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
+| 文本 Toast | [`DaemonToast.show(text)`](../../daemon/src/main/kotlin/app/tekit/daemon/system/DaemonToast.kt) | 以 `android` 包身份提交给通知服务；显示取决于 ROM 对通知和窗口服务的访问权限 |
 | 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`；进程随系统一起结束，调用可能收不到返回 |
 | 进程 UID | `Process.myUid()` | 不是 1000 时部分 API 会被拒 |
 | 包服务 | daemon 的域 **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager`；`tekit-adb` 可以用 system Context 的 `PackageManager` 读 APK 元数据 | daemon 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)）；`tekit-adb` 只把 system Context 用于 `PackageManager`，settings/AppOps 用 `com.android.shell` package Context |

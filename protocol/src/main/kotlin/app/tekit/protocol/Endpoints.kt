@@ -12,6 +12,7 @@ object Endpoints {
     const val SHELL_UID = 2000
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
+    const val BRIDGE_METHOD_ACTION_KEY_DEHYDRATE = "actionKeyDehydrate"
     const val BRIDGE_EXTRA_DAEMON = "daemon"
     const val BRIDGE_EXTRA_PROTOCOL = "protocolVersion"
     const val BRIDGE_EXTRA_PID = "pid"

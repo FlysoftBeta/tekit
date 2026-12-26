@@ -48,6 +48,19 @@ class BridgeProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
+            if (Binder.getCallingUid() != Endpoints.SYSTEM_UID) {
+                throw SecurityException("Action Key dehydration requires UID ${Endpoints.SYSTEM_UID}")
+            }
+            val daemon = DaemonRegistry.daemon()
+            if (daemon == null || extras?.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) != daemon.asBinder()) {
+                throw SecurityException("Action Key dehydration requires the attached daemon")
+            }
+            val app = context?.applicationContext as? TekitApplication
+                ?: throw IllegalStateException("the App runtime is unavailable")
+            app.runtime.dehydrateFromActionKey(daemon)
+            return Bundle.EMPTY
+        }
         if (method != Endpoints.BRIDGE_METHOD_ATTACH) {
             throw UnsupportedOperationException("unsupported bridge method: $method")
         }

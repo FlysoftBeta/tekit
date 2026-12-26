@@ -1,0 +1,169 @@
+package app.tekit.daemon
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.protocol.DaemonState
+import app.tekit.protocol.HydrationState
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/** Owns the property and dedicated InputReader stream for the lifetime of the instance lock. */
+internal class ActionKey(private val runtime: DaemonRuntime) {
+    private val guard = Any()
+    private val dispatcher = ActionKeyDispatcher()
+    private val handler = Handler(Looper.getMainLooper())
+    private val dispatching = AtomicBoolean()
+    private val shortPress = Runnable {
+        synchronized(guard) {
+            if (!closed) dispatcher.onTimeout(SystemClock.uptimeMillis())?.let(::dispatch)
+        }
+    }
+
+    @Volatile
+    private var closed = false
+    private var previousLevel: String? = null
+    private var logcat: Process? = null
+
+    fun start() {
+        thread(name = "tekit-action-key", isDaemon = true) {
+            while (!closed) {
+                try {
+                    enableVerboseLogging()
+                    listen()
+                    if (!closed) Log.w(TAG, "InputReader logcat ended")
+                } catch (failure: Exception) {
+                    if (!closed) Log.w(TAG, "InputReader listener failed", failure)
+                }
+                if (!closed) SystemClock.sleep(RETRY_MS)
+            }
+        }
+    }
+
+    fun close() {
+        synchronized(guard) {
+            closed = true
+            resetGesture()
+            logcat?.destroy()
+            val oldLevel = previousLevel ?: return
+            try {
+                if (command("getprop", PROPERTY) == VERBOSE) command("setprop", PROPERTY, oldLevel)
+            } catch (failure: Exception) {
+                Log.w(TAG, "could not restore $PROPERTY", failure)
+            }
+        }
+    }
+
+    private fun enableVerboseLogging() {
+        synchronized(guard) {
+            if (closed || previousLevel != null) return
+            val level = command("getprop", PROPERTY)
+            if (level == VERBOSE) return
+            command("setprop", PROPERTY, VERBOSE)
+            previousLevel = level
+        }
+    }
+
+    private fun listen() {
+        val pid = command("pidof", "system_server").toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IOException("could not identify system_server")
+        val startedAt = System.currentTimeMillis()
+        val process = synchronized(guard) {
+            if (closed) return
+            ProcessBuilder(
+                "/system/bin/logcat", "-b", "main", "-b", "system",
+                "-v", "threadtime", "-v", "epoch", "-v", "usec", "-v", "printable",
+                "-T", "1", "--pid=$pid", "InputReader:V", "*:S",
+            ).redirectErrorStream(true).start().also { logcat = it }
+        }
+        try {
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.takeWhile { !closed }.forEach { line ->
+                    val event = ActionKeyEvent.parse(line) ?: return@forEach
+                    synchronized(guard) {
+                        if (closed) return@forEach
+                        val age = System.currentTimeMillis() - event.timeMs
+                        if (event.timeMs < startedAt || age !in 0..MAX_LOG_DELAY_MS) {
+                            resetGesture()
+                            return@forEach
+                        }
+                        dispatcher.onEvent(event, SystemClock.uptimeMillis())?.let(::dispatch)
+                        handler.removeCallbacks(shortPress)
+                        dispatcher.shortPressDeadline?.let { handler.postAtTime(shortPress, it) }
+                    }
+                }
+            }
+        } finally {
+            process.destroy()
+            synchronized(guard) {
+                logcat = null
+                resetGesture()
+            }
+        }
+    }
+
+    private fun resetGesture() {
+        dispatcher.reset()
+        handler.removeCallbacks(shortPress)
+    }
+
+    private fun dispatch(gesture: ActionKeyGesture) {
+        if (!dispatching.compareAndSet(false, true)) return
+        runtime.scope.launch {
+            try {
+                if (closed || runtime.lifecycle.state != DaemonState.SERVING) return@launch
+                when (gesture) {
+                    ActionKeyGesture.SHORT -> {
+                        if (runtime.hydration.state == HydrationState.HYDRATED) {
+                            startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
+                        }
+                    }
+                    ActionKeyGesture.LONG -> when (runtime.hydration.state) {
+                        HydrationState.HYDRATED -> runtime.bridge.requestActionKeyDehydrate()
+                        HydrationState.DEHYDRATED -> {
+                            if (runtime.hydration.requestHydrate(onlyDehydrated = true) == HydrateAck.SCHEDULED) {
+                                runtime.toast.show("复水")
+                            }
+                        }
+                        HydrationState.HYDRATING, HydrationState.DEHYDRATING -> Unit
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "could not dispatch Action Key ${gesture.name.lowercase()}", failure)
+            } finally {
+                dispatching.set(false)
+            }
+        }
+    }
+
+    private fun command(name: String, vararg args: String): String {
+        val process = ProcessBuilder("/system/bin/$name", *args).redirectErrorStream(true).start()
+        try {
+            if (!process.waitFor(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                throw IOException("$name timed out")
+            }
+            val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+            if (process.exitValue() != 0) throw IOException("$name failed: $output")
+            return output
+        } finally {
+            process.destroy()
+        }
+    }
+
+    private companion object {
+        const val TAG = "tekit-daemon-action-key"
+        const val PROPERTY = "log.tag.InputReader"
+        const val VERBOSE = "VERBOSE"
+        const val COMMAND_TIMEOUT_MS = 2_000L
+        const val MAX_LOG_DELAY_MS = 1_000L
+        const val RETRY_MS = 2_000L
+    }
+}

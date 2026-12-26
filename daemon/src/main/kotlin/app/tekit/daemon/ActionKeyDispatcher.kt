@@ -1,0 +1,82 @@
+package app.tekit.daemon
+
+internal enum class ActionKeyGesture { SHORT, LONG }
+
+internal data class ActionKeyEvent(val timeMs: Long, val deviceId: Int?, val down: Boolean) {
+    companion object {
+        private val line = Regex(
+            """^\s*(\d+)\.(\d{6})\s+\d+\s+\d+\s+V\s+InputReader:\s+processEventsLocked:\s+(.+)$""",
+        )
+        private val type = Regex("""(?:^|[\s,])type=(\d+)(?=[\s,]|$)""")
+        private val code = Regex("""(?:^|[\s,])code=(\d+)(?=[\s,]|$)""")
+        private val value = Regex("""(?:^|[\s,])value=([01])(?=[\s,]|$)""")
+        private val device = Regex("""(?:^|[\s,])(?:deviceId|device)=(-?\d+)(?=[\s,]|$)""")
+
+        fun parse(text: String): ActionKeyEvent? {
+            val match = line.matchEntire(text) ?: return null
+            val fields = match.groupValues[3]
+            if (type.find(fields)?.groupValues?.get(1) != "1" ||
+                code.find(fields)?.groupValues?.get(1) != "63"
+            ) return null
+            val down = value.find(fields)?.groupValues?.get(1) ?: return null
+            val seconds = match.groupValues[1].toLongOrNull() ?: return null
+            val millis = match.groupValues[2].take(3).toLong()
+            val deviceId = device.find(fields)?.groupValues?.get(1)?.toIntOrNull()
+            return ActionKeyEvent(seconds * 1_000 + millis, deviceId, down == "1")
+        }
+    }
+}
+
+/** A press sequence ends when all keys are up and the gap between presses has elapsed. */
+internal class ActionKeyDispatcher {
+    private data class Press(val loggedAt: Long, val receivedAt: Long)
+
+    private val pressed = mutableMapOf<Int?, Press>()
+    private var multiple = false
+    private var lastReleaseMs: Long? = null
+    private var quietUntil: Long? = null
+    var shortPressDeadline: Long? = null
+        private set
+
+    fun onEvent(event: ActionKeyEvent, receivedAt: Long): ActionKeyGesture? {
+        if (event.down) {
+            val withinSequence = lastReleaseMs?.let { event.timeMs - it in 0..MULTI_PRESS_MS } == true ||
+                quietUntil?.let { receivedAt <= it } == true
+            multiple = pressed.isNotEmpty() || withinSequence
+            pressed.putIfAbsent(event.deviceId, Press(event.timeMs, receivedAt))
+            shortPressDeadline = null
+            return null
+        }
+        val down = pressed.remove(event.deviceId) ?: return null
+        if (pressed.isNotEmpty()) return null
+        lastReleaseMs = event.timeMs
+        quietUntil = receivedAt + MULTI_PRESS_MS
+        if (multiple || event.timeMs < down.loggedAt) return null
+        if (event.timeMs - down.loggedAt >= LONG_PRESS_MS) {
+            // The log clock can jump on a wall-clock correction. Confirm against uptime too.
+            return ActionKeyGesture.LONG.takeIf { receivedAt - down.receivedAt >= LONG_PRESS_MS }
+        }
+        shortPressDeadline = receivedAt + MULTI_PRESS_MS + 1
+        return null
+    }
+
+    fun onTimeout(now: Long): ActionKeyGesture? {
+        val deadline = shortPressDeadline ?: return null
+        if (now < deadline) return null
+        shortPressDeadline = null
+        return ActionKeyGesture.SHORT
+    }
+
+    fun reset() {
+        pressed.clear()
+        multiple = false
+        lastReleaseMs = null
+        quietUntil = null
+        shortPressDeadline = null
+    }
+
+    private companion object {
+        const val LONG_PRESS_MS = 10_000L
+        const val MULTI_PRESS_MS = 400L
+    }
+}

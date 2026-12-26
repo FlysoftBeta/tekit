@@ -53,8 +53,16 @@ class DaemonClient(
     @Volatile
     private var snapshotStuck = false
 
-    suspend fun <P, R> call(method: Method<P, R>, params: P, timeoutMs: Long = TIMEOUT_MS): R =
+    suspend fun <P, R> call(
+        method: Method<P, R>,
+        params: P,
+        timeoutMs: Long = TIMEOUT_MS,
+        expectedDaemon: IDaemonService? = null,
+    ): R =
         exchange(method, params, timeoutMs) { service, paramsJson, callback ->
+            if (expectedDaemon != null && service.asBinder() != expectedDaemon.asBinder()) {
+                throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
+            }
             service.call(method.name, paramsJson, callback)
         }
 

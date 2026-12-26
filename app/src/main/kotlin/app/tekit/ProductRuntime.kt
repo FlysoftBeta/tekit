@@ -1341,7 +1341,11 @@ class ProductRuntime(
      * Starts the dehydration suspension: persists the blocked flag first, then hands the App-owned
      * package list to the daemon. Every failure keeps the App blocked.
      */
-    fun dehydrate() {
+    fun dehydrate() = dehydrate(expectedDaemon = null)
+
+    internal fun dehydrateFromActionKey(daemon: IDaemonService) = dehydrate(expectedDaemon = daemon)
+
+    private fun dehydrate(expectedDaemon: IDaemonService?) {
         if (isBlockedForNormal()) {
             reportError("tekit 已暂停，无法再次暂停")
             return
@@ -1374,9 +1378,13 @@ class ProductRuntime(
                 val capability = readHydrationStatus()
                 if (capability == null ||
                     capability.state == HydrationState.HYDRATING ||
-                    capability.state == HydrationState.DEHYDRATING
+                    capability.state == HydrationState.DEHYDRATING ||
+                    (expectedDaemon != null && capability.state != HydrationState.HYDRATED)
                 ) {
                     reportError("daemon 当前无法开始暂停，请稍后重试")
+                    return@launch
+                }
+                if (expectedDaemon != null && DaemonRegistry.daemon()?.asBinder() != expectedDaemon.asBinder()) {
                     return@launch
                 }
                 val apps = lifecycleApps(current, PendingInstalls.snapshot())
@@ -1389,7 +1397,11 @@ class ProductRuntime(
                 onNotHydratedEntered()
                 try {
                     val result =
-                        daemonClient.call(Methods.SystemDehydrate, DehydrateParams(apps))
+                        daemonClient.call(
+                            Methods.SystemDehydrate,
+                            DehydrateParams(apps, fromActionKey = expectedDaemon != null),
+                            expectedDaemon = expectedDaemon,
+                        )
                     if (result.failures.isNotEmpty()) {
                         reportHydrationError(
                             "暂停未完成：${lifecycleFailures(result.failures)}",

@@ -17,6 +17,7 @@ import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.system.AppOps
+import app.tekit.daemon.system.DaemonToast
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.Installer
@@ -114,6 +115,8 @@ internal class DaemonRuntime {
 
     lateinit var system: Context
         private set
+    lateinit var toast: DaemonToast
+        private set
 
     lateinit var providers: ProviderClient
         private set
@@ -187,6 +190,7 @@ internal class DaemonRuntime {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
         system = SystemContext.create()
+        toast = DaemonToast(system)
         providers = ProviderClient()
         settings = SettingsStore(providers)
         mdmCatalog = MdmCatalog(providers)
@@ -234,6 +238,8 @@ internal class DaemonRuntime {
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
+        val actionKey = ActionKey(this)
+        lifecycle.onExit("Action Key") { actionKey.close() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
@@ -254,6 +260,7 @@ internal class DaemonRuntime {
             rebuildAppProcess()
         }
         bridge.start()
+        actionKey.start()
         Log.i(
             TAG,
             "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}, ${mode.name.lowercase()}) " +
@@ -577,7 +584,7 @@ internal class DaemonRuntime {
         /** Lets the system see the changed persistent-app list before it creates a process record. */
         const val PERSISTENT_LIST_GRACE_MS = 1_000L
 
-        /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */
+        /** Bounds the wait for the holder's reply grace and exit hooks. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L
 
         /** How long a hydrate entry waits for an equal/newer holder to accept the request. */
