@@ -62,7 +62,7 @@ class ActionKeyDispatcherTest {
     }
 
     @Test fun parserMatchesRawActionKeyEdgesOnly() {
-        val prefix = "1780000000.123456  1132  1450 V InputReader: processEventsLocked: "
+        val prefix = "1780000000.123456  1000  1132  1450 V InputReader: processEventsLocked: "
         val down = prefix + "type=1 deviceId=4 code=63 value=1 when=0"
         assertEquals(ActionKeyEvent(1_780_000_000_123L, 4, true), ActionKeyEvent.parse(down))
         assertEquals(ActionKeyEvent(1_780_000_000_123L, 4, false), ActionKeyEvent.parse(down.replace("value=1", "value=0")))
@@ -70,6 +70,18 @@ class ActionKeyDispatcherTest {
         assertNull(ActionKeyEvent.parse(down.replace("code=63", "code=630")))
         assertNull(ActionKeyEvent.parse(down.replace("type=1", "type=3")))
         assertNull(ActionKeyEvent.parse(down.replace("InputReader", "OtherTag")))
+    }
+
+    @Test fun parserAcceptsTheDevicesDebugLogsAndRequiresTheSystemUid() {
+        val down = "         1798301350.837573  1000  3567  3918 D InputReader: " +
+            "processEventsLocked: type=1 Count=2 code=63 value=1 deviceId=5"
+        val up = "         1798301351.005615  1000  3567  3918 D InputReader: " +
+            "processEventsLocked: type=1 Count=2 code=63 value=0 deviceId=5"
+        assertEquals(ActionKeyEvent(1_798_301_350_837L, 5, true), ActionKeyEvent.parse(down))
+        assertEquals(ActionKeyEvent(1_798_301_351_005L, 5, false), ActionKeyEvent.parse(up))
+        assertNull(ActionKeyEvent.parse(down.replace("  1000  ", "  2000  ")))
+        assertNull(ActionKeyEvent.parse(down.replace("  1000  ", "  10000  ")))
+        assertNull(ActionKeyEvent.parse(down.replace("  1000  ", "  ")))
     }
 
     private fun press(timeMs: Long, down: Boolean): ActionKeyGesture? =

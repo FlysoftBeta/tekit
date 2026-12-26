@@ -71,17 +71,16 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
     }
 
     private fun listen() {
-        val pid = command("pidof", "system_server").toIntOrNull()?.takeIf { it > 0 }
-            ?: throw IOException("could not identify system_server")
         val startedAt = System.currentTimeMillis()
         val process = synchronized(guard) {
             if (closed) return
             ProcessBuilder(
                 "/system/bin/logcat", "-b", "main", "-b", "system",
-                "-v", "threadtime", "-v", "epoch", "-v", "usec", "-v", "printable",
-                "-T", "1", "--pid=$pid", "InputReader:V", "*:S",
+                "-v", "threadtime", "-v", "epoch", "-v", "usec", "-v", "uid", "-v", "printable",
+                "-T", "1", "InputReader:V", "*:S",
             ).redirectErrorStream(true).start().also { logcat = it }
         }
+        Log.i(TAG, "started the InputReader logcat stream")
         try {
             process.inputStream.bufferedReader().useLines { lines ->
                 lines.takeWhile { !closed }.forEach { line ->

@@ -1,11 +1,13 @@
 package app.tekit.daemon
 
+import app.tekit.protocol.Endpoints
+
 internal enum class ActionKeyGesture { SHORT, LONG }
 
 internal data class ActionKeyEvent(val timeMs: Long, val deviceId: Int?, val down: Boolean) {
     companion object {
         private val line = Regex(
-            """^\s*(\d+)\.(\d{6})\s+\d+\s+\d+\s+V\s+InputReader:\s+processEventsLocked:\s+(.+)$""",
+            """^\s*(\d+)\.(\d{6})\s+${Endpoints.SYSTEM_UID}\s+\d+\s+\d+\s+[DV]\s+InputReader:\s+processEventsLocked:\s+(.+)$""",
         )
         private val type = Regex("""(?:^|[\s,])type=(\d+)(?=[\s,]|$)""")
         private val code = Regex("""(?:^|[\s,])code=(\d+)(?=[\s,]|$)""")

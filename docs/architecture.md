@@ -257,8 +257,8 @@ hydration completes, so a dead App can be launched again.
 ### Action Key
 
 After taking the instance lock, [`ActionKey`](../daemon/src/main/kotlin/app/tekit/daemon/ActionKey.kt)
-sets `log.tag.InputReader=VERBOSE` and reads a dedicated, PID-filtered `logcat` stream from
-`system_server`. It consumes fresh `InputReader: processEventsLocked` records for raw
+sets `log.tag.InputReader=VERBOSE` and reads a dedicated `logcat -v uid` stream. It consumes fresh
+`D` and `V` level `InputReader: processEventsLocked` records whose log UID is 1000, for raw
 `type=1 code=63` in the main and system buffers. It ignores key repeat and discards incomplete
 gestures when the stream ends or delivers stale events. The listener uses its own filters and
 leaves the log buffers and the App's log pipes intact. On orderly exit, it restores the property
