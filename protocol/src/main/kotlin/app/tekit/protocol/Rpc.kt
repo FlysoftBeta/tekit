@@ -38,11 +38,14 @@ fun <P, R> Method<P, R>.decodeResult(element: JsonElement): R =
 
 /**
  * Method dispatch table. This is the only place where handler failures become [RpcError]: an
- * [RpcException] keeps its code, anything else becomes [ErrorCode.INTERNAL]. [onUnexpected] receives
- * the original of every non-[RpcException] failure so the owner can log its stack where the handler
- * ran; the wire itself only carries the description.
+ * [RpcException] keeps its code and is reported to [onRpcFailure]. [onUnexpected] receives other
+ * handler failures, which become [ErrorCode.INTERNAL]. The callbacks receive the original exception
+ * in the process running the handler. Cancellation is propagated.
  */
-class Handlers(private val onUnexpected: (method: String, failure: Throwable) -> Unit) {
+class Handlers(
+    private val onUnexpected: (method: String, failure: Throwable) -> Unit,
+    private val onRpcFailure: (method: String, failure: RpcException) -> Unit = { _, _ -> },
+) {
     private val table = ConcurrentHashMap<String, suspend (JsonElement) -> JsonElement>()
 
     fun <P, R> on(method: Method<P, R>, handler: suspend (P) -> R) {
@@ -72,6 +75,7 @@ class Handlers(private val onUnexpected: (method: String, failure: Throwable) ->
         } catch (e: CancellationException) {
             throw e
         } catch (e: RpcException) {
+            onRpcFailure(method, e)
             Frame.Failure(id, e.toError())
         } catch (e: Throwable) {
             onUnexpected(method, e)

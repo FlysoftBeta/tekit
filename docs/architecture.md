@@ -803,6 +803,9 @@ Bluetooth settings; it can be searched and pinned like an app and leaves no use 
 
 Log collection is App-owned; the daemon writes bytes into pipes and keeps no log file or
 configuration. While enabled, the App holds one `logcat -b all -v threadtime` pipe from the daemon.
+The collector reads the completion frame after draining each pipe. A failed or unresponsive live
+stream enters the collector's retry path. A failed finite snapshot is logged and the collector
+continues processing the other snapshots and persists the session.
 
 - **Stream**: [`LogBuffer`](../app/src/main/kotlin/app/tekit/logs/LogBuffer.kt) stores one stream
   with gaps in the binary file `/sdcard/tekit/logbuffer`, a ring of 16 KiB blocks that hold whole
@@ -830,6 +833,15 @@ another app as plain text through
 [`LogContentProvider`](../app/src/main/kotlin/app/tekit/logs/LogContentProvider.kt)
 (`content://app.tekit.logs/…`), which renders its lines under the current filter while they are read
 and writes no file.
+
+For RPC, display and log collection failures, filter the device log by these tags:
+
+```powershell
+adb logcat -v threadtime -s tekit-daemon tekit-daemon-service tekit-daemon-display tekit-daemon-logs LogCollector TekitState
+```
+
+RPC failures that may have executed include the method, error code and a bounded exception stack
+under `tekit-daemon`. These entries omit request data and exception messages.
 
 ## Build, test and release
 

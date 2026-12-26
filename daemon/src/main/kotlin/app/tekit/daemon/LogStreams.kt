@@ -2,6 +2,8 @@ package app.tekit.daemon
 
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.protocol.ErrorCode
@@ -49,6 +51,7 @@ internal class LogStreams {
         val process = try {
             ProcessBuilder(command).redirectErrorStream(true).start()
         } catch (failure: IOException) {
+            Log.w(TAG, "could not run $name", failure)
             closeQuietly(sink)
             deliver(callback, failureFrame(ErrorCode.INTERNAL, "could not run $name: ${failure.describe()}"))
             return
@@ -58,10 +61,15 @@ internal class LogStreams {
             ParcelFileDescriptor.AutoCloseOutputStream(sink).use { output ->
                 process.inputStream.use { input -> copy(input, output) }
             }
-            error = exitError(name, process)
+            error = exitError(name, process)?.also { Log.w(TAG, it.message) }
         } catch (failure: IOException) {
+            // Closing the App's reader ends a continuous stream by breaking the pipe.
+            if ((failure.cause as? ErrnoException)?.errno != OsConstants.EPIPE) {
+                Log.w(TAG, "the $name stream stopped", failure)
+            }
             error = RpcError(ErrorCode.IO_ERROR, "the $name stream stopped: ${failure.describe()}")
         } catch (failure: Throwable) {
+            Log.e(TAG, "the $name stream failed", failure)
             error = RpcError(ErrorCode.INTERNAL, "the $name stream failed: ${failure.describe()}")
         } finally {
             if (process.isAlive) {

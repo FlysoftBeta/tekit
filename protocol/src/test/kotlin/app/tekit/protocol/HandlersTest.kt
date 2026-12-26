@@ -1,5 +1,6 @@
 package app.tekit.protocol
 
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,8 +29,11 @@ class HandlersTest {
 
     @Test
     fun rpcExceptionKeepsItsCode() = runBlocking {
-        val handlers = Handlers(noUnexpected)
-        handlers.on(Methods.SystemPolicy) { throw RpcException(ErrorCode.PERMISSION_DENIED, "not allowed") }
+        var reported: Pair<String, RpcException>? = null
+        val handlers = Handlers(noUnexpected) { method, failure -> reported = method to failure }
+        val cause = SecurityException("not allowed")
+        val denied = RpcException(ErrorCode.PERMISSION_DENIED, "not allowed", cause)
+        handlers.on(Methods.SystemPolicy) { throw denied }
         val params = encodeJson(
             Methods.SystemPolicy.params,
             DevicePolicy(false, false, false, true, emptyList()),
@@ -40,12 +44,14 @@ class HandlersTest {
         assertEquals(4L, failure.id)
         assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
         assertEquals("not allowed", failure.error.message)
+        assertEquals("system.policy", reported?.first)
+        assertSame(denied, reported?.second)
     }
 
     @Test
     fun unexpectedFailureBecomesInternalAndIsReported() = runBlocking {
         var reported: Pair<String, Throwable>? = null
-        val handlers = Handlers { method, failure -> reported = method to failure }
+        val handlers = Handlers(onUnexpected = { method, failure -> reported = method to failure })
         val boom = IllegalStateException("boom")
         handlers.on(Methods.SystemHello) { throw boom }
 
@@ -56,6 +62,22 @@ class HandlersTest {
         assertTrue(failure.error.message, failure.error.message.contains("boom"))
         assertEquals("system.hello", actual?.first)
         assertSame(boom, actual?.second)
+    }
+
+    @Test
+    fun cancellationEscapesWithoutReportingAFailure() = runBlocking {
+        val handlers = Handlers(noUnexpected) { _, failure ->
+            throw AssertionError("unexpected RPC failure", failure)
+        }
+        val cancelled = CancellationException("cancelled")
+        handlers.on(Methods.SystemHello) { throw cancelled }
+
+        try {
+            handlers.dispatch(8, "system.hello", JsonObject(emptyMap()))
+            throw AssertionError("expected dispatch to be cancelled")
+        } catch (failure: CancellationException) {
+            assertSame(cancelled, failure)
+        }
     }
 
     @Test

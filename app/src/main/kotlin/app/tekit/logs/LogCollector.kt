@@ -5,10 +5,16 @@ import android.os.SystemClock
 import android.util.Log
 import app.tekit.DaemonClient
 import app.tekit.DaemonRegistry
+import app.tekit.bridge.IDaemonCallback
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Frame
+import app.tekit.protocol.FrameCodec
+import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.LogCollectConfig
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -144,9 +150,10 @@ internal class LogCollector(
         try {
             val pipe = ParcelFileDescriptor.createPipe()
             val read = pipe[0]
+            val completion = StreamCompletion("logcat")
             synchronized(lock) { readEnd = read }
             try {
-                daemon.startLogcatStream(pipe[1])
+                daemon.startLogcatStream(pipe[1], completion)
             } catch (error: Exception) {
                 closeQuietly(read)
                 throw error
@@ -159,6 +166,7 @@ internal class LogCollector(
                     worker.cancel()
                 }
             }
+            completion.await()
             if (currentCoroutineContext().isActive) failure = "日志流已结束"
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -229,7 +237,9 @@ internal class LogCollector(
             try {
                 for (request in session.takeDumpRequests()) {
                     val parser = LogcatParser()
-                    val dump = snapshot(daemon::startLogcatDump) { it.mapNotNull(parser::parse).toList() }
+                    val dump = snapshot("logcat dump", daemon::startLogcatDump) {
+                        it.mapNotNull(parser::parse).toList()
+                    } ?: continue
                     session.extend(request, dump)
                 }
                 val now = SystemClock.uptimeMillis()
@@ -237,8 +247,8 @@ internal class LogCollector(
                     kernelReadAt = now
                     val ranges = session.takeKernelRanges()
                     if (ranges.isNotEmpty()) {
-                        val lines = snapshot(daemon::startDmesgStream, KernelLines::parse)
-                        session.onKernelLines(ranges, clock.convert(lines))
+                        val lines = snapshot("dmesg", daemon::startDmesgStream, KernelLines::parse)
+                        if (lines != null) session.onKernelLines(ranges, clock.convert(lines))
                     }
                 }
                 if (session.persist()) listener.onCollectorChanged()
@@ -247,20 +257,51 @@ internal class LogCollector(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                Log.w(TAG, "could not read a log snapshot: ${failure.describe()}")
+                Log.w(TAG, "could not maintain the log session", failure)
             }
         }
     }
 
-    /** Reads one finite stream of the daemon through a second pipe. */
-    private fun <T> snapshot(
-        start: (ParcelFileDescriptor) -> Unit,
+    /** Reads one finite stream and checks the daemon's status after draining the pipe. */
+    private suspend fun <T> snapshot(
+        source: String,
+        start: (ParcelFileDescriptor, IDaemonCallback) -> Unit,
         parse: (Sequence<String>) -> T,
-    ): T {
+    ): T? = try {
         val pipe = ParcelFileDescriptor.createPipe()
-        return ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).bufferedReader().use { reader ->
-            start(pipe[1])
+        val completion = StreamCompletion(source)
+        val result = ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).bufferedReader().use { reader ->
+            start(pipe[1], completion)
             parse(reader.lineSequence())
+        }
+        completion.await()
+        result
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (failure: Exception) {
+        Log.w(TAG, "could not read $source: ${failure.describe()}")
+        null
+    }
+
+    private class StreamCompletion(private val source: String) : IDaemonCallback.Stub() {
+        private val response = CompletableDeferred<String?>()
+
+        override fun onFrame(frame: String?) {
+            response.complete(frame)
+        }
+
+        suspend fun await() {
+            val encoded = withTimeoutOrNull(STREAM_COMPLETION_TIMEOUT_MS) {
+                response.await() ?: throw RpcException(ErrorCode.PROTOCOL, "$source sent no completion frame")
+            } ?: throw RpcException(ErrorCode.TIMEOUT, "$source ended without reporting its status")
+            val frame = try {
+                FrameCodec.decode(encoded)
+            } catch (failure: RpcException) {
+                throw RpcException(ErrorCode.PROTOCOL, "$source sent an invalid completion frame")
+            }
+            if (frame is Frame.Failure) {
+                throw RpcException(frame.error.code, "$source (${frame.error.code}): ${frame.error.message}")
+            }
         }
     }
 
@@ -284,6 +325,8 @@ internal class LogCollector(
 
         /** How often dmesg is read while an event is open, before its small buffer wraps. */
         const val KERNEL_MS = 5_000L
+        /** The daemon gives the child five seconds to exit after its output ends. */
+        const val STREAM_COMPLETION_TIMEOUT_MS = 7_000L
         const val MAX_BACKLOG = 200_000
 
         /** The first restart delay after the logcat stream ends; doubles up to the shift cap. */

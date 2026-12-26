@@ -202,10 +202,15 @@ internal class DaemonRuntime {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
         hydration = Hydration(this)
-        handlers = Handlers { method, failure ->
-            lastError = "$method: ${failure.describe()}"
-            Log.e(TAG, "unexpected failure in $method", failure)
-        }
+        handlers = Handlers(
+            onUnexpected = { method, failure ->
+                lastError = "$method: ${failure.describe()}"
+                logRpcFailure(method, ErrorCode.INTERNAL, failure)
+            },
+            onRpcFailure = { method, failure ->
+                if (failure.code.mayHaveExecuted) logRpcFailure(method, failure.code, failure)
+            },
+        )
         fileHandlers = FileHandlers()
         val logStreams = LogStreams()
         server = DaemonServer(
@@ -267,6 +272,20 @@ internal class DaemonRuntime {
                 "is serving as uid ${Process.myUid()}",
         )
         return true
+    }
+
+    private fun logRpcFailure(method: String, code: ErrorCode, failure: Throwable) {
+        val message = buildString {
+            append("$method failed ($code)")
+            // Provider and I/O exception messages can contain caller data.
+            for (cause in generateSequence<Throwable>(failure) { it.cause }.take(4)) {
+                append('\n').append(cause.javaClass.name)
+                for (frame in cause.stackTrace.take(8)) {
+                    append("\n  at ").append(frame)
+                }
+            }
+        }
+        Log.println(if (code == ErrorCode.INTERNAL) Log.ERROR else Log.WARN, TAG, message)
     }
 
     /**
