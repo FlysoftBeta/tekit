@@ -257,15 +257,20 @@ hydration completes, so a dead App can be launched again.
 ### Action Key
 
 After taking the instance lock, [`ActionKey`](../daemon/src/main/kotlin/app/tekit/daemon/ActionKey.kt)
-sets `log.tag.InputReader=VERBOSE` and reads a dedicated `logcat -v uid` stream. It consumes fresh
+looks up the `KEY_F5` capability in `/proc/bus/input/devices` and opens the matching event nodes
+read-only and without grabbing them. A discovery, open or read failure closes the evdev source,
+discards its pending gesture and logs the reason before starting the fallback.
+
+The fallback sets `log.tag.InputReader=VERBOSE` and reads a dedicated `logcat -v uid` stream. It consumes fresh
 `D` and `V` level `InputReader: processEventsLocked` records whose log UID is 1000, for raw
 `type=1 code=63` in the main and system buffers. It ignores key repeat and discards incomplete
 gestures when the stream ends or delivers stale events. The listener uses its own filters and
 leaves the log buffers and the App's log pipes intact. On orderly exit, it restores the property
 if it changed the value and the property still reads `VERBOSE`.
 
-A short press opens the Dock in `HYDRATED` after a 400 ms quiet window. A second down in that
-window suppresses action for the press sequence. An isolated press held for at least 10 s
+A short press in `HYDRATED` toggles the Dock after a 250 ms quiet window. The App closes a resumed
+Dock on its main thread. The daemon opens the Dock when the App has no resumed Dock.
+A second down in the window suppresses action for the press sequence. An isolated press held for at least 10 s
 toggles hydration on release. From `HYDRATED`, the daemon asks the attached App to run its
 dehydrate flow, including persisting `notHydrated` and supplying the App-owned package list.
 From `DEHYDRATED`, the daemon requests hydration directly. While a transition is active, the

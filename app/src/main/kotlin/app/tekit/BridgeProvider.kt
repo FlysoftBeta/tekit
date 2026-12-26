@@ -10,12 +10,16 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.Endpoints
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
@@ -49,17 +53,16 @@ class BridgeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
-            if (Binder.getCallingUid() != Endpoints.SYSTEM_UID) {
-                throw SecurityException("Action Key dehydration requires UID ${Endpoints.SYSTEM_UID}")
-            }
-            val daemon = DaemonRegistry.daemon()
-            if (daemon == null || extras?.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) != daemon.asBinder()) {
-                throw SecurityException("Action Key dehydration requires the attached daemon")
-            }
+            val daemon = requireActionKeyDaemon(extras)
             val app = context?.applicationContext as? TekitApplication
                 ?: throw IllegalStateException("the App runtime is unavailable")
             app.runtime.dehydrateFromActionKey(daemon)
             return Bundle.EMPTY
+        }
+        if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_CLOSE_DOCK) {
+            val daemon = requireActionKeyDaemon(extras)
+            val closed = closeDockOnMainThread(daemon)
+            return Bundle().apply { putBoolean(Endpoints.BRIDGE_REPLY_DOCK_CLOSED, closed) }
         }
         if (method != Endpoints.BRIDGE_METHOD_ATTACH) {
             throw UnsupportedOperationException("unsupported bridge method: $method")
@@ -91,6 +94,37 @@ class BridgeProvider : ContentProvider() {
             val reply = buildReply()
             DaemonRegistry.attach(daemon)
             reply
+        }
+    }
+
+    private fun requireActionKeyDaemon(extras: Bundle?): IDaemonService {
+        if (Binder.getCallingUid() != Endpoints.SYSTEM_UID) {
+            throw SecurityException("Action Key requires UID ${Endpoints.SYSTEM_UID}")
+        }
+        val daemon = DaemonRegistry.daemon()
+        if (daemon == null || extras?.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) != daemon.asBinder()) {
+            throw SecurityException("Action Key requires the attached daemon")
+        }
+        return daemon
+    }
+
+    private fun closeDockOnMainThread(daemon: IDaemonService): Boolean {
+        val task = FutureTask {
+            check(DaemonRegistry.daemon()?.asBinder() == daemon.asBinder()) { "the requesting daemon was replaced" }
+            DockActivity.closeFromActionKey()
+        }
+        val looper = Looper.getMainLooper()
+        if (Looper.myLooper() == looper) {
+            task.run()
+        } else {
+            check(Handler(looper).post(task)) { "the App main thread did not accept the Dock request" }
+        }
+        return try {
+            task.get(1, TimeUnit.SECONDS)
+        } catch (failure: Exception) {
+            task.cancel(false)
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            throw IllegalStateException("could not close the Dock on the App main thread", failure)
         }
     }
 

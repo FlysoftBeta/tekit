@@ -143,7 +143,10 @@ re-attach makes the new session current; the previous attachment stays as a hand
 The provider also accepts `call("actionKeyDehydrate", null, extras)` from uid 1000. The `daemon`
 extra must match the daemon binder currently in `DaemonRegistry`. The call returns an empty
 bundle after handing the request to the App runtime, which runs the normal dehydrate flow
-asynchronously. Other provider methods and operations throw `UnsupportedOperationException`.
+asynchronously. With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
+returns a boolean `dockClosed`: `true` when the App handles closing its resumed Dock,
+`false` when the daemon can open the Dock. The App handles the close decision on its main
+thread. Other provider methods and operations throw `UnsupportedOperationException`.
 
 ## AIDL
 

@@ -79,6 +79,6 @@ internal class ActionKeyDispatcher {
 
     private companion object {
         const val LONG_PRESS_MS = 10_000L
-        const val MULTI_PRESS_MS = 400L
+        const val MULTI_PRESS_MS = 250L
     }
 }

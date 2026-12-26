@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** Owns the property and dedicated InputReader stream for the lifetime of the instance lock. */
+/** Runs one input source and owns the InputReader property when using the logcat fallback. */
 internal class ActionKey(private val runtime: DaemonRuntime) {
     private val guard = Any()
     private val dispatcher = ActionKeyDispatcher()
@@ -33,10 +33,29 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
 
     fun start() {
         thread(name = "tekit-action-key", isDaemon = true) {
+            try {
+                ActionKeyInput().listen(
+                    isClosed = { closed },
+                    onStarted = { Log.i(TAG, "listening for Action Key via evdev: ${it.joinToString()}") },
+                    onKey = { event ->
+                        synchronized(guard) {
+                            if (!closed) {
+                                if (System.currentTimeMillis() - event.timeMs !in 0..MAX_EVENT_DELAY_MS) {
+                                    throw IOException("evdev timestamp is outside the live event window")
+                                }
+                                acceptEvent(event)
+                            }
+                        }
+                    },
+                    onStopped = { synchronized(guard) { resetGesture() } },
+                )
+            } catch (failure: Exception) {
+                if (!closed) Log.w(TAG, "Action Key evdev unavailable; falling back to InputReader logcat", failure)
+            }
             while (!closed) {
                 try {
                     enableVerboseLogging()
-                    listen()
+                    listenLogcat()
                     if (!closed) Log.w(TAG, "InputReader logcat ended")
                 } catch (failure: Exception) {
                     if (!closed) Log.w(TAG, "InputReader listener failed", failure)
@@ -70,7 +89,7 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
         }
     }
 
-    private fun listen() {
+    private fun listenLogcat() {
         val startedAt = System.currentTimeMillis()
         val process = synchronized(guard) {
             if (closed) return
@@ -88,23 +107,27 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
                     synchronized(guard) {
                         if (closed) return@forEach
                         val age = System.currentTimeMillis() - event.timeMs
-                        if (event.timeMs < startedAt || age !in 0..MAX_LOG_DELAY_MS) {
+                        if (event.timeMs < startedAt || age !in 0..MAX_EVENT_DELAY_MS) {
                             resetGesture()
                             return@forEach
                         }
-                        dispatcher.onEvent(event, SystemClock.uptimeMillis())?.let(::dispatch)
-                        handler.removeCallbacks(shortPress)
-                        dispatcher.shortPressDeadline?.let { handler.postAtTime(shortPress, it) }
+                        acceptEvent(event)
                     }
                 }
             }
         } finally {
-            process.destroy()
             synchronized(guard) {
                 logcat = null
                 resetGesture()
             }
+            process.destroy()
         }
+    }
+
+    private fun acceptEvent(event: ActionKeyEvent) {
+        dispatcher.onEvent(event, SystemClock.uptimeMillis())?.let(::dispatch)
+        handler.removeCallbacks(shortPress)
+        dispatcher.shortPressDeadline?.let { handler.postAtTime(shortPress, it) }
     }
 
     private fun resetGesture() {
@@ -119,7 +142,9 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
                 if (closed || runtime.lifecycle.state != DaemonState.SERVING) return@launch
                 when (gesture) {
                     ActionKeyGesture.SHORT -> {
-                        if (runtime.hydration.state == HydrationState.HYDRATED) {
+                        if (runtime.hydration.state == HydrationState.HYDRATED &&
+                            !runtime.bridge.closeDockFromActionKey()
+                        ) {
                             startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
                         }
                     }
@@ -162,7 +187,7 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
         const val PROPERTY = "log.tag.InputReader"
         const val VERBOSE = "VERBOSE"
         const val COMMAND_TIMEOUT_MS = 2_000L
-        const val MAX_LOG_DELAY_MS = 1_000L
+        const val MAX_EVENT_DELAY_MS = 1_000L
         const val RETRY_MS = 2_000L
     }
 }

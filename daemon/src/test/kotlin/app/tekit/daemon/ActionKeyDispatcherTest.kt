@@ -10,20 +10,20 @@ class ActionKeyDispatcherTest {
     @Test fun singleShortPressWaitsForTheWholeWindow() {
         press(0, down = true)
         assertNull(press(50, down = false))
-        assertNull(dispatcher.onTimeout(450))
-        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(451))
+        assertNull(dispatcher.onTimeout(300))
+        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(301))
         assertNull(dispatcher.onTimeout(500))
     }
 
-    @Test fun aSecondDownAt400MsCancelsSinglePressAndSuppressesTheEntireSequence() {
+    @Test fun aSecondDownAt250MsCancelsSinglePressAndSuppressesTheEntireSequence() {
         press(0, down = true)
         press(60, down = false)
-        press(460, down = true)
-        assertNull(dispatcher.onTimeout(461))
-        assertNull(press(10_460, down = false))
-        press(10_700, down = true)
-        assertNull(press(10_750, down = false))
-        assertNull(dispatcher.onTimeout(11_151))
+        press(310, down = true)
+        assertNull(dispatcher.onTimeout(311))
+        assertNull(press(10_310, down = false))
+        press(10_550, down = true)
+        assertNull(press(10_600, down = false))
+        assertNull(dispatcher.onTimeout(10_851))
     }
 
     @Test fun longPressFiresOnlyOnReleaseAtTheThreshold() {
@@ -37,13 +37,13 @@ class ActionKeyDispatcherTest {
     @Test fun releaseBeforeThresholdIsShortEvenWhenReceiptWasDelayed() {
         press(0, down = true)
         assertNull(dispatcher.onEvent(ActionKeyEvent(9_999, 4, false), receivedAt = 10_010))
-        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(10_411))
+        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(10_261))
     }
 
     @Test fun wallClockJumpCannotTurnAShortPressIntoALongPress() {
         press(0, down = true)
         assertNull(dispatcher.onEvent(ActionKeyEvent(10_100, 4, false), receivedAt = 100))
-        assertNull(dispatcher.onTimeout(501))
+        assertNull(dispatcher.onTimeout(351))
     }
 
     @Test fun unrelatedReleaseAndStreamRestartCannotFinishAHold() {
@@ -58,7 +58,7 @@ class ActionKeyDispatcherTest {
         press(0, down = true)
         press(50, down = false)
         dispatcher.reset()
-        assertNull(dispatcher.onTimeout(451))
+        assertNull(dispatcher.onTimeout(301))
     }
 
     @Test fun parserMatchesRawActionKeyEdgesOnly() {

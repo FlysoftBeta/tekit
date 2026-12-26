@@ -63,11 +63,24 @@ internal class AppBridge(
 
     fun requestActionKeyDehydrate() {
         val attachment = current ?: return
+        callForActionKey(attachment, Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE)
+    }
+
+    fun closeDockFromActionKey(): Boolean {
+        val attachment = current ?: return false
+        val reply = callForActionKey(attachment, Endpoints.BRIDGE_METHOD_ACTION_KEY_CLOSE_DOCK)
+        if (reply == null || !reply.containsKey(Endpoints.BRIDGE_REPLY_DOCK_CLOSED)) {
+            throw RpcException(ErrorCode.PROTOCOL, "the App bridge returned no Dock close result")
+        }
+        return reply.getBoolean(Endpoints.BRIDGE_REPLY_DOCK_CLOSED)
+    }
+
+    private fun callForActionKey(attachment: Attachment, method: String): Bundle? {
         val authority = Endpoints.BRIDGE_AUTHORITY
-        providers.call(
+        return providers.call(
             attachment.provider,
             authority,
-            Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE,
+            method,
             null,
             Bundle().apply { putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon) },
         )
