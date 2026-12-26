@@ -15,6 +15,7 @@ const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = r
 const { DEFAULT_TIMEOUTS } = require('./config');
 
 const APP_PACKAGE = 'app.tekit';
+const INSTALL_USER_ID = '0';
 const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
@@ -496,15 +497,31 @@ async function bootstrapPhase(run, options) {
 
 async function installPhase(run, options) {
     startPhase(run, 'install', options.log);
-    const pathResult = run.adb.shell(['pm', 'path', APP_PACKAGE], QUICK_TIMEOUT_MS);
-    const packagePaths = pathResult.stdout
+    const pathResult = run.adb.shell(['pm', 'path', '--user', INSTALL_USER_ID, APP_PACKAGE], QUICK_TIMEOUT_MS);
+    const basePaths = pathResult.stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => line.startsWith('package:'));
-    if (!pathResult.ok || packagePaths.length === 0) {
+        .filter((line) => line.startsWith('package:'))
+        .map((line) => line.slice('package:'.length))
+        .filter((file) => path.posix.isAbsolute(file) && path.posix.basename(file) === 'base.apk');
+    if (!pathResult.ok || basePaths.length !== 1) {
         throw new InstallerFailure(
-            `${APP_PACKAGE} is not installed after the bootstrap. adb shell pm path output:\n` +
+            `could not identify the installed base APK for ${APP_PACKAGE} (user ${INSTALL_USER_ID}):\n` +
             describeResult(pathResult),
+        );
+    }
+    const [baseApk] = basePaths;
+    const checksum = run.adb.shell(['sha256sum', baseApk], QUICK_TIMEOUT_MS);
+    const installedDigest = /^([\da-f]{64})(?:\s|$)/i.exec(checksum.stdout.trim())?.[1].toLowerCase();
+    if (!checksum.ok || installedDigest === undefined) {
+        throw new InstallerFailure(
+            `could not verify the installed APK contents for ${APP_PACKAGE}:\n${describeResult(checksum)}`,
+        );
+    }
+    if (installedDigest !== run.apkSha256) {
+        throw new InstallerFailure(
+            `the installed APK for ${APP_PACKAGE} differs from the requested APK. ` +
+            `Expected SHA-256 ${run.apkSha256}, found ${installedDigest}.`,
         );
     }
     const dumpResult = run.adb.shell(['dumpsys', 'package', APP_PACKAGE], DUMPSYS_TIMEOUT_MS);
@@ -520,8 +537,8 @@ async function installPhase(run, options) {
     run.versionName = versionName;
     const versionDetail = run.versionCode !== null && run.versionName !== null
         ? `versionName=${run.versionName} versionCode=${run.versionCode}`
-        : `installed at ${packagePaths[0]}`;
-    endPhase(run, 'passed', versionDetail, options.log);
+        : `installed at ${baseApk}`;
+    endPhase(run, 'passed', `${versionDetail}; APK SHA-256 verified for user ${INSTALL_USER_ID}`, options.log);
 }
 
 function findDaemonPid(run) {

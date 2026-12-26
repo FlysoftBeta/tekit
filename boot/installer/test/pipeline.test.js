@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -68,6 +69,8 @@ function createFakeAdb(options = {}) {
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
         install: options.install ?? 'ok',
+        installedDigest: options.installedDigest,
+        hashInstalledApk: options.hashInstalledApk ?? 'ok',
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
@@ -117,12 +120,21 @@ function createFakeAdb(options = {}) {
                         : '  (no matching process)\n',
                 });
             }
-            if (command === 'pm path app.tekit') {
+            if (command === 'pm path --user 0 app.tekit') {
                 return ok({
                     stdout: state.install === 'ok'
                         ? 'package:/data/app/app.tekit/base.apk\n'
                         : '',
                 });
+            }
+            if (command === 'sha256sum /data/app/app.tekit/base.apk') {
+                if (state.hashInstalledApk !== 'ok') {
+                    return failure({ stderr: 'sha256sum: Permission denied' });
+                }
+                const apkFile = calls.push.find(({ dst }) => dst === REMOTE_APK).src;
+                const digest = state.installedDigest ??
+                    crypto.createHash('sha256').update(fs.readFileSync(apkFile)).digest('hex');
+                return ok({ stdout: `${digest}  ${list[1]}\n` });
             }
             if (command === 'dumpsys package app.tekit') {
                 return ok({ stdout: 'versionCode=55 versionName=2.0.0\n' });
@@ -197,6 +209,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(run.daemonPid, 4242);
     assert.equal(run.versionCode, 55);
     assert.equal(run.versionName, '2.0.0');
+    assert.match(run.phases.find(({ name }) => name === 'install').detail, /APK SHA-256 verified for user 0/);
 
     assert.equal(adb.calls.push.length, 2);
     assert.equal(adb.calls.push[0].dst, REMOTE_APK);
@@ -218,6 +231,32 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
         'a successful run reads no logcat');
     assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the run writes no files');
+});
+
+test('fails install verification when an installed package has the same version but different APK bytes', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ installedDigest: 'a'.repeat(64) });
+    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
+
+    const error = await failWith({ config, adb, log: () => {} });
+
+    assert.equal(error.run.failedPhase, 'install');
+    assert.match(error.message, /the installed APK.*differs from the requested APK/);
+    assert.match(error.message, /Expected SHA-256 \w{64}, found a{64}/);
+    assert.equal(error.run.phases.find(({ name }) => name === 'daemon').status, 'skipped');
+    assert.ok(adb.calls.shell.some(({ args }) => args.join(' ') === 'pm path --user 0 app.tekit'));
+});
+
+test('reports an unreadable installed APK as a verification failure', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ hashInstalledApk: 'fail' });
+    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
+
+    const error = await failWith({ config, adb, log: () => {} });
+
+    assert.equal(error.run.failedPhase, 'install');
+    assert.match(error.message, /could not verify the installed APK contents/);
+    assert.match(error.message, /Permission denied/);
 });
 
 test('does not create or pass an appConfig file when the config omits it', async (t) => {

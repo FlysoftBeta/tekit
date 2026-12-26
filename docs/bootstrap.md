@@ -59,8 +59,9 @@ in [`boot/README.md`](../boot/README.md#installer). What the phases rely on:
 - `push` places the APK at `/data/local/tmp/tekit-install.apk` and, with `appConfig`, its exact JSON
   text at `/data/local/tmp/tekit-installer-app-config.json`; both are removed after the bootstrap,
   also when it fails.
-- `bootstrap` runs the device helper below; `install` and `daemon` only observe the result, with
-  `pm path`/`dumpsys package` and `pidof tekit-daemon`.
+- `bootstrap` runs the device helper below. `install` finds the base APK for Android user 0,
+  verifies that its SHA-256 matches the host APK and reads package metadata. The device shell must
+  be able to read the installed APK. `daemon` separately observes whether the daemon process exists.
 - A failed run prints the failed phase, the primary error, the helper output and a filtered logcat
   tail to stderr, exits 1 and writes no file; nothing is pulled from the device.
 

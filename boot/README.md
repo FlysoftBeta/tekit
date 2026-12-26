@@ -93,7 +93,7 @@ directory, and the first existing file wins.
 | `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
 | `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh` and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
-| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | `pm path` lists the package and `dumpsys package` succeeds; the version is recorded when readable |
+| `install` | Finds the base APK for Android user 0, reads its SHA-256 and queries package metadata | The installed base APK matches the input SHA-256; the version is recorded when readable |
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
 | `done` | Records completion | All previous phases passed |
 
