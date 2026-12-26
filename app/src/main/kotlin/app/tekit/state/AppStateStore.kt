@@ -17,6 +17,7 @@ import java.nio.file.StandardCopyOption
 class AppStateStore(
     private val file: File,
     private val backupDir: File = File(file.parentFile, "backup"),
+    private val onQuarantined: (backupName: String, storedVersion: Int?) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
 
@@ -62,59 +63,65 @@ class AppStateStore(
         if (!file.exists()) {
             return AppState()
         }
-        val text =
+        val contents =
             try {
-                file.readText()
+                file.readBytes()
             } catch (e: IOException) {
                 throw IllegalStateException("cannot read app state $file", e)
             }
+        val text = contents.toString(Charsets.UTF_8)
         val oldVersion =
             try {
                 AppStateCodec.versionOf(text)
             } catch (_: IllegalArgumentException) {
-                return quarantine()
+                return quarantine(storedVersion = null)
             }
         val state =
             try {
                 AppStateCodec.decode(text)
             } catch (_: IllegalArgumentException) {
-                return quarantine()
+                return quarantine(storedVersion = oldVersion)
             }
         if (oldVersion < AppStateCodec.CURRENT_VERSION) {
-            moveToBackup(File(backupDir, "app-state.json.v$oldVersion"))
+            val backup = uniqueBackupFile("app-state.json.v$oldVersion")
+            writeAtomically(backup, contents)
             saveLocked(state)
         }
         return state
     }
 
-    private fun saveLocked(state: AppState) {
-        val text = AppStateCodec.encode(state)
+    private fun saveLocked(state: AppState) =
+        writeAtomically(file, AppStateCodec.encode(state).toByteArray(Charsets.UTF_8))
+
+    private fun writeAtomically(target: File, contents: ByteArray) {
         val directory =
-            file.absoluteFile.parentFile
-                ?: throw IllegalStateException("app state $file has no parent directory")
+            target.absoluteFile.parentFile
+                ?: throw IllegalStateException("app state $target has no parent directory")
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw IllegalStateException("cannot create app state directory $directory")
         }
-        val temp = File(directory, "${file.name}.tmp")
+        val temp = File(directory, "${target.name}.tmp")
         try {
             FileOutputStream(temp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
+                out.write(contents)
                 out.fd.sync()
             }
             Files.move(
                 temp.toPath(),
-                file.toPath(),
+                target.toPath(),
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING,
             )
         } catch (e: IOException) {
             temp.delete()
-            throw IllegalStateException("cannot write app state $file", e)
+            throw IllegalStateException("cannot write app state $target", e)
         }
     }
 
-    private fun quarantine(): AppState {
-        moveToBackup(uniqueBackupFile("app-state.json.corrupt-${System.currentTimeMillis()}"))
+    private fun quarantine(storedVersion: Int?): AppState {
+        val backup = uniqueBackupFile("app-state.json.corrupt-${System.currentTimeMillis()}")
+        moveToBackup(backup)
+        onQuarantined(backup.name, storedVersion)
         return AppState()
     }
 

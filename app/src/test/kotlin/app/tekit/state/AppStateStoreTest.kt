@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,15 +53,19 @@ class AppStateStoreTest {
     @Test
     fun corruptFileMovesToBackupAndLoadsDefaults() {
         val file = stateFile()
+        val quarantined = mutableListOf<Pair<String, Int?>>()
         file.writeText("{ this is not json")
 
-        val state = AppStateStore(file).load()
+        val state = AppStateStore(file, onQuarantined = { name, version ->
+            quarantined += name to version
+        }).load()
 
         assertEquals(AppState(), state)
         assertFalse(file.exists())
         val backup = backupFiles().single()
         assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
         assertEquals("{ this is not json", backup.readText())
+        assertEquals(listOf(backup.name to null), quarantined)
     }
 
     @Test
@@ -77,6 +82,23 @@ class AppStateStoreTest {
         val backup = backupFiles().single()
         assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
         assertEquals(5, AppStateCodec.versionOf(backup.readText()))
+    }
+
+    @Test
+    fun upgradeFailureLeavesOriginalAvailableForRetry() {
+        val file = stateFile()
+        val original = """{"version":3,"vpnWanted":false}"""
+        file.writeText(original)
+        assertTrue(File(temp.root, "app-state.json.tmp").mkdir())
+        val store = AppStateStore(file)
+
+        assertThrows(IllegalStateException::class.java) { store.load() }
+        assertEquals(original, file.readText())
+        assertEquals(original, backupFiles().single().readText())
+
+        assertFalse(store.load().vpnWanted)
+        assertEquals(AppStateCodec.CURRENT_VERSION, AppStateCodec.versionOf(file.readText()))
+        assertEquals(2, backupFiles().size)
     }
 
     private fun stateFile(): File = File(temp.root, "app-state.json")

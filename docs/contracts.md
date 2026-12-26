@@ -586,10 +586,11 @@ version with no upgrade step are errors; absent fields take their defaults. The 
 version 1 → 2 (which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`),
 version 2 → 3 (which adds the empty disguise maps; the App selects their first entries) and
 version 3 → 4 (which adds `notHydrated = false`).
-[`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) moves an upgraded
-original to `files/backup/app-state.json.v<old>` before writing the new record, and moves an
-unreadable record to `files/backup/app-state.json.corrupt-<epochMs>` (with a `-<n>` suffix on a name
-clash) and starts from defaults. Writes use a sibling `app-state.json.tmp`, `fsync`, then an atomic
+[`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) copies the original to
+`files/backup/app-state.json.v<old>` before atomically replacing the active record with the
+upgraded state. An unreadable record moves to `files/backup/app-state.json.corrupt-<epochMs>`, and the App
+logs the backup name and envelope version under `TekitState` before loading defaults. Backup names
+use a `-<n>` suffix on collision. Writes use a sibling temporary file, `fsync`, then an atomic
 rename. The store serializes reads, writes and `update {}` with one lock, and `ProductRuntime`
 publishes an immutable snapshot after each write.
 

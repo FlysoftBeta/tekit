@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.app.Application
+import android.util.Log
 import app.tekit.dock.DockController
 import app.tekit.state.AppStateStore
 import java.io.File
@@ -27,7 +28,13 @@ class TekitApplication : Application() {
         val deviceProtected = createDeviceProtectedStorageContext()
         val files = deviceProtected.filesDir
         runtime = ProductRuntime(
-            store = AppStateStore(File(files, "app-state.json")),
+            store = AppStateStore(
+                file = File(files, "app-state.json"),
+                onQuarantined = { backup, version ->
+                    val record = version?.let { "state version $it" } ?: "state with unreadable version"
+                    Log.w("TekitState", "could not load $record; saved it as $backup and loaded defaults")
+                },
+            ),
             appContext = deviceProtected,
             logBufferFile = File(DaemonCommand.SCRIPT_DIR, "logbuffer"),
         )
