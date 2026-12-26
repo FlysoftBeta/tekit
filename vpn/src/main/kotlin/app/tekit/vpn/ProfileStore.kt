@@ -2,11 +2,7 @@ package app.tekit.vpn
 
 import android.content.Context
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /**
  * The mihomo home directory and profile. The VPN service reads them before the user unlocks the
@@ -29,26 +25,10 @@ class ProfileStore(val homeDir: File) {
     }
 
     /** The profile text; the built-in default while the device has none. */
-    fun read(): String = try {
-        Files.newBufferedReader(profileFile.toPath()).use { it.readText() }
-    } catch (_: NoSuchFileException) {
-        DEFAULT_PROFILE
-    }
+    fun read(): String = profileFile.readTextIfPresent() ?: DEFAULT_PROFILE
 
     /** Replaces the profile in one atomic rename, so mihomo never reads a half-written file. */
-    fun write(profile: String) {
-        Files.createDirectories(homeDir.toPath())
-        val temporary = Files.createTempFile(homeDir.toPath(), "$PROFILE.", ".tmp")
-        try {
-            FileOutputStream(temporary.toFile()).use { output ->
-                output.write(profile.toByteArray())
-                output.fd.sync()
-            }
-            Files.move(temporary, profileFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temporary)
-        }
-    }
+    fun write(profile: String) = profileFile.writeAtomically(profile)
 
     companion object {
         const val PROFILE = "profile.yaml"
