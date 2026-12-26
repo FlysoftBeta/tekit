@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import app.tekit.client.DaemonPresence
 import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread

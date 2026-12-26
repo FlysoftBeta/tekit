@@ -54,10 +54,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationController
 import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
-import app.tekit.InstallPackages
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.UpdatePackage
+import app.tekit.install.InstallPackages
+import app.tekit.update.UpdatePackage
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay

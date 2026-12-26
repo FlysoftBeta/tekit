@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.util.Log
+import app.tekit.client.DaemonCommand
 import java.io.File
 import java.io.IOException
 

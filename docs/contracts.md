@@ -74,7 +74,7 @@ process-kill operation.
 ## Boot network passthrough
 
 The boot-network API client uses the private passthrough
-([`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/BootNetworkRelay.kt)): `POST` of a
+([`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/network/BootNetworkRelay.kt)): `POST` of a
 [`BootPassthroughRequest`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) frame to
 `NETWORK_PASSTHROUGH_URL`, answered with a `BootPassthroughResponse`:
 
@@ -450,7 +450,7 @@ GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status
 
 `boot/rewriter` serves it on `listen.privatePort` (default `44752`); other paths on that listener
 are 404 and other methods 405. The device-side
-[`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt) trusts only the combined
+[`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/network/BootNetworkProbe.kt) trusts only the combined
 `iflytek.pem` certificate compiled into the build. An unreachable host is `Disconnected`; a
 different certificate, a non-200 answer or a body that does not match the three fields is
 `Uncertain`; only a matching body is `Connected`.
@@ -613,6 +613,6 @@ compiled into the APK the daemon was started from, not the attached App's versio
 | Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` (`buildConfigField`) |
 
 A release bumps the two App fields and the two daemon fields together.
-[`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares
+[`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/client/DaemonVersionCheck.kt) compares
 `HelloResult.daemonVersionCode` with the App's code: older permits one `system.restart`, newer is
 reported and never restarted, equal runs the handshake steps.

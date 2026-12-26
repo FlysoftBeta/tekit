@@ -40,10 +40,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.tekit.ApiClient
 import app.tekit.R
-import app.tekit.SystemApp
-import app.tekit.SystemAppStatus
+import app.tekit.catalog.SystemApp
+import app.tekit.catalog.SystemAppStatus
+import app.tekit.network.ApiClient
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

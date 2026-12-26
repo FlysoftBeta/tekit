@@ -28,7 +28,7 @@ Host-side boot and release tooling (`boot/installer`, `boot/hydrate`, `boot/rewr
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
 class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or `hydrate`; all build the
 same runtime, and a missing argument means `daemon`. The App's activation command always sends `boot`
-([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the update/restart path
+([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt)); the update/restart path
 spawns `daemon`; the boot hydrate command submits `hydrate`. A `hydrate` start forwards its request
 to a running holder of the same or newer build through the instance lock and exits; it takes the
 instance when the holder is older or reports no version.
@@ -125,6 +125,10 @@ rewriter -> okhttp (api), protocol
 | [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
 | [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
 | [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer, hydrate and rewriter, `tools/release/package.js` |
+
+In the App, `catalog` owns catalogue mapping and synchronization, `install` owns package
+selection and install UI state, `network` owns OEM requests and transport, and `update` owns
+update package parsing and self-update recovery.
 
 ## App ↔ daemon bridge
 
@@ -407,15 +411,15 @@ the App's file picker starts it, and other apps reach it through its `VIEW` filt
 so it only inspects the file; the install starts when the user confirms. A failed install keeps the
 prepared files and can be repeated from the same card.
 
-[`InstallPackages`](../app/src/main/kotlin/app/tekit/InstallPackage.kt) prepares the file in
+[`InstallPackages`](../app/src/main/kotlin/app/tekit/install/InstallPackage.kt) prepares the file in
 `cache/install/<uuid>/`. The format is recognised from the content: a zip with `AndroidManifest.xml`
 at its root is an APK, a zip with APK entries is a bundle (APKS from SAI or bundletool, APKM, XAPK).
 An encrypted APKM is not a zip and is refused. A split is identified by the `package` and `split`
-attributes of its binary manifest ([`ApkManifest`](../app/src/main/kotlin/app/tekit/ApkManifest.kt)),
+attributes of its binary manifest ([`ApkManifest`](../app/src/main/kotlin/app/tekit/install/ApkManifest.kt)),
 not by its file name. A bundle without a supported ABI, with several bases or with several packages
 is refused.
 
-[`SplitSelection`](../app/src/main/kotlin/app/tekit/SplitSelection.kt) sorts the splits into features,
+[`SplitSelection`](../app/src/main/kotlin/app/tekit/install/SplitSelection.kt) sorts the splits into features,
 ABIs, densities, languages and others, and builds the `SplitPlan` the user can change. Its defaults
 are:
 
@@ -434,7 +438,7 @@ The base is read with the App's `PackageManager` and must not be `app.tekit`; it
 positive version and a signing certificate. Directories a killed process left behind are deleted after
 24 hours.
 
-[`ManagedApps.install`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) builds an `MdmRow` from the
+[`ManagedApps.install`](../app/src/main/kotlin/app/tekit/install/ManagedApps.kt) builds an `MdmRow` from the
 base APK (`appId=0`, label as name, empty download URL, type 0, rating 0). Before the call it persists
 the package into `mdmScope`, writes an `InstallClaim` and adds the package to `PendingInstalls`; the
 VPN snapshot is refreshed so the rewriter hides it.
@@ -456,7 +460,7 @@ whose request may have executed keeps the claim for reconcile. A failed row writ
 install, so its claim is dropped.
 
 `mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
-mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) calls them in
+mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/install/ManagedApps.kt) calls them in
 that order and clears `managedApps`, `mdmScope` and `installClaims` only after both succeed. An
 already absent package is success. `app.tekit` is rejected by both: self removal belongs to self
 update and teardown.
@@ -465,11 +469,11 @@ update and teardown.
 
 The `系统应用` tab reads the catalogue with `mdm.apps`: the daemon folds `APP_INFO` to one row per
 package, pairs each row with the installed version PackageManager reports and skips `app.tekit`.
-[`SystemApps`](../app/src/main/kotlin/app/tekit/SystemApps.kt) drops packages in `managedApps` or
+[`SystemApps`](../app/src/main/kotlin/app/tekit/catalog/SystemApps.kt) drops packages in `managedApps` or
 `mdmScope`, so the tab and `我的应用` are disjoint.
 
 A system-app install downloads `DOWNLOAD_URL` through
-[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt), verifies size/md5 and the APK's package,
+[`ApiClient`](../app/src/main/kotlin/app/tekit/network/ApiClient.kt), verifies size/md5 and the APK's package,
 version and signer, then writes the row with `mdm.rowWrite` and installs with `mdm.install`. It does
 not write `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` or `PendingInstalls`, so the
 package stays out of tekit's management and hidden-app sets. A system-app uninstall calls only
@@ -479,7 +483,7 @@ installed again. Catalogue rows are the store, not installation records.
 ### Self update
 
 Self update accepts only the composite release package.
-[`UpdatePackage`](../app/src/main/kotlin/app/tekit/UpdatePackage.kt) accepts the whole
+[`UpdatePackage`](../app/src/main/kotlin/app/tekit/update/UpdatePackage.kt) accepts the whole
 `tekit-<versionName>-<versionCode>.tar.zst` or its volumes (`*.tar.zst.00`, `.01`, ...). The first
 selection must be the whole archive or `.00`; when the zstd stream crosses a volume boundary the
 App asks the user to pick volume 2, 3, ... and reads only that file. The picked files are
@@ -487,7 +491,7 @@ concatenated through `VolumeInputStream`, the zstd frames are decoded, and only
 `tekit/update/tekit.apk` is extracted from the tar; `boot/`, `cert/`, `README.txt`, `SHA256SUMS`
 and directories are ignored, unsafe entry paths are rejected, and the APK is capped at 512 MiB.
 
-[`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) accepts only `app.tekit`, requires a
+[`SelfUpdate`](../app/src/main/kotlin/app/tekit/update/SelfUpdate.kt) accepts only `app.tekit`, requires a
 version not lower than the installed one and the same signing certificate, copies the extracted APK
 to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
 read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. Before the
@@ -569,7 +573,7 @@ not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when i
 `mdm.appListApply` and teardown; the provider remains authoritative.
 
 `app.tekit` and every managed/scope package are the same kind of owner on the App side
-([`OwnedApps`](../app/src/main/kotlin/app/tekit/OwnedApps.kt)). Each owner has a base row (self from
+([`OwnedApps`](../app/src/main/kotlin/app/tekit/catalog/OwnedApps.kt)). Each owner has a base row (self from
 the installed APK and fixed self metadata, managed apps from their APK) plus a stable disguise
 target package in `app-state.json`. `NAME`/`ICON` are cached when that target is selected and are
 not refreshed afterwards. The App sends rows through `mdm.ownedWrite`; `TYPE` is always `2`. When a
@@ -595,12 +599,12 @@ claims`. After that the App syncs its owner rows and repeats the self row/instal
 write. Reconcile is scope-limited; the explicit application-list update is not.
 
 The App-side application list
-([`AppListSync`](../app/src/main/kotlin/app/tekit/AppListSync.kt),
-[`MdmApi`](../app/src/main/kotlin/app/tekit/MdmApi.kt),
-[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt),
-[`AppListDecoder`](../app/src/main/kotlin/app/tekit/AppListDecoder.kt)) reads the OEM login via
+([`AppListSync`](../app/src/main/kotlin/app/tekit/catalog/AppListSync.kt),
+[`MdmApi`](../app/src/main/kotlin/app/tekit/network/MdmApi.kt),
+[`ApiClient`](../app/src/main/kotlin/app/tekit/network/ApiClient.kt),
+[`AppListDecoder`](../app/src/main/kotlin/app/tekit/catalog/AppListDecoder.kt)) reads the OEM login via
 `ifly.login`, builds the signed V7 form request, and sends it through
-[`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/BootNetworkRelay.kt) when the boot network is
+[`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/network/BootNetworkRelay.kt) when the boot network is
 present. The relay sends the request over the pinned private TLS listener to the boot host's
 passthrough, which forwards it to `api.changyan.com` over verified HTTPS and returns the origin
 response; this avoids the public rewriter's deliberate V7 403. Without a boot network `ApiClient`
@@ -668,7 +672,7 @@ pushes the off policy, runs the one-shot `vpn.restore` op, and stops the service
 reports no failed item; a failure pushes the enabled policy back and leaves the switch on.
 
 Turning the switch off opens a warning with a coloured Boot Network line and a 10 s confirmation
-countdown. [`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt) reads the boot
+countdown. [`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/network/BootNetworkProbe.kt) reads the boot
 host's private status over TLS with the rewriter certificate pinned, so it distinguishes a verified
 boot network, a clearly unreachable one and an uncertain answer. The confirm is enabled only for the
 verified state after the countdown and with a live daemon.

@@ -2,6 +2,7 @@ package app.tekit
 
 import android.app.Application
 import android.util.Log
+import app.tekit.client.DaemonCommand
 import app.tekit.dock.DockController
 import app.tekit.state.AppStateStore
 import java.io.File

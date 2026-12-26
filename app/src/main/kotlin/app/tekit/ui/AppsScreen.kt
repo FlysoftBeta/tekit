@@ -31,7 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.SystemApp
+import app.tekit.catalog.SystemApp
 import app.tekit.state.AppConfig
 
 /**

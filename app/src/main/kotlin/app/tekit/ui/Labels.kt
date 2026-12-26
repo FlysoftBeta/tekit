@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.SystemApp
+import app.tekit.catalog.SystemApp
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogPreset
 import app.tekit.logs.LogReason

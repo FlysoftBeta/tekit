@@ -64,12 +64,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import app.tekit.InstallFacts
-import app.tekit.InstallUiState
-import app.tekit.PackageVersion
 import app.tekit.R
-import app.tekit.Split
-import app.tekit.SplitKind
+import app.tekit.install.InstallFacts
+import app.tekit.install.InstallUiState
+import app.tekit.install.PackageVersion
+import app.tekit.install.Split
+import app.tekit.install.SplitKind
 import java.util.Locale
 
 /**

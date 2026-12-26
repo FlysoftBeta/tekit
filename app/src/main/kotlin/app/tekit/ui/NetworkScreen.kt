@@ -16,9 +16,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import app.tekit.BootNetworkProbe
-import app.tekit.BootNetworkState
 import app.tekit.R
+import app.tekit.network.BootNetworkProbe
+import app.tekit.network.BootNetworkState
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.KernelReloadState

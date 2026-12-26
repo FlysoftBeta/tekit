@@ -12,9 +12,8 @@ import androidx.compose.runtime.setValue
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.SystemApp
-import app.tekit.SystemApps
-import app.tekit.VolumeRequest
+import app.tekit.catalog.SystemApp
+import app.tekit.catalog.SystemApps
 import app.tekit.logs.LogContentProvider
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
@@ -27,6 +26,7 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
+import app.tekit.update.VolumeRequest
 import app.tekit.vpn.LocalAdminController
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState

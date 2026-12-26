@@ -24,6 +24,7 @@ import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
+import app.tekit.client.DaemonCommand
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.IOException
