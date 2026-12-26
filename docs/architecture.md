@@ -49,7 +49,7 @@ instance when the holder is older or reports no version.
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` attach and
    applies the default policy until the App pushes `system.policy`. While `HYDRATING` it records
-   the App's policy but runs no pass until `system.hydrateComplete`.
+   the App's policy and runs its first pass when hydration completes.
 
 The daemon has no boot service and no root; the App's activation, the boot hydrate command and the
 daemon's own update/restart path are its starts.
@@ -217,8 +217,10 @@ latest one and falls back to the survivor when that one exits.
 
 ## Dehydrate and hydrate
 
-`system.dehydrate` suspends tekit without uninstalling it. The App persists `notHydrated = true`
-before sending the request. The daemon pauses Ensure, resets the App policy, and then:
+`system.dehydrate` suspends tekit. The App persists `notHydrated = true` before sending its plan to
+the attached daemon. The reply acknowledges the transition and lists cleanup failures; a missing
+reply leaves the App observing the daemon's lifecycle state. The daemon pauses Ensure, resets the
+App policy, and then:
 
 1. Releases tekit's system associations through the shared restore primitives: accessibility,
    always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
@@ -238,13 +240,12 @@ from its own state and the installed packages during hydration.
 
 The daemon keeps the package binder from the last App attachment across detach. A hydrate request
 to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tekit and launches the
-App; the daemon enters `HYDRATING`. The App then pushes its normal policy and restores its owned
-MDM rows, asks the daemon to unhide the other packages with `system.hydrateApps`, and calls
-`system.hydrateComplete`. The daemon then starts Ensure with the App's policy. The App's state is
-the source of truth for this part: it decides the policy, the owned rows and the package list, and
-Ensure starts only after its completion request. A managed package is not unhidden before its own
-provider row is restored: `system.hydrateApps` verifies the row in the provider. `app.tekit` is
-registered before it is unhidden.
+App; the daemon enters `HYDRATING`. The App pushes its normal policy, restores its owned MDM rows
+and submits the package list to the same daemon in `system.hydrateApply`. During that exclusive
+call the daemon checks the catalogue, restores package visibility, and completes hydration and
+resumes Ensure when all items succeed. The App clears its suspension after completion is confirmed
+by that daemon. The two-step `system.hydrateApps` and `system.hydrateComplete` contract serves
+peers without `system.hydrateApply`.
 
 When no daemon survives, the boot hydrate helper has already written tekit's self row and install
 whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
@@ -453,11 +454,13 @@ target version. It returns the version PackageManager actually reports; when tha
 requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
 daemon timeout (300 s default) plus 30 s.
 
-On success the App adds the package to `managedApps` and drops the claim and pending entry, then
-writes the bundle's `.obb` entries to `Android/obb/<package>`; a failed write is reported but leaves
-the package installed and managed. A definite failure drops the claim but keeps `mdmScope`; a failure
-whose request may have executed keeps the claim for reconcile. A failed row write happens before the
-install, so its claim is dropped.
+The claim must be durable before the App sends the request. An open claim for the same package is
+settled against PackageManager before another install can claim it. After the daemon confirms the
+install, the App persists `managedApps` and clears the claim in one state write, then writes the
+bundle's `.obb` entries to `Android/obb/<package>`. A state write failure preserves the claim. An
+OBB failure reports an installed package with incomplete data. A definite failure before the APK
+install drops the claim and keeps `mdmScope`. An uncertain result or an invalid install reply keeps
+the claim for reconcile.
 
 `mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
 mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/install/ManagedApps.kt) calls them in
@@ -509,7 +512,7 @@ daemon is never restarted.
 
 ### Teardown
 
-`teardown` runs under the exclusive gate and executes, in order:
+`teardown.execute` runs the App's plan under the exclusive gate in this order:
 
 1. `uninstall_apps`: uninstall `managedApps`; an absent package counts as success.
 2. `mdm_rows`: delete catalogue rows of `managedApps + mdmPackages`.
@@ -520,17 +523,20 @@ daemon is never restarted.
    dialog, remove tekit, the engineering mode and the always-run entries from the persistent-app list, restore the VPN AppOps, and
    cancel an open density trial.
 5. `uninstall_self`: when this step is selected and every executed step succeeded, remove tekit's
-   row and whitelist, then schedule the self-uninstall 1 s after the reply.
+   row and whitelist, then wait for the self-uninstall. A failed uninstall reply is checked against
+   PackageManager before the daemon reports the result.
 
-A failure keeps tekit installed, re-asserts its self row and whitelist, restarts Ensure and returns
-the per-step failures.
+A cleanup failure returns the per-step failures, re-asserts tekit's registration and restarts
+Ensure. An unconfirmed self-uninstall reports the uninstall and any verification or registration
+failures before the daemon exits. The App reports a lost RPC result as awaiting confirmation.
+The compatibility method `teardown` acknowledges scheduled self-removal about one second before
+the daemon attempts it.
 
 Without a daemon, the App still opens the same plan: the daemon steps are shown greyed with `Daemon
 未连接`, and the available path asks the system uninstaller for each managed package, then for
 `app.tekit` itself. This partial uninstall cannot restore system settings or MDM state, and the plan
 says so. The system and MDM-policy steps use the same `SystemAssociationRestore`,
-`MdmPolicyCleanup` and `VpnRestore` primitives as dehydrate; only teardown uninstalls packages and
-schedules its self-uninstall.
+`MdmPolicyCleanup` and `VpnRestore` primitives as dehydrate. Teardown also uninstalls packages.
 
 ## Ensure
 
@@ -539,8 +545,8 @@ over all ensurers under one lock, immediately on `system.policy`/`system.repair`
 Before the App's first policy it uses the default policy (`usbDebugging=false`,
 `allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=false`, `alwaysRunApps=[]`); the App is
 attached and pushes its desired state immediately. It runs only while the daemon is `HYDRATED`.
-During `HYDRATING`, `system.policy` records the App's policy without applying it; Ensure starts at
-`system.hydrateComplete`. Ensure stays stopped while dehydrating and dehydrated.
+During `HYDRATING`, `system.policy` records the App's policy for Ensure to apply at hydration
+completion. Ensure stays stopped while dehydrating and dehydrated.
 Each ensurer owns one setting and never touches another ensurer's key:
 
 | Ensurer | Write |

@@ -1,6 +1,34 @@
 package app.tekit.install
 
+import app.tekit.protocol.describe
+import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
+import kotlinx.coroutines.CancellationException
+
+/** Records an install intent. An open claim must first be settled against PackageManager. */
+internal fun AppState.beginInstall(claim: InstallClaim): AppState {
+    if (installClaims.any { it.packageName == claim.packageName }) {
+        throw InstallPackageException("${claim.packageName} 上次的安装结果待核对，请刷新应用状态后再试")
+    }
+    return copy(
+        mdmScope = if (claim.packageName in mdmScope) mdmScope else mdmScope + claim.packageName,
+        installClaims = installClaims + claim,
+    )
+}
+
+/** Reports an App-side write failure separately from the daemon's confirmed install. */
+internal fun saveInstalledResult(label: String, save: () -> Unit) {
+    try {
+        save()
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (failure: Exception) {
+        throw InstallPackageException(
+            "$label 的 APK 已安装，应用状态保存失败，安装记录待核对：${failure.describe()}",
+            failure,
+        )
+    }
+}
 
 /** What the PackageManager knows about one claimed package. */
 internal sealed interface ClaimedPackage {

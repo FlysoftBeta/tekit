@@ -99,4 +99,19 @@ internal class TeardownReport {
         }
         record(step, RpcError(ErrorCode.INTERNAL, "could not $what: ${failure.describe()}"))
     }
+
+    /** A package confirmed absent satisfies self-removal even if the uninstall reply failed. */
+    fun verifySelfRemoval(uninstallFailure: Exception, isAbsent: () -> Boolean): Boolean {
+        val absent = try {
+            isAbsent()
+        } catch (verificationFailure: Exception) {
+            record(TeardownStep.UNINSTALL_SELF, "uninstall tekit", uninstallFailure)
+            record(TeardownStep.UNINSTALL_SELF, "verify that tekit is absent", verificationFailure)
+            return false
+        }
+        if (!absent) {
+            record(TeardownStep.UNINSTALL_SELF, "uninstall tekit", uninstallFailure)
+        }
+        return absent
+    }
 }

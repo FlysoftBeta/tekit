@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.RemoteException
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.util.concurrent.CountDownLatch
@@ -91,7 +92,7 @@ internal class Packages(private val manager: IPackageManager) {
             )
         }
         val finished = try {
-            latch.await(UNINSTALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            latch.await(Methods.PACKAGE_UNINSTALL_WAIT_MS, TimeUnit.MILLISECONDS)
         } catch (failure: InterruptedException) {
             Thread.currentThread().interrupt()
             false
@@ -244,7 +245,6 @@ internal class Packages(private val manager: IPackageManager) {
 
     private companion object {
         const val CALLING_PACKAGE = "android"
-        const val UNINSTALL_TIMEOUT_SECONDS = 60L
     }
 }
 

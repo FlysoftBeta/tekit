@@ -1,6 +1,7 @@
 package app.tekit.catalog
 
 import app.tekit.ProductRuntime
+import app.tekit.bridge.IDaemonService
 import app.tekit.install.ManagedApps
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -41,10 +42,21 @@ internal object OwnedApps {
      * owner row is written again from its base (self from the App APK, managed packages from their
      * installed APK) instead of only the rows whose mapping changed.
      */
-    suspend fun ensure(runtime: ProductRuntime, rewriteAll: Boolean = false): Unit = lock.withLock {
+    suspend fun ensure(
+        runtime: ProductRuntime,
+        rewriteAll: Boolean = false,
+        expectedDaemon: IDaemonService? = null,
+    ): Unit = lock.withLock {
         val self = selfBaseRow(runtime)
-        syncLocked(runtime, self, emptyMap(), refresh = rewriteAll, rewriteAll = rewriteAll)
-        writeSelfLocked(runtime, self, whitelist = true, refresh = true)
+        syncLocked(
+            runtime,
+            self,
+            emptyMap(),
+            refresh = rewriteAll,
+            rewriteAll = rewriteAll,
+            expectedDaemon = expectedDaemon,
+        )
+        writeSelfLocked(runtime, self, whitelist = true, refresh = true, expectedDaemon = expectedDaemon)
     }
 
     /** Repeats only the mapping repair; used after a catalogue sync removed target rows. */
@@ -108,10 +120,11 @@ internal object OwnedApps {
         baseOverrides: Map<String, MdmRow>,
         refresh: Boolean = false,
         rewriteAll: Boolean = false,
+        expectedDaemon: IDaemonService? = null,
     ): Map<String, MdmDisguiseAssignment> {
         val state = runtime.state
         val owners = ownerPackages(state)
-        val catalogue = catalogue(runtime)
+        val catalogue = catalogue(runtime, expectedDaemon)
         val bases = baseRows(runtime, owners, self, catalogue) + baseOverrides
         val mapping = computePlan(
             current = state.mdmDisguises,
@@ -122,7 +135,7 @@ internal object OwnedApps {
             bases = bases,
         )
         persistMappings(runtime, mapping)
-        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh, rewriteAll)
+        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh, rewriteAll, expectedDaemon)
         return mapping.assignments
     }
 
@@ -184,6 +197,7 @@ internal object OwnedApps {
         bases: Map<String, MdmRow>,
         refresh: Boolean = false,
         rewriteAll: Boolean = false,
+        expectedDaemon: IDaemonService? = null,
     ) {
         val writable =
             if (rewriteAll) {
@@ -199,7 +213,7 @@ internal object OwnedApps {
             val assignment = plan.assignments.getValue(owner)
             MdmDisguise.apply(bases.getValue(owner), assignment.name, assignment.iconUrl)
         }
-        writeOwned(runtime, rows, whitelist = false, refresh = refresh)
+        writeOwned(runtime, rows, whitelist = false, refresh = refresh, expectedDaemon = expectedDaemon)
         runtime.persistState { state ->
             state.copy(
                 mdmDisguisePending = state.mdmDisguisePending.filterNot { it in ordered },
@@ -246,11 +260,12 @@ internal object OwnedApps {
         base: MdmRow,
         whitelist: Boolean,
         refresh: Boolean,
+        expectedDaemon: IDaemonService? = null,
     ) {
         val assignment = runtime.state.mdmDisguises[SELF]
             ?: MdmDisguiseAssignment("", base.name, base.iconUrl)
         val row = MdmDisguise.apply(base, assignment.name, assignment.iconUrl)
-        writeOwned(runtime, listOf(row), whitelist, refresh)
+        writeOwned(runtime, listOf(row), whitelist, refresh, expectedDaemon)
     }
 
     private suspend fun writeOwnerRowLocked(runtime: ProductRuntime, baseRow: MdmRow): MdmRow {
@@ -269,6 +284,7 @@ internal object OwnedApps {
         rows: List<MdmRow>,
         whitelist: Boolean,
         refresh: Boolean,
+        expectedDaemon: IDaemonService? = null,
     ) {
         if (rows.isEmpty()) {
             return
@@ -276,11 +292,12 @@ internal object OwnedApps {
         runtime.daemonClient.call(
             Methods.MdmOwnedWrite,
             OwnedRowWriteParams(rows = rows, whitelist = whitelist, refresh = refresh),
+            expectedDaemon = expectedDaemon,
         )
     }
 
-    private suspend fun catalogue(runtime: ProductRuntime): List<MdmRow> =
-        runtime.daemonClient.call(Methods.MdmApps, Unit).apps.map { it.row }
+    private suspend fun catalogue(runtime: ProductRuntime, expectedDaemon: IDaemonService? = null): List<MdmRow> =
+        runtime.daemonClient.call(Methods.MdmApps, Unit, expectedDaemon = expectedDaemon).apps.map { it.row }
 
     private fun ownerPackages(state: AppState): Set<String> =
         (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName } + SELF)

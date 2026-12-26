@@ -12,20 +12,47 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * The two hydration methods the attached App drives: unhide the managed packages with the App's
- * current package service, then finish hydration once the App has pushed its normal policy.
+ * Applies the App's managed-package plan and completes hydration in one exclusive RPC. The
+ * separate restore and completion methods also serve peers using the two-step handshake.
  */
 internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemHydrateApps) { params -> hydrateApps(params) }
         on(Methods.SystemHydrateComplete) { hydrateComplete() }
+        on(Methods.SystemHydrateApply) { plan -> applyHydration(plan) }
+    }
+
+    private fun applyHydration(plan: HydrateAppsParams): HydrateAppsResult {
+        val session = requireAttached()
+        requireHydrating(Methods.SystemHydrateApply.name)
+        requirePolicy()
+        val targets = managedPackages(plan)
+        return managedRestore(session).apply(targets) {
+            requireCurrentSession(session)
+            hydrateComplete()
+        }
     }
 
     private fun hydrateApps(params: HydrateAppsParams): HydrateAppsResult {
-        val session = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        val session = requireAttached()
         requireHydrating(Methods.SystemHydrateApps.name)
+        return managedRestore(session).restore(managedPackages(params))
+    }
+
+    private fun managedRestore(session: AppSession): HydrationPackageRestore {
         val packages = Packages(session.packageManager)
+        return HydrationPackageRestore(
+            hasRow = { runtime.mdmCatalog.queryByPackage(it) != null },
+            restoreVisibility = { packageName ->
+                requireCurrentSession(session)
+                if (packages.isApplicationHidden(packageName)) {
+                    packages.setApplicationHidden(packageName, false)
+                }
+            },
+        )
+    }
+
+    private fun managedPackages(params: HydrateAppsParams): List<String> {
         val targets = lifecyclePackages(params.apps)
         if (Endpoints.APP_PACKAGE in targets) {
             throw RpcException(
@@ -33,43 +60,13 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
                 "app.tekit is hydrated by the daemon and is not part of hydrateApps",
             )
         }
-        val report = LifecycleReport()
-        for (packageName in targets) {
-            try {
-                // The provider row is what mdmservice matches. A package must not become visible
-                // before its own row is restored.
-                if (runtime.mdmCatalog.queryByPackage(packageName) == null) {
-                    report.record(
-                        "hydrate_apps",
-                        "unhide $packageName",
-                        RpcException(
-                            ErrorCode.NOT_FOUND,
-                            "the catalogue has no row for $packageName",
-                        ),
-                    )
-                    continue
-                }
-                if (!packages.isApplicationHidden(packageName)) {
-                    continue
-                }
-                packages.setApplicationHidden(packageName, false)
-            } catch (failure: Exception) {
-                report.record("hydrate_apps", "unhide $packageName", failure)
-            }
-        }
-        return HydrateAppsResult(report.failures)
+        return targets
     }
 
     private fun hydrateComplete() {
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        requireAttached()
         requireHydrating(Methods.SystemHydrateComplete.name)
-        val engine = runtime.ensureEngine
-        if (engine == null || engine.currentPolicy() == null) {
-            throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the App must push its policy before completing hydration",
-            )
-        }
+        requirePolicy()
         if (!runtime.hydration.complete()) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
@@ -78,6 +75,24 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         }
         runtime.resumeEnsureAfterHydration()
         Log.i(TAG, "hydration completed with the App's policy")
+    }
+
+    private fun requireAttached(): AppSession =
+        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+
+    private fun requireCurrentSession(session: AppSession) {
+        if (runtime.session !== session) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the attached App session changed")
+        }
+    }
+
+    private fun requirePolicy() {
+        if (runtime.ensureEngine?.currentPolicy() == null) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the App must push its policy before completing hydration",
+            )
+        }
     }
 
     private fun requireHydrating(method: String) {
@@ -92,5 +107,45 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
 
     private companion object {
         const val TAG = "tekit-daemon-hydration"
+    }
+}
+
+/** Checks the proposed package set, then restores each item with its row still present. */
+internal class HydrationPackageRestore(
+    private val hasRow: (String) -> Boolean,
+    private val restoreVisibility: (String) -> Unit,
+) {
+    fun apply(targets: List<String>, complete: () -> Unit): HydrateAppsResult {
+        val report = LifecycleReport()
+        for (packageName in targets) {
+            try {
+                requireRow(packageName)
+            } catch (failure: Exception) {
+                report.record("hydrate_catalogue", "check the row for $packageName", failure)
+            }
+        }
+        if (!report.succeeded) return HydrateAppsResult(report.failures)
+        val result = restore(targets)
+        if (result.failures.isEmpty()) complete()
+        return result
+    }
+
+    fun restore(targets: List<String>): HydrateAppsResult {
+        val report = LifecycleReport()
+        for (packageName in targets) {
+            try {
+                requireRow(packageName)
+                restoreVisibility(packageName)
+            } catch (failure: Exception) {
+                report.record("hydrate_apps", "unhide $packageName", failure)
+            }
+        }
+        return HydrateAppsResult(report.failures)
+    }
+
+    private fun requireRow(packageName: String) {
+        if (!hasRow(packageName)) {
+            throw RpcException(ErrorCode.NOT_FOUND, "the catalogue has no row for $packageName")
+        }
     }
 }

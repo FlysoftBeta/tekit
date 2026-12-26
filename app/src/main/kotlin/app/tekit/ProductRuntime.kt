@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Environment
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -16,7 +17,9 @@ import app.tekit.client.DaemonVersionCheck
 import app.tekit.client.DaemonVersionRelation
 import app.tekit.install.ClaimedPackage
 import app.tekit.install.InstallClaimSettlement
+import app.tekit.install.InstallPackageException
 import app.tekit.install.ManagedApps
+import app.tekit.install.PackageOperations
 import app.tekit.install.PendingInstalls
 import app.tekit.install.PreparedInstall
 import app.tekit.logs.LogBuffer
@@ -28,6 +31,8 @@ import app.tekit.logs.LogLines
 import app.tekit.logs.LogSession
 import app.tekit.logs.LogView
 import app.tekit.logs.LogViewBuilder
+import app.tekit.maintenance.TeardownExecution
+import app.tekit.maintenance.executeTeardown
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
@@ -40,6 +45,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.HydrateAppsParams
+import app.tekit.protocol.HydrateAppsResult
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.HydrationStatus
 import app.tekit.protocol.IflyLoginState
@@ -51,7 +57,6 @@ import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.TeardownParams
-import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
@@ -172,8 +177,8 @@ class ProductRuntime(
     /** The hello/status pair of one handshake, taken before the version decision. */
     private data class HandshakeReply(val hello: HelloResult, val status: DaemonStatus)
 
-    /** How far the App's hydrate completion request got before the reply arrived. */
-    private enum class HydrationCompletion { NONE, REQUESTED, ACKNOWLEDGED }
+    /** An unresolved request, with no peer identity when the intent was read from disk. */
+    private class UnconfirmedDehydrate(val daemon: IDaemonService?)
 
     /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
@@ -216,20 +221,18 @@ class ProductRuntime(
     private var dehydrateRequested = false
 
     /**
-     * The hydration completion phase. A request that was sent but whose reply was lost still lets
-     * the observer clear the flag when the daemon reports HYDRATED.
+     * Peer that received a completion request. A lost reply can be settled by a HYDRATED
+     * observation from that peer.
      */
     @Volatile
-    private var hydrationCompletion = HydrationCompletion.NONE
+    private var hydrateCompletionPeer: IDaemonService? = null
 
     /**
-     * The persisted notHydrated value observed when this process started. It proves that no
-     * dehydrate request of this process can still be in flight, so a repeated observation of a
-     * HYDRATED daemon may reconcile this stale process-start state. A dehydrate started later in
-     * this process clears it.
+     * Allows a stable HYDRATED observation to settle a suspension intent whose dehydrate receipt
+     * is unknown after a failed call or an App restart.
      */
     @Volatile
-    private var startupNotHydrated = false
+    private var unconfirmedDehydrate: UnconfirmedDehydrate? = null
 
     @Volatile
     private var stateLoaded = false
@@ -354,7 +357,7 @@ class ProductRuntime(
                 AppState()
             }
             vpnWanted = loaded.vpnWanted
-            startupNotHydrated = loaded.notHydrated
+            unconfirmedDehydrate = if (loaded.notHydrated) UnconfirmedDehydrate(daemon = null) else null
             try {
                 synchronized(publishLock) {
                     snapshot = Snapshot(
@@ -1112,6 +1115,9 @@ class ProductRuntime(
             row
         } catch (failure: CancellationException) {
             throw failure
+        } catch (failure: InstallPackageException) {
+            setInstallMessage(failure.message ?: failure.describe())
+            throw failure
         } catch (failure: Exception) {
             setInstallMessage("安装失败：${failure.describe()}")
             throw failure
@@ -1171,22 +1177,35 @@ class ProductRuntime(
      * The daemon removes tekit itself after a successful reply, so the caller must tell the user
      * that tekit is being removed *before* calling this; the process may die afterwards.
      */
-    suspend fun teardown(): TeardownResult {
-        requireDaemon()
-        openLogs?.collector?.stop()
-        setTeardownMessage("正在卸载…")
-        return try {
-            ActivationAttempts.mark(appContext)
-            val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
-            setTeardownMessage(teardownMessage(result))
-            result
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            setTeardownMessage("卸载失败：${failure.describe()}")
-            throw failure
+    internal suspend fun teardown(): TeardownExecution =
+        PackageOperations.withLock {
+            requireDaemon()
+            val daemon = DaemonRegistry.daemon()
+                ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
+            val plan = TeardownRequest.params(snapshot.state)
+            openLogs?.collector?.stop()
+            setTeardownMessage("正在卸载…")
+            try {
+                ActivationAttempts.mark(appContext)
+                val execution = executeTeardown(daemonClient, daemon, plan)
+                setTeardownMessage(teardownMessage(execution))
+                execution
+            } catch (failure: CancellationException) {
+                setTeardownMessage("卸载结果待确认")
+                throw failure
+            } catch (failure: RpcException) {
+                val prefix = if (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL) {
+                    "卸载结果待确认"
+                } else {
+                    "卸载失败"
+                }
+                setTeardownMessage("$prefix：${failure.describe()}")
+                throw failure
+            } catch (failure: Exception) {
+                setTeardownMessage("卸载失败：${failure.describe()}")
+                throw failure
+            }
         }
-    }
 
     /**
      * Settles a density trial left by an earlier process, or by a daemon that died with one open.
@@ -1305,8 +1324,8 @@ class ProductRuntime(
     }
 
     /**
-     * Starts the dehydration suspension: persists the blocked flag first, then hands the App-owned
-     * package list to the daemon. Every failure keeps the App blocked.
+     * Persists the suspension intent and submits the App-owned package plan to the attached
+     * daemon. A receipt acknowledges the transition and carries any failed cleanup items.
      */
     fun dehydrate() = dehydrate(expectedDaemon = null)
 
@@ -1342,7 +1361,12 @@ class ProductRuntime(
                 // The suspension needs a daemon that knows the hydration lifecycle. Check that
                 // before persisting the flag, because an older daemon would leave the App blocked
                 // with no RPC that can end the state.
-                val capability = readHydrationStatus()
+                val daemon = expectedDaemon ?: DaemonRegistry.daemon()
+                if (daemon == null) {
+                    reportError("daemon 当前无法开始暂停，请稍后重试")
+                    return@launch
+                }
+                val capability = readHydrationStatus(daemon)
                 if (capability == null ||
                     capability.state == HydrationState.HYDRATING ||
                     capability.state == HydrationState.DEHYDRATING ||
@@ -1351,7 +1375,7 @@ class ProductRuntime(
                     reportError("daemon 当前无法开始暂停，请稍后重试")
                     return@launch
                 }
-                if (expectedDaemon != null && DaemonRegistry.daemon()?.asBinder() != expectedDaemon.asBinder()) {
+                if (!isCurrent(daemon)) {
                     return@launch
                 }
                 val apps = lifecycleApps(current, PendingInstalls.snapshot())
@@ -1362,30 +1386,33 @@ class ProductRuntime(
                     return@launch
                 }
                 onNotHydratedEntered()
-                try {
+                val rejected = try {
                     val result =
                         daemonClient.call(
                             Methods.SystemDehydrate,
                             DehydrateParams(apps, fromActionKey = expectedDaemon != null),
-                            expectedDaemon = expectedDaemon,
+                            expectedDaemon = daemon,
                         )
                     if (result.failures.isNotEmpty()) {
                         reportHydrationError(
                             "暂停未完成：${lifecycleFailures(result.failures)}",
                         )
                     }
+                    return@launch
                 } catch (failure: RpcException) {
                     reportHydrationError("暂停失败：${failure.describe()}")
+                    !failure.code.mayHaveExecuted && failure.code != ErrorCode.PROTOCOL
                 } catch (failure: RuntimeException) {
                     reportHydrationError("暂停失败：${failure.describe()}")
+                    false
                 }
-                // A request that never took effect leaves the daemon HYDRATED; clear the flag and
-                // resume instead of keeping the App blocked. A daemon that entered DEHYDRATING or
-                // DEHYDRATED keeps the flag, as does a hydrate already pending.
-                val observed = readHydrationStatus()
-                if (observed?.state == HydrationState.HYDRATED) {
-                    clearNotHydratedAndResume()
+                if (rejected && readHydrationStatus(daemon)?.state == HydrationState.HYDRATED &&
+                    clearNotHydratedAndResume(daemon)
+                ) {
+                    return@launch
                 }
+                unconfirmedDehydrate = UnconfirmedDehydrate(daemon)
+                hydrationWake.trySend(Unit)
             } finally {
                 synchronized(dehydrateLock) { dehydrateRequested = false }
             }
@@ -1400,8 +1427,8 @@ class ProductRuntime(
         updateSettleJob = null
         normalHydrationRetryJob?.cancel()
         normalHydrationRetryJob = null
-        hydrationCompletion = HydrationCompletion.NONE
-        startupNotHydrated = false
+        hydrateCompletionPeer = null
+        unconfirmedDehydrate = null
         openLogs?.collector?.stop()
         try {
             VpnController.stop(appContext)
@@ -1441,10 +1468,15 @@ class ProductRuntime(
 
     private suspend fun observeHydration() {
         var hydratedSince: Long? = null
+        var observedDaemon: IDaemonService? = null
         while (true) {
             currentCoroutineContext().ensureActive()
             if (!stateLoaded || !snapshot.state.notHydrated) return
             val daemon = DaemonRegistry.daemon()
+            if (observedDaemon?.asBinder() != daemon?.asBinder()) {
+                hydratedSince = null
+                observedDaemon = daemon
+            }
             if (daemon == null) {
                 if (snapshot.hydration != null) {
                     publish { it.copy(hydration = null) }
@@ -1453,8 +1485,9 @@ class ProductRuntime(
                 continue
             }
             val status = try {
-                daemonClient.call(Methods.SystemHydration, Unit, HYDRATION_RPC_TIMEOUT_MS)
+                daemonClient.call(Methods.SystemHydration, Unit, HYDRATION_RPC_TIMEOUT_MS, expectedDaemon = daemon)
             } catch (failure: RpcException) {
+                hydratedSince = null
                 if (failure.code.isAttachRace()) {
                     awaitHydrationWake(HYDRATION_RETRY_MS)
                     continue
@@ -1463,10 +1496,12 @@ class ProductRuntime(
                 awaitHydrationWake(HYDRATION_POLL_MS)
                 continue
             } catch (failure: RuntimeException) {
+                hydratedSince = null
                 reportHydrationError("读取 hydrate 状态失败：${failure.describe()}")
                 awaitHydrationWake(HYDRATION_POLL_MS)
                 continue
             }
+            if (!isCurrent(daemon)) continue
             if (snapshot.hydration != status) {
                 publish { it.copy(hydration = status) }
             }
@@ -1477,26 +1512,26 @@ class ProductRuntime(
                     awaitHydrationWake(HYDRATION_RETRY_MS)
                 }
                 HydrationState.HYDRATED -> {
-                    if (hydrationCompletion != HydrationCompletion.NONE) {
+                    val unresolved = unconfirmedDehydrate
+                    if (hydrateCompletionPeer?.asBinder() == daemon.asBinder()) {
                         hydratedSince = null
-                        if (clearNotHydratedAndResume()) return
-                    } else if (startupNotHydrated) {
-                        // A process restarted during a dehydrate sees HYDRATED while the daemon is
-                        // still waiting on the exclusive gate. Clear only after HYDRATED outlasts
-                        // that wait, so a queued dehydrate is not mistaken for an abandoned one.
-                        val now = System.currentTimeMillis()
+                        if (clearNotHydratedAndResume(daemon)) return
+                    } else if (unresolved != null &&
+                        (unresolved.daemon == null || unresolved.daemon.asBinder() == daemon.asBinder())
+                    ) {
+                        // A queued request can leave the daemon HYDRATED until it takes the gate.
+                        val now = SystemClock.elapsedRealtime()
                         val since = hydratedSince ?: now.also { hydratedSince = now }
                         if (now - since >= HYDRATION_SETTLE_MS) {
-                            if (clearNotHydratedAndResume()) return
+                            if (clearNotHydratedAndResume(daemon)) return
                         }
                     }
                     awaitHydrationWake(HYDRATION_POLL_MS)
                 }
                 HydrationState.DEHYDRATED, HydrationState.DEHYDRATING -> {
                     hydratedSince = null
-                    if (hydrationCompletion != HydrationCompletion.NONE) {
-                        hydrationCompletion = HydrationCompletion.NONE
-                    }
+                    hydrateCompletionPeer = null
+                    if (status.state == HydrationState.DEHYDRATED) unconfirmedDehydrate = null
                     awaitHydrationWake(HYDRATION_POLL_MS)
                 }
             }
@@ -1508,17 +1543,19 @@ class ProductRuntime(
     }
 
     /**
-     * The App's part of a daemon-led hydrate. It pushes the normal policy, restores the owned MDM
-     * rows from its own state and the installed packages, asks the daemon to unhide the other
-     * managed apps, and only then signals completion. Any failure keeps the App blocked.
+     * Stages App-owned policy and rows, then submits the managed-package plan. A clean
+     * completion reply or a HYDRATED observation from the completing peer unblocks the App.
      */
     private suspend fun recoverHydration(daemon: IDaemonService): Boolean {
         if (!isBlockedForNormal()) return true
         if (!isCurrent(daemon)) return false
+        val state = snapshot.state
+        val plan = HydrateAppsParams(lifecycleApps(state, PendingInstalls.snapshot()))
         try {
             daemonClient.call(
                 Methods.SystemPolicy,
-                snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
+                state.config.toDevicePolicy(vpnEnabled = state.vpnWanted),
+                expectedDaemon = daemon,
             )
         } catch (failure: RpcException) {
             reportHydrationError("恢复策略失败：${failure.describe()}")
@@ -1526,16 +1563,7 @@ class ProductRuntime(
         }
         if (!isCurrent(daemon)) return false
         try {
-            daemonClient.call(Methods.SystemPermissions, Unit)
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.UNKNOWN_METHOD) {
-                reportHydrationError("读取权限状态失败：${failure.describe()}")
-                return false
-            }
-        }
-        if (!isCurrent(daemon)) return false
-        try {
-            OwnedApps.ensure(this, rewriteAll = true)
+            OwnedApps.ensure(this, rewriteAll = true, expectedDaemon = daemon)
         } catch (failure: RpcException) {
             reportHydrationError("恢复 MDM 自有行失败：${failure.describe()}")
             return false
@@ -1544,49 +1572,69 @@ class ProductRuntime(
             return false
         }
         if (!isCurrent(daemon)) return false
-        val apps = lifecycleApps(snapshot.state, PendingInstalls.snapshot())
-        val rows = try {
-            daemonClient.call(Methods.MdmApps, Unit).apps.mapTo(HashSet()) { it.row.packageName }
-        } catch (failure: RpcException) {
-            reportHydrationError("读取 MDM 目录失败：${failure.describe()}")
-            return false
-        }
-        val missing = apps.filterNot { it in rows }
-        if (missing.isNotEmpty()) {
-            reportHydrationError("MDM 目录缺少受管应用行：${missing.joinToString("、")}")
-            return false
-        }
         val result = try {
-            daemonClient.call(Methods.SystemHydrateApps, HydrateAppsParams(apps))
+            applyHydratePlan(daemon, plan)
         } catch (failure: RpcException) {
-            reportHydrationError("恢复受管应用失败：${failure.describe()}")
+            reportHydrationError("完成恢复失败：${failure.describe()}")
             return false
         }
         if (result.failures.isNotEmpty()) {
             reportHydrationError("恢复受管应用未完成：${lifecycleFailures(result.failures)}")
             return false
         }
-        if (!isCurrent(daemon)) return false
-        hydrationCompletion = HydrationCompletion.REQUESTED
-        try {
-            daemonClient.call(Methods.SystemHydrateComplete, Unit)
-        } catch (failure: RpcException) {
-            reportHydrationError("完成恢复失败：${failure.describe()}")
-            return false
-        }
-        hydrationCompletion = HydrationCompletion.ACKNOWLEDGED
-        return clearNotHydratedAndResume()
+        return clearNotHydratedAndResume(daemon)
     }
 
-    private fun clearNotHydratedAndResume(): Boolean {
+    private suspend fun applyHydratePlan(daemon: IDaemonService, plan: HydrateAppsParams): HydrateAppsResult {
+        val previousPeer = hydrateCompletionPeer
+        try {
+            val result = requestHydrateCompletion(daemon) {
+                daemonClient.call(Methods.SystemHydrateApply, plan, expectedDaemon = daemon)
+            }
+            if (result.failures.isNotEmpty()) hydrateCompletionPeer = previousPeer
+            return result
+        } catch (failure: RpcException) {
+            if (!failure.canUseLegacyHydrateHandshake()) throw failure
+        }
+        // The fallback uses the same peer and keeps the complete catalogue preflight.
+        val rows = daemonClient.call(Methods.MdmApps, Unit, expectedDaemon = daemon)
+            .apps.mapTo(HashSet()) { it.row.packageName }
+        val missing = plan.apps.filterNot { it in rows }
+        if (missing.isNotEmpty()) {
+            throw RpcException(ErrorCode.NOT_FOUND, "MDM 目录缺少受管应用行：${missing.joinToString("、")}")
+        }
+        val result = daemonClient.call(Methods.SystemHydrateApps, plan, expectedDaemon = daemon)
+        if (result.failures.isEmpty()) {
+            requestHydrateCompletion(daemon) {
+                daemonClient.call(Methods.SystemHydrateComplete, Unit, expectedDaemon = daemon)
+            }
+        }
+        return result
+    }
+
+    private suspend fun <T> requestHydrateCompletion(daemon: IDaemonService, request: suspend () -> T): T {
+        val previousPeer = hydrateCompletionPeer
+        hydrateCompletionPeer = daemon
+        return try {
+            request()
+        } catch (failure: RpcException) {
+            if (!failure.code.mayHaveExecuted && failure.code != ErrorCode.PROTOCOL) {
+                hydrateCompletionPeer = previousPeer
+            }
+            throw failure
+        }
+    }
+
+    private fun clearNotHydratedAndResume(daemon: IDaemonService): Boolean {
+        if (!isCurrent(daemon)) return false
         try {
             persistState { state -> state.copy(notHydrated = false) }
         } catch (failure: RuntimeException) {
             reportHydrationError("保存恢复状态失败：${failure.describe()}")
             return false
         }
-        hydrationCompletion = HydrationCompletion.NONE
-        startupNotHydrated = false
+        hydrateCompletionPeer = null
+        unconfirmedDehydrate = null
         publish { it.copy(hydration = null, hydrationError = null) }
         hydrateResume()
         return true
@@ -1606,13 +1654,13 @@ class ProductRuntime(
     }
 
     private fun reportHydrationError(message: String) {
-        publish { it.copy(hydrationError = message) }
+        publish { if (it.state.notHydrated) it.copy(hydrationError = message) else it }
     }
 
     /** One read-only hydration query; null when the daemon cannot answer it. */
-    private suspend fun readHydrationStatus(): HydrationStatus? =
+    private suspend fun readHydrationStatus(daemon: IDaemonService): HydrationStatus? =
         try {
-            daemonClient.call(Methods.SystemHydration, Unit, HYDRATION_RPC_TIMEOUT_MS)
+            daemonClient.call(Methods.SystemHydration, Unit, HYDRATION_RPC_TIMEOUT_MS, expectedDaemon = daemon)
         } catch (failure: RpcException) {
             Log.w(TAG, "could not read the hydration state: ${failure.describe()}")
             null
@@ -2035,36 +2083,35 @@ class ProductRuntime(
      * collapses to the managed packages plus the claims that are still open; managed packages are
      * never dropped here. Returns the message to report for missing rows.
      */
-    private suspend fun reconcileMdm(daemon: IDaemonService): String? {
-        if (!isCurrentAndNormal(daemon)) return null
-        settleInstallClaims()
-        val state = snapshot.state
-        // An open claim's row is not an orphan: its install may still commit, and mdmservice
-        // uninstalls a package whose row is missing. Only settled scope packages are deletable.
-        val openClaims = state.installClaims.mapTo(HashSet()) { it.packageName }
-        val result = daemonClient.call(
-            Methods.MdmReconcile,
-            MdmReconcileParams(
-                scope = state.mdmScope.filterNot { it in openClaims }.distinct(),
-                managed = state.managedApps.distinct(),
-            ),
-        )
-        if (!isCurrentAndNormal(daemon)) return null
-        val beforeCollapse = snapshot.state
-        if (beforeCollapse.collapsedMdmScope() != beforeCollapse.mdmScope) {
-            persistState { current -> current.copy(mdmScope = current.collapsedMdmScope()) }
+    private suspend fun reconcileMdm(daemon: IDaemonService): String? =
+        PackageOperations.withLock {
+            if (!isCurrentAndNormal(daemon)) return@withLock null
+            settleInstallClaims()
+            val state = snapshot.state
+            // An open claim's row is not an orphan: its install may still commit, and mdmservice
+            // uninstalls a package whose row is missing. Only settled scope packages are deletable.
+            val openClaims = state.installClaims.mapTo(HashSet()) { it.packageName }
+            val result = daemonClient.call(
+                Methods.MdmReconcile,
+                MdmReconcileParams(
+                    scope = state.mdmScope.filterNot { it in openClaims }.distinct(),
+                    managed = state.managedApps.distinct(),
+                ),
+                expectedDaemon = daemon,
+            )
+            if (!isCurrentAndNormal(daemon)) return@withLock null
+            val beforeCollapse = snapshot.state
+            if (beforeCollapse.collapsedMdmScope() != beforeCollapse.mdmScope) {
+                persistState { current -> current.copy(mdmScope = current.collapsedMdmScope()) }
+            }
+            Log.i(
+                TAG,
+                "mdm.reconcile: deleted ${result.deleted}, rows ${result.rows}, " +
+                    "missing ${result.missing.size}",
+            )
+            if (result.missing.isEmpty()) null
+            else "MDM 目录缺少已管理应用：${result.missing.joinToString("、")}"
         }
-        Log.i(
-            TAG,
-            "mdm.reconcile: deleted ${result.deleted}, rows ${result.rows}, " +
-                "missing ${result.missing.size}",
-        )
-        return if (result.missing.isEmpty()) {
-            null
-        } else {
-            "MDM 目录缺少已管理应用：${result.missing.joinToString("、")}"
-        }
-    }
 
     /** Whether tekit ever wrote MDM state; only then is a reconcile failure worth reporting. */
     private fun mdmStateUsed(): Boolean {
@@ -2226,11 +2273,11 @@ class ProductRuntime(
         return if (detail == null) phase else "$phase：$detail"
     }
 
-    private fun teardownMessage(result: TeardownResult): String =
-        if (result.failures.isEmpty()) {
-            "卸载请求已完成，tekit 即将被卸载"
-        } else {
-            "卸载未完成，${result.failures.size} 项失败；tekit 未被卸载"
+    private fun teardownMessage(execution: TeardownExecution): String =
+        when {
+            execution.result.failures.isNotEmpty() -> "卸载未完成，${execution.result.failures.size} 项需要检查"
+            execution.selfRemovalPending -> "卸载请求已受理，等待系统确认"
+            else -> "卸载已完成"
         }
 
     private fun reportError(message: String) {
@@ -2334,6 +2381,12 @@ class ProductRuntime(
 
 private fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
+
+/** Daemons with the two-step handshake reject unknown methods at their HYDRATING gate. */
+internal fun RpcException.canUseLegacyHydrateHandshake(): Boolean =
+    code == ErrorCode.UNKNOWN_METHOD ||
+        (code == ErrorCode.UNAVAILABLE &&
+            message == "${Methods.SystemHydrateApply.name} is not available while tekit-daemon is HYDRATING")
 
 /**
  * The packages tekit owns and hands to the lifecycle calls: the managed and scoped packages, the

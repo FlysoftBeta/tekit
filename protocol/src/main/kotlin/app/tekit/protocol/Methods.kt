@@ -28,6 +28,10 @@ object Methods {
     /** Finishes hydration once the App has pushed its normal policy. */
     val SystemHydrateComplete = Method("system.hydrateComplete", Unit.serializer(), Unit.serializer())
 
+    /** Applies the package recovery and completes hydration under one exclusive call. */
+    val SystemHydrateApply =
+        Method("system.hydrateApply", HydrateAppsParams.serializer(), HydrateAppsResult.serializer())
+
     /** The one-shot undo of the VPN state after the App turns the desired VPN off. */
     val VpnRestore = Method("vpn.restore", Unit.serializer(), VpnRestoreResult.serializer())
 
@@ -75,6 +79,10 @@ object Methods {
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
 
     val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())
+    val TeardownExecute = Method("teardown.execute", TeardownParams.serializer(), TeardownResult.serializer())
+
+    /** PackageManager callback wait for each package in an uninstall or teardown. */
+    const val PACKAGE_UNINSTALL_WAIT_MS = 60_000L
 
     /** The system's recent tasks of user 0, most recent first; raw, the App decides what to show. */
     val TasksRecent = Method("tasks.recent", Unit.serializer(), RecentTasks.serializer())

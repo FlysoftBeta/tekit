@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import app.tekit.ProductRuntime
 import app.tekit.catalog.OwnedApps
 import app.tekit.protocol.Endpoints
@@ -155,8 +156,8 @@ object ManagedApps {
      * requested one. The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
      * awaited instead of reporting a premature TIMEOUT.
      *
-     * OBB files are written once the package is installed and managed, so a failed write reports an
-     * error but undoes nothing. The caller keeps [prepared] and deletes it.
+     * The App records the daemon's confirmed result before writing OBB files. A failure in either
+     * App-owned step reports that the APK is installed. The caller keeps [prepared] and deletes it.
      */
     internal suspend fun install(
         runtime: ProductRuntime,
@@ -169,12 +170,11 @@ object ManagedApps {
             val apks = prepared.apks(selected)
             recordClaim(runtime, baseRow)
             PendingInstalls.add(baseRow.packageName)
-            runtime.refreshVpnConfig()
             var step = InstallStep.WRITE_ROW
-            lateinit var row: MdmRow
             val installedRow = try {
-                row = OwnedApps.own(runtime, baseRow)
-                val written = installCatalogueRow(
+                runtime.refreshVpnConfig()
+                val row = OwnedApps.own(runtime, baseRow)
+                installCatalogueRow(
                     row = row,
                     writeRow = { target ->
                         if (target != row) {
@@ -196,35 +196,41 @@ object ManagedApps {
                     },
                     onStep = { step = it },
                 )
-                completeInstall(runtime, row.packageName)
-                PendingInstalls.remove(row.packageName)
-                runtime.refreshVpnConfig()
-                written
-            } catch (failure: RpcException) {
-                if (!installClaimSurvives(step, failure.code)) {
-                    dropClaim(runtime, baseRow.packageName)
-                    PendingInstalls.remove(baseRow.packageName)
-                    runtime.refreshVpnConfig()
-                }
-                throw failure
             } catch (failure: CancellationException) {
-                // The daemon may still be installing; the claim reconciles it on the next run.
+                if (step == InstallStep.WRITE_ROW) clearFailedInstall(runtime, baseRow.packageName, failure)
                 throw failure
             } catch (failure: Exception) {
-                dropClaim(runtime, baseRow.packageName)
-                PendingInstalls.remove(baseRow.packageName)
-                runtime.refreshVpnConfig()
+                val code = (failure as? RpcException)?.code ?: ErrorCode.INTERNAL
+                if (step == InstallStep.CORRECT_ROW) {
+                    throw InstallPackageException(
+                        "${baseRow.name} 的 APK 已安装，目录记录待核对：${failure.describe()}",
+                        failure,
+                    )
+                }
+                if (installClaimSurvives(step, code)) {
+                    throw InstallPackageException(
+                        "${baseRow.name} 的 APK 安装结果待核对：${failure.describe()}",
+                        failure,
+                    )
+                }
+                clearFailedInstall(runtime, baseRow.packageName, failure)
+                if (failure is RpcException) throw failure
                 throw RpcException(
-                    ErrorCode.BAD_REQUEST,
+                    code,
                     "cannot install ${baseRow.packageName}: ${failure.describe()}",
                     failure,
                 )
             }
+            saveInstalledResult(baseRow.name) { completeInstall(runtime, installedRow.packageName) }
+            PendingInstalls.remove(installedRow.packageName)
+            runtime.refreshVpnConfig()
             try {
                 prepared.writeExpansions()
-            } catch (failure: IOException) {
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
                 throw InstallPackageException(
-                    "${row.name} 已安装，但数据包（OBB）写入失败：${failure.describe()}",
+                    "${baseRow.name} 的 APK 已安装，数据包（OBB）写入失败：${failure.describe()}",
                     failure,
                 )
             }
@@ -322,19 +328,12 @@ object ManagedApps {
     }
 
     private fun recordClaim(runtime: ProductRuntime, row: MdmRow) {
-        val claimedAt = System.currentTimeMillis()
-        runtime.updateState { state ->
-            state.copy(
-                mdmScope = state.mdmScope.withPackage(row.packageName),
-                installClaims =
-                    state.installClaims.filterNot { it.packageName == row.packageName } +
-                        InstallClaim(row.packageName, row.versionCode, claimedAt),
-            )
-        }
+        val claim = InstallClaim(row.packageName, row.versionCode, System.currentTimeMillis())
+        runtime.persistState { it.beginInstall(claim) }
     }
 
     private fun completeInstall(runtime: ProductRuntime, packageName: String) {
-        runtime.updateState { state ->
+        runtime.persistState { state ->
             state.copy(
                 managedApps = state.managedApps.withPackage(packageName),
                 installClaims = state.installClaims.filterNot { it.packageName == packageName },
@@ -342,11 +341,18 @@ object ManagedApps {
         }
     }
 
-    private fun dropClaim(runtime: ProductRuntime, packageName: String) {
-        runtime.updateState { state ->
-            state.copy(
-                installClaims = state.installClaims.filterNot { it.packageName == packageName },
-            )
+    /** Discards the claim only when the install request could not have reached the installer. */
+    private fun clearFailedInstall(runtime: ProductRuntime, packageName: String, cause: Exception) {
+        PendingInstalls.remove(packageName)
+        try {
+            runtime.persistState { state ->
+                state.copy(installClaims = state.installClaims.filterNot { it.packageName == packageName })
+            }
+        } catch (failure: Exception) {
+            cause.addSuppressed(failure)
+            Log.w("ManagedApps", "could not clear the install claim of $packageName", failure)
+        } finally {
+            runtime.refreshVpnConfig()
         }
     }
 
@@ -403,13 +409,13 @@ internal fun correctedRow(row: MdmRow, installed: MdmInstalled): MdmRow? =
  * Whether the persisted claim must survive a failure at [step].
  *
  * A failed row write means the install never started, so the claim is dropped. A failed install
- * keeps the claim when the request may have run. A failed correction runs after a successful
- * install, so the claim always stays and the next reconcile settles the package.
+ * keeps the claim when the request may have run or when there is no valid reply. A failed
+ * correction runs after a successful install, so the next reconcile settles its claim.
  */
 internal fun installClaimSurvives(step: InstallStep, code: ErrorCode): Boolean =
     when (step) {
         InstallStep.WRITE_ROW -> false
-        InstallStep.INSTALL -> InstallClaimPolicy.survives(code)
+        InstallStep.INSTALL -> code == ErrorCode.PROTOCOL || InstallClaimPolicy.survives(code)
         InstallStep.CORRECT_ROW -> true
     }
 
@@ -430,8 +436,14 @@ internal fun openForInstall(files: List<File>): List<ParcelFileDescriptor> {
     val opened = mutableListOf<ParcelFileDescriptor>()
     try {
         files.forEach { opened += openForInstall(it) }
-    } catch (failure: RpcException) {
-        opened.forEach { it.close() }
+    } catch (failure: Exception) {
+        for (descriptor in opened) {
+            try {
+                descriptor.close()
+            } catch (closeFailure: Exception) {
+                failure.addSuppressed(closeFailure)
+            }
+        }
         throw failure
     }
     return opened

@@ -6,9 +6,8 @@ import kotlinx.coroutines.sync.withLock
 /**
  * The process-wide lock of package changes.
  *
- * Managed installs/uninstalls and system-app installs/uninstalls share it, so two operations never
- * interleave their catalogue and package writes. There is no background worker: the caller waits for
- * the operation to finish.
+ * Installs, uninstalls, claim settlement and teardown share it so each App package plan sees a
+ * consistent snapshot of the managed packages and claims. The caller waits for its operation.
  */
 internal object PackageOperations {
     private val mutex = Mutex()

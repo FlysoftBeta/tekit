@@ -237,8 +237,8 @@ after `onUnexpected` records the stack.
 | `INTERNAL` | `internal` | true | false |
 
 `transient` is exactly `UNAVAILABLE`, `DISCONNECTED` and `TIMEOUT`. Consumers use the code and
-`mayHaveExecuted`, not the message text: an install claim survives an `INSTALL` failure whose
-request may have executed and is dropped for a definite failure; a failed row write drops the claim,
+`mayHaveExecuted`: an install claim survives an `INSTALL` failure whose request may have executed
+or whose reply could not be decoded. A definite failure or failed initial row write drops the claim,
 and a failed post-install row correction keeps it.
 
 ## Method table
@@ -257,6 +257,7 @@ and a failed post-install row correction keeps it.
 | `system.dehydrate` | `DehydrateParams` | `DehydrateResult` | — | yes |
 | `system.hydrateApps` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
 | `system.hydrateComplete` | `Unit` | `Unit` | — | yes |
+| `system.hydrateApply` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
 | `vpn.restore` | `Unit` | `VpnRestoreResult` | — | yes |
 | `system.startActivity` | `StartActivityParams` | `Unit` | — | yes |
 | `system.reboot` | `Unit` | `Unit` | — | yes |
@@ -279,6 +280,7 @@ and a failed post-install row correction keeps it.
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile`, App→daemon | yes |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile`, App→daemon | yes |
 | `teardown` | `TeardownParams` | `TeardownResult` | — | yes |
+| `teardown.execute` | `TeardownParams` | `TeardownResult` | — | yes |
 | `tasks.recent` | `Unit` | `RecentTasks` | — | no |
 | `tasks.start` | `TaskParams` | `Unit` | — | no |
 | `tasks.remove` | `TaskParams` | `Unit` | — | no |
@@ -296,7 +298,8 @@ starting/stopping. Read-only methods bypass the gate.
 [`HydrationState`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt) is owned in memory by
 the daemon and is not part of `DaemonState`, `HelloResult` or `app-state.json`. A normal daemon
 starts `HYDRATED`; dehydrate moves it through `DEHYDRATING` to `DEHYDRATED`; a hydrate request
-moves it to `HYDRATING`; `system.hydrateComplete` moves it back to `HYDRATED`. The transitions are
+moves it to `HYDRATING`, and completion through `system.hydrateApply` or `system.hydrateComplete`
+moves it back to `HYDRATED`. The transitions are
 serialized by one daemon job, so repeated hydrate requests are idempotent and a request during
 dehydrate is pending until cleanup finishes.
 
@@ -319,14 +322,14 @@ The RPC gate accepts:
 
 | State | Accepted methods |
 | --- | --- |
-| `HYDRATED` | The normal method table except `system.hydrateApps` and `system.hydrateComplete` |
-| `HYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApps`, `system.hydrateComplete` |
+| `HYDRATED` | The normal method table without the three hydrate methods |
+| `HYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete` |
 | `DEHYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop` |
 | `DEHYDRATED` | The `DEHYDRATING` set plus a `system.dehydrate` retry |
 
 The independent AIDL entries (log streams and `openTaskSnapshot`) are served only in `HYDRATED`.
-`system.hydrateApps` and `system.hydrateComplete` require an attached App and `HYDRATING`;
-`system.hydrateComplete` also requires that the App pushed a policy during hydration. A
+`system.hydrateApply`, `system.hydrateApps` and `system.hydrateComplete` require an attached App and
+`HYDRATING`. Completion requires that the App pushed a policy during hydration. A
 retained-binder full hydrate that cannot register, refresh or unhide tekit returns the daemon to
 `DEHYDRATED` and records the failure in `system.status`; the boot-entry branch records a refresh
 failure there and still launches the App.
@@ -343,26 +346,23 @@ its row, and rows of packages that stayed visible remain in the provider. The da
 The daemon keeps the package binder from the last App attachment after detach so a later hydrate can
 write tekit's self row and whitelist, refresh MDM, unhide tekit and launch the App without an
 attached App. The retained binder is replaced by a newer App session and is not an RPC capability.
-The App pushes its normal policy and restores its owned MDM rows from its own state and the
-installed packages, then calls `system.hydrateApps`; the daemon verifies each package's provider
-row and unhides it. The daemon must register tekit and refresh MDM before it unhides tekit, and the
-App must restore a managed package's row before asking for its unhide because MDM ignores hidden
-packages. After `system.hydrateComplete` succeeds the daemon starts Ensure with the App's policy;
-Ensure never uses the default policy to resume hydration. The App's state is the source of truth
-for hydration: the daemon keeps no hidden-package set, catalogue snapshot or hydration
-configuration, and it executes only the policy, owned rows and package list the App sends.
+The App pushes its policy and restores its owned MDM rows from its own state and the installed
+packages. It then sends `system.hydrateApply` to that daemon. The daemon checks that all target
+rows exist before restoring package visibility and completes hydration under the same exclusive
+lease when the plan has no failures. Ensure resumes with the App's policy. If the attached daemon
+does not implement the combined RPC, the App checks the catalogue and uses `system.hydrateApps`
+followed by `system.hydrateComplete` on the same peer. App state supplies the policy, owned rows
+and package list.
 
 The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true the App
 shows only the waiting screen and observes `system.hydration`; it runs no normal handshake,
 automatic activation, VPN watch, dock, install activity or log collection, and it has no manual
 hydrate action. It publishes no VPN configuration (`null`) until the flag clears. A failed hydrate
-or handshake leaves the flag true. When the daemon reports
-`HYDRATING`, a launched App pushes its policy and restores its rows, calls `system.hydrateApps`,
-then `system.hydrateComplete`, and clears the flag only after completion succeeds. A dehydrate
-request that leaves the daemon `HYDRATED` clears the flag and resumes the App. A process that
-starts with the flag set and finds `HYDRATED` clears the flag only after that state outlasts the
-daemon's exclusive wait, so a dehydrate queued by the previous process is not mistaken for an
-abandoned one.
+or handshake leaves the flag true. The App clears it after a successful completion reply or a
+`HYDRATED` observation from the daemon that received its completion request. A dehydrate reply
+acknowledges the transition even if cleanup reported failures. An unconfirmed dehydrate and a
+process-start suspension record are reconciled against daemon state. A `HYDRATED` observation
+must outlast the exclusive wait on the same daemon before it can settle an outstanding attempt.
 
 An ordinary hydrated App also reads `system.hydration` at the end of its normal handshake. If the
 daemon is `HYDRATING`, the App calls `system.hydrateComplete` with the policy it already pushed and
@@ -401,17 +401,16 @@ rule for the startup cleanup.
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
 `system.policy` is the idempotent desired state. The mutating one-shot methods are ops: `vpn.restore`,
-`teardown`, install/update, display changes and stop/restart. The App sends an op only with a live
-daemon session and keeps no local op queue. `teardown` is the one exception: without a daemon the App
-offers a partial manual uninstall that can only drive the system uninstaller and leaves system
-settings behind.
+`teardown.execute`, install/update, display changes and stop/restart. The App sends an op with a
+live daemon session and keeps no local op queue. Without a daemon the App offers a partial manual
+uninstall through the system uninstaller. See [Teardown](architecture.md#teardown).
 
 `DevicePolicy` is `{usbDebugging, allowDocumentsUi, allowBluetooth, vpnEnabled, alwaysRunApps}`.
 `vpnEnabled` is the App's master intent; the daemon never changes it. While it is `false`, the
 three VPN ensurers return without writing. The one-shot cleanup is the separate `vpn.restore` op: it
 returns the failed items, and the App stops its VPN only when that list is empty.
-During `HYDRATING`, `system.policy` stores the policy but Ensure applies nothing until
-`system.hydrateComplete`; the method is not accepted in `DEHYDRATING` or `DEHYDRATED`.
+During `HYDRATING`, `system.policy` stores the policy for Ensure to apply at hydration completion.
+The method is accepted in `HYDRATED` and `HYDRATING`.
 `VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
 `CONFIRM_DIALOG` and `error` an `RpcError`. `PermissionSnapshot` is the four gates `accessibility`,
 `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
@@ -560,11 +559,9 @@ The default record:
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
   collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
-- `notHydrated` is persisted before the App sends `system.dehydrate` and cleared after its hydration
-  handshake succeeds, or when the daemon is still `HYDRATED` after an attempted dehydrate (timed
-  out or not executed) or after a process-start observation of `HYDRATED` that outlasts the
-  daemon's exclusive wait. The daemon's `HydrationState` is a separate in-memory value and is not
-  stored in this file.
+- `notHydrated` persists the App's suspension intent before it sends `system.dehydrate`. The App
+  clears it when the daemon confirms recovery or when it settles an outstanding dehydrate
+  against the daemon's in-memory `HydrationState`.
 - `installClaims` record an install whose result is unknown. A claim whose package reaches the
   target version is settled at once; one whose package is absent or below the target is settled
   after 10 minutes (`InstallClaimSettlement.CLAIM_TTL_MS`); an unknown PackageManager query keeps

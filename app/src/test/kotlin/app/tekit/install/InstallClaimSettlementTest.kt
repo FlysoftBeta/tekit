@@ -1,13 +1,34 @@
 package app.tekit.install
 
+import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InstallClaimSettlementTest {
     private val now = 10_000_000L
     private val claim = InstallClaim("com.example.app", versionCode = 12, claimedAt = now - 1_000L)
+
+    @Test
+    fun `a new install records intent and ownership scope together`() {
+        val state = AppState().beginInstall(claim)
+
+        assertEquals(listOf(claim), state.installClaims)
+        assertEquals(listOf(claim.packageName), state.mdmScope)
+        assertTrue(state.managedApps.isEmpty())
+    }
+
+    @Test
+    fun `a retry cannot replace a claim that is still open`() {
+        val state = AppState().beginInstall(claim)
+
+        assertThrows(InstallPackageException::class.java) {
+            state.beginInstall(claim.copy(versionCode = 13, claimedAt = now))
+        }
+        assertEquals(listOf(claim), state.installClaims)
+    }
 
     @Test
     fun `an installed target becomes managed and settles its claim`() {

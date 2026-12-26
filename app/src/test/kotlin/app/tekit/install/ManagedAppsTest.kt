@@ -5,10 +5,14 @@ import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,7 +72,31 @@ class ManagedAppsTest {
         assertFalse(installClaimSurvives(InstallStep.WRITE_ROW, ErrorCode.TIMEOUT))
         assertFalse(installClaimSurvives(InstallStep.INSTALL, ErrorCode.BAD_REQUEST))
         assertTrue(installClaimSurvives(InstallStep.INSTALL, ErrorCode.TIMEOUT))
+        assertTrue(installClaimSurvives(InstallStep.INSTALL, ErrorCode.PROTOCOL))
         assertTrue(installClaimSurvives(InstallStep.CORRECT_ROW, ErrorCode.BAD_REQUEST))
+    }
+
+    @Test
+    fun aFailedAppStateWriteReportsThatTheApkIsInstalled() {
+        val diskFull = IOException("disk full")
+        val failure = assertThrows(InstallPackageException::class.java) {
+            saveInstalledResult("Example") { throw diskFull }
+        }
+
+        assertTrue(failure.message.orEmpty().contains("APK 已安装"))
+        assertTrue(failure.message.orEmpty().contains("安装记录待核对"))
+        assertSame(diskFull, failure.cause)
+    }
+
+    @Test
+    fun cancellationDoesNotBecomeAnInstallFailure() {
+        val cancelled = CancellationException("cancelled")
+        assertSame(
+            cancelled,
+            assertThrows(CancellationException::class.java) {
+                saveInstalledResult("Example") { throw cancelled }
+            },
+        )
     }
 
     @Test

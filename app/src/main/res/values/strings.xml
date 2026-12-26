@@ -239,6 +239,8 @@
     <string name="msg_daemon_stop_failed">停止 daemon 失败</string>
     <string name="msg_teardown_needs_daemon">daemon 未连接，无法卸载</string>
     <string name="msg_teardown_running">正在卸载 tekit…</string>
+    <string name="msg_teardown_complete">卸载已完成</string>
+    <string name="msg_teardown_unknown">卸载结果待确认：%1$s</string>
 
     <string name="tab_overview">概览</string>
     <string name="tab_device">设备</string>

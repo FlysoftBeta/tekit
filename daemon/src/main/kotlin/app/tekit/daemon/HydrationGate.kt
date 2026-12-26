@@ -7,7 +7,7 @@ import app.tekit.protocol.Methods
  * Which RPC methods each hydration state accepts.
  *
  * `HYDRATED` accepts the normal surface. While `HYDRATING` only the App's hydration handshake
- * (policy, permissions, MDM catalogue/owned rows, task and display cleanup) and the two hydrate
+ * (policy, permissions, MDM catalogue/owned rows, task and display cleanup) and the hydrate
  * completion methods are accepted. `DEHYDRATED` and `DEHYDRATING` accept only the status methods,
  * `system.stop` and (while `DEHYDRATED`) a dehydrate retry.
  */
@@ -33,6 +33,7 @@ internal object HydrationGate {
     private val hydratingOnly = setOf(
         Methods.SystemHydrateApps.name,
         Methods.SystemHydrateComplete.name,
+        Methods.SystemHydrateApply.name,
     )
 
     private val dehydrateRetry = setOf(Methods.SystemDehydrate.name)

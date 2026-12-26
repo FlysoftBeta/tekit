@@ -6,6 +6,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.system.Installer
+import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
@@ -21,58 +22,64 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * `teardown`: undoes what tekit owns and, when the App asks for it, removes tekit itself.
+ * Teardown undoes what tekit owns and, when the App asks for it, removes tekit itself.
  *
- * The call runs under the dispatcher's exclusive gate (`teardown` is a mutating method): no other
- * write starts while it runs. The daemon stops the ensure engine so it cannot write the removed
- * settings back, executes the selected steps in [TeardownPlan] order, and then settles the self
- * registration.
+ * The dispatcher holds the exclusive gate during each call. The daemon stops the ensure engine
+ * so it cannot write the removed settings back, executes the selected steps in [TeardownPlan]
+ * order, and then settles the self registration.
  *
  * tekit's own row and install whitelist are removed only after every executed step succeeded and
  * only when the same run removes tekit itself. An installed App without its self row is silently
- * uninstalled by mdmservice, so a failed run re-asserts the row and whitelist and restarts the
- * ensure engine; it never leaves an installed tekit unregistered.
+ * uninstalled by mdmservice, so a failed run re-asserts the row and whitelist.
  *
- * `UNINSTALL_SELF` is never part of the reply path. Only a run without failures schedules it; the
- * scheduling happens before the reply but the uninstall happens about a second later, so the frame
- * leaves the daemon first. A failed run keeps tekit installed, restarts the ensure engine and
- * returns the failures for the App to show and retry.
+ * `teardown.execute` returns the settled result of self-removal under the same exclusive gate.
+ * `teardown` acknowledges the scheduled self-removal for callers that use the deferred contract.
  */
 internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.Teardown) { params -> teardown(params) }
+        on(Methods.Teardown) { params -> teardown(params, awaitSelfRemoval = false) }
+        on(Methods.TeardownExecute) { params -> teardown(params, awaitSelfRemoval = true) }
     }
 
-    private fun teardown(params: TeardownParams): TeardownResult {
+    private fun teardown(params: TeardownParams, awaitSelfRemoval: Boolean): TeardownResult {
         val plan = TeardownPlan.of(params.steps)
         val session = requireAttached()
-        // The ensure loop would re-add the settings that the SYSTEM step is about to remove.
-        runtime.ensureEngine?.pause()
         val report = TeardownReport()
-        for (step in plan.steps) {
-            when (step) {
-                TeardownStep.UNINSTALL_APPS -> uninstallApps(params, report)
-                TeardownStep.MDM_ROWS -> deleteMdmRows(params, report)
-                TeardownStep.MDM_POLICY -> restoreMdmPolicy(params, report)
-                TeardownStep.SYSTEM -> restoreSystem(params, report)
-                // Self removal is deferred until after the reply; finish() decides whether.
-                TeardownStep.UNINSTALL_SELF -> Unit
+        var finished = false
+        try {
+            // The ensure loop would re-add the settings that the SYSTEM step is about to remove.
+            runtime.ensureEngine?.pause()
+            for (step in plan.steps) {
+                when (step) {
+                    TeardownStep.UNINSTALL_APPS -> uninstallApps(params, report)
+                    TeardownStep.MDM_ROWS -> deleteMdmRows(params, report)
+                    TeardownStep.MDM_POLICY -> restoreMdmPolicy(params, report)
+                    TeardownStep.SYSTEM -> restoreSystem(params, report)
+                    TeardownStep.UNINSTALL_SELF -> Unit // Self removal depends on every prior step.
+                }
             }
+            finish(plan, report, session, awaitSelfRemoval)
+            finished = true
+        } finally {
+            if (!finished) restartEnsure()
         }
-        finish(plan, report, session)
         return TeardownResult(report.failures)
     }
 
     /**
- * Settles self removal after the steps ran: on a failure it re-asserts the self row and
-     * restarts Ensure; on success it removes the selected self row/whitelist and schedules the
-     * uninstall. The row and whitelist are removed only here, after everything else succeeded.
+     * Settles self removal after the other steps. A cleanup failure re-asserts registration
+     * and restarts Ensure. Self removal runs only when selected and all earlier steps succeeded.
      */
-    private fun finish(plan: TeardownPlan, report: TeardownReport, session: AppSession) {
+    private fun finish(
+        plan: TeardownPlan,
+        report: TeardownReport,
+        session: AppSession,
+        awaitSelfRemoval: Boolean,
+    ) {
         val removal = TeardownSelfRemoval.of(plan, report.succeeded)
         if (removal == null) {
             if (!report.succeeded) {
-                reassertSelfRow(session, report)
+                reassertSelfRow(report)
                 restartEnsure()
             }
             // A successful run without self removal keeps the engine stopped: restarting it would
@@ -85,18 +92,23 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 TeardownStep.UNINSTALL_SELF,
                 RpcException(ErrorCode.UNAVAILABLE, "the installer is not available").toError(),
             )
-            reassertSelfRow(session, report)
+            reassertSelfRow(report)
             restartEnsure()
             return
         }
         if (!removeSelfRow(removal, report)) {
-            reassertSelfRow(session, report)
+            reassertSelfRow(report)
             restartEnsure()
+            return
+        }
+        if (awaitSelfRemoval) {
+            settleSelfRemoval(installer, session, report)
+            runtime.scheduleShutdown()
             return
         }
         runtime.scope.launch {
             delay(SELF_UNINSTALL_DELAY_MS)
-            selfUninstall(installer, session)
+            selfUninstall(installer)
         }
         Log.i(TAG, "scheduled self-uninstall after the reply")
     }
@@ -146,7 +158,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * whose row is missing, so the row and whitelist must exist before Ensure restarts and the run
      * returns. A failure here is recorded on the report; there is no state left to roll back.
      */
-    private fun reassertSelfRow(session: AppSession, report: TeardownReport) {
+    private fun reassertSelfRow(report: TeardownReport) {
         attemptStep(TeardownStep.MDM_ROWS, "re-assert tekit's MDM row", report) {
             val row = runtime.selfRow
                 ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
@@ -157,13 +169,36 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
+    private fun settleSelfRemoval(installer: Installer, session: AppSession, report: TeardownReport) {
+        val confirmed = try {
+            installer.uninstall(Endpoints.APP_PACKAGE)
+            true
+        } catch (failure: Exception) {
+            Log.w(TAG, "the self-uninstall reply did not confirm removal", failure)
+            report.verifySelfRemoval(failure) {
+                try {
+                    Packages(session.packageManager).getPackageInfo(Endpoints.APP_PACKAGE)
+                    false
+                } catch (lookup: RpcException) {
+                    if (lookup.code != ErrorCode.NOT_FOUND) throw lookup
+                    true
+                }
+            }
+        }
+        if (confirmed) {
+            Log.i(TAG, "confirmed that ${Endpoints.APP_PACKAGE} was removed")
+        } else {
+            reassertSelfRow(report)
+        }
+    }
+
     /**
      * Removes tekit itself, then exits even when the removal failed: the App may survive, but a
      * daemon whose App is being removed has nothing left to serve. A failed removal is logged and
      * re-asserts the self row before the exit, because the App is then still installed
      * without the row/whitelist this run already removed.
      */
-    private fun selfUninstall(installer: Installer, session: AppSession) {
+    private fun selfUninstall(installer: Installer) {
         var removed = false
         try {
             installer.uninstall(Endpoints.APP_PACKAGE)
@@ -180,13 +215,13 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             Log.e(TAG, "self-uninstall failed: ${failure.describe()}", failure)
         }
         if (!removed) {
-            reassertSelfRowQuietly(session)
+            reassertSelfRowQuietly()
         }
         runtime.shutdown()
     }
 
     /** Best-effort registration restore before an exit that follows a failed self-uninstall. */
-    private fun reassertSelfRowQuietly(session: AppSession) {
+    private fun reassertSelfRowQuietly() {
         try {
             val row = runtime.selfRow
                 ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")

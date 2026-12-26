@@ -687,7 +687,7 @@ internal class TekitUiState(
                 throw failure
             } catch (failure: RpcException) {
                 // An executed request keeps INSTALLING; the message must not claim it definitely failed.
-                val message = if (failure.code.mayHaveExecuted) {
+                val message = if (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL) {
                     R.string.msg_update_unknown_reason
                 } else {
                     R.string.msg_update_failed_reason
@@ -767,21 +767,30 @@ internal class TekitUiState(
         }
         busy = true
         scope.launch {
-            var result: TeardownResult? = null
+            var waitingForLegacyRemoval = false
             try {
-                result = withContext(Dispatchers.IO) { runtime.teardown() }
-                if (result.failures.isEmpty()) {
-                    // A successful teardown removes tekit itself; keep the UI locked until it does.
-                    showMessage(context.getString(R.string.msg_teardown_running))
-                } else {
-                    teardownFailures = result
-                    busy = false
+                val execution = withContext(Dispatchers.IO) { runtime.teardown() }
+                when {
+                    execution.result.failures.isNotEmpty() -> teardownFailures = execution.result
+                    execution.selfRemovalPending -> {
+                        waitingForLegacyRemoval = true
+                        showMessage(context.getString(R.string.msg_teardown_running))
+                    }
+                    else -> showMessage(context.getString(R.string.msg_teardown_complete))
                 }
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (failure: RpcException) {
+                val message = if (failure.code.mayHaveExecuted) {
+                    R.string.msg_teardown_unknown
+                } else {
+                    R.string.msg_uninstall_failed
+                }
+                showMessage(context.getString(message, failure.describe()))
             } catch (failure: Exception) {
                 showMessage(context.getString(R.string.msg_uninstall_failed, failure.describe()))
-                busy = false
+            } finally {
+                if (!waitingForLegacyRemoval) busy = false
             }
         }
     }
