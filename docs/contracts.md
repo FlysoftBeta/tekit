@@ -266,6 +266,7 @@ and a failed post-install row correction keeps it.
 | `display.try` | `DisplayDensityParams` | `DisplayTrial` | — | yes |
 | `display.confirm` | `Unit` | `Unit` | — | yes |
 | `display.cancel` | `Unit` | `Unit` | — | yes |
+| `display.recover` | `DisplayRecoveryPlan` | `DisplayRecoveryResult` | — | yes |
 | `ifly.login` | `Unit` | `IflyLoginState` | — | no |
 | `mdm.apps` | `Unit` | `MdmApps` | — | no |
 | `mdm.rowWrite` | `MdmRow` | `Unit` | — | yes |
@@ -571,11 +572,15 @@ The default record:
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
 - `display` is the App-persisted density record. The App writes the trial before calling
-  `display.try` and clears it on confirm/cancel. On start or attach it settles a surviving trial
-  through the daemon: `display.cancel`, then, when a recorded base exists and the device still
-  reports the trial density or reports no density, `display.try` with the recorded base and
-  `display.confirm`. The daemon owns the ten-second timer and the exit-hook rollback; the persisted
-  record is the recovery evidence when the daemon was killed.
+  `display.try` and clears it on confirm or cancellation. For recovery the App sends
+  `DisplayRecoveryPlan` with positive `trialDensity` and optional positive `restoreDensity` from
+  the record. `display.recover` checks the live trial and current WindowManager density under the
+  trial lock. The daemon uses its own captured density to roll back a matching live trial while
+  its preview is in effect. Without a live trial it uses `restoreDensity` if the current density
+  equals `trialDensity`. A different
+  live trial returns `UNAVAILABLE`; a read or restore failure keeps the App's record for a retry.
+  `DisplayRecoveryResult` reports the settled `density` and whether the daemon changed it
+  (`restored`). The daemon owns the ten-second timer and the exit-hook rollback.
 - `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
   change of a blocklisted package unselected and moves it to the end. It does not enter
   `keepPackages` and does not change the catalogue directly.

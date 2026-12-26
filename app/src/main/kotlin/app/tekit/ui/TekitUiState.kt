@@ -22,10 +22,12 @@ import app.tekit.logs.LogView
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
+import app.tekit.state.DisplayTrialState
 import app.tekit.update.VolumeRequest
 import app.tekit.vpn.LocalAdminController
 import app.tekit.vpn.VpnController
@@ -46,6 +48,14 @@ internal data class DensityTrial(
     val targetDensity: Int,
     val percent: Int,
     val previousDensity: Int,
+    val record: DisplayTrialState,
+)
+
+private val previewRefused = setOf(
+    ErrorCode.BAD_REQUEST,
+    ErrorCode.PERMISSION_DENIED,
+    ErrorCode.UNAVAILABLE,
+    ErrorCode.UNKNOWN_METHOD,
 )
 
 /** The two mutually exclusive lists of the Apps page. */
@@ -274,7 +284,7 @@ internal class TekitUiState(
             var error: String? = null
             var next: DensityTrial? = null
             var measured: Int? = null
-            var begun = false
+            var record: DisplayTrialState? = null
             try {
                 val baseline = persistedBaseline() ?: withContext(Dispatchers.IO) {
                     runtime.displayBaseline()
@@ -290,21 +300,27 @@ internal class TekitUiState(
                     val target = DensityPercent.targetDensity(baseline, percent)
                     // The record is written before the daemon call so it survives a lost reply or
                     // a process death; recovery needs it to undo a forced density it cannot see.
-                    withContext(Dispatchers.IO) {
-                        runtime.beginDisplayTrial(baseline, target, System.currentTimeMillis())
+                    val opened = withContext(Dispatchers.IO) {
+                        runtime.beginDisplayTrial(baseline, target, System.currentTimeMillis()).also {
+                            record = it
+                        }
                     }
-                    begun = true
                     val previous = withContext(Dispatchers.IO) { runtime.displayTry(target) }
-                    next = DensityTrial(target, percent, previous)
+                    next = DensityTrial(target, percent, previous, opened)
                 }
             } catch (failure: CancellationException) {
-                if (begun) runtime.releaseDisplayTrial()
+                if (record != null) runtime.releaseDisplayTrial()
                 throw failure
             } catch (failure: Exception) {
                 var message = failure.message ?: context.getString(R.string.msg_density_failed)
-                if (begun) {
-                    clearTrialRecord()?.let {
-                        message = context.getString(R.string.msg_density_clear_failed, message, it)
+                if (record != null) {
+                    if (failure is RpcException && failure.code in previewRefused) {
+                        clearTrialRecord()?.let {
+                            message = context.getString(R.string.msg_density_clear_failed, message, it)
+                        }
+                    } else {
+                        // A lost reply can follow a successful WindowManager write.
+                        runtime.releaseDisplayTrial()
                     }
                 }
                 error = message
@@ -327,6 +343,7 @@ internal class TekitUiState(
 
     fun confirmTrial(trial: DensityTrial) {
         if (this.trial !== trial) return
+        busy = true
         this.trial = null
         scope.launch {
             try {
@@ -335,24 +352,29 @@ internal class TekitUiState(
                 densityPercent = trial.percent
                 showMessage(context.getString(R.string.msg_density_confirmed))
             } catch (failure: CancellationException) {
+                runtime.releaseDisplayTrial()
                 throw failure
             } catch (failure: Exception) {
                 // The daemon may still hold its own trial; keep the record for a later recovery.
                 runtime.releaseDisplayTrial()
                 restoreDensity(trial.previousDensity)
                 showMessage(failure.message ?: context.getString(R.string.msg_density_confirm_failed))
+            } finally {
+                busy = false
             }
         }
     }
 
     fun cancelTrial(trial: DensityTrial) {
         if (this.trial !== trial) return
+        busy = true
         this.trial = null
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.displayCancel() }
                 withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
             } catch (failure: CancellationException) {
+                runtime.releaseDisplayTrial()
                 throw failure
             } catch (failure: Exception) {
                 // A missing daemon keeps the record; the runtime recovers it on the next attach.
@@ -360,15 +382,16 @@ internal class TekitUiState(
                 showMessage(failure.message ?: context.getString(R.string.msg_density_cancel_failed))
             } finally {
                 restoreDensity(trial.previousDensity)
+                busy = false
             }
         }
     }
 
     /** Called when the activity is destroyed with a trial still open. */
     fun cancelTrialOnExit() {
-        if (trial == null) return
+        val exiting = trial ?: return
         trial = null
-        runtime.cancelDisplayTrial()
+        runtime.cancelDisplayTrial(exiting.record)
     }
 
     /**

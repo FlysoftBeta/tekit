@@ -746,7 +746,9 @@ Destinations:
   Boot Network probe, dashboard, config editor, process lookup, kernel reload, telemetry blocking,
   local policy, controller/secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
-  dialog;
+  dialog. The App persists the preview record and supplies it as the display recovery plan. The
+  daemon owns the preview timer, the WindowManager check and the recovery write. Closing an
+  Activity schedules recovery for the preview record that Activity owns;
 - `Maintenance`: the permanent entries to `Status` and the log pages, self update, dehydrate, teardown. The
   uninstall plan lists every step with its availability; without a daemon the daemon steps are greyed
   out and a manual sequence uninstalls each managed app, then tekit. A failed full teardown opens a

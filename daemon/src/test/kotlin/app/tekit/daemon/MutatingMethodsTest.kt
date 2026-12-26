@@ -27,6 +27,7 @@ class MutatingMethodsTest {
             Methods.DisplayTry.name to true,
             Methods.DisplayConfirm.name to true,
             Methods.DisplayCancel.name to true,
+            Methods.DisplayRecover.name to true,
             Methods.IflyLogin.name to false,
             Methods.MdmApps.name to false,
             Methods.MdmRowWrite.name to true,

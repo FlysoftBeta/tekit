@@ -60,6 +60,7 @@ import app.tekit.runtime.vpnConfigForState
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.DisplayTrialState
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
 import app.tekit.update.SelfUpdate
@@ -608,21 +609,25 @@ class ProductRuntime(
      * are serialized with the recovery pass, so recovery cannot settle a trial that is being
      * opened.
      */
-    suspend fun beginDisplayTrial(baseDensity: Int, targetDensity: Int, startedAt: Long) {
+    suspend fun beginDisplayTrial(
+        baseDensity: Int,
+        targetDensity: Int,
+        startedAt: Long,
+    ): DisplayTrialState =
         displayTrialLock.withLock {
             displayTrialLive = true
             try {
-                persistState { state ->
+                val persisted = persistState { state ->
                     state.copy(
                         display = state.display.trialStarted(baseDensity, targetDensity, startedAt),
                     )
                 }
+                checkNotNull(persisted.display.trial)
             } catch (failure: RuntimeException) {
                 displayTrialLive = false
                 throw failure
             }
         }
-    }
 
     /** Persists the confirmed density and gives the trial record back to recovery. Blocking I/O. */
     suspend fun confirmDisplayTrial(targetDensity: Int) {
@@ -647,40 +652,12 @@ class ProductRuntime(
     /**
      * Cancels an open density trial from a lifecycle callback without blocking it.
      *
-     * The persisted record is cleared only after `display.cancel` succeeds. A missing daemon or a
-     * failed call keeps the record, because a killed daemon cannot be trusted to have restored the
-     * forced density; [recoverDisplayTrial] settles it on the next start or attach. Nothing is
-     * reported to the user: the Activity that owned the trial no longer exists.
+     * The Activity supplies the record it owns. A later trial can replace it while this coroutine
+     * waits for the lock. A missing daemon or a failed recovery keeps the record for the next attach.
      */
-    fun cancelDisplayTrial() {
-        if (isBlockedForNormal()) {
-            releaseDisplayTrial()
-            return
-        }
-        if (!DaemonRegistry.isConnected()) {
-            releaseDisplayTrial()
-            return
-        }
+    fun cancelDisplayTrial(record: DisplayTrialState) {
         scope.launch {
-            try {
-                if (isBlockedForNormal()) return@launch
-                try {
-                    daemonClient.call(Methods.DisplayCancel, Unit)
-                } catch (failure: RpcException) {
-                    Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
-                    return@launch
-                }
-                try {
-                    persistState { state -> state.copy(display = state.display.trialCleared()) }
-                } catch (failure: RuntimeException) {
-                    Log.w(
-                        TAG,
-                        "could not persist the cancelled display trial: ${failure.describe()}",
-                    )
-                }
-            } finally {
-                releaseDisplayTrial()
-            }
+            recoverDisplayTrial(DaemonRegistry.daemon(), abandonedTrial = record)
         }
     }
 
@@ -1231,67 +1208,45 @@ class ProductRuntime(
     /**
      * One recovery pass for [daemon]; returns the message to report, or null on success or no-op.
      *
-     * `display.cancel` runs first: an open daemon trial restores its own previous density. A
-     * restarted daemon has no trial, so a forced density left at the trial value is cleared by
-     * trying the recorded baseline (the daemon clears the override when the requested density
-     * equals the panel's initial density) and confirming it.
+     * The App supplies the persisted plan. The daemon compares it with the current display and
+     * settles recovery under the trial lock. Keep the record until that call succeeds.
      */
-    private suspend fun recoverDisplayTrial(daemon: IDaemonService): String? =
+    private suspend fun recoverDisplayTrial(
+        daemon: IDaemonService?,
+        abandonedTrial: DisplayTrialState? = null,
+    ): String? =
         displayTrialLock.withLock {
+            val display = snapshot.state.display
+            if (abandonedTrial != null) {
+                if (display.trial != abandonedTrial) return@withLock null
+                displayTrialLive = false
+            }
             if (isBlockedForNormal()) return@withLock null
             if (displayTrialLive) return@withLock null
-            if (!isCurrent(daemon)) return@withLock null
-            val display = snapshot.state.display
-            when (DisplayTrialRecovery.decide(display, DaemonRegistry.isConnected())) {
-                DisplayTrialRecovery.Decision.None,
-                DisplayTrialRecovery.Decision.AwaitDaemon,
-                -> return@withLock null
-                DisplayTrialRecovery.Decision.Recover -> Unit
-            }
-            try {
-                daemonClient.call(Methods.DisplayCancel, Unit)
+            if (daemon == null || !isCurrent(daemon)) return@withLock null
+            val plan = display.recoveryPlan() ?: return@withLock null
+            val result = try {
+                daemonClient.call(Methods.DisplayRecover, plan, expectedDaemon = daemon)
             } catch (failure: RpcException) {
+                Log.w(TAG, "display.recover failed: ${failure.describe()}", failure)
                 return@withLock "恢复显示密度失败：${failure.describe()}"
             }
             if (!isCurrent(daemon)) return@withLock null
-            val restore = DisplayTrialRecovery.restoreDensity(display, deviceDensity())
-            if (restore != null) {
-                try {
-                    daemonClient.call(Methods.DisplayTry, DisplayDensityParams(restore))
-                    daemonClient.call(Methods.DisplayConfirm, Unit)
-                } catch (failure: RpcException) {
-                    return@withLock "恢复显示密度失败：${failure.describe()}"
-                }
-            } else if (display.baseDensity == null) {
-                Log.w(TAG, "the density trial has no base density to restore")
-            }
-            if (!isCurrent(daemon)) return@withLock null
-            val cleared = DisplayTrialRecovery.afterAttempt(display, succeeded = true)
-                ?: return@withLock null
             try {
-                persistState { state -> state.copy(display = cleared) }
+                persistState { state -> state.copy(display = state.display.trialCleared()) }
             } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not persist the recovered display density: ${failure.describe()}", failure)
                 return@withLock "保存显示密度状态失败：${failure.describe()}"
             }
-            val settledDensity = restore ?: deviceDensity()
-            if (settledDensity != null) {
-                publish {
-                    it.copy(
-                        displayRecovery = DisplayRecovery(settledDensity, System.nanoTime()),
-                    )
-                }
+            publish {
+                it.copy(displayRecovery = DisplayRecovery(result.density, System.nanoTime()))
             }
             Log.i(
                 TAG,
-                "recovered the density trial; base density ${display.baseDensity}, " +
-                    "restored ${restore != null}",
+                "settled display recovery at ${result.density} dpi, restored=${result.restored}",
             )
             null
         }
-
-    /** The density the process currently sees, or null when the resources do not report one. */
-    private fun deviceDensity(): Int? =
-        appContext.resources.displayMetrics.densityDpi.takeIf { it > 0 }
 
     /**
      * Settles an update record left open by a previous process.

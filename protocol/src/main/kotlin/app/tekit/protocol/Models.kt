@@ -143,6 +143,12 @@ data class DisplayDensityParams(val density: Int)
 @Serializable
 data class DisplayTrial(val previousDensity: Int)
 
+@Serializable
+data class DisplayRecoveryPlan(val trialDensity: Int, val restoreDensity: Int? = null)
+
+@Serializable
+data class DisplayRecoveryResult(val density: Int, val restored: Boolean)
+
 /** [grantType] is the device's product line, matched against an app-list element's `proIds`. */
 @Serializable
 data class IflyLoginState(

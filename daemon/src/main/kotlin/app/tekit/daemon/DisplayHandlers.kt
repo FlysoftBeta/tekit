@@ -30,6 +30,10 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
             requireAttached()
             runtime.display.cancel()
         }
+        on(Methods.DisplayRecover) { plan ->
+            requireAttached()
+            runtime.display.recover(plan)
+        }
     }
 
     /**

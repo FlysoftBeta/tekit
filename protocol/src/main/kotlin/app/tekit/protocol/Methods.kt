@@ -44,6 +44,8 @@ object Methods {
     val DisplayTry = Method("display.try", DisplayDensityParams.serializer(), DisplayTrial.serializer())
     val DisplayConfirm = Method("display.confirm", Unit.serializer(), Unit.serializer())
     val DisplayCancel = Method("display.cancel", Unit.serializer(), Unit.serializer())
+    val DisplayRecover =
+        Method("display.recover", DisplayRecoveryPlan.serializer(), DisplayRecoveryResult.serializer())
 
     val IflyLogin = Method("ifly.login", Unit.serializer(), IflyLoginState.serializer())
 

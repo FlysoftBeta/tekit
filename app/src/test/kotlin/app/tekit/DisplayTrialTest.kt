@@ -1,5 +1,7 @@
 package app.tekit
 
+import app.tekit.protocol.DisplayRecoveryPlan
+import app.tekit.state.AppStateCodec
 import app.tekit.state.DisplayState
 import app.tekit.state.DisplayTrialState
 import org.junit.Assert.assertEquals
@@ -54,65 +56,23 @@ class DisplayTrialRecoveryTest {
 
     @Test
     fun aRecordWithoutATrialNeedsNothing() {
-        assertEquals(
-            DisplayTrialRecovery.Decision.None,
-            DisplayTrialRecovery.decide(DisplayState(baseDensity = 420), daemonConnected = true),
-        )
+        assertNull(DisplayState(baseDensity = 420).recoveryPlan())
     }
 
     @Test
-    fun aTrialWithoutADaemonWaitsForTheNextAttach() {
-        assertEquals(
-            DisplayTrialRecovery.Decision.AwaitDaemon,
-            DisplayTrialRecovery.decide(openTrial, daemonConnected = false),
-        )
+    fun sendsTheTrialAndBaselineFromAnExistingRecordAsAPlan() {
+        val reloaded = AppStateCodec.decode(
+            """{"version":4,"display":{"baseDensity":420,"trial":{"density":480,"startedAt":1000}}}""",
+        ).display
+
+        assertEquals(openTrial.trial, reloaded.trial)
+        assertEquals(DisplayRecoveryPlan(trialDensity = 480, restoreDensity = 420), reloaded.recoveryPlan())
     }
 
     @Test
-    fun aTrialWithADaemonIsRecovered() {
-        assertEquals(
-            DisplayTrialRecovery.Decision.Recover,
-            DisplayTrialRecovery.decide(openTrial, daemonConnected = true),
-        )
-    }
-
-    @Test
-    fun aKnownBaseIsRestoredWhileTheTrialDensityIsStillForced() {
-        assertEquals(420, DisplayTrialRecovery.restoreDensity(openTrial, deviceDensity = 480))
-    }
-
-    @Test
-    fun aKnownBaseIsNotRestoredOnceTheDeviceLeftTheTrial() {
-        assertNull(DisplayTrialRecovery.restoreDensity(openTrial, deviceDensity = 420))
-        assertNull(DisplayTrialRecovery.restoreDensity(openTrial, deviceDensity = 440))
-    }
-
-    @Test
-    fun anUnknownBaseCannotRestore() {
+    fun aRecordWithoutABaselineLeavesTheFallbackEmpty() {
         val withoutBase = DisplayState(targetDensity = 480, trial = trial)
 
-        assertNull(DisplayTrialRecovery.restoreDensity(withoutBase, deviceDensity = 480))
-    }
-
-    @Test
-    fun anUnknownDeviceDensityRestoresConservatively() {
-        assertEquals(420, DisplayTrialRecovery.restoreDensity(openTrial, deviceDensity = null))
-    }
-
-    @Test
-    fun aSuccessfulAttemptClearsTheTrialAndKeepsTheBase() {
-        val cleared = DisplayTrialRecovery.afterAttempt(openTrial, succeeded = true)
-
-        assertEquals(DisplayState(baseDensity = 420), cleared)
-    }
-
-    @Test
-    fun aFailedAttemptKeepsTheRecord() {
-        assertNull(DisplayTrialRecovery.afterAttempt(openTrial, succeeded = false))
-    }
-
-    @Test
-    fun anAttemptWithoutATrialChangesNothing() {
-        assertNull(DisplayTrialRecovery.afterAttempt(DisplayState(), succeeded = true))
+        assertEquals(DisplayRecoveryPlan(trialDensity = 480), withoutBase.recoveryPlan())
     }
 }
