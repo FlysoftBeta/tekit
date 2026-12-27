@@ -22,7 +22,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import io.tekit.face.EnrollmentProgress
-import io.tekit.face.EnrollmentRestart
+import io.tekit.face.EnrollmentPose
 import io.tekit.face.EnrollmentStep
 import io.tekit.face.FaceBackend
 import io.tekit.face.FaceEngine
@@ -106,7 +106,8 @@ class FaceActivity : ComponentActivity() {
                 engine?.stop()
                 val activeEngine = engine ?: FaceEngine(
                     this, installModelAssets(),
-                    FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f),
+                    FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f,
+                        enrollmentSideThreshold = 0.62f),
                     backend,
                 ).also { engine = it }
                 session = activeEngine.start(purpose)
@@ -224,23 +225,22 @@ class FaceActivity : ComponentActivity() {
     }
 
     private fun EnrollmentProgress.displayText(): String {
+        fun direction(front: String) = when (pose) {
+            EnrollmentPose.FRONT -> front
+            EnrollmentPose.LEFT -> "Turn slightly to your left"
+            EnrollmentPose.RIGHT -> "Turn slightly to your right"
+        }
         val hint = when (step) {
             EnrollmentStep.WAITING_FOR_FACE -> "Center your face in the camera"
             EnrollmentStep.MULTIPLE_FACES -> "Keep only one face in view"
-            EnrollmentStep.LOW_QUALITY -> "Face the camera in even light and keep your whole face in view"
-            EnrollmentStep.PRESENTATION_REJECTED -> "Liveness check failed"
-            EnrollmentStep.DIFFERENT_FACE -> "Sample did not match the enrollment face"
-            EnrollmentStep.WAITING_FOR_NEXT_SAMPLE, EnrollmentStep.SAMPLE_ACCEPTED -> "Keep your face in view"
+            EnrollmentStep.LOW_QUALITY -> "Keep your whole face in view and use even light"
+            EnrollmentStep.PRESENTATION_REJECTED -> "Liveness check failed. Look straight at the camera"
+            EnrollmentStep.SAMPLE_NOT_MATCHED -> "Sample skipped. " + direction("Look straight at the camera")
+            EnrollmentStep.FOLLOW_GUIDE, EnrollmentStep.SAMPLE_ACCEPTED ->
+                direction(if (reconnecting) "Look straight at the camera to continue" else "Look straight at the camera")
             EnrollmentStep.COMPLETE -> return "Owner enrolled ($accepted/$required samples)"
         }
-        val restart = when (lastRestart) {
-            EnrollmentRestart.SAMPLE_TIMEOUT -> "sample timeout"
-            EnrollmentRestart.MULTIPLE_FACES -> "multiple faces"
-            EnrollmentRestart.PRESENTATION_REJECTED -> "liveness check"
-            EnrollmentRestart.DIFFERENT_FACE -> "face mismatch"
-            null -> null
-        }
-        val detail = restart?.let { "\nLast restart: $it" }.orEmpty()
+        val detail = if (timedOut) "\nLast restart: sample timeout" else ""
         return "Enrollment $accepted/$required · $hint$detail"
     }
 

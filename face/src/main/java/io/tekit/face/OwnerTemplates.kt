@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import io.tekit.face.EnrollmentSamples.Companion.SAMPLE_COUNT
 import java.io.DataInputStream
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
@@ -79,7 +80,6 @@ internal class OwnerTemplates(context: Context) {
         }.generateKey()
 
     companion object {
-        const val SAMPLE_COUNT = 5
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
         private const val KEY_ALIAS = "tekit.face.qualcomm-mobile-facenet.v0.70.0.align-v1"

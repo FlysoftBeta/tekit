@@ -12,10 +12,12 @@ data class FaceSettings(
     val nonMatchThreshold: Float,
     val liveThreshold: Float,
     val proximity: ProximitySettings = ProximitySettings(),
+    val enrollmentSideThreshold: Float = ownerThreshold,
 ) {
     init {
         require(ownerThreshold in 0f..1f && nonMatchThreshold in 0f..<ownerThreshold)
         require(liveThreshold in 0.5f..1f)
+        require(enrollmentSideThreshold in nonMatchThreshold..ownerThreshold)
     }
 }
 
@@ -74,7 +76,7 @@ class FaceEngine(
     inner class Session internal constructor(private val purpose: FacePurpose) {
         private val riskPolicy = TheftRiskPolicy(settings.proximity)
         private val enrollment = if (purpose == FacePurpose.ENROLLMENT) {
-            EnrollmentSamples(OwnerTemplates.SAMPLE_COUNT, settings.ownerThreshold)
+            EnrollmentSamples(settings.ownerThreshold, settings.enrollmentSideThreshold)
         } else {
             null
         }
@@ -148,19 +150,20 @@ class FaceEngine(
         ): FaceResult {
             samples.expireIfIdle(time)
             if (faces.isEmpty()) {
-                samples.report(EnrollmentStep.WAITING_FOR_FACE)
+                samples.interrupt(EnrollmentStep.WAITING_FOR_FACE)
                 return FaceResult.NO_CANDIDATE
             }
             if (faces.size > 1) {
-                samples.report(EnrollmentStep.MULTIPLE_FACES, EnrollmentRestart.MULTIPLE_FACES)
+                samples.interrupt(EnrollmentStep.MULTIPLE_FACES)
                 return FaceResult.AMBIGUOUS
             }
-            if (!samples.readyForSample(time)) {
-                samples.report(EnrollmentStep.WAITING_FOR_NEXT_SAMPLE)
+            val face = faces.single()
+            samples.observe(face.box)
+            if (!samples.readyForSample(time) || !samples.poseMatches(face.yawHint())) {
+                samples.report(EnrollmentStep.FOLLOW_GUIDE)
                 return FaceResult.ENROLLING
             }
 
-            val face = faces.single()
             val crop = models.alignedCrop(frame, face)
             val live = if (crop != null) models.liveProbability(frame, face) else null
             if (crop == null || live == null) {
@@ -168,7 +171,7 @@ class FaceEngine(
                 return FaceResult.INSUFFICIENT_EVIDENCE
             }
             if (live < settings.liveThreshold) {
-                samples.report(EnrollmentStep.PRESENTATION_REJECTED, EnrollmentRestart.PRESENTATION_REJECTED)
+                samples.interrupt(EnrollmentStep.PRESENTATION_REJECTED)
                 return FaceResult.PRESENTATION_REJECTED
             }
             val embedding = models.embed(crop)
@@ -177,7 +180,7 @@ class FaceEngine(
                 return FaceResult.INSUFFICIENT_EVIDENCE
             }
             when (samples.offer(embedding, time)) {
-                EnrollmentStep.DIFFERENT_FACE -> return FaceResult.INSUFFICIENT_EVIDENCE
+                EnrollmentStep.SAMPLE_NOT_MATCHED -> return FaceResult.INSUFFICIENT_EVIDENCE
                 EnrollmentStep.COMPLETE -> Unit
                 else -> return FaceResult.ENROLLING
             }

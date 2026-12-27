@@ -3,12 +3,10 @@ package io.tekit.face
 import android.graphics.Bitmap
 import kotlin.math.floor
 
-internal class RgbFrame(bitmap: Bitmap) {
-    val width = bitmap.width
-    val height = bitmap.height
-    private val pixels = IntArray(width * height).also {
-        bitmap.getPixels(it, 0, width, 0, 0, width, height)
-    }
+internal class RgbFrame(val width: Int, val height: Int, private val pixels: IntArray) {
+    constructor(bitmap: Bitmap) : this(bitmap.width, bitmap.height, IntArray(bitmap.width * bitmap.height).also {
+        bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    })
 
     fun tensor(
         size: Int,

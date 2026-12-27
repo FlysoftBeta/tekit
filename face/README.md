@@ -14,7 +14,7 @@
 
 ## Sessions
 
-1. **Enrollment** collects five presentation-checked samples of the same face, at least 250 ms apart. A brief missed detection or low-quality frame preserves accepted samples. A face mismatch, multiple faces, a failed presentation check, or more than 15 seconds without an accepted sample clears the pending samples. The demo shows the accepted count, current guidance, and the last restart reason. The caller authorizes enrollment.
+1. **Enrollment** guides the user through three frontal samples, a slight turn left, and a slight turn right. The side samples must match at least two frontal samples at the enrollment side threshold. Detection gaps, multiple faces, a track change, and failed presentation checks pause capture and require a frontal recheck before side capture resumes. A skipped sample preserves progress. Enrollment restarts after 20 seconds without an accepted sample. The caller authorizes enrollment.
 2. **Unlock** requires two consecutive presentation-checked owner matches. The demo displays the decision.
 3. **Theft risk** admits one face in the interaction area only after at least four observations spanning 1.5 seconds. Brief appearances, distant people and ambiguous scenes do not reach owner comparison. The gate uses calibrated relative eye spacing, or synchronized per-face depth when supplied. Two consecutive presentation-checked scores below the conservative non-match threshold return a latched `RISK_CONFIRMED` for that session. The demo displays the lock signal. The library caller owns any lock action.
 
@@ -37,3 +37,14 @@ The demo APK is at `face/demo/build/outputs/apk/debug/demo-debug.apk`. Choose an
 adb -s emulator-5560 install -r face/demo/build/outputs/apk/debug/demo-debug.apk
 adb -s emulator-5560 shell am start -n io.tekit.face.demo/.FaceActivity
 ```
+
+## Public recognition benchmark
+
+The optional JVM benchmark uses the [LFW funneled images](https://figshare.com/ndownloader/files/5976015) and [development test pairs](https://figshare.com/ndownloader/files/5976009). Extract the images into an evaluation directory containing both `lfw_funneled/` and `pairsDevTest.txt`. Prepare the model assets as for the demo, then run:
+
+```powershell
+$env:TEKIT_FACE_LFW = (Resolve-Path develop/tmp/face-lfw).Path
+.\gradlew.bat -p face testDebugUnitTest --tests io.tekit.face.LfwBenchmarkTest --rerun-tasks --info
+```
+
+The benchmark reports detector and crop coverage and threshold results on scorable pairs. Set `TEKIT_FACE_LFW_PAIRS_PER_CLASS` to limit each pair class for a smoke run. LFW provides identity labels for still images. It supplies no presentation-attack labels, camera motion sequences, or measured yaw.

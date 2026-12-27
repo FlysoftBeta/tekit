@@ -1,48 +1,89 @@
 package io.tekit.face
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnrollmentSamplesTest {
     @Test
-    fun slowInferenceAndBriefTrackingLossStillAllowEnrollment() {
-        val samples = EnrollmentSamples(5, 0.74f)
-        for ((index, time) in (0L..8000L step 2000).withIndex()) {
-            samples.expireIfIdle(time)
-            samples.report(EnrollmentStep.WAITING_FOR_FACE)
-            assertEquals(index, samples.progress.accepted)
-            assertTrue(samples.readyForSample(time))
-            samples.offer(floatArrayOf(1f, 0f), time)
-        }
-        assertEquals(EnrollmentStep.COMPLETE, samples.progress.step)
+    fun guidedCaptureCollectsFrontalAnchorsThenBothSides() {
+        val samples = anchored()
+        assertEquals(EnrollmentPose.LEFT, samples.progress.pose)
+        assertFalse(samples.poseMatches(0f))
+        assertFalse(samples.poseMatches(-0.2f))
+        assertTrue(samples.poseMatches(0.2f))
+        assertEquals(EnrollmentStep.SAMPLE_ACCEPTED, samples.offer(floatArrayOf(0.7f, 0.71414286f), 6000))
+        assertEquals(EnrollmentPose.RIGHT, samples.progress.pose)
+        assertTrue(samples.poseMatches(-0.2f))
+        assertEquals(EnrollmentStep.COMPLETE, samples.offer(floatArrayOf(0.7f, -0.71414286f), 8000))
         assertEquals(5, samples.completedTemplates().size)
-        samples.releaseTemplates()
-        assertEquals(5, samples.progress.accepted)
     }
 
     @Test
-    fun differentFaceRestartsWithoutAddingTheMismatchedSample() {
-        val samples = EnrollmentSamples(5, 0.74f)
-        val first = floatArrayOf(1f, 0f)
-        val other = floatArrayOf(0f, 1f)
-        samples.offer(first, 0)
-        assertEquals(EnrollmentStep.DIFFERENT_FACE, samples.offer(other, 500))
-        assertEquals(0, samples.progress.accepted)
-        assertEquals(EnrollmentRestart.DIFFERENT_FACE, samples.progress.lastRestart)
-        assertTrue(first.all { it == 0f } && other.all { it == 0f })
+    fun uncertainFrameIsSkippedAndCannotEnterTheTemplate() {
+        val samples = anchored()
+        val outlier = floatArrayOf(0.1f, 0.9949874f)
+        assertEquals(EnrollmentStep.SAMPLE_NOT_MATCHED, samples.offer(outlier, 4250))
+        assertEquals(3, samples.progress.accepted)
+        assertEquals(EnrollmentPose.LEFT, samples.progress.pose)
+        assertTrue(outlier.all { it == 0f })
     }
 
     @Test
-    fun restartReasonPersistsAsFreshSamplesAreAccepted() {
-        val samples = EnrollmentSamples(5, 0.74f)
+    fun oneMatchingAnchorCannotAdmitASideSample() {
+        val samples = EnrollmentSamples(matchThreshold = 0.74f, sideThreshold = 0.62f)
         samples.offer(floatArrayOf(1f, 0f), 0)
-        samples.expireIfIdle(15001)
+        samples.offer(floatArrayOf(0.8f, 0.6f), 250)
+        samples.offer(floatArrayOf(0.8f, 0.6f), 500)
+        assertEquals(EnrollmentPose.LEFT, samples.progress.pose)
+        assertEquals(EnrollmentStep.SAMPLE_NOT_MATCHED, samples.offer(floatArrayOf(0.8f, -0.6f), 750))
+        assertEquals(3, samples.progress.accepted)
+    }
+
+    @Test
+    fun lostTrackRequiresAFrontalRecheckBeforeSideCaptureResumes() {
+        val samples = anchored()
+        samples.interrupt(EnrollmentStep.WAITING_FOR_FACE)
+        assertEquals(3, samples.progress.accepted)
+        assertEquals(EnrollmentPose.FRONT, samples.progress.pose)
+        assertTrue(samples.progress.reconnecting)
+        assertEquals(EnrollmentStep.SAMPLE_NOT_MATCHED, samples.offer(floatArrayOf(0f, 1f), 4250))
+        assertEquals(EnrollmentStep.FOLLOW_GUIDE, samples.offer(floatArrayOf(1f, 0f), 4500))
+        assertEquals(3, samples.progress.accepted)
+        assertEquals(EnrollmentPose.LEFT, samples.progress.pose)
+        assertFalse(samples.progress.reconnecting)
+    }
+
+    @Test
+    fun timeoutClearsExpiredTemplates() {
+        val samples = anchored()
+        samples.expireIfIdle(24000)
+        assertEquals(3, samples.progress.accepted)
+        samples.expireIfIdle(24001)
         assertEquals(0, samples.progress.accepted)
-        samples.offer(floatArrayOf(1f, 0f), 15001)
-        assertEquals(EnrollmentRestart.SAMPLE_TIMEOUT, samples.progress.lastRestart)
-        samples.report(EnrollmentStep.PRESENTATION_REJECTED, EnrollmentRestart.PRESENTATION_REJECTED)
-        assertEquals(0, samples.progress.accepted)
-        assertEquals(EnrollmentRestart.PRESENTATION_REJECTED, samples.progress.lastRestart)
+        assertTrue(samples.progress.timedOut)
+    }
+
+    @Test
+    fun yawHintUsesTheEyeLineWhenTheFrameIsTilted() {
+        val face = FaceDetection(
+            box = FaceBox(0f, 0f, 100f, 100f),
+            landmarks = listOf(Point(10f, 20f), Point(50f, 50f), Point(26f, 57f)),
+            confidence = 1f,
+        )
+        assertEquals(0.20f, face.yawHint(), 0.0001f)
+        val samples = anchored()
+        assertTrue(samples.poseMatches(face.yawHint()))
+        assertFalse(samples.poseMatches(Float.NaN))
+    }
+
+    private fun anchored() = EnrollmentSamples(matchThreshold = 0.74f, sideThreshold = 0.62f).apply {
+        for (time in 0L..4000L step 2000) {
+            assertEquals(EnrollmentPose.FRONT, progress.pose)
+            assertTrue(poseMatches(0f))
+            expireIfIdle(time)
+            offer(floatArrayOf(1f, 0f), time)
+        }
     }
 }
