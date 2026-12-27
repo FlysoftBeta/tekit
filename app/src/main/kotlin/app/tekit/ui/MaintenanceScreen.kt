@@ -1,10 +1,7 @@
 package app.tekit.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
@@ -22,11 +19,10 @@ internal fun MaintenanceScreen(
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
     onDehydrate: () -> Unit,
-    onTeardown: () -> Unit,
+    onOpenUninstall: () -> Unit,
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
-    var showUninstall by remember { mutableStateOf(false) }
     PageContent(
         header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
@@ -53,7 +49,7 @@ internal fun MaintenanceScreen(
                     icon = TekitIcons.Delete,
                     destructive = true,
                     enabled = !busy,
-                    onClick = { showUninstall = true },
+                    onClick = onOpenUninstall,
                 )
             }
         },
@@ -70,13 +66,5 @@ internal fun MaintenanceScreen(
                 },
             )
         }
-    }
-    if (showUninstall) {
-        UninstallDialog(
-            snapshot = snapshot,
-            busy = busy,
-            onTeardown = onTeardown,
-            onDismiss = { showUninstall = false },
-        )
     }
 }

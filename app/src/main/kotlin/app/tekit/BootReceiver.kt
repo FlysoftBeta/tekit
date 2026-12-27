@@ -15,8 +15,15 @@ import android.util.Log
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         if (!AppIdentity.isMain(context)) return
+        when (intent.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                RuntimeService.ensureStarted(context)
+                return
+            }
+            Intent.ACTION_BOOT_COMPLETED -> RuntimeService.ensureStarted(context)
+            else -> return
+        }
         Log.i(TAG, "received ${intent.action}")
         val application = context.applicationContext as TekitApplication
         if (!application.runtime.configLoaded || application.runtime.state.notHydrated) {

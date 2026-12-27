@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="launcher_label">tekit</string>
+    <string name="runtime_notification_channel">tekit 后台运行</string>
+    <string name="runtime_notification_title">tekit 正在运行</string>
     <string name="dock_label">tekit Dock</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>
@@ -446,6 +448,8 @@
     <string name="uninstall_needs_daemon">Daemon 未连接</string>
     <string name="uninstall_confirm">卸载</string>
     <string name="uninstall_manual_running">等待确认卸载 %1$s…</string>
+    <string name="uninstall_continue">继续卸载</string>
+    <string name="uninstall_manual_launch_failed">无法打开系统卸载确认界面</string>
     <string name="uninstall_manual_stopped">手动卸载流程已结束；tekit 与 Companion 仍保留</string>
 
     <string name="log_filter_source">来源</string>

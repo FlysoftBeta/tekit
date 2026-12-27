@@ -18,10 +18,13 @@ import app.tekit.catalog.SystemApp
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogPreset
 import app.tekit.logs.LogReason
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.describe
 import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
@@ -82,7 +85,22 @@ internal fun updateSummary(context: Context, snapshot: ProductRuntime.Snapshot):
     }
 }
 
-internal fun updateResultLabel(context: Context, status: UpdateStatus): String {
+internal fun updateOperationMessage(context: Context, result: Result<UpdateStatus>): String =
+    result.fold(
+        onSuccess = { updateResultLabel(context, it) },
+        onFailure = { failure ->
+            val message = if (failure is RpcException &&
+                (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL)
+            ) {
+                R.string.msg_update_unknown_reason
+            } else {
+                R.string.msg_update_failed_reason
+            }
+            context.getString(message, failure.describe())
+        },
+    )
+
+private fun updateResultLabel(context: Context, status: UpdateStatus): String {
     val phase = updatePhaseLabel(context, status.phase)
     val detail = status.detail?.takeIf { it.isNotBlank() }
     return if (detail == null) {

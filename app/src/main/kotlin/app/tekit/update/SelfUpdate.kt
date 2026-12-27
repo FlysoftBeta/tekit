@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.ProductRuntime
 import app.tekit.catalog.OwnedApps
+import app.tekit.install.PackageOperations
 import app.tekit.install.installRpcTimeout
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
@@ -22,9 +23,8 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -42,12 +42,6 @@ data class SelfApk(
     val size: Long,
     val file: File,
 )
-
-/**
- * The next volume the user must pick: [number] is 1-based (2 is `.01`); [directory] is the folder
- * of the first selected file.
- */
-internal data class VolumeRequest(val number: Int, val directory: File?)
 
 /** The installed `app.tekit` facts a self-update candidate must match. */
 internal data class InstalledSelf(
@@ -147,9 +141,6 @@ object SelfUpdate {
 
     private const val TAG = "SelfUpdate"
 
-    /** Serializes self updates: the persisted phase and the shared cache file belong to one run. */
-    private val operationLock = Mutex()
-
     /**
      * Reads [file] as a candidate and validates it against the installed App.
      *
@@ -202,7 +193,7 @@ object SelfUpdate {
         file: File,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): UpdateStatus =
-        operationLock.withLock {
+        PackageOperations.withLock {
             val apk = inspect(context, file)
             val cached = copyToCache(context, apk)
             try {
@@ -242,8 +233,9 @@ object SelfUpdate {
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): UpdateStatus {
         val apk = withContext(Dispatchers.IO) {
+            val extraction = coroutineContext[Job] ?: error("Update extraction requires a coroutine job")
             UpdatePackage.extractApk(context, packageFile) { number ->
-                runBlocking { nextVolume(number) }
+                runBlocking(extraction) { nextVolume(number) }
             }
         }
         return try {

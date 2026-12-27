@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -56,15 +55,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.tekit.R
-import app.tekit.mihomo.MihomoCore
 import app.tekit.protocol.describe
+import app.tekit.runtime.ConfigOperations
 import app.tekit.vpn.ConfigEntry
 import app.tekit.vpn.MihomoConfigStore
-import app.tekit.vpn.ProfileStore
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private data class ConfigNode(
     val entry: ConfigEntry,
@@ -79,9 +77,11 @@ private data class NameRequest(
 )
 
 @Composable
-internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val store = remember(context) { MihomoConfigStore(ProfileStore(context).homeDir) }
+internal fun ConfigEditorScreen(
+    operations: ConfigOperations,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val scope = rememberCoroutineScope()
 
     var tree by remember { mutableStateOf<List<ConfigNode>>(emptyList()) }
@@ -114,7 +114,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     suspend fun loadTreeNow() {
         treeLoading = true
         try {
-            val nodes = withContext(Dispatchers.IO) { buildTree(store) }
+            val nodes = operations.read(::buildTree)
             tree = nodes
             expanded = allDirectories(nodes)
             treeError = null
@@ -152,25 +152,18 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     fun save() {
         val path = selected ?: return
         val content = editor.text.toString()
+        val write = operations.save(path, content)
+        saving = true
         scope.launch {
-            saving = true
             try {
-                withContext(Dispatchers.IO) { store.writeText(path, content) }
-                saved = content
-                fileError = null
-                validation = if (path == MihomoConfigStore.PROFILE) {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            MihomoCore.validate(store.root.absolutePath, content)
-                        }
-                    } catch (failure: RuntimeException) {
-                        failure.describe()
-                    } catch (failure: LinkageError) {
-                        failure.describe()
-                    }
-                } else {
-                    null
+                val result = write.await()
+                if (selected == path) {
+                    saved = content
+                    fileError = null
+                    validation = result
                 }
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
                 fileError = failure.describe()
             } finally {
@@ -179,22 +172,26 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
         }
     }
 
-    fun runFileOperation(block: () -> Unit) {
+    fun runFileOperation(mutation: Deferred<Unit>) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { block() }
+                mutation.await()
                 fileError = null
                 loadTreeNow()
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
                 fileError = failure.describe()
             }
         }
     }
 
-    LaunchedEffect(store) {
+    LaunchedEffect(operations) {
         try {
-            withContext(Dispatchers.IO) { store.ensureProfile() }
+            operations.ensureProfile().await()
             loadTreeNow()
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Exception) {
             treeError = failure.describe()
             treeLoading = false
@@ -222,7 +219,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
         }
         loadingFile = true
         try {
-            val content = withContext(Dispatchers.IO) { store.readText(path) }
+            val content = operations.read { it.readText(path) }
             editor = TextFieldState(content, TextRange.Zero)
             saved = content
             validation = null
@@ -282,7 +279,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                                 confirm = R.string.config_create,
                             ) { name ->
                                 nameRequest = null
-                                runFileOperation { store.createFile(pathOf(base, name)) }
+                                runFileOperation(operations.createFile(pathOf(base, name)))
                             }
                         },
                         modifier = Modifier.size(40.dp),
@@ -302,7 +299,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                                 confirm = R.string.config_create,
                             ) { name ->
                                 nameRequest = null
-                                runFileOperation { store.createDirectory(pathOf(base, name)) }
+                                runFileOperation(operations.createDirectory(pathOf(base, name)))
                             }
                         },
                         modifier = Modifier.size(40.dp),
@@ -398,14 +395,15 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                                 nameRequest = null
                                 val old = selected
                                 if (old != null) {
+                                    val rename = operations.rename(old, name)
                                     scope.launch {
                                         try {
-                                            val newPath = withContext(Dispatchers.IO) {
-                                                store.rename(old, name)
-                                            }
-                                            selected = newPath
+                                            val newPath = rename.await()
+                                            if (selected == old) selected = newPath
                                             fileError = null
                                             loadTreeNow()
+                                        } catch (failure: CancellationException) {
+                                            throw failure
                                         } catch (failure: Exception) {
                                             fileError = failure.describe()
                                         }
@@ -509,12 +507,15 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             confirmButton = {
                 TextButton(onClick = {
                     deletePath = null
+                    val deletion = operations.delete(path)
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { store.delete(path) }
+                            deletion.await()
                             if (selected == path) selected = null
                             fileError = null
                             loadTreeNow()
+                        } catch (failure: CancellationException) {
+                            throw failure
                         } catch (failure: Exception) {
                             fileError = failure.describe()
                         }

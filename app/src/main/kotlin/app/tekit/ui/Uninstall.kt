@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,7 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +31,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.protocol.Endpoints
+import app.tekit.maintenance.ManualUninstall
+import app.tekit.maintenance.ManualUninstallState
 import app.tekit.protocol.TeardownStep
 
 /** One line of the uninstall plan; [teardown] is null for the daemon-free manual fallback. */
@@ -76,44 +78,45 @@ internal object UninstallPlanner {
 internal fun UninstallDialog(
     snapshot: ProductRuntime.Snapshot,
     busy: Boolean,
+    manual: ManualUninstallState,
+    controller: ManualUninstall,
     onTeardown: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
     val plan = UninstallPlanner.plan(connected)
-    var manualPackages by remember { mutableStateOf<List<String>?>(null) }
-    var manualLaunched by remember { mutableStateOf(false) }
-    var manualStopped by remember { mutableStateOf(false) }
-
+    var launchedAttempt by rememberSaveable { mutableStateOf<Long?>(null) }
+    var launchFailed by rememberSaveable { mutableStateOf(false) }
     val uninstaller = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        val rest = manualPackages?.drop(1).orEmpty()
-        if (rest.isEmpty()) {
-            manualPackages = null
-            manualStopped = true
-        } else {
-            manualPackages = rest
-            manualLaunched = false
-        }
-    }
-    LaunchedEffect(manualPackages, manualLaunched) {
-        val packages = manualPackages ?: return@LaunchedEffect
-        if (packages.isEmpty()) {
-            manualPackages = null
-            manualStopped = true
-            return@LaunchedEffect
-        }
-        if (manualLaunched) return@LaunchedEffect
-        manualLaunched = true
-        uninstaller.launch(Intent(Intent.ACTION_DELETE, Uri.parse("package:${packages.first()}")))
+        launchedAttempt?.let(controller::promptReturned)
+        launchedAttempt = null
     }
 
-    val manual = manualPackages != null
-    val working = busy || manual
+    val target = manual.packages.firstOrNull()
+    fun openPrompt() {
+        if (target == null || launchedAttempt != null) return
+        val attempt = controller.openPrompt(target, manual.attempt) ?: return
+        launchedAttempt = attempt
+        launchFailed = false
+        try {
+            uninstaller.launch(Intent(Intent.ACTION_DELETE, Uri.parse("package:$target")))
+        } catch (_: ActivityNotFoundException) {
+            launchedAttempt = null
+            launchFailed = true
+            controller.promptFailed(attempt)
+        }
+    }
+
+    LaunchedEffect(target, manual.attempt, launchedAttempt) {
+        if (!manual.active) launchedAttempt = null
+        if (manual.attempt == null && !launchFailed) openPrompt()
+    }
+    val working = busy || manual.active
     val dismiss = {
         if (!working) {
-            manualPackages = null
+            controller.dismiss()
             onDismiss()
         }
     }
@@ -133,10 +136,16 @@ internal fun UninstallDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 plan.forEach { PlanLine(it) }
-                if (manualPackages != null) {
-                    Progress(stringResource(R.string.uninstall_manual_running, manualPackages!!.first()))
+                if (target != null) {
+                    Progress(stringResource(R.string.uninstall_manual_running, target))
                 }
-                if (manualStopped) {
+                if (launchFailed) {
+                    Text(
+                        text = stringResource(R.string.uninstall_manual_launch_failed),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (manual.finished) {
                     Text(
                         text = stringResource(R.string.uninstall_manual_stopped),
                         style = MaterialTheme.typography.bodyMedium,
@@ -147,26 +156,34 @@ internal fun UninstallDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (connected) {
-                        onTeardown()
-                        onDismiss()
-                    } else {
-                        manualStopped = false
-                        manualLaunched = false
-                        manualPackages =
-                            snapshot.state.managedApps.filter { it != Endpoints.APP_PACKAGE }
+                    when {
+                        manual.active -> openPrompt()
+                        connected -> {
+                            onTeardown()
+                            onDismiss()
+                        }
+                        else -> {
+                            launchFailed = false
+                            controller.start(snapshot.state.managedApps)
+                        }
                     }
                 },
-                enabled = !working && plan.any { it.available },
+                enabled = !busy && if (manual.active) launchedAttempt == null else plan.any { it.available },
             ) {
                 Text(
-                    text = stringResource(R.string.uninstall_confirm),
+                    text = stringResource(if (manual.active) R.string.uninstall_continue else R.string.uninstall_confirm),
                     color = MaterialTheme.colorScheme.error,
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = dismiss, enabled = !working) {
+            TextButton(
+                onClick = {
+                    controller.dismiss()
+                    onDismiss()
+                },
+                enabled = !busy && launchedAttempt == null,
+            ) {
                 Text(stringResource(R.string.cancel))
             }
         },

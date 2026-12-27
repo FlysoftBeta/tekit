@@ -18,7 +18,7 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| Main App | `app.tekit` in user 0: `TekitApplication` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | 1000 | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
@@ -349,6 +349,24 @@ a new daemon process.
 
 ## Startup and activation
 
+[`RuntimeService`](../app/src/main/kotlin/app/tekit/RuntimeService.kt) keeps the Main App process in the
+foreground independently of the VPN and publishes an ongoing notification that opens Settings. The
+boot receiver requests it on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`; a resumed Main Activity can
+also start it. Android can recreate the started service after reclaiming the process. A new
+`TekitApplication` loads durable App state and initializes a new `ProductRuntime`.
+
+### Interactive operations
+
+`ProductRuntime` owns the process scope for console operations. Controllers in that scope own
+APK staging and confirmed installs, managed package changes, teardown, self-update and its volume
+requests, density trials, the manual uninstall queue, and Mihomo file mutations. The foreground
+service provides the Android component lifetime. Activities submit actions, observe operations, and
+present user prompts. Settings can answer an outstanding update volume request or resume a manual
+uninstall step. A density trial keeps its deadline across windows. Install claims, self-update
+records, and the density trial record support reconciliation after process death.
+
+### Background startup
+
 `TekitApplication.onCreate` loads the state off the main thread, adopts the persisted VPN intent,
 registers the daemon listener, settles an interrupted update and opens log storage after the first
 unlock. When the record has `notHydrated = true`, the runtime starts the read-only hydration
@@ -420,8 +438,9 @@ existing record is never overwritten and a bad payload is logged and ignored.
 
 [`InstallActivity`](../app/src/main/kotlin/app/tekit/InstallActivity.kt) opens every managed install:
 the App's file picker starts it, and other apps reach it through its `VIEW` filters. It is exported,
-so it only inspects the file; the install starts when the user confirms. A failed install keeps the
-prepared files and can be repeated from the same card.
+so it opens a review first. The App commits the install after the user confirms the package and
+split selection. The process-owned install session keeps the files until the confirmed job ends.
+A failed install can be retried from an attached card.
 
 [`InstallPackages`](../app/src/main/kotlin/app/tekit/install/InstallPackage.kt) prepares the file in
 `cache/install/<uuid>/`. The format is recognised from the content: a zip with `AndroidManifest.xml`
@@ -444,7 +463,8 @@ are:
 Dropping a feature drops its configuration splits, choosing it adds their defaults, and choosing one
 of its configuration splits adds the feature. A selection that leaves the base or a selected feature
 without a usable ABI or without a density, although the bundle offers such splits, shows a warning
-but can be installed. All splits stay in the cache until the install succeeds or the card closes.
+but can be installed. The session retains all splits during review, execution, and retries from an
+attached card.
 
 The base is read with the App's `PackageManager` and must not be `app.tekit`; it must have a
 positive version and a signing certificate. Directories a killed process left behind are deleted after

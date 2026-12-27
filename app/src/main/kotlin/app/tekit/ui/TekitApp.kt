@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,7 +40,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -57,6 +57,9 @@ import app.tekit.InstallActivity
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.install.InstallPackages
+import app.tekit.maintenance.AppListUpdateState
+import app.tekit.runtime.DensityTrial
+import app.tekit.update.SelfUpdateOperation
 import app.tekit.update.UpdatePackage
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -81,6 +84,29 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val snackbarHostState = remember { SnackbarHostState() }
     val ui = remember(runtime, snackbarHostState) {
         TekitUiState(runtime, context, scope, snackbarHostState)
+    }
+    val packages = runtime.packageMaintenance
+    val maintenance by packages.state.collectAsStateWithLifecycle()
+    val display = runtime.displayOperations
+    val displayState by display.state.collectAsStateWithLifecycle()
+    val manualUninstall by runtime.manualUninstall.state.collectAsStateWithLifecycle()
+    var showUninstall by rememberSaveable { mutableStateOf(false) }
+    val notice by runtime.operationMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(notice) {
+        notice?.let {
+            snackbarHostState.showSnackbar(it.text)
+            runtime.acknowledgeOperationMessage(it)
+        }
+    }
+    val selfUpdate by runtime.selfUpdates.state.collectAsStateWithLifecycle()
+    val operationBusy = maintenance.busy || displayState.busy || selfUpdate.isRunning
+    val pageBusy = operationBusy || manualUninstall.active
+    val finishedUpdate = selfUpdate as? SelfUpdateOperation.Finished
+    LaunchedEffect(finishedUpdate) {
+        if (finishedUpdate != null) {
+            snackbarHostState.showSnackbar(updateOperationMessage(context, finishedUpdate.result))
+            runtime.selfUpdates.acknowledge(finishedUpdate)
+        }
     }
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val kernelReload by VpnController.kernelReload.collectAsStateWithLifecycle()
@@ -126,18 +152,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val openTrial = rememberUpdatedState(ui.trial)
-    DisposableEffect(Unit) {
-        onDispose {
-            if (openTrial.value != null) ui.cancelTrialOnExit()
-        }
-    }
-
-    LaunchedEffect(snapshot.daemonConnected) {
-        ui.onDaemonConnectionChanged(snapshot.daemonConnected)
-    }
-    LaunchedEffect(snapshot.displayRecovery) {
-        snapshot.displayRecovery?.let { ui.onDisplayRecovered(it.density) }
+    LaunchedEffect(snapshot.daemonConnected, maintenance.catalogueRevision) {
+        ui.loadSystemApps()
     }
 
     // The package dialogs run the App's own browser; the system document picker does not work on the
@@ -236,16 +252,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     when (ui.appsTab) {
                         AppsTab.MINE -> InstallAction(
                             enabled = snapshot.daemonConnected,
-                            busy = ui.busy,
+                            busy = pageBusy,
                             onInstall = { filePickerTarget = FilePickerTarget.Install },
                         )
                         AppsTab.SYSTEM -> UpdateAppListAction(
                             enabled = snapshot.daemonConnected &&
-                                !ui.busy &&
-                                ui.systemBusy.isEmpty() &&
-                                ui.appListUpdate !is AppListUpdateState.Review,
-                            update = ui.appListUpdate,
-                            onStart = ui::startAppListUpdate,
+                                !pageBusy &&
+                                maintenance.systemBusy.isEmpty() &&
+                                maintenance.appListUpdate !is AppListUpdateState.Review,
+                            update = maintenance.appListUpdate,
+                            onStart = packages::startAppListUpdate,
                         )
                     }
                 },
@@ -256,16 +272,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     systemApps = ui.systemApps,
                     systemLoading = ui.systemLoading,
                     systemError = ui.systemError,
-                    systemBusy = ui.systemBusy,
-                    appListUpdate = ui.appListUpdate,
-                    busy = ui.busy,
+                    systemBusy = maintenance.systemBusy,
+                    appListUpdate = maintenance.appListUpdate,
+                    busy = pageBusy,
                     onSelectTab = ui::selectAppsTab,
                     onReloadSystemApps = ui::loadSystemApps,
-                    onUninstall = ui::uninstall,
-                    onUpdateConfig = ui::updateConfig,
-                    onInstallSystemApp = ui::installSystemApp,
-                    onUpdateSystemApp = ui::updateSystemApp,
-                    onUninstallSystemApp = ui::uninstallSystemApp,
+                    onUninstall = packages::uninstall,
+                    onUpdateConfig = runtime::submitConfigChange,
+                    onInstallSystemApp = { packages.installSystemApp(it) },
+                    onUpdateSystemApp = { packages.installSystemApp(it, update = true) },
+                    onUninstallSystemApp = packages::uninstallSystemApp,
                     onOpenStatus = openStatus,
                 )
             }
@@ -282,20 +298,20 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
                     onOpenLocalPolicy = { navigator.open(Route.LocalPolicy) },
-                    onFindProcessChange = ui::setFindProcess,
-                    onUpdateConfig = ui::updateConfig,
+                    onFindProcessChange = runtime::setFindProcess,
+                    onUpdateConfig = runtime::submitConfigChange,
                 )
             }
             Destination.Device -> PageFrame(title = destination.label) {
                 DeviceScreen(
                     config = config,
                     connected = snapshot.daemonConnected,
-                    busy = ui.busy,
-                    densityPercent = ui.densityPercent,
-                    densityUnavailable = ui.densityUnavailable,
-                    onDensityAdjust = ui::adjustDensity,
-                    onDensityApply = ui::applyDensity,
-                    onUpdateConfig = ui::updateConfig,
+                    busy = pageBusy,
+                    densityPercent = displayState.percent,
+                    densityUnavailable = displayState.unavailable,
+                    onDensityAdjust = display::adjust,
+                    onDensityApply = display::startTrial,
+                    onUpdateConfig = runtime::submitConfigChange,
                     onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
                     onOpenStatus = openStatus,
                 )
@@ -305,13 +321,13 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     logs = logs,
-                    busy = ui.busy,
+                    busy = pageBusy,
                     activationRunning = activation.running,
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onDehydrate = runtime::dehydrate,
-                    onTeardown = ui::teardown,
+                    onOpenUninstall = { showUninstall = true },
                 )
             }
         }
@@ -324,20 +340,20 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Route.Status -> PageFrame(title = R.string.status_title, onBack = back) {
                 StatusScreen(
                     snapshot = snapshot,
-                    busy = ui.busy,
+                    busy = pageBusy,
                     vpnState = vpnState,
                     activation = activation,
                     onActivate = activate,
                     onOpenAccessibility = openAccessibilitySettings,
                     onOpenNetwork = { navigator.select(Destination.Network) },
                     onRepair = ui::repairPermissions,
-                    onUpdateConfig = ui::updateConfig,
-                    onStopDaemon = ui::stopDaemon,
+                    onUpdateConfig = runtime::submitConfigChange,
+                    onStopDaemon = packages::stopDaemon,
                     onDehydrate = { runtime.dehydrate() },
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {
-                LocalPolicyScreen(config = config, onUpdateConfig = ui::updateConfig)
+                LocalPolicyScreen(config = config, onUpdateConfig = runtime::submitConfigChange)
             }
             Route.Logs -> LogsScreen(
                 config = config.logCollect,
@@ -355,12 +371,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 LogSettingsScreen(
                     config = config.logCollect,
                     collecting = logs.collecting,
-                    onUpdateConfig = ui::updateConfig,
+                    onUpdateConfig = runtime::submitConfigChange,
                     onClear = ui::clearLogs,
                 )
             }
             Route.Proxy -> ProxyScreen(onBack = back)
-            Route.Config -> ConfigEditorScreen(onBack = back)
+            Route.Config -> ConfigEditorScreen(runtime.configOperations, onBack = back)
         }
     }
 
@@ -415,43 +431,53 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     FilePickerTarget.Install -> context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.fromFile(file), context, InstallActivity::class.java),
                     )
-                    FilePickerTarget.Update -> ui.updatePackage(file)
+                    FilePickerTarget.Update -> runtime.selfUpdates.start(file)
                 }
             },
         )
     }
-    ui.volumeRequest?.let { request ->
+    (selfUpdate as? SelfUpdateOperation.WaitingForVolume)?.let { request ->
         // Keyed by volume so each request opens a fresh picker in the first file's folder.
-        key(request.number) {
+        key(request) {
             FilePickerDialog(
                 title = stringResource(R.string.update_volume_pick, request.number),
                 accept = UpdatePackage::isPackageFile,
-                onDismiss = { ui.provideVolume(null) },
-                onPick = { ui.provideVolume(it) },
+                onDismiss = { runtime.selfUpdates.answer(request, null) },
+                onPick = { runtime.selfUpdates.answer(request, it) },
                 initialDirectory = request.directory,
             )
         }
     }
-    ui.trial?.let { trial ->
+    displayState.trial?.let { trial ->
         DensityTrialDialog(
             trial = trial,
-            onConfirm = { ui.confirmTrial(trial) },
-            onCancel = { ui.cancelTrial(trial) },
+            onConfirm = { display.finish(trial, confirm = true) },
+            onCancel = { display.finish(trial, confirm = false) },
         )
     }
-    (ui.appListUpdate as? AppListUpdateState.Review)?.let { review ->
+    (maintenance.appListUpdate as? AppListUpdateState.Review)?.let { review ->
         AppListReviewDialog(
             plan = review.plan,
             blocklist = snapshot.state.appListBlocklist,
             blocklistError = review.blocklistError,
-            onSaveBlocklist = ui::saveAppListBlocklist,
-            onApply = ui::applyAppList,
-            onDismiss = ui::dismissAppListUpdate,
+            onSaveBlocklist = { packages.saveAppListBlocklist(review.plan, it) },
+            onApply = { packages.applyAppList(review.plan, it) },
+            onDismiss = { packages.dismissAppListUpdate(review.plan) },
         )
     }
-    ui.teardownFailures?.let { result ->
+    if (showUninstall || manualUninstall.active || manualUninstall.finished) {
+        UninstallDialog(
+            snapshot = snapshot,
+            busy = operationBusy,
+            manual = manualUninstall,
+            controller = runtime.manualUninstall,
+            onTeardown = packages::teardown,
+            onDismiss = { showUninstall = false },
+        )
+    }
+    maintenance.teardownFailures?.let { result ->
         AlertDialog(
-            onDismissRequest = ui::dismissTeardownFailures,
+            onDismissRequest = packages::dismissTeardownFailures,
             title = { Text(stringResource(R.string.teardown_failed_title)) },
             text = {
                 Text(
@@ -462,7 +488,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = ui::dismissTeardownFailures) {
+                TextButton(onClick = packages::dismissTeardownFailures) {
                     Text(stringResource(R.string.got_it))
                 }
             },
@@ -524,13 +550,14 @@ private fun DensityTrialDialog(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var seconds by remember(trial) { mutableStateOf(TRIAL_SECONDS) }
+    fun remainingSeconds(): Int =
+        ((trial.expiresAt - SystemClock.elapsedRealtime() + 999L) / 1_000L).coerceAtLeast(0L).toInt()
+    var seconds by remember(trial) { mutableStateOf(remainingSeconds()) }
     LaunchedEffect(trial) {
         while (seconds > 0) {
-            delay(1_000L)
-            seconds -= 1
+            delay(200L)
+            seconds = remainingSeconds()
         }
-        onCancel()
     }
     AlertDialog(
         onDismissRequest = onCancel,
@@ -567,4 +594,4 @@ private enum class FilePickerTarget {
     Update,
 }
 
-private const val TRIAL_SECONDS = 10
+private const val TRIAL_SECONDS = (DensityTrial.TIMEOUT_MS / 1_000L).toInt()

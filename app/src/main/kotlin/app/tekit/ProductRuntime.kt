@@ -15,6 +15,7 @@ import app.tekit.catalog.AppListSync
 import app.tekit.catalog.OwnedApps
 import app.tekit.install.ClaimedPackage
 import app.tekit.install.InstallClaimSettlement
+import app.tekit.install.InstallOperations
 import app.tekit.install.InstallPackageException
 import app.tekit.install.ManagedApps
 import app.tekit.install.PackageOperations
@@ -29,6 +30,8 @@ import app.tekit.logs.LogLines
 import app.tekit.logs.LogSession
 import app.tekit.logs.LogView
 import app.tekit.logs.LogViewBuilder
+import app.tekit.maintenance.ManualUninstall
+import app.tekit.maintenance.PackageMaintenance
 import app.tekit.maintenance.TeardownExecution
 import app.tekit.maintenance.executeTeardown
 import app.tekit.protocol.AppListChangeKey
@@ -59,6 +62,8 @@ import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
+import app.tekit.runtime.ConfigOperations
+import app.tekit.runtime.DisplayOperations
 import app.tekit.runtime.vpnConfigForState
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -67,6 +72,7 @@ import app.tekit.state.DisplayTrialState
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
 import app.tekit.update.SelfUpdate
+import app.tekit.update.SelfUpdateOperations
 import app.tekit.update.UpdateRecovery
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
@@ -169,6 +175,52 @@ class ProductRuntime(
     internal val daemonClient = DaemonClient()
     private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val operationScope = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
+    internal val installOperations by lazy {
+        InstallOperations(appContext.applicationContext, this, operationScope)
+    }
+    internal val selfUpdates by lazy { SelfUpdateOperations(this, operationScope) }
+    internal val packageMaintenance by lazy { PackageMaintenance(this, operationScope) }
+    internal val displayOperations by lazy { DisplayOperations(this, operationScope) }
+    internal val configOperations by lazy { ConfigOperations(appContext, operationScope) }
+    internal val manualUninstall by lazy { ManualUninstall() }
+    internal val consoleOperationBusy: Boolean
+        get() = selfUpdates.state.value.isRunning || packageMaintenance.state.value.busy ||
+            displayOperations.state.value.busy || manualUninstall.state.value.active
+
+    internal class OperationMessage(val text: String)
+
+    private val mutableOperationMessage = MutableStateFlow<OperationMessage?>(null)
+    internal val operationMessage = mutableOperationMessage.asStateFlow()
+
+    internal fun showOperationMessage(text: String) {
+        mutableOperationMessage.value = OperationMessage(text)
+    }
+
+    internal fun acknowledgeOperationMessage(message: OperationMessage) {
+        mutableOperationMessage.compareAndSet(message, null)
+    }
+
+    internal fun submitConfigChange(change: (AppConfig) -> AppConfig) = changeConfig(change)
+
+    internal fun setFindProcess(enabled: Boolean) = changeConfig(
+        change = { it.copy(findProcess = enabled) },
+        reloadRunningVpn = true,
+    )
+
+    private fun changeConfig(change: (AppConfig) -> AppConfig, reloadRunningVpn: Boolean = false) {
+        operationScope.launch {
+            try {
+                withContext(Dispatchers.IO) { updateConfig(change) }
+                if (reloadRunningVpn && VpnController.state.value is VpnState.Running) reloadVpn()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showOperationMessage(failure.message ?: appContext.getString(R.string.msg_config_save_failed))
+            }
+        }
+    }
+
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
     private val mutableLogs = MutableStateFlow(LogsState())
     private val listeners = CopyOnWriteArraySet<Listener>()
@@ -587,7 +639,7 @@ class ProductRuntime(
      * Persists an opened trial before the daemon is asked to apply it. Blocking I/O.
      *
      * The record is written first so a daemon call whose reply is lost, or a process death right
-     * after the call, still has a recovery point. The write and the "the UI owns the record" marker
+     * after the call, still has a recovery point. The write and the live-trial marker
      * are serialized with the recovery pass, so recovery cannot settle a trial that is being
      * opened.
      */
@@ -628,18 +680,6 @@ class ProductRuntime(
             persistState { state -> state.copy(display = state.display.trialCleared()) }
         } finally {
             displayTrialLive = false
-        }
-    }
-
-    /**
-     * Cancels an open density trial from a lifecycle callback without blocking it.
-     *
-     * The Activity supplies the record it owns. A later trial can replace it while this coroutine
-     * waits for the lock. A missing daemon or a failed recovery keeps the record for the next attach.
-     */
-    fun cancelDisplayTrial(record: DisplayTrialState) {
-        scope.launch {
-            recoverDisplayTrial(DaemonRegistry.daemon(), abandonedTrial = record)
         }
     }
 
@@ -1211,14 +1251,9 @@ class ProductRuntime(
      */
     private suspend fun recoverDisplayTrial(
         daemon: IDaemonService?,
-        abandonedTrial: DisplayTrialState? = null,
     ): String? =
         displayTrialLock.withLock {
             val display = snapshot.state.display
-            if (abandonedTrial != null) {
-                if (display.trial != abandonedTrial) return@withLock null
-                displayTrialLive = false
-            }
             if (isBlockedForNormal()) return@withLock null
             if (displayTrialLive) return@withLock null
             if (daemon == null || !isCurrent(daemon)) return@withLock null

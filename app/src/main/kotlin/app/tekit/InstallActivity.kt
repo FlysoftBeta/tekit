@@ -10,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.install.InstallViewModel
+import app.tekit.install.InstallUiState
 import app.tekit.ui.HydrationWaitScreen
 import app.tekit.ui.InstallScreen
 
@@ -42,16 +43,17 @@ class InstallActivity : ComponentActivity() {
                 return@setContent
             }
             LaunchedEffect(Unit) { model.prepare(uri) }
-            val state by model.state.collectAsStateWithLifecycle()
-            val selected by model.selected.collectAsStateWithLifecycle()
+            val session = model.session
+            val state = session?.state?.collectAsStateWithLifecycle()?.value ?: InstallUiState.Preparing
+            val selected = session?.selected?.collectAsStateWithLifecycle()?.value.orEmpty()
             InstallScreen(
                 state = state,
                 selected = selected,
                 connected = snapshot.daemonConnected,
-                onToggleSplit = model::toggleSplit,
-                onResetSplits = model::resetSplits,
-                onReview = model::review,
-                onInstall = model::install,
+                onToggleSplit = { session?.toggleSplit(it) },
+                onResetSplits = { session?.resetSplits() },
+                onReview = { session?.review() },
+                onInstall = { session?.install() },
                 onOpenTekit = {
                     startActivity(
                         Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
