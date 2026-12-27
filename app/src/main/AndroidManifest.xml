@@ -39,6 +39,17 @@
         </activity>
 
         <activity
+            android:name=".focus.FocusDashboardActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".focus.FocusPromptActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="app.tekit.focus"
+            android:theme="@style/Theme.Tekit.Install" />
+
+        <activity
             android:name=".CompanionActivity"
             android:exported="true"
             android:label="tekit Companion"
@@ -148,6 +159,20 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Continues user-confirmed device maintenance and reports progress after the console closes" />
+        </service>
+
+        <service
+            android:name=".focus.FocusAccessibilityService"
+            android:directBootAware="false"
+            android:exported="true"
+            android:label="@string/focus_accessibility_title"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/focus_accessibility" />
         </service>
 
         <service

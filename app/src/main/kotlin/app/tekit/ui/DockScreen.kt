@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.R
 import app.tekit.dock.AppGrid
 import app.tekit.dock.DockBoard
@@ -100,6 +102,8 @@ import app.tekit.dock.TileGrid
 import app.tekit.dock.TileLayout
 import app.tekit.dock.TileSize
 import app.tekit.dock.iconKey
+import app.tekit.focus.FocusDockFooter
+import app.tekit.focus.FocusStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -112,7 +116,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * sheet.
  */
 @Composable
-internal fun DockScreen(state: DockUiState, actions: DockActions) {
+internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusStore) {
+    val focusRecord by focus.records.collectAsStateWithLifecycle()
     var visible by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -162,7 +167,7 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
         ) {
             // A narrow panel pads itself for the navigation bar.
             val inset = if (floating) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset
+            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset + if (focusRecord.enabled) 56.dp else 0.dp
             val maxRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
                 .toInt().coerceIn(1, MAX_BLOCK_ROWS)
             val panelWidth = minOf(maxWidth, MAX_PANEL_WIDTH)
@@ -193,28 +198,31 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
                         .width(lerp(shownWidth, panelWidth, expansion))
                         .height(lerp(shownHeight, maxHeight, expansion)),
                 ) {
-                    AnimatedContent(
-                        targetState = expanded,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                        label = "dock-content",
-                    ) { showAll ->
-                        if (showAll) {
-                            AllAppsPanel(
-                                apps = state.apps,
-                                onBack = { expanded = false },
-                                canPin = state.canPin,
-                                actions = actions,
-                            )
-                        } else {
-                            RecentPanel(
-                                state = state,
-                                actions = actions,
-                                layout = layout,
-                                sideWidth = sideWidth,
-                                onAllApps = { expanded = true },
-                            )
+                    Box(Modifier.weight(1f)) {
+                        AnimatedContent(
+                            targetState = expanded,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            label = "dock-content",
+                        ) { showAll ->
+                            if (showAll) {
+                                AllAppsPanel(
+                                    apps = state.apps,
+                                    onBack = { expanded = false },
+                                    canPin = state.canPin,
+                                    actions = actions,
+                                )
+                            } else {
+                                RecentPanel(
+                                    state = state,
+                                    actions = actions,
+                                    layout = layout,
+                                    sideWidth = sideWidth,
+                                    onAllApps = { expanded = true },
+                                )
+                            }
                         }
                     }
+                    if (focusRecord.enabled) FocusDockFooter(focusRecord, focus)
                 }
             }
         }
@@ -231,7 +239,7 @@ private fun DockPanel(
     floating: Boolean,
     expanded: Boolean,
     modifier: Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val insets = when {
         floating -> Modifier

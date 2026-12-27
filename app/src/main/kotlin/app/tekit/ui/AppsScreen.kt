@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.TekitApplication
+import app.tekit.focus.FocusDashboardActivity
 import app.tekit.maintenance.AppListUpdateState
 import app.tekit.catalog.SystemApp
 import app.tekit.state.AppConfig
@@ -122,11 +127,20 @@ private fun MineApps(
     onOpenStatus: () -> Unit,
 ) {
     val packages = snapshot.state.managedApps
+    val context = LocalContext.current
+    val focus = (context.applicationContext as TekitApplication).focus
+    val focusRecord by focus.records.collectAsStateWithLifecycle()
     val alwaysRun = snapshot.state.config.alwaysRunApps
     val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
     PageContent {
         DaemonNotice(snapshot.daemonConnected, onOpenStatus)
+        SettingsSection(stringResource(R.string.focus_title)) {
+            SettingsItem(
+                title = stringResource(R.string.focus_open_dashboard),
+                onClick = { context.startActivity(Intent(context, FocusDashboardActivity::class.java)) },
+            )
+        }
         if (packages.isEmpty()) {
             EmptyApps()
         } else {
@@ -138,6 +152,10 @@ private fun MineApps(
                         alwaysRun = packageName in alwaysRun,
                         busy = busy,
                         connected = snapshot.daemonConnected,
+                        focusSelected = (packageName in focusRecord.selected).takeIf {
+                            focusRecord.enabled && factsByPackage[packageName]?.installed == true
+                        },
+                        onFocusSelect = { selected -> focus.select(packageName, selected) },
                         onAlwaysRun = { enabled ->
                             onUpdateConfig { current ->
                                 val others = current.alwaysRunApps.filterNot { it == packageName }
@@ -219,6 +237,8 @@ private fun ManagedAppRow(
     alwaysRun: Boolean,
     busy: Boolean,
     connected: Boolean,
+    focusSelected: Boolean?,
+    onFocusSelect: (Boolean) -> Unit,
     onAlwaysRun: (Boolean) -> Unit,
     onUninstall: () -> Unit,
 ) {
@@ -252,6 +272,17 @@ private fun ManagedAppRow(
                         null
                     },
                 )
+                if (focusSelected != null) {
+                    Spacer(Modifier.width(Spacing.XSmall))
+                    FilterChip(
+                        selected = focusSelected,
+                        onClick = { onFocusSelect(!focusSelected) },
+                        label = { Text(stringResource(R.string.focus_app_setting)) },
+                        leadingIcon = if (focusSelected) {
+                            { Icon(TekitIcons.Check, null, Modifier.size(Spacing.IconSmall)) }
+                        } else null,
+                    )
+                }
                 IconButton(onClick = onUninstall, enabled = connected && !busy) {
                     Icon(
                         imageVector = TekitIcons.Delete,

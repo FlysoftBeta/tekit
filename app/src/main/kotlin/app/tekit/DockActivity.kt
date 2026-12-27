@@ -6,10 +6,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
 import app.tekit.dock.launchPackage
+import app.tekit.focus.FocusPrompt
+import app.tekit.focus.focusAppLabel
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -21,13 +27,16 @@ import app.tekit.ui.TekitTheme
  */
 class DockActivity : ComponentActivity() {
     private val window = DockWindowGate()
+    private var pendingLaunch by mutableStateOf<PendingLaunch?>(null)
 
     private val actions = object : DockActions {
-        override fun open(card: DockCard) = DockController.open(card) { leave() }
+        override fun open(card: DockCard) = openWithFocus(card.packageName) {
+            DockController.open(card) { leave() }
+        }
         override fun close(card: DockCard) = DockController.close(card)
         override fun forget(card: DockCard) = DockController.forgetCard(card)
         override fun closeAll() = DockController.closeAll()
-        override fun launch(app: LauncherApp) {
+        override fun launch(app: LauncherApp) = openWithFocus(app.packageName) {
             DockController.launchedFromDrawer(app.packageName)
             launchPackage(app.packageName)
             leave()
@@ -44,15 +53,49 @@ class DockActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        val runtime = (application as TekitApplication).runtime
+        val app = application as TekitApplication
+        val runtime = app.runtime
         if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
         setProductContent(runtime) {
             TekitTheme {
                 val state by DockController.state.collectAsStateWithLifecycle()
-                DockScreen(state, actions)
+                DockScreen(state, actions, app.focus)
+                pendingLaunch?.let { pending ->
+                    val record by app.focus.records.collectAsStateWithLifecycle()
+                    Dialog(
+                        onDismissRequest = { pendingLaunch = null },
+                        properties = DialogProperties(usePlatformDefaultWidth = false),
+                    ) {
+                        FocusPrompt(
+                            appName = focusAppLabel(this, pending.packageName),
+                            record = record,
+                            onBack = { pendingLaunch = null },
+                            onStart = { intent, minutes ->
+                                if (app.focus.start(intent, minutes) || app.focus.active() != null) {
+                                    pendingLaunch = null
+                                    pending.launch()
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
+
+    private fun openWithFocus(packageName: String, launch: () -> Unit) {
+        val app = application as TekitApplication
+        val record = app.focus.records.value
+        if (record.enabled && packageName in record.selected &&
+            packageName in app.runtime.snapshot.state.managedApps && app.focus.active() == null
+        ) {
+            pendingLaunch = PendingLaunch(packageName, launch)
+        } else {
+            launch()
+        }
+    }
+
+    private data class PendingLaunch(val packageName: String, val launch: () -> Unit)
 
     override fun onResume() {
         super.onResume()

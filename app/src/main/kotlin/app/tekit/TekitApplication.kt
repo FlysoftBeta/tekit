@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import app.tekit.client.DaemonCommand
 import app.tekit.dock.DockController
+import app.tekit.focus.FocusStore
 import app.tekit.state.AppStateStore
 import java.io.File
 
@@ -20,6 +21,8 @@ import java.io.File
  * [SettingsActivity] drives the interactive activation.
  */
 class TekitApplication : Application() {
+    internal val focus by lazy { FocusStore(this) }
+
     lateinit var runtime: ProductRuntime
         private set
 

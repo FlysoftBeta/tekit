@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="focus_title">数字健康</string>
+    <string name="focus_enable">启用数字健康</string>
+    <string name="focus_enable_summary">在「我的应用」选择需要提醒的应用。使用记录仅保存在这台设备上。</string>
+    <string name="focus_open_dashboard">查看使用情况和专注时段</string>
+    <string name="focus_app_setting">使用提醒</string>
+    <string name="focus_service_off">开启 Android 无障碍中的「Tekit 数字健康」，即可在打开所选应用时显示提醒并记录前台使用时间。</string>
+    <string name="focus_open_accessibility">打开无障碍设置</string>
+    <string name="focus_accessibility_title">Tekit 数字健康</string>
+    <string name="focus_accessibility_description">识别前台应用并显示使用意图提醒。只记录应用和使用时长，不读取屏幕内容。</string>
+    <string name="focus_question">这次打算做什么？</string>
+    <string name="focus_quick">临时使用</string>
+    <string name="focus_study">学习</string>
+    <string name="focus_explore">探索</string>
+    <string name="focus_entertainment">娱乐</string>
+    <string name="focus_duration">时长</string>
+    <string name="focus_choose_duration">选择用途后设置时长</string>
+    <string name="focus_minutes">%1$d 分钟</string>
+    <string name="focus_under_minute">不到 1 分钟</string>
+    <string name="focus_hours">%1$d 小时</string>
+    <string name="focus_hours_minutes">%1$d 小时 %2$d 分钟</string>
+    <string name="focus_back">返回</string>
+    <string name="focus_start">开始</string>
+    <string name="focus_proportions">今日时段占比</string>
+    <string name="focus_legend">%1$s · %2$s</string>
+    <string name="focus_empty_sessions">这里会显示你开启的时段。</string>
+    <string name="focus_start_session">开始专注时段</string>
+    <string name="focus_countdown">%1$s · 剩余 %2$s · 结束</string>
+    <string name="focus_today">今天</string>
+    <string name="focus_week">近 7 天</string>
+    <string name="focus_usage">使用时长</string>
+    <string name="focus_apps_usage">应用使用</string>
+    <string name="focus_empty_usage">暂无前台使用记录。</string>
+    <string name="focus_today_timeline">今日时段</string>
+    <string name="focus_timeline">每日时段</string>
+    <string name="focus_timeline_detail">%1$s · %2$s–%3$s</string>
+    <string name="focus_timeline_elapsed">已用时段 %1$s · 计划 %2$s</string>
+    <string name="focus_previous_session">上一时段</string>
+    <string name="focus_next_session">下一时段</string>
+    <string name="focus_show_all">显示全部应用</string>
+    <string name="focus_show_less">收起</string>
+    <string name="focus_clear">清除历史</string>
+    <string name="focus_clear_summary">删除这台设备上的专注历史和应用使用记录。</string>
+    <string name="focus_clear_confirm">清除</string>
+</resources>
