@@ -97,7 +97,12 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         }
     }
 
-    fun alignedCrop(frame: RgbFrame, face: FaceDetection, diagnostic: CropDiagnostic? = null): FloatArray? {
+    fun alignedCrop(
+        frame: RgbFrame,
+        face: FaceDetection,
+        diagnostic: CropDiagnostic? = null,
+        lowAngle: Boolean = false,
+    ): FloatArray? {
         val box = face.box
         val eyes = face.eyeSpan
         val landmarkOutside = face.landmarks.any {
@@ -144,7 +149,8 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         }
         val normalizedError = (sqrt(error / 5) / eyes).toFloat()
         if (diagnostic != null) diagnostic.alignmentError = normalizedError
-        if (normalizedError > 0.20f) {
+        val maxError = if (lowAngle) 0.25f else 0.20f
+        if (normalizedError > maxError) {
             if (diagnostic == null) return null
             if (diagnostic.failure == null) diagnostic.failure = "ALIGNMENT_ERROR"
             if (normalizedError > 0.45f) return null

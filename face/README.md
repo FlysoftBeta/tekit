@@ -51,6 +51,10 @@ The benchmark reports detector and crop coverage and threshold results on scorab
 
 ## Camera metrics
 
+**Add low angle** verifies the owner against the original templates twice, then guides a continuous turn to a low camera angle. Tap **Capture this angle** to collect at least eight live frames and save a consistent set of five to eight embeddings in the app's encrypted, no-backup storage. Those embeddings are separate from the original enrollment and bound to its current version. Unlock applies the same owner threshold to eligible supplemental and original templates. Replacing the original enrollment invalidates its supplemental set.
+
+For an attended debug session, a trusted ADB host can authorize one low-angle enrollment attempt by writing an expiration time in Unix seconds to the app-private `no_backup/low-angle-approval` file. The demo consumes the file when **Add low angle** is pressed. Capture still requires two live frontal observations followed by a continuous face track. This approval applies to enrollment only.
+
 The debug demo's **Sample metrics** control collects six numeric samples per view. Capture a centered frontal view, a frontal view low in the frame, a centered side view, and the side view from below. Move into position before tapping each capture button. The preview is hidden during sampling. With the owner enrolled, the sampler reports the first model gate that rejected a frame, detector confidence, normalized framing and pose measurements, alignment error, luminance, liveness score, and best cosine match against the local templates.
 
 Sampling uses temporary frames. It writes numeric measurements to the `TekitFaceSample` log tag and leaves owner templates untouched. Within each view, it can also compare samples to the first capture that passes detection and liveness. That reference embedding stays in memory and is cleared when the capture finishes or stops. **Sample low angle** captures just the fourth view. Scores can be reported for a frame rejected by a gate when a diagnostic crop is possible. Those scores do not authorize a match.

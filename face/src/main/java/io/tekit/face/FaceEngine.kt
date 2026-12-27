@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import java.io.File
 
-enum class FacePurpose { ENROLLMENT, UNLOCK, THEFT_RISK }
+enum class FacePurpose { ENROLLMENT, LOW_ANGLE_ENROLLMENT, UNLOCK, THEFT_RISK }
+
+data class VerificationMetrics(val ownerScore: Float?, val lowAngleScore: Float?, val liveScore: Float)
 
 /** Thresholds are calibrated against the exact model artifacts and camera. */
 data class FaceSettings(
@@ -32,6 +34,8 @@ class FaceEngine(
 ) : AutoCloseable {
     private val store = OwnerTemplates(context)
     private var templates = store.load()
+    private val lowAngleStore = OwnerTemplates(context, lowAngle = true)
+    private var lowAngleTemplates = if (templates.isEmpty()) emptyList() else lowAngleStore.load(store.binding())
     private val models = FaceModels(modelDirectory, backend)
     private var sampleReference: FloatArray? = null
     private var session: Session? = null
@@ -103,11 +107,12 @@ class FaceEngine(
 
     /** The caller authorizes enrollment and acts on verification results. */
     @Synchronized
-    fun start(purpose: FacePurpose): Session {
+    fun start(purpose: FacePurpose, lowAngleAuthorizedByCaller: Boolean = false): Session {
         check(!closed)
         check(purpose == FacePurpose.ENROLLMENT || hasOwner) { "Enroll the owner first" }
+        require(!lowAngleAuthorizedByCaller || purpose == FacePurpose.LOW_ANGLE_ENROLLMENT)
         invalidateSession()
-        return Session(purpose).also { session = it }
+        return Session(purpose, lowAngleAuthorizedByCaller).also { session = it }
     }
 
     @Synchronized
@@ -115,8 +120,11 @@ class FaceEngine(
         check(!closed)
         invalidateSession()
         store.clear()
+        lowAngleStore.clear()
         templates.forEach { it.fill(0f) }
+        lowAngleTemplates.forEach { it.fill(0f) }
         templates = emptyList()
+        lowAngleTemplates = emptyList()
     }
 
     @Synchronized
@@ -129,7 +137,9 @@ class FaceEngine(
         invalidateSession()
         clearSampleReference()
         templates.forEach { it.fill(0f) }
+        lowAngleTemplates.forEach { it.fill(0f) }
         templates = emptyList()
+        lowAngleTemplates = emptyList()
         models.close()
     }
 
@@ -138,7 +148,10 @@ class FaceEngine(
         session = null
     }
 
-    inner class Session internal constructor(private val purpose: FacePurpose) {
+    inner class Session internal constructor(
+        private val purpose: FacePurpose,
+        private val lowAngleAuthorizedByCaller: Boolean,
+    ) {
         private val riskPolicy = TheftRiskPolicy(settings.proximity)
         private val unlockPolicy = UnlockPolicy()
         private val enrollment = if (purpose == FacePurpose.ENROLLMENT) {
@@ -146,9 +159,15 @@ class FaceEngine(
         } else {
             null
         }
+        private val lowAngle = if (purpose == FacePurpose.LOW_ANGLE_ENROLLMENT) {
+            LowAngleEnrollment(settings.ownerThreshold)
+        } else {
+            null
+        }
         private var lastFrame = -1L
         private var consecutiveRiskGaps = 0
         private var terminal: FaceResult? = null
+        private var completedLowAngleProgress: LowAngleProgress? = null
 
         val observation: FaceObservation
             get() = synchronized(this@FaceEngine) {
@@ -157,6 +176,19 @@ class FaceEngine(
 
         val enrollmentProgress: EnrollmentProgress?
             get() = synchronized(this@FaceEngine) { enrollment?.progress }
+
+        val lowAngleProgress: LowAngleProgress?
+            get() = synchronized(this@FaceEngine) { completedLowAngleProgress ?: lowAngle?.progress }
+
+        fun beginLowAngleCapture() = synchronized(this@FaceEngine) {
+            if (session === this) lowAngle?.beginCapture()
+        }
+
+        var lowAnglePose: Pair<Float, Float>? = null
+            private set
+
+        var verificationMetrics: VerificationMetrics? = null
+            private set
 
         /**
          * Supply upright, unmirrored pixels and a monotonic capture timestamp.
@@ -175,8 +207,19 @@ class FaceEngine(
                 return@synchronized FaceResult.TIMED_OUT
             }
             lastFrame = timestampMillis
+            verificationMetrics = null
+            lowAnglePose = null
             val frame = RgbFrame(bitmap)
-            val faces = models.detect(frame)
+            val acceptsLowAngleDetection = lowAngle?.authorized == true ||
+                (purpose == FacePurpose.UNLOCK && lowAngleTemplates.isNotEmpty())
+            val faces = if (acceptsLowAngleDetection) {
+                models.detect(frame, minimumConfidence = 0.85f).filter {
+                    it.confidence >= 0.9f || it.supportsSupplementalCrop()
+                }
+            } else {
+                models.detect(frame)
+            }
+            if (lowAngle != null) return@synchronized enrollLowAngle(lowAngle, frame, faces, timestampMillis)
             if (purpose == FacePurpose.THEFT_RISK) {
                 val result = riskPolicy.evaluate(faces, frame.width, frame.height, timestampMillis, depthMeters) {
                     verify(frame, it, theftRisk = true)
@@ -198,19 +241,82 @@ class FaceEngine(
             result
         }
 
-        private fun verify(frame: RgbFrame, face: FaceDetection, theftRisk: Boolean = false): FaceResult {
-            val crop = models.alignedCrop(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
+        private fun verify(
+            frame: RgbFrame,
+            face: FaceDetection,
+            theftRisk: Boolean = false,
+            allowSupplemental: Boolean = true,
+        ): FaceResult {
+            val strict = if (face.confidence >= 0.9f) models.alignedCrop(frame, face) else null
+            val useLowAngle = allowSupplemental && face.supportsSupplementalCrop() && lowAngleTemplates.isNotEmpty()
+            val crop = strict ?: if (useLowAngle) models.alignedCrop(frame, face, lowAngle = true) else null
+            if (crop == null) return FaceResult.INSUFFICIENT_EVIDENCE
             val live = models.liveProbability(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
+            verificationMetrics = VerificationMetrics(null, null, live)
             if (live < settings.liveThreshold) return FaceResult.PRESENTATION_REJECTED
             val embedding = models.embed(crop) ?: return FaceResult.INSUFFICIENT_EVIDENCE
-            val score = templates.maxOf { similarity(embedding, it) }
-            embedding.fill(0f)
+            val scores = try {
+                VerificationMetrics(
+                    strict?.let { templates.maxOf { template -> similarity(embedding, template) } },
+                    if (useLowAngle) lowAngleTemplates.maxOf { similarity(embedding, it) } else null,
+                    live,
+                )
+            } finally {
+                embedding.fill(0f)
+            }
+            verificationMetrics = scores
+            val score = maxOf(scores.ownerScore ?: -1f, scores.lowAngleScore ?: -1f)
             return when {
                 score >= settings.ownerThreshold -> FaceResult.OWNER
-                theftRisk && score < settings.theftNonMatchThreshold && face.suitableForNonMatch() -> FaceResult.NON_MATCH
-                !theftRisk && score < settings.nonMatchThreshold -> FaceResult.NON_MATCH
+                strict != null && theftRisk && score < settings.theftNonMatchThreshold && face.suitableForNonMatch() ->
+                    FaceResult.NON_MATCH
+                strict != null && !theftRisk && score < settings.nonMatchThreshold -> FaceResult.NON_MATCH
                 else -> FaceResult.INSUFFICIENT_EVIDENCE
             }
+        }
+
+        private fun enrollLowAngle(
+            samples: LowAngleEnrollment, frame: RgbFrame, faces: List<FaceDetection>, time: Long,
+        ): FaceResult {
+            if (faces.size != 1) {
+                samples.reset()
+                return if (faces.isEmpty()) FaceResult.NO_CANDIDATE else FaceResult.AMBIGUOUS
+            }
+            val face = faces.single()
+            lowAnglePose = face.yawHint() to face.pitchHint()
+            samples.observe(face.box, time)
+            if (!samples.authorized) {
+                val result = verify(frame, face, allowSupplemental = false)
+                val live = verificationMetrics?.liveScore
+                val authorized = result == FaceResult.OWNER || (lowAngleAuthorizedByCaller &&
+                    live != null && live >= settings.liveThreshold && face.suitableForNonMatch())
+                samples.confirmOwner(if (authorized) FaceResult.OWNER else result, time)
+                return if (authorized) FaceResult.ENROLLING else result
+            }
+            if (!samples.capturing || !samples.ready(time)) return FaceResult.ENROLLING
+            if (!face.supportsSupplementalCrop()) return FaceResult.INSUFFICIENT_EVIDENCE
+            val crop = models.alignedCrop(frame, face, lowAngle = true) ?: return FaceResult.INSUFFICIENT_EVIDENCE
+            val live = models.liveProbability(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
+            verificationMetrics = VerificationMetrics(null, null, live)
+            if (live < settings.liveThreshold) {
+                samples.reset()
+                return FaceResult.PRESENTATION_REJECTED
+            }
+            val embedding = models.embed(crop) ?: return FaceResult.INSUFFICIENT_EVIDENCE
+            if (!samples.offer(embedding, time)) return FaceResult.ENROLLING
+            val newTemplates = samples.completedTemplates()
+            try {
+                lowAngleStore.save(newTemplates, store.binding())
+            } catch (failure: Exception) {
+                samples.reset()
+                throw failure
+            }
+            lowAngleTemplates.forEach { it.fill(0f) }
+            lowAngleTemplates = newTemplates
+            completedLowAngleProgress = samples.progress
+            samples.releaseTemplates()
+            terminal = FaceResult.ENROLLED
+            return FaceResult.ENROLLED
         }
 
         private fun enroll(
@@ -264,6 +370,8 @@ class FaceEngine(
             }
             templates.forEach { it.fill(0f) }
             templates = newTemplates
+            lowAngleTemplates.forEach { it.fill(0f) }
+            lowAngleTemplates = emptyList()
             samples.releaseTemplates()
             terminal = FaceResult.ENROLLED
             return FaceResult.ENROLLED
@@ -271,6 +379,7 @@ class FaceEngine(
 
         internal fun discardEnrollment() {
             enrollment?.discard()
+            lowAngle?.reset()
         }
     }
 }

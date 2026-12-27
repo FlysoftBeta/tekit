@@ -32,6 +32,9 @@ import io.tekit.face.FaceObservation
 import io.tekit.face.FacePurpose
 import io.tekit.face.FaceResult
 import io.tekit.face.FaceSettings
+import io.tekit.face.LowAngleProgress
+import io.tekit.face.LowAngleStep
+import io.tekit.face.VerificationMetrics
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -42,6 +45,7 @@ class FaceActivity : ComponentActivity() {
     private lateinit var cameraPreview: Preview
     private lateinit var analyzer: ImageAnalysis
     private lateinit var sampleButton: Button
+    private lateinit var lowAngleButton: Button
     private var engine: FaceEngine? = null
     private var backend = FaceBackend.CPU
     private var session: FaceEngine.Session? = null
@@ -75,7 +79,9 @@ class FaceActivity : ComponentActivity() {
                 text = "Prefer NNAPI acceleration"
                 setOnCheckedChangeListener { _, enabled -> selectBackend(enabled) }
             })
+            lowAngleButton = action("Add low angle") { start(FacePurpose.LOW_ANGLE_ENROLLMENT) }
             addView(row(action("Enroll owner") { start(FacePurpose.ENROLLMENT) },
+                lowAngleButton,
                 action("Verify unlock") { start(FacePurpose.UNLOCK) }))
             addView(row(action("Check theft risk") { start(FacePurpose.THEFT_RISK) },
                 action("Stop") { stopSession() }, action("Clear owner") { confirmClear() }))
@@ -119,18 +125,27 @@ class FaceActivity : ComponentActivity() {
         }
         worker.execute {
             try {
+                if (purpose == FacePurpose.LOW_ANGLE_ENROLLMENT && activePurpose == purpose && session != null) {
+                    session?.beginLowAngleCapture()
+                    return@execute
+                }
                 finishSampling()
                 session = null
                 engine?.stop()
                 val activeEngine = getOrOpenEngine()
-                session = activeEngine.start(purpose)
+                val callerAuthorized = purpose == FacePurpose.LOW_ANGLE_ENROLLMENT && consumeLowAngleApproval()
+                session = activeEngine.start(purpose, lowAngleAuthorizedByCaller = callerAuthorized)
                 activePurpose = purpose
+                runOnUiThread { updateLowAngleButton(null) }
                 lastCapture = -1
                 lastDiagnosticAt = -1
                 lastDiagnosticState = null
-                if (debugDiagnostics) Log.i("TekitFaceDemo", "session=$purpose backend=$backend")
+                if (debugDiagnostics) {
+                    Log.i("TekitFaceDemo", "session=$purpose backend=$backend callerAuthorized=$callerAuthorized")
+                }
                 report(when (purpose) {
                     FacePurpose.ENROLLMENT -> "Look toward the camera for enrollment"
+                    FacePurpose.LOW_ANGLE_ENROLLMENT -> "First look straight at the camera to verify the owner"
                     FacePurpose.UNLOCK -> "Look toward the camera to verify"
                     FacePurpose.THEFT_RISK -> "Checking for sustained close presence"
                 })
@@ -141,11 +156,20 @@ class FaceActivity : ComponentActivity() {
         }
     }
 
+    private fun consumeLowAngleApproval(): Boolean {
+        if (!debugDiagnostics) return false
+        val file = noBackupFilesDir.resolve("low-angle-approval")
+        if (!file.isFile) return false
+        val expiresAt = file.readText().trim().toLongOrNull()
+        return file.delete() && expiresAt != null && expiresAt > System.currentTimeMillis() / 1000
+    }
+
     private fun stopSession(message: String? = "Session stopped") {
         worker.execute {
             finishSampling()
             session = null
             engine?.stop()
+            runOnUiThread { updateLowAngleButton(null) }
             message?.let(::report)
         }
     }
@@ -306,9 +330,12 @@ class FaceActivity : ComponentActivity() {
                     checkNotNull(active)
                     val result = active.process(upright, timestamp)
                     val enrollment = active.enrollmentProgress
+                    val lowAngle = active.lowAngleProgress
                     val observation = active.observation
-                    report(enrollment?.displayText() ?: result.displayText(observation))
-                    logFrame(result, enrollment, observation, gap, started)
+                    report(lowAngle?.displayText(result) ?: enrollment?.displayText() ?: result.displayText(observation))
+                    if (lowAngle != null) runOnUiThread { updateLowAngleButton(lowAngle.step) }
+                    logFrame(result, enrollment, lowAngle, active.lowAnglePose, active.verificationMetrics,
+                        observation, gap, started)
                     if ((result == FaceResult.OWNER && activePurpose == FacePurpose.UNLOCK) ||
                         result == FaceResult.ENROLLED || result == FaceResult.TIMED_OUT
                     ) {
@@ -325,6 +352,7 @@ class FaceActivity : ComponentActivity() {
             finishSampling()
             session = null
             engine?.stop()
+            runOnUiThread { updateLowAngleButton(null) }
             if (debugDiagnostics) Log.i("TekitFaceDemo", "frameFailed=${failure.javaClass.simpleName}")
             report(failure.message ?: "Face session failed")
         } finally {
@@ -335,6 +363,9 @@ class FaceActivity : ComponentActivity() {
     private fun logFrame(
         result: FaceResult,
         enrollment: EnrollmentProgress?,
+        lowAngle: LowAngleProgress?,
+        lowAnglePose: Pair<Float, Float>?,
+        verification: VerificationMetrics?,
         observation: FaceObservation,
         gap: Long,
         started: Long,
@@ -342,14 +373,45 @@ class FaceActivity : ComponentActivity() {
         if (!debugDiagnostics) return
         val now = SystemClock.elapsedRealtime()
         val state = when {
+            lowAngle != null -> "$result lowAngle=${lowAngle.step} samples=${lowAngle.accepted} " +
+                "consistent=${lowAngle.consistent}"
             enrollment != null -> "$result step=${enrollment.step} pose=${enrollment.pose} samples=${enrollment.accepted}"
             result == FaceResult.OBSERVING -> "$result phase=$observation"
             else -> result.toString()
         }
         if (state != lastDiagnosticState || now - lastDiagnosticAt >= 1000) {
-            Log.i("TekitFaceDemo", "state=$state frameGapMs=$gap processingMs=${now - started}")
+            val scores = verification?.let {
+                " ownerScore=${it.ownerScore} lowAngleScore=${it.lowAngleScore} liveScore=${it.liveScore}"
+            }.orEmpty()
+            val pose = lowAnglePose?.let { " yawHint=${it.first} pitchHint=${it.second}" }.orEmpty()
+            Log.i("TekitFaceDemo", "state=$state frameGapMs=$gap processingMs=${now - started}$scores$pose")
             lastDiagnosticAt = now
             lastDiagnosticState = state
+        }
+    }
+
+    private fun updateLowAngleButton(step: LowAngleStep?) {
+        lowAngleButton.text = when (step) {
+            LowAngleStep.MOVE_TO_LOW_ANGLE -> "Capture this angle"
+            LowAngleStep.COLLECTING -> "Capturing low angle"
+            else -> "Add low angle"
+        }
+        lowAngleButton.isEnabled = step != LowAngleStep.VERIFY_OWNER && step != LowAngleStep.COLLECTING
+    }
+
+    private fun LowAngleProgress.displayText(result: FaceResult): String {
+        if (result == FaceResult.AMBIGUOUS) return "Keep only one face in view, then verify again"
+        if (result == FaceResult.PRESENTATION_REJECTED) return "Liveness check failed. Face the camera to verify again"
+        return when (step) {
+            LowAngleStep.VERIFY_OWNER -> "Look straight at the camera to verify the owner"
+            LowAngleStep.MOVE_TO_LOW_ANGLE -> "Owner verified. Move to the failing angle and tap Capture this angle"
+            LowAngleStep.COLLECTING -> {
+                val count = "Low-angle samples $accepted/$minimumFrames"
+                if (result == FaceResult.INSUFFICIENT_EVIDENCE) "$count · keep your whole face in even light"
+                else if (accepted >= minimumFrames) "$count · collecting more consistent views ($consistent accepted)"
+                else "$count · keep this angle in view"
+            }
+            LowAngleStep.COMPLETE -> "Saved $consistent low-angle templates alongside the original enrollment"
         }
     }
 
