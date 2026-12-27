@@ -11,7 +11,7 @@ import app.tekit.R
 import app.tekit.protocol.UpdatePhase
 
 @Composable
-internal fun DehydrateSection(
+internal fun PauseItem(
     snapshot: ProductRuntime.Snapshot,
     busy: Boolean,
     activationRunning: Boolean,
@@ -26,16 +26,14 @@ internal fun DehydrateSection(
         snapshot.state.update.phase != UpdatePhase.INSTALLING &&
         snapshot.state.update.phase != UpdatePhase.INSTALLED
     var confirm by remember(enabled) { mutableStateOf(false) }
-    SettingsSection(stringResource(R.string.daemon_dehydrate_section)) {
-        LinkItem(
-            title = stringResource(R.string.daemon_dehydrate),
-            summary = stringResource(R.string.daemon_dehydrate_summary),
-            icon = TekitIcons.Stop,
-            destructive = true,
-            enabled = enabled,
-            onClick = { confirm = true },
-        )
-    }
+    LinkItem(
+        title = stringResource(R.string.daemon_dehydrate),
+        summary = stringResource(R.string.daemon_dehydrate_summary),
+        icon = TekitIcons.Stop,
+        destructive = true,
+        enabled = enabled,
+        onClick = { confirm = true },
+    )
     if (confirm) {
         ConfirmDialog(
             title = stringResource(R.string.daemon_dehydrate),

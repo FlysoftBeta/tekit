@@ -135,7 +135,6 @@ internal fun LogSettingsScreen(
             )
         }
         SettingsSection(stringResource(R.string.log_triggers)) {
-            SectionRow { Hint(stringResource(R.string.log_triggers_hint)) }
             TriggerItem(
                 title = stringResource(R.string.log_reason_manual),
                 key = LogTriggerKey(LogReason.MANUAL, null),

@@ -788,15 +788,16 @@ Destinations:
   dialog. The App persists the preview record and supplies it as the display recovery plan. The
   daemon owns the preview timer, the WindowManager check and the recovery write. Closing an
   Activity schedules recovery for the preview record that Activity owns;
-- `Maintenance`: the permanent entries to `Status` and the log pages, self update, dehydrate, teardown. The
-  uninstall plan lists every step with its availability; without a daemon the daemon steps are greyed
-  out and a manual sequence uninstalls each managed app, then tekit. A failed full teardown opens a
-  dialog with the failed steps.
+- `Maintenance`: entries to `Status` and the log pages, self update, and a `停用` section with
+  `暂停 tekit` and `卸载 tekit`. The uninstall plan lists every step with its availability.
+  When the daemon is disconnected, the dialog offers manual uninstall for managed apps and marks
+  the steps that require a daemon as unavailable. A failed full teardown opens a dialog with the
+  failed steps.
 
 Routes:
 
-- `Status`: daemon activation (button, auto activation, accessibility service), the dehydrate
-  action, the VPN state leading to `Network`, the four permission gates and their repair, session
+- `Status`: daemon activation (button, auto activation, accessibility service),
+  the VPN state leading to `Network`, the four permission gates and their repair, session
   facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers

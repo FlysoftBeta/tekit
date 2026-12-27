@@ -166,9 +166,9 @@ class CompanionActivity : ComponentActivity() {
                 DaemonClient().call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
                 null
             } catch (failure: RpcException) {
-                "无法开始复水：${failure.describe()}"
+                "无法开始恢复：${failure.describe()}"
             } catch (failure: RuntimeException) {
-                "无法开始复水：${failure.describe()}"
+                "无法开始恢复：${failure.describe()}"
             }
             state.update { it.copy(busy = false, error = error) }
         }
@@ -217,20 +217,16 @@ private fun CompanionScreen(
             horizontalAlignment = Alignment.Start,
         ) {
             Text("tekit Companion", style = MaterialTheme.typography.headlineMedium)
-            val (headline, detail) = when {
-                !state.initialized -> "正在查找 daemon…" to "读取当前运行状态"
-                !state.daemonConnected -> "未检测到 daemon" to "打开工程模式并手动执行启动命令"
-                state.hydration == null -> "daemon 已连接" to "正在读取 hydrate 状态…"
-                state.hydration == HydrationState.HYDRATED ->
-                    "tekit 已复水" to "Main 正在运行，无需恢复。"
-                state.hydration == HydrationState.DEHYDRATED ->
-                    "tekit 已脱水" to "点击下方按钮开始复水。"
-                state.hydration == HydrationState.HYDRATING ->
-                    "正在复水…" to "等待 daemon 恢复 Main。"
-                else -> "正在脱水…" to "等待当前操作完成。"
+            val headline = when {
+                !state.initialized -> "正在查找 daemon…"
+                !state.daemonConnected -> "未检测到 daemon"
+                state.hydration == null -> "daemon 已连接，正在读取 tekit 状态…"
+                state.hydration == HydrationState.HYDRATED -> "tekit 正在运行"
+                state.hydration == HydrationState.DEHYDRATED -> "tekit 已暂停"
+                state.hydration == HydrationState.HYDRATING -> "正在恢复…"
+                else -> "正在暂停…"
             }
             Text(headline, style = MaterialTheme.typography.titleLarge)
-            Text(detail, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
             if (state.daemonConnected && state.hydration == HydrationState.DEHYDRATED) {
                 Button(
@@ -238,7 +234,7 @@ private fun CompanionScreen(
                     enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (state.busy) "正在开始…" else "开始复水")
+                    Text(if (state.busy) "正在恢复…" else "恢复 tekit")
                 }
             }
             if (state.initialized && !state.daemonConnected) {

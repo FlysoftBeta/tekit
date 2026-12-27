@@ -165,7 +165,7 @@
     <string name="apps_last_install">最近安装：%1$s</string>
     <string name="apps_uninstall">卸载</string>
     <string name="apps_uninstall_title">卸载 %1$s？</string>
-    <string name="apps_uninstall_text">将从设备移除 %1$s（%2$s），并删除对应的 MDM 记录。</string>
+    <string name="apps_uninstall_text">将从设备和「我的应用」移除 %1$s（%2$s）。</string>
 
     <string name="log_state_disabled">已关闭</string>
     <string name="log_state_collecting">采集中</string>
@@ -259,21 +259,18 @@
     <string name="overview_vpn">VPN 未运行</string>
     <string name="overview_vpn_summary">启动后网络策略才会生效；首次启动会请求系统授权</string>
     <string name="overview_permissions">系统权限不完整</string>
-    <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
+    <string name="overview_permissions_summary">部分权限缺失，可在运行状态页修复</string>
     <string name="overview_accessibility">激活服务未连接</string>
-    <string name="overview_accessibility_summary">激活 Daemon 需要它</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
     <string name="daemon_stop">停止 Daemon</string>
-    <string name="daemon_stop_summary">停止后需要重新激活才能继续使用</string>
     <string name="daemon_stop_confirm">停止后需要重新激活才能继续使用 daemon。确定停止？</string>
     <string name="daemon_stop_action">停止</string>
 
-    <string name="daemon_dehydrate_section">暂停</string>
-    <string name="daemon_dehydrate">脱水（暂停 tekit）</string>
-    <string name="daemon_dehydrate_summary">停止正常控制和自动激活，隐藏受管应用，等待 hydrate 恢复</string>
-    <string name="daemon_dehydrate_confirm">暂停后 tekit 会关闭界面，daemon 会继续运行并隐藏受管应用。自动激活、握手、VPN 和 Dock 会暂停，直到通过 Companion 恢复。确定暂停？</string>
+    <string name="daemon_dehydrate">暂停 tekit</string>
+    <string name="daemon_dehydrate_summary">隐藏受管应用，暂停 VPN 和 Dock。可通过 Companion 恢复</string>
+    <string name="daemon_dehydrate_confirm">暂停会关闭 tekit、隐藏受管应用，并停用自动激活、VPN 和 Dock。可通过 Companion 恢复。</string>
     <string name="daemon_dehydrate_action">暂停</string>
 
 
@@ -282,7 +279,6 @@
     <string name="activation_auto">自动激活</string>
     <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
     <string name="activation_service">激活服务</string>
-    <string name="activation_service_summary">在系统无障碍设置中开启，用于操作工程模式</string>
 
     <string name="session_title">会话信息</string>
     <string name="session_app_version">App 版本</string>
@@ -298,7 +294,6 @@
     <string name="permissions_unknown">未知</string>
     <string name="permissions_repair">修复权限</string>
     <string name="permission_accessibility">无障碍</string>
-    <string name="permission_accessibility_summary">激活服务操作工程模式所需</string>
     <string name="permission_vpn_appop">VPN 授权</string>
     <string name="permission_vpn_appop_summary">启动 VPN 时无需系统确认</string>
     <string name="permission_always_on">始终开启 VPN</string>
@@ -308,11 +303,10 @@
     <string name="accessibility_open_settings">打开无障碍设置</string>
 
     <string name="vpn_title">VPN</string>
-    <string name="vpn_summary">代理与网络策略的运行基础</string>
     <string name="vpn_state_failed_short">失败</string>
     <string name="network_vpn_switch">本机 VPN</string>
-    <string name="network_vpn_summary">阻止管控 VPN，并作为始终开启的 VPN 锁定流量</string>
-    <string name="network_vpn_disabled_summary">已禁用：不阻止管控 VPN，也不会自动启动</string>
+    <string name="network_vpn_summary">阻止管控 VPN；本机 VPN 未连接时阻止网络访问</string>
+    <string name="network_vpn_disabled_summary">已禁用，允许管控 VPN</string>
     <string name="network_vpn_needs_daemon">Daemon 未连接，无法切换 VPN</string>
     <string name="network_vpn_state">状态</string>
     <string name="network_vpn_start">启动 VPN</string>
@@ -333,13 +327,12 @@
     <string name="overview_ok_summary_vpn_off">Daemon 与系统权限均已就绪；VPN 已禁用</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
-    <string name="config_summary">管理内核的配置文件</string>
     <string name="network_filter_title">过滤与策略</string>
     <string name="network_block_telemetry">屏蔽遥测</string>
     <string name="network_block_telemetry_summary">拦截违规记录与数据上报，不发往服务器</string>
 
     <string name="network_find_process">获取请求来源</string>
-    <string name="network_find_process_summary">查询每个连接所属的应用，供 PROCESS-NAME 规则使用；开启会增加开销</string>
+    <string name="network_find_process_summary">支持按来源应用匹配规则，开启会增加开销</string>
     <string name="network_reload_action">重新加载</string>
     <string name="local_policy_title">本地策略</string>
     <string name="local_policy_summary">用本地内容替换服务器下发的策略与网址名单</string>
@@ -349,21 +342,19 @@
 
     <string name="device_restrictions">系统功能</string>
     <string name="device_usb">USB 调试</string>
-    <string name="device_usb_summary">允许通过 USB 调试连接</string>
     <string name="device_documents_ui">系统文件选择器</string>
-    <string name="device_documents_ui_summary">允许使用系统自带的 DocumentsUI</string>
     <string name="device_bluetooth">蓝牙</string>
     <string name="device_bluetooth_summary">允许使用蓝牙并更改蓝牙设置</string>
     <string name="device_admin_section">管理</string>
     <string name="device_local_admin">本地管理员</string>
     <string name="device_local_admin_summary">无需联网验证即可登录；登录一次或 5 分钟后恢复正常</string>
-    <string name="device_local_admin_vpn_off">需要 VPN：请先开启 VPN，否则本地管理员登录无法被本地拦截</string>
-    <string name="device_local_admin_needs_daemon">需要 daemon：本地管理员登录必须由 uid 1000 通过 am start -W 打开</string>
+    <string name="device_local_admin_vpn_off">请先开启 VPN，再使用本地管理员登录</string>
+    <string name="device_local_admin_needs_daemon">请先激活 Daemon，再使用本地管理员登录</string>
     <string name="device_local_admin_started">已打开本地管理员登录，5 分钟内有效</string>
     <string name="device_local_admin_failed">无法打开本地管理员登录：%1$s</string>
     <string name="device_display">显示</string>
     <string name="device_density">显示密度</string>
-    <string name="device_density_summary">按基准 dpi 的百分比调整；应用后 10 秒内确认，否则自动恢复</string>
+    <string name="device_density_summary">应用后 10 秒内确认，否则自动恢复</string>
     <string name="device_density_decrease">减小显示密度</string>
     <string name="device_density_increase">增大显示密度</string>
     <string name="device_density_value">%1$d%%</string>
@@ -380,6 +371,7 @@
 
     <string name="apps_tab_mine">我的应用</string>
     <string name="apps_tab_system">系统应用</string>
+    <string name="apps_system_list_title">系统应用 · %1$d</string>
     <string name="apps_system_catalog_version">目录版本：%1$s</string>
     <string name="apps_system_installed_version">已装版本：%1$s</string>
     <string name="apps_system_version_value">%1$s（%2$d）</string>
@@ -387,7 +379,7 @@
     <string name="apps_system_error">读取系统应用失败：%1$s</string>
     <string name="apps_system_retry">重试</string>
     <string name="apps_system_empty">没有可用的系统应用</string>
-    <string name="apps_system_empty_hint">更新应用列表后，应用商店目录中的应用会出现在这里</string>
+    <string name="apps_system_empty_hint">点击「更新应用列表」查看可安装的系统应用</string>
     <string name="apps_system_status_installed">已安装</string>
     <string name="apps_system_status_update">待更新</string>
     <string name="apps_system_status_missing">未安装</string>
@@ -395,9 +387,8 @@
     <string name="apps_system_status_invalid">记录不完整</string>
     <string name="apps_system_install">安装</string>
     <string name="apps_system_update">更新</string>
-    <string name="apps_system_invalid_reason">目录记录不完整，缺少安装所需的信息</string>
     <string name="apps_system_uninstall_title">卸载 %1$s？</string>
-    <string name="apps_system_uninstall_text">将从设备移除 %1$s（%2$s）。应用商店目录条目会保留，可在此页重新安装。</string>
+    <string name="apps_system_uninstall_text">将从设备移除 %1$s（%2$s）。可以在此页重新安装。</string>
     <string name="msg_system_app_installed">已安装 %1$s</string>
     <string name="msg_system_app_updated">已更新 %1$s</string>
     <string name="msg_system_app_uninstalled">已卸载 %1$s</string>
@@ -429,12 +420,12 @@
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
     <string name="maintenance_update_pick">安装更新包</string>
-    <string name="maintenance_update_hint">选择整包 tar.zst 或第 1 个分卷，由 daemon 完成替换</string>
-    <string name="maintenance_remove">移除</string>
+    <string name="maintenance_update_hint">选择整包 tar.zst 或第 1 个分卷</string>
+    <string name="maintenance_disable">停用</string>
     <string name="maintenance_teardown">卸载 tekit</string>
-    <string name="maintenance_teardown_warning">移除托管应用、MDM 记录与 tekit 自身；Daemon 未连接时可手动部分卸载</string>
+    <string name="maintenance_teardown_warning">卸载 tekit 和托管应用，并恢复相关系统设置</string>
     <string name="uninstall_hint_connected">将执行以下全部步骤，不可撤销。</string>
-    <string name="uninstall_hint_partial">Daemon 未连接：灰色步骤当前无法执行。可手动逐个卸载托管应用；tekit、Companion、系统设置与 MDM 记录会保留，完整 teardown 需要连接 daemon。</string>
+    <string name="uninstall_hint_partial">Daemon 未连接。可以手动卸载托管应用。要卸载 tekit 并恢复系统设置，请先连接 Daemon。</string>
     <string name="uninstall_step_manual">逐个确认卸载托管应用（保留 tekit 与 Companion）</string>
     <string name="uninstall_needs_daemon">Daemon 未连接</string>
     <string name="uninstall_confirm">卸载</string>
@@ -449,20 +440,19 @@
     <string name="log_buffer_size">缓冲大小</string>
     <string name="log_buffer_size_summary">写满后从最旧的日志开始丢弃</string>
     <string name="log_megabytes">%1$d MB</string>
-    <string name="log_triggers_hint">点按一项设置它记录触发前后的多少行。</string>
     <string name="log_lines_before">前 %1$d 行</string>
     <string name="log_buffer_before">前 完整缓冲</string>
     <string name="log_lines_after">后 %1$d 行</string>
     <string name="log_window_before">触发前的行数</string>
     <string name="log_window_after">触发后的行数</string>
     <string name="log_whole_buffer">完整缓冲</string>
-    <string name="log_whole_buffer_hint">完整缓冲会保存触发时系统 logcat 与 dmesg 缓冲里的全部内容。</string>
+    <string name="log_whole_buffer_hint">保存触发时缓冲中的全部系统日志</string>
     <string name="logs_waterfall">事件瀑布图</string>
     <string name="logs_gap">—— 未记录 ——</string>
     <string name="logs_event_lines">%1$d 行</string>
     <string name="logs_event_open">%1$d 行 · 记录中</string>
     <string name="logs_title">日志</string>
-    <string name="logs_summary">在后台监听系统日志，事件发生时记录前后的内容</string>
+    <string name="logs_summary">记录事件发生前后的系统日志</string>
     <string name="logs_collect">收集</string>
     <string name="logs_enable">启用日志收集</string>
     <string name="logs_capture_now">立刻触发一次</string>
@@ -474,11 +464,9 @@
     <string name="log_settings_title">收集设置</string>
 
     <string name="status_title">运行状态</string>
-    <string name="status_summary">Daemon、激活、VPN 与系统权限</string>
     <string name="status_ok">正常</string>
     <string name="status_problem">需要处理</string>
     <string name="status_daemon_ok">Daemon 已连接</string>
     <string name="status_daemon_off">Daemon 未连接</string>
     <string name="vpn_connection">VPN 连接</string>
-    <string name="permissions_repair_summary">由 daemon 重新授予以上权限</string>
 </resources>

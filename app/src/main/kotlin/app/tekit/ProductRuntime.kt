@@ -1898,9 +1898,9 @@ class ProductRuntime(
             daemonClient.call(Methods.SystemHydration, Unit, HYDRATION_RPC_TIMEOUT_MS)
         } catch (failure: RpcException) {
             if (failure.code == ErrorCode.UNKNOWN_METHOD) return null
-            return "读取 hydrate 状态失败：${failure.describe()}"
+            return "读取 tekit 状态失败：${failure.describe()}"
         } catch (failure: RuntimeException) {
-            return "读取 hydrate 状态失败：${failure.describe()}"
+            return "读取 tekit 状态失败：${failure.describe()}"
         }
         return when (hydration.state) {
             HydrationState.HYDRATED -> null
@@ -1910,13 +1910,13 @@ class ProductRuntime(
                     daemonClient.call(Methods.SystemHydrateComplete, Unit)
                     null
                 } catch (failure: RpcException) {
-                    "完成 hydrate 失败：${failure.describe()}"
+                    "恢复 tekit 失败：${failure.describe()}"
                 } catch (failure: RuntimeException) {
-                    "完成 hydrate 失败：${failure.describe()}"
+                    "恢复 tekit 失败：${failure.describe()}"
                 }
             }
-            HydrationState.DEHYDRATING, HydrationState.DEHYDRATED ->
-                "daemon 处于 ${hydration.state}，无法开始正常控制"
+            HydrationState.DEHYDRATING -> "tekit 正在暂停"
+            HydrationState.DEHYDRATED -> "tekit 已暂停"
         }
     }
 
@@ -2215,7 +2215,7 @@ class ProductRuntime(
         private const val STATUS_DISCONNECTED = "daemon 未连接"
         private const val STATUS_CONNECTING = "正在连接 daemon…"
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
-        private const val STATUS_HYDRATING = "daemon 正在完成 hydration…"
+        private const val STATUS_HYDRATING = "tekit 正在恢复…"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
         private const val BYTES_PER_MEGABYTE = 1024L * 1024

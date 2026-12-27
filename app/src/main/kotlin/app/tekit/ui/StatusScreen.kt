@@ -28,7 +28,6 @@ internal fun StatusScreen(
     onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
-    onDehydrate: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
@@ -37,13 +36,11 @@ internal fun StatusScreen(
             SettingsSection(stringResource(R.string.vpn_title)) {
                 LinkItem(
                     title = stringResource(R.string.vpn_connection),
-                    summary = stringResource(
-                        if (snapshot.state.vpnWanted) {
-                            R.string.vpn_summary
-                        } else {
-                            R.string.network_vpn_disabled_summary
-                        },
-                    ),
+                    summary = if (snapshot.state.vpnWanted) {
+                        null
+                    } else {
+                        stringResource(R.string.network_vpn_disabled_summary)
+                    },
                     icon = TekitIcons.Vpn,
                     onClick = onOpenNetwork,
                     value = { VpnStateValue(vpnState, snapshot.state.vpnWanted) },
@@ -52,11 +49,9 @@ internal fun StatusScreen(
             PermissionsSection(snapshot, onRepair)
             SessionSection(snapshot)
             if (connected) {
-                DehydrateSection(snapshot, busy, activation.running, onDehydrate)
                 SettingsSection(stringResource(R.string.daemon_stop_section)) {
                     LinkItem(
                         title = stringResource(R.string.daemon_stop),
-                        summary = stringResource(R.string.daemon_stop_summary),
                         icon = TekitIcons.Power,
                         destructive = true,
                         enabled = !busy,
@@ -102,7 +97,6 @@ internal fun StatusScreen(
             )
             LinkItem(
                 title = stringResource(R.string.activation_service),
-                summary = stringResource(R.string.activation_service_summary),
                 icon = TekitIcons.Accessibility,
                 onClick = onOpenAccessibility,
                 value = {
@@ -161,7 +155,6 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),
-            summary = stringResource(R.string.permission_accessibility_summary),
             icon = TekitIcons.Accessibility,
             trailing = { StatusValue(permissions?.accessibility) },
         )
@@ -185,7 +178,6 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
         )
         SettingsItem(
             title = stringResource(R.string.permissions_repair),
-            summary = stringResource(R.string.permissions_repair_summary),
             icon = TekitIcons.Repair,
             enabled = snapshot.daemonConnected,
             onClick = onRepair,

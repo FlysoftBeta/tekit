@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,18 +33,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.tekit.R
-import app.tekit.maintenance.AppListUpdateState
 import app.tekit.catalog.SystemApp
 import app.tekit.catalog.SystemAppStatus
+import app.tekit.maintenance.AppListUpdateState
 import app.tekit.network.ApiClient
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -81,7 +81,7 @@ internal fun SystemAppsScreen(
                 top = Spacing.XSmall,
                 bottom = Spacing.Large,
             ),
-            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
+            verticalArrangement = Arrangement.spacedBy(RowGap),
         ) {
             if (!connected) {
                 item(key = "daemon") {
@@ -89,23 +89,51 @@ internal fun SystemAppsScreen(
                 }
             } else {
                 appListOutcome(update)?.let { (message, failed) ->
-                    item(key = "update") { AppListOutcome(message = message, failed = failed) }
+                    item(key = "update") {
+                        Box(Modifier.padding(bottom = Spacing.Small)) {
+                            AppListOutcome(message = message, failed = failed)
+                        }
+                    }
                 }
                 error?.let { message ->
-                    item(key = "error") { SystemAppsError(message, onReload) }
+                    item(key = "error") {
+                        Box(Modifier.padding(bottom = Spacing.Small)) {
+                            SystemAppsError(message, onReload)
+                        }
+                    }
                 }
                 when {
                     loading && apps.isEmpty() -> item(key = "loading") { LoadingSystemApps() }
                     apps.isEmpty() && error == null -> item(key = "empty") { EmptySystemApps() }
-                    apps.isNotEmpty() -> items(apps, key = { it.row.packageName }) { app ->
-                        SystemAppRow(
-                            app = app,
-                            enabled = connected && !pageBusy && busyPackages.isEmpty(),
-                            busy = app.row.packageName in busyPackages,
-                            onInstall = { onInstall(app) },
-                            onUpdate = { onUpdate(app) },
-                            onUninstall = { confirmUninstall = app },
-                        )
+                    apps.isNotEmpty() -> {
+                        item(key = "catalogue") {
+                            SectionTitle(stringResource(R.string.apps_system_list_title, apps.size))
+                        }
+                        itemsIndexed(apps, key = { _, app -> "app:${app.row.packageName}" }) { index, app ->
+                            val shape = MaterialTheme.shapes.large
+                            val rowShape = when {
+                                apps.size == 1 -> shape
+                                index == 0 -> shape.copy(
+                                    bottomStart = ZeroCornerSize,
+                                    bottomEnd = ZeroCornerSize,
+                                )
+                                index == apps.lastIndex -> shape.copy(
+                                    topStart = ZeroCornerSize,
+                                    topEnd = ZeroCornerSize,
+                                )
+                                else -> RectangleShape
+                            }
+                            Box(Modifier.clip(rowShape)) {
+                                SystemAppRow(
+                                    app = app,
+                                    enabled = !pageBusy && busyPackages.isEmpty(),
+                                    busy = app.row.packageName in busyPackages,
+                                    onInstall = { onInstall(app) },
+                                    onUpdate = { onUpdate(app) },
+                                    onUninstall = { confirmUninstall = app },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -148,72 +176,31 @@ private fun SystemAppRow(
     onUninstall: () -> Unit,
 ) {
     val row = app.row
-    val name = app.displayName()
-    SettingsSection(title = null) {
-        SectionRow {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            ) {
-                SystemAppIcon(app)
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
-                ) {
-                    Text(
-                        text = name,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = row.packageName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.apps_system_catalog_version,
-                            versionValue(row.versionName, row.versionCode),
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.apps_system_installed_version,
-                            installedVersion(app),
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = statusLabel(app.status),
-                        color = statusColor(app.status),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    if (app.status == SystemAppStatus.INVALID && app.installedVersionCode == null) {
-                        Hint(stringResource(R.string.apps_system_invalid_reason))
-                    }
-                }
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
-                } else {
-                    SystemAppAction(
-                        status = app.status,
-                        installed = app.installedVersionCode != null,
-                        enabled = enabled,
-                        onInstall = onInstall,
-                        onUpdate = onUpdate,
-                        onUninstall = onUninstall,
-                    )
-                }
+    val catalogue = stringResource(
+        R.string.apps_system_catalog_version,
+        versionValue(row.versionName, row.versionCode),
+    )
+    val installed = stringResource(R.string.apps_system_installed_version, installedVersion(app))
+    val status = statusLabel(app.status)
+    SettingsItem(
+        title = app.displayName(),
+        summary = "${row.packageName}\n$catalogue · $installed\n$status",
+        leading = { SystemAppIcon(app) },
+        trailing = {
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
+            } else {
+                SystemAppAction(
+                    status = app.status,
+                    installed = app.installedVersionCode != null,
+                    enabled = enabled,
+                    onInstall = onInstall,
+                    onUpdate = onUpdate,
+                    onUninstall = onUninstall,
+                )
             }
-        }
-    }
+        },
+    )
 }
 
 /** The single action a status allows; an incomplete row without the package cannot be installed. */
@@ -363,15 +350,6 @@ private fun statusLabel(status: SystemAppStatus): String = stringResource(
         SystemAppStatus.INVALID -> R.string.apps_system_status_invalid
     },
 )
-
-@Composable
-private fun statusColor(status: SystemAppStatus): Color = when (status) {
-    SystemAppStatus.INSTALLED -> MaterialTheme.colorScheme.primary
-    SystemAppStatus.UPDATE_AVAILABLE -> MaterialTheme.colorScheme.tertiary
-    SystemAppStatus.VERSION_AHEAD, SystemAppStatus.NOT_INSTALLED ->
-        MaterialTheme.colorScheme.onSurfaceVariant
-    SystemAppStatus.INVALID -> MaterialTheme.colorScheme.error
-}
 
 /** "name (code)", or just the code when the catalogue row has no version name. */
 @Composable

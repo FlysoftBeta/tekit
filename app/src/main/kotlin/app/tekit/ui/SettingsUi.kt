@@ -107,7 +107,7 @@ internal fun SettingsSection(title: String?, content: @Composable ColumnScope.()
 }
 
 @Composable
-private fun SectionTitle(title: String) {
+internal fun SectionTitle(title: String) {
     Text(
         text = title,
         modifier = Modifier
@@ -341,7 +341,7 @@ internal enum class HeroTone { Good, Neutral, Problem }
 internal fun HeroCard(
     icon: ImageVector,
     title: String,
-    summary: String,
+    summary: String? = null,
     tone: HeroTone,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -371,7 +371,7 @@ internal fun HeroCard(
                 Icon(icon, contentDescription = null, modifier = Modifier.size(Spacing.IconHero))
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                     Text(title, style = MaterialTheme.typography.headlineSmall)
-                    Text(summary, style = MaterialTheme.typography.bodyMedium)
+                    summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
             }
             if (actions != null) {
@@ -452,5 +452,5 @@ internal fun ConfirmDialog(
 }
 
 private const val DISABLED_ALPHA = 0.38f
-private val RowGap = 2.dp
+internal val RowGap = 2.dp
 private val RowPadding = 12.dp

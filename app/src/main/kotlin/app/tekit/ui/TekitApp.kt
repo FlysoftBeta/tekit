@@ -345,7 +345,6 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = runtime::submitConfigChange,
                     onStopDaemon = packages::stopDaemon,
-                    onDehydrate = { runtime.dehydrate() },
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {

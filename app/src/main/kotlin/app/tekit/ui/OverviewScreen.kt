@@ -146,7 +146,6 @@ private fun OverviewHero(
         StatusIssue.Accessibility -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_accessibility),
-            summary = stringResource(R.string.overview_accessibility_summary),
             tone = HeroTone.Problem,
         ) {
             HeroAction(
@@ -175,7 +174,6 @@ private fun HeroAction(
 internal fun StatusLink(issue: StatusIssue?, onClick: () -> Unit) {
     LinkItem(
         title = stringResource(R.string.status_title),
-        summary = stringResource(R.string.status_summary),
         icon = TekitIcons.Daemon,
         onClick = onClick,
         value = {

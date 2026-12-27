@@ -122,7 +122,7 @@ access names the Android user explicitly and uses `getContentProviderExternal` a
 Recovery has two entry paths:
 
 - **Daemon present:** the Compose `CompanionActivity` reads `system.hydration`. It shows
-  “tekit 已复水” without a hydration button while Main is running, and shows “开始复水” only in
+  “tekit 正在运行” while Main is running, and offers “恢复 tekit” only in
   `DEHYDRATED`; pressing it sends `system.hydrateMain`.
 - **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` in its
   external files directory, copies the command, and opens the vendor engineering mode. The user

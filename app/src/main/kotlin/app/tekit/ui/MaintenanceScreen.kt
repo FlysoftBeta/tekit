@@ -41,8 +41,8 @@ internal fun MaintenanceScreen(
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }
             }
-            DehydrateSection(snapshot, busy, activationRunning, onDehydrate)
-            SettingsSection(stringResource(R.string.maintenance_remove)) {
+            SettingsSection(stringResource(R.string.maintenance_disable)) {
+                PauseItem(snapshot, busy, activationRunning, onDehydrate)
                 LinkItem(
                     title = stringResource(R.string.maintenance_teardown),
                     summary = stringResource(R.string.maintenance_teardown_warning),

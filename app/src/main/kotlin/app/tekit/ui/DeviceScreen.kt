@@ -64,14 +64,12 @@ internal fun DeviceScreen(
         SettingsSection(stringResource(R.string.device_restrictions)) {
             SwitchItem(
                 title = stringResource(R.string.device_usb),
-                summary = stringResource(R.string.device_usb_summary),
                 icon = TekitIcons.Usb,
                 checked = config.usbDebugging,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(usbDebugging = checked) } },
             )
             SwitchItem(
                 title = stringResource(R.string.device_documents_ui),
-                summary = stringResource(R.string.device_documents_ui_summary),
                 icon = TekitIcons.Folder,
                 checked = config.allowDocumentsUi,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(allowDocumentsUi = checked) } },

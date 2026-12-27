@@ -96,7 +96,6 @@ internal fun NetworkScreen(
             )
             LinkItem(
                 title = stringResource(R.string.config_title),
-                summary = stringResource(R.string.config_summary),
                 icon = TekitIcons.Document,
                 onClick = onEditConfig,
             )
