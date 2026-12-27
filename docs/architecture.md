@@ -103,7 +103,7 @@ restore owned rows or drive hydration without the App. Bring-up therefore goes f
    the package binder; installing it is the installer's bring-up.
 2. Start the daemon. Companion's visible AppSession supplies the package binder that lets the
    daemon unhide Main in user 0; activation does the same for a normal first start.
-3. Hand control to Main after it is launched. Only then does Main push its configuration and run
+3. Hand control to Main once its bridge attaches. Main pushes its configuration and runs
    the state-dependent work: `system.policy`, Ensure, owned rows, the package list it asks to
    unhide, and hydration completion.
 
@@ -249,16 +249,16 @@ from its own state and the installed packages during hydration.
 
 The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
 binder is available whether or not Main is still running. A hydrate request
-writes tekit's retained self row and whitelist, refreshes MDM, unhides Main in user 0 and launches
-it; the daemon enters `HYDRATING`. Main attaches on the Main bridge, pushes its normal policy,
+writes tekit's retained self row and whitelist, refreshes MDM, and unhides Main in user 0. The
+daemon requests a provider reattach, which can start the Main process in the background.
+While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,
 restores its owned MDM rows and submits the package list to the same daemon in
 `system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package
 visibility, and completes hydration and resumes Ensure when all items succeed. Main clears its
 suspension after completion is confirmed. The two-step `system.hydrateApps` and
 `system.hydrateComplete` contract serves peers without `system.hydrateApply`.
 
-Companion and the long Action Key call the same `Hydration.requestHydrate(onlyDehydrated = true)`.
-Companion's only state-changing RPC is `system.hydrateMain`; Action Key is the in-daemon variant.
+Companion's only state-changing RPC is `system.hydrateMain`, which schedules the daemon's hydrate job.
 `CompanionActivity` reads `system.hydration` to show that action only in `DEHYDRATED`. When no
 daemon survives, it opens the engineering mode and the user manually runs its generated
 `DaemonMain hydrate --companion-user <id> --replace` script. That process waits for the Companion AppSession
@@ -283,14 +283,13 @@ gestures when the stream ends or delivers stale events. The listener uses its ow
 leaves the log buffers and the App's log pipes intact. On orderly exit, it restores the property
 if it changed the value and the property still reads `VERBOSE`.
 
-A short press in `HYDRATED` toggles the Dock after a 250 ms quiet window. The App closes a resumed
-Dock on its main thread. The daemon opens the Dock when the App has no resumed Dock.
-A second down in the window suppresses action for the press sequence. An isolated press held for at least 10 s
-toggles hydration on release. From `HYDRATED`, the daemon asks the attached App to run its
-dehydrate flow, including persisting `notHydrated` and supplying the App-owned package list.
-From `DEHYDRATED`, the daemon requests hydration directly. While a transition is active, the
-key starts no action. When a key-triggered transition starts, the daemon attempts to show “脱水”
-or “复水” through its system Context. A Toast failure does not change the transition.
+Action Key gestures are active in `HYDRATED`. A press shorter than 5 seconds toggles the Dock after
+a 250 ms quiet window. The App closes a resumed Dock on its main thread. The daemon opens the Dock
+when the App has no resumed Dock. A second down in the window suppresses action for the press sequence.
+A hold from 5 seconds up to 15 seconds requests dehydrate on release. A hold of at least 15 seconds
+requests full teardown on release, including self-uninstall. The daemon asks the attached Main App
+to run the corresponding `ProductRuntime` operation with the App-owned package plan. When the
+daemon starts the operation, it attempts to show “脱水” or “正在卸载 tekit” through its system Context.
 
 An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost.
 At the end of its normal handshake it reads `system.hydration`; when the daemon is `HYDRATING` it
@@ -299,9 +298,10 @@ calls `system.hydrateComplete` with the policy it already pushed and does not ca
 reported as hydrating and retries the normal handshake without publishing the full connected state.
 A daemon that answers `UNKNOWN_METHOD` keeps the handshake compatible.
 
-While `notHydrated` is true the App shows only the waiting screen, which observes the read-only
-`system.hydration` state and offers a refresh. It runs no normal handshake, automatic activation,
-VPN watch, dock, install, activity or log collection. It publishes no VPN configuration (`null`) to
+While `notHydrated` is true, Main Activities finish without displaying product content.
+`ProductRuntime` observes the read-only `system.hydration` state and runs the recovery handshake.
+Normal handshake, automatic activation, VPN, Dock, install, and log collection are suspended.
+It publishes no VPN configuration (`null`) to
 `VpnStateSource`, so a sticky VPN restart receives no configuration; the normal configuration
 returns after the flag clears. A failed hydration or handshake keeps the flag set and the App
 blocked. A dehydrate request that leaves the daemon `HYDRATED` clears the flag and resumes the
@@ -370,8 +370,7 @@ records, and the density trial record support reconciliation after process death
 `TekitApplication.onCreate` loads the state off the main thread, adopts the persisted VPN intent,
 registers the daemon listener, settles an interrupted update and opens log storage after the first
 unlock. When the record has `notHydrated = true`, the runtime starts the read-only hydration
-observer and shows the waiting screen; the normal handshake, activation, VPN watch, dock, install
-and log tracks do not run. The
+observer. Normal handshake, activation, VPN, Dock, install, and log collection are suspended. The
 [`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
 `BOOT_COMPLETED` and re-arms the idempotent startup tracks unless the App is not hydrated.
 `UnlockState` gates both background
@@ -768,8 +767,8 @@ Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt). `Na
 ([`Navigation.kt`](../app/src/main/kotlin/app/tekit/ui/Navigation.kt)) is the only owner of the
 navigation state: one `Destination` plus a saveable stack of `Route` pages opened on top of it. Back
 closes the top page, then returns to `Overview`; selecting a destination closes its pages.
-When `notHydrated` is true, `TekitApp`, `DockActivity` and `InstallActivity` show only
-[`HydrationWaitScreen`](../app/src/main/kotlin/app/tekit/ui/HydrationWait.kt).
+[`setProductContent`](../app/src/main/kotlin/app/tekit/ProductActivityContent.kt) gates Settings,
+Dock, and Install on the loaded hydration state. While suspended, these Activities finish.
 
 Destinations:
 

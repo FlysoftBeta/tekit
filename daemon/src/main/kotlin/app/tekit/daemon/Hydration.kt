@@ -33,13 +33,12 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var closed = false
     private var companionEntryPending = false
 
-    /** Records the request and schedules work. The Action Key toggles only from DEHYDRATED. */
-    fun requestHydrate(onlyDehydrated: Boolean = false): HydrateAck = synchronized(guard) {
+    /** Records a request from the daemon instance lock and schedules work. */
+    fun requestHydrate(): HydrateAck = synchronized(guard) {
         val lifecycleState = runtime.lifecycle.state
         if (closed ||
             lifecycleState == DaemonState.STARTING ||
-            lifecycleState == DaemonState.STOPPING ||
-            (onlyDehydrated && (state != HydrationState.DEHYDRATED || lifecycleState != DaemonState.SERVING))
+            lifecycleState == DaemonState.STOPPING
         ) {
             return HydrateAck.UNAVAILABLE
         }
@@ -63,8 +62,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             HydrationState.HYDRATED -> HydrateAck.ALREADY
             HydrationState.HYDRATING -> {
                 if (runtime.session == null && job?.isActive != true) {
-                    // The App is gone but hydration never completed; re-run the current branch
-                    // (entry refresh + launch, or the full restore) without changing the state.
+                    // Retry registration and visibility if Main has yet to attach.
                     startJobLocked()
                     HydrateAck.SCHEDULED
                 } else {
@@ -166,7 +164,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         var aborted = false
         val restoreFailure = try {
             // The App may have completed hydration while this job waited for the gate, and a stop
-            // may own the instance now; neither branch may restore or launch after that.
+            // may own the instance now.
             if (closing() || state != HydrationState.HYDRATING) {
                 aborted = true
                 null
@@ -186,10 +184,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             return
         }
         if (closing() || state != HydrationState.HYDRATING) return
-        val launchFailure = launchApp()
-        if (launchFailure != null) {
-            failed(launchFailure)
-        }
+        runtime.bridge.reattach()
     }
 
     /** True while the instance is stopping or this hydration owner is closed. */
@@ -198,8 +193,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
 
     /**
      * Restores tekit's own registration and visibility with the retained package binder. It never
-     * uses the default policy or starts Ensure; the App launch follows after the exclusive gate is
-     * released so the App's hydration handshake is not blocked by the launch.
+     * uses the default policy or starts Ensure. The bridge can wake Main once it is visible, and
+     * the App's hydration handshake can proceed when the exclusive gate is released.
      */
     private fun restoreTekit(): String? {
         val packages = runtime.hydrationPackages()
@@ -236,14 +231,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         "could not refresh the MDM catalogue: ${failure.describe()}"
     }
 
-    private fun launchApp(): String? = try {
-        startActivityWithAm(APP_MAIN_COMPONENT)
-        Log.i(TAG, "launched ${Endpoints.APP_PACKAGE} to continue hydration")
-        null
-    } catch (failure: Exception) {
-        "could not launch ${Endpoints.APP_PACKAGE}: ${failure.describe()}"
-    }
-
     private fun failed(message: String) {
         lastError = message
         runtime.recordError("hydrate: $message")
@@ -261,6 +248,5 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-hydration"
         const val HYDRATE_OPERATION = "hydrate"
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
-        const val APP_MAIN_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.DockActivity"
     }
 }

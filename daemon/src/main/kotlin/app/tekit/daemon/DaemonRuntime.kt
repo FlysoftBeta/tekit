@@ -542,8 +542,8 @@ internal class DaemonRuntime {
 
     /**
      * Package service for the hydrate job: Companion supplies it while Main is dehydrated; once
-     * Main is attached it supplies the normal operations. The retained binder is the Action Key
-     * fallback when no live session exists.
+     * Main is attached it supplies the normal operations. The retained binder is used when no live
+     * session exists.
      */
     fun hydrationPackages(): Packages? {
         val manager = companionSession?.packageManager

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.protocol.DaemonState
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -139,24 +140,20 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
         if (!dispatching.compareAndSet(false, true)) return
         runtime.scope.launch {
             try {
-                if (closed || runtime.lifecycle.state != DaemonState.SERVING) return@launch
+                if (closed ||
+                    runtime.lifecycle.state != DaemonState.SERVING ||
+                    runtime.hydration.state != HydrationState.HYDRATED
+                ) return@launch
                 when (gesture) {
                     ActionKeyGesture.SHORT -> {
-                        if (runtime.hydration.state == HydrationState.HYDRATED &&
-                            !runtime.bridge.closeDockFromActionKey()
-                        ) {
+                        if (!runtime.bridge.closeDockFromActionKey()) {
                             startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
                         }
                     }
-                    ActionKeyGesture.LONG -> when (runtime.hydration.state) {
-                        HydrationState.HYDRATED -> runtime.bridge.requestActionKeyDehydrate()
-                        HydrationState.DEHYDRATED -> {
-                            if (runtime.hydration.requestHydrate(onlyDehydrated = true) == HydrateAck.SCHEDULED) {
-                                runtime.toast.show("复水")
-                            }
-                        }
-                        HydrationState.HYDRATING, HydrationState.DEHYDRATING -> Unit
-                    }
+                    ActionKeyGesture.DEHYDRATE ->
+                        runtime.bridge.requestActionKey(Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE)
+                    ActionKeyGesture.TEARDOWN ->
+                        runtime.bridge.requestActionKey(Endpoints.BRIDGE_METHOD_ACTION_KEY_TEARDOWN)
                 }
             } catch (failure: CancellationException) {
                 throw failure

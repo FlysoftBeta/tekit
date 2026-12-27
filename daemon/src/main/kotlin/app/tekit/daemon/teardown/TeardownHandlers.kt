@@ -14,6 +14,7 @@ import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownParams
@@ -46,6 +47,12 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     private fun teardown(params: TeardownParams, awaitSelfRemoval: Boolean): TeardownResult {
         val plan = TeardownPlan.of(params.steps)
         val session = requireAttached()
+        if (params.fromActionKey) {
+            if (runtime.hydration.state != HydrationState.HYDRATED) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "Action Key teardown requires HYDRATED")
+            }
+            runtime.toast.show("正在卸载 tekit")
+        }
         val report = TeardownReport()
         var finished = false
         try {

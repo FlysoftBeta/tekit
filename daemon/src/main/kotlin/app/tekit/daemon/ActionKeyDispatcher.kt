@@ -2,7 +2,7 @@ package app.tekit.daemon
 
 import app.tekit.protocol.Endpoints
 
-internal enum class ActionKeyGesture { SHORT, LONG }
+internal enum class ActionKeyGesture { SHORT, DEHYDRATE, TEARDOWN }
 
 internal data class ActionKeyEvent(val timeMs: Long, val deviceId: Int?, val down: Boolean) {
     companion object {
@@ -54,9 +54,14 @@ internal class ActionKeyDispatcher {
         lastReleaseMs = event.timeMs
         quietUntil = receivedAt + MULTI_PRESS_MS
         if (multiple || event.timeMs < down.loggedAt) return null
-        if (event.timeMs - down.loggedAt >= LONG_PRESS_MS) {
-            // The log clock can jump on a wall-clock correction. Confirm against uptime too.
-            return ActionKeyGesture.LONG.takeIf { receivedAt - down.receivedAt >= LONG_PRESS_MS }
+        val duration = event.timeMs - down.loggedAt
+        val elapsed = receivedAt - down.receivedAt
+        // The log clock can jump on a wall-clock correction. Confirm against uptime too.
+        if (duration >= TEARDOWN_PRESS_MS) {
+            return ActionKeyGesture.TEARDOWN.takeIf { elapsed >= TEARDOWN_PRESS_MS }
+        }
+        if (duration >= DEHYDRATE_PRESS_MS) {
+            return ActionKeyGesture.DEHYDRATE.takeIf { elapsed >= DEHYDRATE_PRESS_MS }
         }
         shortPressDeadline = receivedAt + MULTI_PRESS_MS + 1
         return null
@@ -78,7 +83,8 @@ internal class ActionKeyDispatcher {
     }
 
     private companion object {
-        const val LONG_PRESS_MS = 10_000L
+        const val DEHYDRATE_PRESS_MS = 5_000L
+        const val TEARDOWN_PRESS_MS = 15_000L
         const val MULTI_PRESS_MS = 250L
     }
 }

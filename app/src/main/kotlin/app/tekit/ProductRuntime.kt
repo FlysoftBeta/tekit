@@ -1193,15 +1193,32 @@ class ProductRuntime(
     /**
      * Runs every teardown step and returns the daemon's failure list.
      *
-     * The daemon removes tekit itself after a successful reply, so the caller must tell the user
-     * that tekit is being removed *before* calling this; the process may die afterwards.
+     * The daemon can remove tekit before the caller receives the result.
      */
-    internal suspend fun teardown(): TeardownExecution =
+    internal suspend fun teardown(): TeardownExecution = teardown(expectedDaemon = null)
+
+    internal fun teardownFromActionKey(daemon: IDaemonService) {
+        scope.launch {
+            initialStateLoaded.await()
+            try {
+                teardown(expectedDaemon = daemon)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "Action Key teardown failed: ${failure.describe()}", failure)
+            }
+        }
+    }
+
+    private suspend fun teardown(expectedDaemon: IDaemonService?): TeardownExecution =
         PackageOperations.withLock {
             requireDaemon()
             val daemon = DaemonRegistry.daemon()
                 ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-            val plan = TeardownRequest.params(snapshot.state)
+            if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
+                throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
+            }
+            val plan = TeardownRequest.params(snapshot.state).copy(fromActionKey = expectedDaemon != null)
             openLogs?.collector?.stop()
             setTeardownMessage("正在卸载…")
             try {
@@ -1473,13 +1490,6 @@ class ProductRuntime(
         hydrationJob = scope.launch { observeHydration() }
     }
 
-    /** Makes the waiting page's refresh read the daemon state again without starting hydration. */
-    fun refreshHydration() {
-        if (!stateLoaded || !snapshot.state.notHydrated) return
-        hydrationWake.trySend(Unit)
-        startHydrationObserver()
-    }
-
     private suspend fun observeHydration() {
         var hydratedSince: Long? = null
         var observedDaemon: IDaemonService? = null
@@ -1668,6 +1678,7 @@ class ProductRuntime(
     }
 
     private fun reportHydrationError(message: String) {
+        if (snapshot.hydrationError != message) Log.w(TAG, message)
         publish { if (it.state.notHydrated) it.copy(hydrationError = message) else it }
     }
 

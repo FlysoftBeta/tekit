@@ -74,10 +74,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TekitApp(runtime: ProductRuntime) {
     val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
-    if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
-        HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
-        return
-    }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()

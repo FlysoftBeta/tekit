@@ -3,7 +3,6 @@ package app.tekit
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
@@ -13,7 +12,6 @@ import app.tekit.dock.DockController
 import app.tekit.dock.launchPackage
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
-import app.tekit.ui.HydrationWaitScreen
 import app.tekit.ui.LauncherApp
 import app.tekit.ui.TekitTheme
 
@@ -48,26 +46,25 @@ class DockActivity : ComponentActivity() {
         enableEdgeToEdge()
         val runtime = (application as TekitApplication).runtime
         if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
-        setContent {
+        setProductContent(runtime) {
             TekitTheme {
-                val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
-                if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
-                    HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
-                } else {
-                    val state by DockController.state.collectAsStateWithLifecycle()
-                    DockScreen(state, actions)
-                }
+                val state by DockController.state.collectAsStateWithLifecycle()
+                DockScreen(state, actions)
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (!AppIdentity.isMain(this)) return
+        if (isFinishing || !AppIdentity.isMain(this)) return
+        val snapshot = (application as TekitApplication).runtime.snapshot
+        if (snapshot.stateLoaded && snapshot.state.notHydrated) {
+            leave()
+            return
+        }
         window.onResumed()
         resumedDock = this
-        val runtime = (application as TekitApplication).runtime
-        if (runtime.configLoaded && !runtime.state.notHydrated) DockController.refresh()
+        if (snapshot.stateLoaded) DockController.refresh()
     }
 
     override fun onPause() {
@@ -83,11 +80,15 @@ class DockActivity : ComponentActivity() {
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!AppIdentity.isMain(this)) return
+        if (isFinishing || !AppIdentity.isMain(this)) return
+        val snapshot = (application as TekitApplication).runtime.snapshot
+        if (snapshot.stateLoaded && snapshot.state.notHydrated) {
+            leave()
+            return
+        }
         setIntent(intent)
-        if (window.resetOnNewIntent()) {
-            val runtime = (application as TekitApplication).runtime
-            if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
+        if (window.resetOnNewIntent() && snapshot.stateLoaded) {
+            DockController.beginOpening()
         }
     }
 

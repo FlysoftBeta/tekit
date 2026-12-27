@@ -3,15 +3,12 @@ package app.tekit
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.install.InstallViewModel
 import app.tekit.install.InstallUiState
-import app.tekit.ui.HydrationWaitScreen
 import app.tekit.ui.InstallScreen
 
 /**
@@ -36,12 +33,8 @@ class InstallActivity : ComponentActivity() {
             return
         }
         val runtime = (application as TekitApplication).runtime
-        setContent {
-            val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
-            if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
-                HydrationWaitScreen(snapshot, onRefresh = runtime::refreshHydration)
-                return@setContent
-            }
+        setProductContent(runtime) {
+            val snapshot = runtime.snapshotFlow.collectAsStateWithLifecycle().value
             LaunchedEffect(Unit) { model.prepare(uri) }
             val session = model.session
             val state = session?.state?.collectAsStateWithLifecycle()?.value ?: InstallUiState.Preparing

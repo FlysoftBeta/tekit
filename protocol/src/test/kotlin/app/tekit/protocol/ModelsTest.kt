@@ -23,6 +23,19 @@ class ModelsTest {
     }
 
     @Test
+    fun actionKeyTeardownKeepsTheStandardRequestShapeWhenAbsent() {
+        val plan = TeardownParams(listOf(TeardownStep.SYSTEM), emptyList(), emptyList())
+        val standard = """{"steps":["system"],"managedApps":[],"mdmPackages":[]}"""
+        val actionKey = """{"steps":["system"],"managedApps":[],"mdmPackages":[],"fromActionKey":true}"""
+        val serializer = TeardownParams.serializer()
+        assertEquals(plan, WireJson.json.decodeFromString(serializer, standard))
+        assertEquals(standard, WireJson.json.encodeToString(serializer, plan))
+        val keyPlan = plan.copy(fromActionKey = true)
+        assertEquals(keyPlan, WireJson.json.decodeFromString(serializer, actionKey))
+        assertEquals(actionKey, WireJson.json.encodeToString(serializer, keyPlan))
+    }
+
+    @Test
     fun devicePolicyRejectsUnknownField() {
         val result = runCatching {
             decodeDevicePolicy(

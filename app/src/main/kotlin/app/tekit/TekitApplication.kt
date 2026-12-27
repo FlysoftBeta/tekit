@@ -1,8 +1,6 @@
 package app.tekit
 
-import android.app.Activity
 import android.app.Application
-import android.os.Bundle
 import android.util.Log
 import app.tekit.client.DaemonCommand
 import app.tekit.dock.DockController
@@ -45,22 +43,11 @@ class TekitApplication : Application() {
             logBufferFile = File(DaemonCommand.SCRIPT_DIR, "logbuffer"),
         )
         runtime.start()
-        registerActivityLifecycleCallbacks(RuntimeStartup())
-        // Boot, the accessibility service and an explicit Activity start all create this process;
-        // the coordinator waits for the unlock itself and is idempotent across those entry points.
+        // Boot, the bridge provider, the accessibility service and Activities can create this
+        // process. The coordinator waits for the unlock itself.
         StartupCoordinator.start(this, runtime)
         // The dock is process state: arming it here loads the grid, icons and history before the
         // first opening, and child processes return above.
         DockController.start(this, runtime)
-    }
-
-    private class RuntimeStartup : ActivityLifecycleCallbacks {
-        override fun onActivityResumed(activity: Activity) = RuntimeService.ensureStarted(activity)
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-        override fun onActivityStarted(activity: Activity) = Unit
-        override fun onActivityPaused(activity: Activity) = Unit
-        override fun onActivityStopped(activity: Activity) = Unit
-        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
     }
 }

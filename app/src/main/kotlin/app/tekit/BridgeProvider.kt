@@ -54,12 +54,18 @@ class BridgeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val role = context?.let(AppIdentity::role)
-        if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
+        if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE ||
+            method == Endpoints.BRIDGE_METHOD_ACTION_KEY_TEARDOWN
+        ) {
             if (role != AppRole.MAIN) throw SecurityException("Action Key requires the Main role")
             val daemon = requireActionKeyDaemon(extras)
             val app = context?.applicationContext as? TekitApplication
                 ?: throw IllegalStateException("the App runtime is unavailable")
-            app.runtime.dehydrateFromActionKey(daemon)
+            if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
+                app.runtime.dehydrateFromActionKey(daemon)
+            } else {
+                app.runtime.teardownFromActionKey(daemon)
+            }
             return Bundle.EMPTY
         }
         if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_CLOSE_DOCK) {

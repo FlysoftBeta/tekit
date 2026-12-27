@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit
  * rebooting.
  *
  * A process without an ActivityManager ProcessRecord cannot start an activity itself, so
- * `system.startActivity` runs `/system/bin/am start -W` and maps its exit code and output; this is
- * the daemon's only `am` use. `system.reboot` goes through the system Context's PowerManager, which
+ * `system.startActivity` runs `/system/bin/am start -W` and maps its exit code and output.
+ * `system.reboot` goes through the system Context's PowerManager, which
  * uid 1000 may call because it holds REBOOT. Both are App-facing; the server has authenticated the
  * caller against the App session before dispatch, so the handlers do not consult it themselves.
  */
@@ -63,8 +63,7 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
 
 /**
  * Starts an already validated flattened component as uid 1000 and waits for `am -W` to report that
- * it is in the foreground. Hydration uses this directly to launch the App without asking the App
- * to start itself.
+ * it is in the foreground.
  */
 internal fun startActivityWithAm(component: String) {
     val process = try {

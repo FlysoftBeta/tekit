@@ -8,8 +8,8 @@ already-installed APK there with `IPackageManager.installExistingPackageAsUser`.
 
 There is no host or adb hydrate command. After dehydrate, Main is hidden in user 0 while its
 Companion remains visible in the Managed Profile. The user opens Companion; it connects to the
-running daemon or guides a manual engineering-mode start, supplies its AppSession, and triggers the
-same daemon-owned hydrate job as the Action Key. The user never needs a second APK.
+running daemon or guides a manual engineering-mode start, supplies its AppSession, and requests
+hydration. Main and Companion use the same APK.
 
 ## Host installer
 
@@ -132,12 +132,10 @@ Recovery has two entry paths:
   Activity then shows the matching conditional action. The generated `--replace` flag makes this
   manual start take over an existing daemon instead of forwarding to it.
 
-`system.hydrateMain` is the only state-changing RPC allowed from Companion. Its handler calls
-`Hydration.requestHydrate(onlyDehydrated = true)`, the same entry as the long Action Key press. The
-daemon restores its self registration, whitelist, visibility and launches Main; it does not run a
-separate Companion hydration implementation. Main joins as its own concurrent session and runs its
-normal hydration handshake to restore managed packages and complete hydration. Companion keeps its
-read-only hydration view while Main is active.
+`system.hydrateMain` is the only state-changing RPC allowed from Companion. The daemon restores
+its self registration, whitelist and visibility, then requests a Main bridge reattach. The provider
+starts Main in the background as needed. Main's `ProductRuntime` restores managed packages and
+completes hydration. Companion keeps its read-only hydration view while Main is active.
 
 The uid-1000 daemon uses the package binder supplied by Companion, with target user 0 explicitly.
 The installer's `install_whitelist` write is unchanged.

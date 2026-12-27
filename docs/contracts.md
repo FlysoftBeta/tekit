@@ -144,10 +144,11 @@ Both roles use the same AppSession and binders; `Main`-only RPCs and AIDL entrie
 `AppRole.MAIN`, and Companion may call only `system.hello`, `system.status`, `system.hydration`
 and `system.hydrateMain`.
 
-In Main only, the provider also accepts `call("actionKeyDehydrate", null, extras)` from uid 1000. The `daemon`
-extra must match the daemon binder currently in `DaemonRegistry`. The call returns an empty
-bundle after handing the request to the App runtime, which runs the normal dehydrate flow
-asynchronously. With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
+In Main only, the provider accepts `call("actionKeyDehydrate", null, extras)` and
+`call("actionKeyTeardown", null, extras)` from uid 1000. The `daemon` extra must match the daemon
+binder currently in `DaemonRegistry`. The call returns an empty bundle after handing the request
+to `ProductRuntime`, which runs the requested operation asynchronously against the requesting peer.
+With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
 returns a boolean `dockClosed`: `true` when the App handles closing its resumed Dock,
 `false` when the daemon can open the Dock. The App handles the close decision on its main
 thread. Other provider methods and operations throw `UnsupportedOperationException`.
@@ -321,8 +322,8 @@ The protocol shapes in
 
 `apps` never contains `app.tekit`; the daemon handles tekit separately and rejects it in that list
 with `BAD_REQUEST`. `system.hydration` is read-only and returns the current state. There is no
-`system.hydrate` RPC. `system.hydrateMain` is Companion's only state-changing RPC and calls the same
-`Hydration.requestHydrate(onlyDehydrated = true)` entry as a long Action Key press.
+`system.hydrate` RPC. `system.hydrateMain` is Companion's only state-changing RPC and schedules
+the daemon's hydrate job from `DEHYDRATED`.
 
 The RPC gate accepts:
 
@@ -358,8 +359,8 @@ attached independently of Main's bridge, so Companion sees the state both before
 dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
-hydrate can refresh MDM, unhide Main in user 0 and launch it. The retained binder is replaced by a
-newer App session and is not an RPC capability.
+hydrate can refresh MDM and unhide Main in user 0. The daemon requests a provider reattach to
+wake Main in the background. A newer App session replaces the retained binder.
 The App pushes its policy and restores its owned MDM rows from its own state and the installed
 packages. It then sends `system.hydrateApply` to that daemon. The daemon checks that all target
 rows exist before restoring package visibility and completes hydration under the same exclusive
@@ -368,10 +369,10 @@ does not implement the combined RPC, the App checks the catalogue and uses `syst
 followed by `system.hydrateComplete` on the same peer. App state supplies the policy, owned rows
 and package list.
 
-The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true the App
-shows only the waiting screen and observes `system.hydration`; it runs no normal handshake,
-automatic activation, VPN watch, dock, install activity or log collection, and it has no manual
-hydrate action. It publishes no VPN configuration (`null`) until the flag clears. A failed hydrate
+The App persists one `notHydrated` flag before sending `system.dehydrate`. While it is true,
+Main Activities finish without displaying product content and `ProductRuntime` observes
+`system.hydration`. Normal handshake, automatic activation, VPN, Dock, install, and log collection
+are suspended. It publishes no VPN configuration (`null`) until the flag clears. A failed hydrate
 or handshake leaves the flag true. The App clears it after a successful completion reply or a
 `HYDRATED` observation from the daemon that received its completion request. A dehydrate reply
 acknowledges the transition even if cleanup reported failures. An unconfirmed dehydrate and a
@@ -412,6 +413,10 @@ Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 `teardown.execute`, install/update, display changes and stop/restart. The App sends an op with a
 live daemon session and keeps no local op queue. Without a daemon the App offers a partial manual
 uninstall through the system uninstaller. See [Teardown](architecture.md#teardown).
+
+`TeardownParams` carries `steps`, `managedApps`, `mdmPackages`, and optional `fromActionKey`
+(default `false`, omitted when false). With `fromActionKey: true`, the daemon requires `HYDRATED`
+and requests a Toast before executing the plan.
 
 `DevicePolicy` is `{usbDebugging, allowDocumentsUi, allowBluetooth, vpnEnabled, alwaysRunApps}`.
 `vpnEnabled` is the App's master intent; the daemon never changes it. While it is `false`, the
@@ -539,7 +544,7 @@ The default record:
 | `config.logCollect.presets` | `List<String>` | `[]` | Preset triggers |
 | `config.logCollect.windows` | `Map<String, {before: Int?, after: Int}>` | `{}` | Lines kept per trigger |
 | `config.logCollect.bufferMegabytes` | `Int` | `64` | Log buffer size |
-| `notHydrated` | `Boolean` | `false` | The App is in the dehydrated suspension; only the waiting screen and hydration flow run |
+| `notHydrated` | `Boolean` | `false` | Main is suspended pending hydration or reconciliation by `ProductRuntime` |
 | `vpnWanted` | `Boolean` | `true` | VPN master intent |
 | `managedApps` | `List<String>` | `[]` | Managed packages |
 | `mdmScope` | `List<String>` | `[]` | Packages in the MDM scope |

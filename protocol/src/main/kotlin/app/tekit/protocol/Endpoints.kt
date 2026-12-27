@@ -13,6 +13,7 @@ object Endpoints {
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
     const val BRIDGE_METHOD_ACTION_KEY_DEHYDRATE = "actionKeyDehydrate"
+    const val BRIDGE_METHOD_ACTION_KEY_TEARDOWN = "actionKeyTeardown"
     const val BRIDGE_METHOD_ACTION_KEY_CLOSE_DOCK = "actionKeyCloseDock"
     const val BRIDGE_EXTRA_DAEMON = "daemon"
     const val BRIDGE_EXTRA_PROTOCOL = "protocolVersion"

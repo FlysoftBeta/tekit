@@ -63,9 +63,9 @@ internal class AppBridge(
     @Volatile
     private var current: Attachment? = null
 
-    fun requestActionKeyDehydrate() {
+    fun requestActionKey(method: String) {
         val attachment = current ?: return
-        callForActionKey(attachment, Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE)
+        callForActionKey(attachment, method)
     }
 
     fun closeDockFromActionKey(): Boolean {

@@ -24,7 +24,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         on(Methods.SystemHydrateApply) { plan -> applyHydration(plan) }
     }
 
-    /** Companion only starts the same daemon-owned hydrate job as a long Action Key press. */
+    /** Companion schedules hydration through its independent daemon session. */
     private fun hydrateFromCompanion() {
         val session = runtime.companionSession
         if (session == null || session.role != AppRole.COMPANION) {

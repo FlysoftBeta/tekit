@@ -20,24 +20,47 @@ class ActionKeyDispatcherTest {
         press(60, down = false)
         press(310, down = true)
         assertNull(dispatcher.onTimeout(311))
-        assertNull(press(10_310, down = false))
-        press(10_550, down = true)
-        assertNull(press(10_600, down = false))
-        assertNull(dispatcher.onTimeout(10_851))
+        assertNull(press(15_310, down = false))
+        press(15_550, down = true)
+        assertNull(press(15_600, down = false))
+        assertNull(dispatcher.onTimeout(15_851))
     }
 
-    @Test fun longPressFiresOnlyOnReleaseAtTheThreshold() {
+    @Test fun dehydrateFiresOnReleaseAtFiveSeconds() {
         press(0, down = true)
-        assertNull(dispatcher.onTimeout(10_000))
-        assertEquals(ActionKeyGesture.LONG, press(10_000, down = false))
-        assertNull(press(10_001, down = false))
-        assertNull(dispatcher.onTimeout(11_000))
+        assertNull(dispatcher.onTimeout(5_000))
+        assertEquals(ActionKeyGesture.DEHYDRATE, press(5_000, down = false))
+        assertNull(press(5_001, down = false))
+        assertNull(dispatcher.onTimeout(6_000))
+    }
+
+    @Test fun teardownFiresOnReleaseAtFifteenSecondsWithoutDehydrate() {
+        press(0, down = true)
+        assertNull(dispatcher.onTimeout(5_000))
+        assertNull(dispatcher.onTimeout(15_000))
+        assertEquals(ActionKeyGesture.TEARDOWN, press(15_000, down = false))
+        assertNull(press(15_001, down = false))
+        assertNull(dispatcher.onTimeout(16_000))
+    }
+
+    @Test fun releaseBeforeTeardownThresholdDehydratesEvenWhenReceiptWasDelayed() {
+        press(0, down = true)
+        assertEquals(
+            ActionKeyGesture.DEHYDRATE,
+            dispatcher.onEvent(ActionKeyEvent(14_999, 4, false), receivedAt = 15_010),
+        )
+    }
+
+    @Test fun teardownRequiresFifteenSecondsOfUptime() {
+        press(0, down = true)
+        assertNull(dispatcher.onEvent(ActionKeyEvent(15_000, 4, false), receivedAt = 14_999))
+        assertNull(dispatcher.onTimeout(15_251))
     }
 
     @Test fun releaseBeforeThresholdIsShortEvenWhenReceiptWasDelayed() {
         press(0, down = true)
-        assertNull(dispatcher.onEvent(ActionKeyEvent(9_999, 4, false), receivedAt = 10_010))
-        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(10_261))
+        assertNull(dispatcher.onEvent(ActionKeyEvent(4_999, 4, false), receivedAt = 5_010))
+        assertEquals(ActionKeyGesture.SHORT, dispatcher.onTimeout(5_261))
     }
 
     @Test fun wallClockJumpCannotTurnAShortPressIntoALongPress() {

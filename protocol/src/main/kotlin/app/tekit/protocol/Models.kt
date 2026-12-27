@@ -369,6 +369,8 @@ data class TeardownParams(
     val steps: List<TeardownStep>,
     val managedApps: List<String>,
     val mdmPackages: List<String>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fromActionKey: Boolean = false,
 )
 
 @Serializable

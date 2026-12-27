@@ -2,7 +2,6 @@ package app.tekit
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import app.tekit.protocol.Endpoints
 import app.tekit.ui.TekitApp
@@ -31,7 +30,7 @@ class SettingsActivity : ComponentActivity() {
         if (!installerConfig.isNullOrEmpty()) {
             runtime.applyInstallerConfig(installerConfig)
         }
-        setContent {
+        setProductContent(runtime) {
             TekitTheme {
                 TekitApp(runtime)
             }
