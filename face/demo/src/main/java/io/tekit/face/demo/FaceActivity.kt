@@ -44,6 +44,7 @@ class FaceActivity : ComponentActivity() {
     private var engine: FaceEngine? = null
     private var backend = FaceBackend.CPU
     private var session: FaceEngine.Session? = null
+    private var activePurpose: FacePurpose? = null
     private var lastCapture = -1L
     private var lastDiagnosticAt = -1L
     private var lastDiagnosticState: String? = null
@@ -118,6 +119,7 @@ class FaceActivity : ComponentActivity() {
                     backend,
                 ).also { engine = it }
                 session = activeEngine.start(purpose)
+                activePurpose = purpose
                 lastCapture = -1
                 lastDiagnosticAt = -1
                 lastDiagnosticState = null
@@ -221,8 +223,8 @@ class FaceActivity : ComponentActivity() {
                     val observation = active.observation
                     report(enrollment?.displayText() ?: result.displayText(observation))
                     logFrame(result, enrollment, observation, gap, started)
-                    if (result == FaceResult.OWNER || result == FaceResult.ENROLLED ||
-                        result == FaceResult.RISK_CONFIRMED || result == FaceResult.TIMED_OUT
+                    if ((result == FaceResult.OWNER && activePurpose == FacePurpose.UNLOCK) ||
+                        result == FaceResult.ENROLLED || result == FaceResult.TIMED_OUT
                     ) {
                         session = null
                         engine?.stop()
@@ -296,9 +298,10 @@ class FaceActivity : ComponentActivity() {
         FaceResult.AMBIGUOUS -> "More than one face qualifies"
         FaceResult.INSUFFICIENT_EVIDENCE -> "Could not verify from this frame"
         FaceResult.OWNER -> "Owner verified"
+        FaceResult.OWNER_TRACKED -> "Following the verified owner track"
         FaceResult.NON_MATCH -> "Face does not match the owner"
         FaceResult.PRESENTATION_REJECTED -> "Presentation check failed"
-        FaceResult.RISK_CONFIRMED -> "Owner could not be verified up close · lock signal"
+        FaceResult.RECHECK_REQUIRED -> "Owner re-check needed · look straight at the camera"
         FaceResult.ENROLLING -> "Capturing enrollment samples"
         FaceResult.ENROLLED -> "Owner enrolled"
     }

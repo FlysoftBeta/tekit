@@ -23,7 +23,7 @@ class TheftRiskPolicyTest {
     }
 
     @Test
-    fun sustainedCloseNonMatchLatchesOnlyAfterTheConfirmationWindow() {
+    fun sustainedCloseNonMatchRequestsARecheckAfterTheConfirmationWindow() {
         val policy = TheftRiskPolicy(ProximitySettings())
         for (time in 0L until 1500L step 250) {
             assertEquals(FaceResult.OBSERVING,
@@ -40,10 +40,10 @@ class TheftRiskPolicyTest {
             assertEquals(FaceResult.OBSERVING,
                 policy.evaluate(listOf(close, far), 1000, 1000, time, null, verify))
         }
-        assertEquals(FaceResult.RISK_CONFIRMED,
+        assertEquals(FaceResult.RECHECK_REQUIRED,
             policy.evaluate(listOf(close, far), 1000, 1000, 2700, null, verify))
-        assertEquals(FaceResult.RISK_CONFIRMED,
-            policy.evaluate(emptyList(), 1000, 1000, 3000, null, ::unexpectedVerification))
+        assertEquals(FaceResult.OWNER,
+            policy.evaluate(listOf(close, far), 1000, 1000, 3000, null) { FaceResult.OWNER })
     }
 
     @Test
@@ -88,7 +88,7 @@ class TheftRiskPolicyTest {
     }
 
     @Test
-    fun anOwnerMatchInterruptsASequenceOfLowScores() {
+    fun verifiedOwnerStaysOnTheSameTrackAcrossAngleChanges() {
         val policy = TheftRiskPolicy(ProximitySettings())
         for (time in 0L until 1500L step 250) {
             policy.evaluate(listOf(close), 1000, 1000, time, null, ::unexpectedVerification)
@@ -99,10 +99,19 @@ class TheftRiskPolicyTest {
         }
         assertEquals(FaceResult.OWNER,
             policy.evaluate(listOf(close), 1000, 1000, 2500, null) { FaceResult.OWNER })
-        for (time in listOf(2700L, 3200L, 3700L)) {
+        val adjustedAngle = face(520f, 165f)
+        assertEquals(FaceResult.OWNER_TRACKED,
+            policy.evaluate(listOf(adjustedAngle), 1000, 1000, 2700, null) { FaceResult.NON_MATCH })
+        assertEquals(FaceResult.OWNER_TRACKED,
+            policy.evaluate(listOf(adjustedAngle), 1000, 1000, 3200, null) { FaceResult.INSUFFICIENT_EVIDENCE })
+        assertEquals(FaceResult.NO_CANDIDATE,
+            policy.evaluate(emptyList(), 1000, 1000, 3500, null, ::unexpectedVerification))
+        for (time in 3750L until 5250L step 250) {
             assertEquals(FaceResult.OBSERVING,
-                policy.evaluate(listOf(close), 1000, 1000, time, null) { FaceResult.NON_MATCH })
+                policy.evaluate(listOf(adjustedAngle), 1000, 1000, time, null, ::unexpectedVerification))
         }
+        assertEquals(FaceResult.OBSERVING,
+            policy.evaluate(listOf(adjustedAngle), 1000, 1000, 5250, null) { FaceResult.NON_MATCH })
     }
 
     private fun unexpectedVerification(face: FaceDetection): FaceResult =

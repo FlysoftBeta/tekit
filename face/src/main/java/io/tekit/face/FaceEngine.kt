@@ -122,7 +122,6 @@ class FaceEngine(
                     riskPolicy.observation == FaceObservation.PROXIMITY_INTERRUPTED
                 ) consecutiveRiskGaps + 1 else 0
                 if (consecutiveRiskGaps == 2) models.fallBackForFrameGaps()
-                if (result == FaceResult.RISK_CONFIRMED) terminal = result
                 return@synchronized result
             }
             if (enrollment != null) return@synchronized enroll(enrollment, frame, faces, timestampMillis)

@@ -29,7 +29,7 @@ data class FaceDetection(val box: FaceBox, val landmarks: List<Point>, val confi
 
 enum class FaceResult {
     NO_CANDIDATE, OBSERVING, AMBIGUOUS, INSUFFICIENT_EVIDENCE,
-    OWNER, NON_MATCH, PRESENTATION_REJECTED, RISK_CONFIRMED, ENROLLING, ENROLLED, TIMED_OUT,
+    OWNER, OWNER_TRACKED, NON_MATCH, PRESENTATION_REJECTED, RECHECK_REQUIRED, ENROLLING, ENROLLED, TIMED_OUT,
 }
 
 enum class FaceObservation { CONFIRMING_OWNER, CHECKING_PROXIMITY, PROXIMITY_INTERRUPTED, CONFIRMING_NON_MATCH }
@@ -79,7 +79,7 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
     private var frames = 0
     private var consecutiveNonMatches = 0
     private var firstNonMatchAt = 0L
-    private var locked = false
+    private var ownerOnTrack = false
     var observation = FaceObservation.CHECKING_PROXIMITY
         private set
 
@@ -91,7 +91,6 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
         depthMeters: ((FaceDetection) -> Float?)?,
         verify: (FaceDetection) -> FaceResult,
     ): FaceResult {
-        if (locked) return FaceResult.RISK_CONFIRMED
         require(time >= 0 && time > lastFrame) { "Frame timestamps must increase" }
         val interrupted = lastFrame >= 0 && time - lastFrame > settings.maximumGapMillis
         observation = if (interrupted) FaceObservation.PROXIMITY_INTERRUPTED else FaceObservation.CHECKING_PROXIMITY
@@ -130,6 +129,11 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
             return FaceResult.OBSERVING
         }
         val result = verify(face)
+        if (result == FaceResult.OWNER) ownerOnTrack = true
+        if (ownerOnTrack && (result == FaceResult.NON_MATCH || result == FaceResult.INSUFFICIENT_EVIDENCE)) {
+            consecutiveNonMatches = 0
+            return FaceResult.OWNER_TRACKED
+        }
         if (result != FaceResult.NON_MATCH) {
             consecutiveNonMatches = 0
             return result
@@ -137,8 +141,7 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
         if (consecutiveNonMatches == 0) firstNonMatchAt = time
         consecutiveNonMatches++
         if (consecutiveNonMatches >= 3 && time - firstNonMatchAt >= 1200) {
-            locked = true
-            return FaceResult.RISK_CONFIRMED
+            return FaceResult.RECHECK_REQUIRED
         }
         observation = FaceObservation.CONFIRMING_NON_MATCH
         return FaceResult.OBSERVING
@@ -146,6 +149,7 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
 
     private fun resetTrack() {
         previous = null
+        ownerOnTrack = false
         frames = 0
         consecutiveNonMatches = 0
     }
