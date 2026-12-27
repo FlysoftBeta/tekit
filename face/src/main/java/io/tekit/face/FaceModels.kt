@@ -102,6 +102,7 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         face: FaceDetection,
         diagnostic: CropDiagnostic? = null,
         lowAngle: Boolean = false,
+        alignment: CropAlignment = CropAlignment.SIMILARITY,
     ): FloatArray? {
         val box = face.box
         val eyes = face.eyeSpan
@@ -136,7 +137,11 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         }
         val a = dot / length
         val b = cross / length
+        val eyeWarp = if (alignment == CropAlignment.SIMILARITY) null else {
+            EyeAxisWarp.fit(reference, face.landmarks, alignment == CropAlignment.EYE_AXIS_SHEAR)
+        }
         fun project(x: Float, y: Float): Point {
+            if (eyeWarp != null) return eyeWarp.project(x, y)
             val dx = x - referenceCenter.x
             val dy = y - referenceCenter.y
             return Point(sourceCenter.x + a * dx - b * dy, sourceCenter.y + b * dx + a * dy)

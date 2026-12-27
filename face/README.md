@@ -53,6 +53,15 @@ The optional multi-template benchmark uses the same LFW image directory. It dete
 
 The debug demo's **Try pose-aware matching** option retains the maximum individual match score. For side views with a nearby group of pose-tagged templates, it also checks a normalized average of corroborating embeddings. New enrollments save pose hints alongside each encrypted embedding. Legacy templates remain usable through individual matching. The demo retains the same unlock threshold in both modes.
 
+## Cross-pose alignment benchmark
+
+The alignment benchmark uses a fixed frontal gallery, RetinaFace, MobileFaceNet, and a cosine threshold of 0.74. It compares the default five-point similarity crop, the same crop with the supplemental residual limit, a bounded eye-axis crop with independent vertical scale, and an eye-axis crop with bounded shear. The fallback comparison takes the best score from the default crop and the two eye-axis crops. Pose labels group the results. The crop variants estimate their geometry from RetinaFace landmarks.
+
+- [Pointing’04 Head Pose Image Database](https://doi.org/10.6084/m9.figshare.5142466.v2) contains two series from each of 15 people. Extract the 30 person archives under one directory. Set `TEKIT_FACE_POINTING04` to that directory. The gallery is the frontal image from series 1. Series 2 supplies the probes. Positive tilt marks an upward head orientation relative to the fixed camera. Cite Gourier, Hall and Crowley, *Estimating Face Orientation from Robust Detection of Salient Facial Features*, Pointing 2004.
+- [MAPIR Faces Dataset](https://doi.org/10.5281/zenodo.4311765) provides estimated pitch and yaw in degrees. Extract the archive and run `python face/tools/prepare_mapir_manifest.py <dataset-directory>` from the repository root. Set `TEKIT_FACE_MAPIR` to the generated manifest. The image closest to frontal per subject forms the gallery, and the other images are probes. The manifest can normalize a dataset's angle sign via `--pitch-sign`.
+
+Run `testDebugUnitTest --tests io.tekit.face.PoseAlignmentBenchmarkTest --rerun-tasks --info` with the model assets prepared. Set either dataset environment variable to run the corresponding comparison. The benchmark writes CSV rows with detection coverage, owner scores, and impostor counts beside the data. Images with unavailable scores count as missed genuine acceptances when their owner is enrolled. The benchmark evaluates still-image recognition with liveness disabled.
+
 ## Camera metrics
 
 **Add low angle** verifies the owner against the original templates twice, then guides a continuous turn to a low camera angle. Tap **Capture this angle** to collect at least eight live frames and save a consistent set of five to eight embeddings in the app's encrypted, no-backup storage. Those embeddings are separate from the original enrollment and bound to its current version. Unlock applies the same owner threshold to eligible supplemental and original templates. Replacing the original enrollment invalidates its supplemental set.
