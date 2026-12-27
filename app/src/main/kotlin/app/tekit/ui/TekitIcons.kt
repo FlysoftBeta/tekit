@@ -14,6 +14,7 @@ import androidx.compose.material.icons.twotone.AdminPanelSettings
 import androidx.compose.material.icons.twotone.Android
 import androidx.compose.material.icons.twotone.ArrowUpward
 import androidx.compose.material.icons.twotone.AspectRatio
+import androidx.compose.material.icons.twotone.BarChart
 import androidx.compose.material.icons.twotone.Bluetooth
 import androidx.compose.material.icons.twotone.Bolt
 import androidx.compose.material.icons.twotone.Build
@@ -69,6 +70,7 @@ internal object TekitIcons {
     // Destinations
     val Overview: ImageVector get() = Icons.TwoTone.Speed
     val Apps: ImageVector get() = Icons.TwoTone.GridView
+    val Wellbeing: ImageVector get() = Icons.TwoTone.BarChart
     val Network: ImageVector get() = Icons.TwoTone.Public
     val Device: ImageVector get() = Icons.TwoTone.TabletAndroid
     val Maintenance: ImageVector get() = Icons.TwoTone.HomeRepairService

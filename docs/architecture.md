@@ -849,7 +849,8 @@ Bluetooth settings; it can be searched and pinned like an app and leaves no use 
 
 The Main App stores the Digital Wellbeing opt-in, selected packages, focus sessions, and
 observed foreground use in credential-encrypted local storage. My Apps selects packages for
-prompts. The dashboard displays foreground use by app and by time of day, and the focus timeline
+prompts. Digital Wellbeing is a console navigation destination. The dashboard displays
+foreground use by app and by time of day, and the focus timeline
 shows the start, elapsed time, and intent of each session. The prompt summarizes today's
 session time by intent.
 
@@ -861,6 +862,12 @@ window content access. Returning from the prompt outside the Dock opens Home. Ex
 effect at the next app entry and lets the current activity continue. The service also records
 observed foreground intervals while the device is interactive. Android surfaces that do not
 report activity changes can affect the granularity of these intervals.
+
+The Chromium fork can report visible regular-tab time to the Main App through the local
+write-only site-usage provider. The dashboard intersects these intervals with measured Chromium
+foreground use. A hostname with at least five minutes in the selected range gets its own row
+and cached favicon when available. The rest of the measured browser time appears under Chromium.
+Site reports follow the Digital Wellbeing opt-in and are erased with its local history.
 
 ### Log collection
 

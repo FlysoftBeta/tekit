@@ -40,6 +40,7 @@ internal data class FocusRecord(
     val lease: FocusLease? = null,
     val sessions: List<FocusSession> = emptyList(),
     val usage: List<AppUse> = emptyList(),
+    val usageSince: Long = 0,
 ) {
     fun active(now: Long, boot: Int) = lease?.takeIf { enabled && it.boot == boot && now < it.deadline }
 }
@@ -94,20 +95,21 @@ internal class FocusStore(context: Context) {
 
     fun addUse(packageName: String, start: Long, end: Long) {
         val record = state.value
-        if (!record.enabled || end <= start) return
+        val observedStart = maxOf(start, record.usageSince)
+        if (!record.enabled || end <= observedStart) return
         val recent = record.usage.filter { it.end > end - RETENTION_MS }
         val previous = recent.lastOrNull()
-        val usage = if (previous?.packageName == packageName && previous.end == start) {
+        val usage = if (previous?.packageName == packageName && previous.end == observedStart) {
             recent.dropLast(1) + previous.copy(end = end)
         } else {
-            recent + AppUse(packageName, start, end)
+            recent + AppUse(packageName, observedStart, end)
         }
         update(record.copy(usage = usage))
     }
 
-    fun clearHistory() {
+    fun clearHistory(now: Long) {
         val record = state.value
-        update(record.copy(sessions = listOfNotNull(active()?.session), usage = emptyList()))
+        update(record.copy(sessions = listOfNotNull(active()?.session), usage = emptyList(), usageSince = now))
     }
 
     private fun update(record: FocusRecord) {

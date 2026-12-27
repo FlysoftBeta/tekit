@@ -3,7 +3,6 @@
     <string name="focus_title">数字健康</string>
     <string name="focus_enable">启用数字健康</string>
     <string name="focus_enable_summary">在「我的应用」选择需要提醒的应用。使用记录仅保存在这台设备上。</string>
-    <string name="focus_open_dashboard">查看使用情况和专注时段</string>
     <string name="focus_app_setting">使用提醒</string>
     <string name="focus_service_off">开启 Android 无障碍中的「Tekit 数字健康」，即可在打开所选应用时显示提醒并记录前台使用时间。</string>
     <string name="focus_open_accessibility">打开无障碍设置</string>
@@ -31,6 +30,8 @@
     <string name="focus_week">近 7 天</string>
     <string name="focus_usage">使用时长</string>
     <string name="focus_apps_usage">应用使用</string>
+    <string name="focus_apps_sites_usage">应用与网站使用</string>
+    <string name="focus_chromium">Chromium</string>
     <string name="focus_empty_usage">暂无前台使用记录。</string>
     <string name="focus_today_timeline">今日时段</string>
     <string name="focus_timeline">每日时段</string>

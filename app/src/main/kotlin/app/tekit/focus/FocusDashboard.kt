@@ -1,8 +1,10 @@
 package app.tekit.focus
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -12,19 +14,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -45,13 +46,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import app.tekit.R
+import app.tekit.ui.TekitIcons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -59,7 +64,7 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FocusDashboard(store: FocusStore, onBack: () -> Unit) {
+internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
     val context = LocalContext.current
     val record by store.records.collectAsStateWithLifecycle()
     val connected by FocusAccessibilityService.connected.collectAsStateWithLifecycle()
@@ -82,16 +87,12 @@ internal fun FocusDashboard(store: FocusStore, onBack: () -> Unit) {
         record.usage.filter { overlap(it.start, it.end, from, now) > 0 }
     }
     Surface(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 980.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = onBack) { Text(stringResource(R.string.focus_back)) }
-                    Text(stringResource(R.string.focus_title), style = MaterialTheme.typography.headlineMedium)
-                }
                 FocusCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -120,12 +121,12 @@ internal fun FocusDashboard(store: FocusStore, onBack: () -> Unit) {
                         if (maxWidth >= 600.dp) {
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 FocusCard(Modifier.weight(1f)) { UsageChart(usage, from, now, today, zone, week) }
-                                FocusCard(Modifier.weight(1f)) { AppUsage(usage, from, now) }
+                                FocusCard(Modifier.weight(1f)) { AppUsage(usage, from, now, sites) }
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 FocusCard { UsageChart(usage, from, now, today, zone, week) }
-                                FocusCard { AppUsage(usage, from, now) }
+                                FocusCard { AppUsage(usage, from, now, sites) }
                             }
                         }
                     }
@@ -156,7 +157,12 @@ internal fun FocusDashboard(store: FocusStore, onBack: () -> Unit) {
             title = { Text(stringResource(R.string.focus_clear)) },
             text = { Text(stringResource(R.string.focus_clear_summary)) },
             confirmButton = {
-                TextButton(onClick = { store.clearHistory(); clear = false }) {
+                TextButton(onClick = {
+                    val clearedAt = System.currentTimeMillis()
+                    store.clearHistory(clearedAt)
+                    sites.clearHistory(clearedAt)
+                    clear = false
+                }) {
                     Text(stringResource(R.string.focus_clear_confirm))
                 }
             },
@@ -217,19 +223,43 @@ private fun UsageChart(usage: List<AppUse>, from: Long, until: Long, today: Loca
 }
 
 @Composable
-private fun AppUsage(usage: List<AppUse>, from: Long, until: Long) {
+private fun AppUsage(usage: List<AppUse>, from: Long, until: Long, sites: FocusSiteStore) {
     val context = LocalContext.current
-    val totals = usage.groupBy { it.packageName }.mapValues { (_, periods) ->
-        periods.sumOf { overlap(it.start, it.end, from, until) }
-    }.toList().sortedByDescending { it.second }
+    val siteVersion by sites.updates.collectAsStateWithLifecycle()
+    val visits by produceState(emptyList<SiteVisit>(), siteVersion, from) {
+        value = withContext(Dispatchers.IO) { runCatching { sites.visits(from, Long.MAX_VALUE) }.getOrDefault(emptyList()) }
+    }
+    val attribution = remember(usage, visits, from, until) { attributeBrowser(usage, visits, from, until) }
+    val totals = remember(usage, attribution, from, until) {
+        buildList {
+            usage.filterNot { it.packageName == CHROMIUM_PACKAGE }.groupBy { it.packageName }.forEach { (pkg, periods) ->
+                add(UsageRow(pkg, periods.sumOf { overlap(it.start, it.end, from, until) }))
+            }
+            if (attribution.remainder > 0) add(UsageRow(CHROMIUM_PACKAGE, attribution.remainder))
+            attribution.sites.forEach { (host, elapsed) -> add(UsageRow(host, elapsed, site = true)) }
+        }.sortedByDescending { it.elapsed }
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Text(stringResource(R.string.focus_apps_usage), style = MaterialTheme.typography.titleMedium)
+    val title = if (attribution.sites.isEmpty()) R.string.focus_apps_usage else R.string.focus_apps_sites_usage
+    Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
     if (totals.isEmpty()) QuietText(stringResource(R.string.focus_empty_usage))
-    val largest = totals.firstOrNull()?.second?.coerceAtLeast(1) ?: 1
-    (if (expanded) totals else totals.take(4)).forEach { (packageName, elapsed) ->
+    val largest = totals.firstOrNull()?.elapsed?.coerceAtLeast(1) ?: 1
+    (if (expanded) totals else totals.take(4)).forEach { (key, elapsed, site) ->
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(remember(packageName) { focusAppLabel(context, packageName) }, Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val label = when {
+                    site -> {
+                        SiteIcon(key, sites, siteVersion)
+                        key
+                    }
+                    key == CHROMIUM_PACKAGE -> stringResource(R.string.focus_chromium)
+                    else -> remember(key) { focusAppLabel(context, key) }
+                }
+                Text(label, Modifier.weight(1f))
                 QuietText(focusDuration(elapsed))
             }
             LinearProgressIndicator(
@@ -241,6 +271,25 @@ private fun AppUsage(usage: List<AppUse>, from: Long, until: Long) {
     }
     if (totals.size > 4) TextButton(onClick = { expanded = !expanded }) {
         Text(stringResource(if (expanded) R.string.focus_show_less else R.string.focus_show_all))
+    }
+}
+
+private data class UsageRow(val key: String, val elapsed: Long, val site: Boolean = false)
+
+@Composable
+private fun SiteIcon(host: String, sites: FocusSiteStore, version: Long) {
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, host, version) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                sites.icon(host)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            }.getOrNull()
+        }
+    }
+    val icon = bitmap
+    if (icon == null) {
+        Icon(TekitIcons.Network, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        Image(icon, null, Modifier.size(16.dp))
     }
 }
 

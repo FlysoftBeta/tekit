@@ -39,10 +39,6 @@
         </activity>
 
         <activity
-            android:name=".focus.FocusDashboardActivity"
-            android:exported="false" />
-
-        <activity
             android:name=".focus.FocusPromptActivity"
             android:excludeFromRecents="true"
             android:exported="false"
@@ -200,6 +196,12 @@
         <provider
             android:name=".BridgeProvider"
             android:authorities="app.tekit.bridge"
+            android:exported="true" />
+
+        <provider
+            android:name=".focus.FocusSiteUsageProvider"
+            android:authorities="app.tekit.siteusage"
+            android:directBootAware="false"
             android:exported="true" />
 
         <provider

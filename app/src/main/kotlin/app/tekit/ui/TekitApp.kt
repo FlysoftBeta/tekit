@@ -56,6 +56,8 @@ import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.TekitApplication
+import app.tekit.focus.FocusDashboard
 import app.tekit.install.InstallPackages
 import app.tekit.maintenance.AppListUpdateState
 import app.tekit.runtime.DensityTrial
@@ -67,7 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
+ * The Compose shell: the destinations and their pages, under a bottom bar on narrow windows
  * and beside a rail on tablets. It reads the published product snapshot and owns only screen-local
  * state in [TekitUiState].
  */
@@ -280,6 +282,10 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onUninstallSystemApp = packages::uninstallSystemApp,
                     onOpenStatus = openStatus,
                 )
+            }
+            Destination.Wellbeing -> PageFrame(title = destination.label) {
+                val app = context.applicationContext as TekitApplication
+                FocusDashboard(app.focus, app.focusSites)
             }
             Destination.Network -> PageFrame(title = destination.label) {
                 NetworkScreen(
@@ -495,6 +501,7 @@ private val Destination.label: Int
     @StringRes get() = when (this) {
         Destination.Overview -> R.string.tab_overview
         Destination.Apps -> R.string.tab_apps
+        Destination.Wellbeing -> R.string.focus_title
         Destination.Network -> R.string.tab_network
         Destination.Device -> R.string.tab_device
         Destination.Maintenance -> R.string.tab_maintenance
@@ -504,6 +511,7 @@ private val Destination.icon: ImageVector
     get() = when (this) {
         Destination.Overview -> TekitIcons.Overview
         Destination.Apps -> TekitIcons.Apps
+        Destination.Wellbeing -> TekitIcons.Wellbeing
         Destination.Network -> TekitIcons.Network
         Destination.Device -> TekitIcons.Device
         Destination.Maintenance -> TekitIcons.Maintenance

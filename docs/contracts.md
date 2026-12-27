@@ -616,6 +616,25 @@ coarse-to-fine bring-up order are in
 and the in-memory hydration state are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
+## Chromium site usage
+
+The optional Android content provider at `content://app.tekit.siteusage` accepts
+`ContentResolver.call(uri, "recordV1", null, extras)` from `org.chromium.chrome`
+in the Main App's Android user. The caller UID must belong solely to that package.
+Tekit accepts reports while Digital Wellbeing is enabled and the product is active.
+
+| Extra | Type | Value |
+| --- | --- | --- |
+| `host` | String | Canonical lowercase ASCII hostname for an HTTP or HTTPS page |
+| `start_ms` | Long | Interval start in Unix epoch milliseconds |
+| `end_ms` | Long | Interval end in Unix epoch milliseconds, exclusive |
+| `icon_png` | Byte array, optional | Cached PNG favicon, at most 64 × 64 pixels and 24 KiB |
+
+Report completed, recent visible-tab intervals of at most two minutes. Regular tabs are
+eligible. The response contains the boolean `accepted`. The provider supplies no history
+or app usage through this interface. The dashboard applies the attribution described in
+[Digital Wellbeing](architecture.md#digital-wellbeing).
+
 ## Daemon identity
 
 The daemon has no separate version code or name. `Endpoints.PROTOCOL_VERSION` is the wire

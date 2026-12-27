@@ -1,6 +1,5 @@
 package app.tekit.ui
 
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.TekitApplication
-import app.tekit.focus.FocusDashboardActivity
 import app.tekit.maintenance.AppListUpdateState
 import app.tekit.catalog.SystemApp
 import app.tekit.state.AppConfig
@@ -135,12 +133,6 @@ private fun MineApps(
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
     PageContent {
         DaemonNotice(snapshot.daemonConnected, onOpenStatus)
-        SettingsSection(stringResource(R.string.focus_title)) {
-            SettingsItem(
-                title = stringResource(R.string.focus_open_dashboard),
-                onClick = { context.startActivity(Intent(context, FocusDashboardActivity::class.java)) },
-            )
-        }
         if (packages.isEmpty()) {
             EmptyApps()
         } else {

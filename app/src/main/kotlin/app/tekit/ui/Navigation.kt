@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 internal enum class Destination {
     Overview,
     Apps,
+    Wellbeing,
     Network,
     Device,
     Maintenance,
