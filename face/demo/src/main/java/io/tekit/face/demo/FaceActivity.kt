@@ -41,6 +41,7 @@ class FaceActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var cameraPreview: Preview
     private lateinit var analyzer: ImageAnalysis
+    private lateinit var sampleButton: Button
     private var engine: FaceEngine? = null
     private var backend = FaceBackend.CPU
     private var session: FaceEngine.Session? = null
@@ -48,6 +49,9 @@ class FaceActivity : ComponentActivity() {
     private var lastCapture = -1L
     private var lastDiagnosticAt = -1L
     private var lastDiagnosticState: String? = null
+    private var samplePose = -1
+    private var poseSamples = 0
+    private val sampleLabels = listOf("FRONT_CENTER", "FRONT_LOW", "SIDE_CENTER", "SIDE_FROM_BELOW")
     private val debugDiagnostics get() = applicationInfo.flags and
         android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -75,6 +79,10 @@ class FaceActivity : ComponentActivity() {
                 action("Verify unlock") { start(FacePurpose.UNLOCK) }))
             addView(row(action("Check theft risk") { start(FacePurpose.THEFT_RISK) },
                 action("Stop") { stopSession() }, action("Clear owner") { confirmClear() }))
+            if (debugDiagnostics) {
+                sampleButton = action("Sample metrics") { nextSamplePose() }
+                addView(row(sampleButton, action("Sample low angle") { nextSamplePose(lowAngleOnly = true) }))
+            }
         }
         setContentView(controls)
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -95,6 +103,7 @@ class FaceActivity : ComponentActivity() {
 
     private fun selectBackend(enabled: Boolean) {
         worker.execute {
+            finishSampling()
             session = null
             engine?.close()
             engine = null
@@ -110,14 +119,10 @@ class FaceActivity : ComponentActivity() {
         }
         worker.execute {
             try {
+                finishSampling()
                 session = null
                 engine?.stop()
-                val activeEngine = engine ?: FaceEngine(
-                    this, installModelAssets(),
-                    FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f,
-                        enrollmentSideThreshold = 0.62f),
-                    backend,
-                ).also { engine = it }
+                val activeEngine = getOrOpenEngine()
                 session = activeEngine.start(purpose)
                 activePurpose = purpose
                 lastCapture = -1
@@ -138,9 +143,82 @@ class FaceActivity : ComponentActivity() {
 
     private fun stopSession(message: String? = "Session stopped") {
         worker.execute {
+            finishSampling()
             session = null
             engine?.stop()
             message?.let(::report)
+        }
+    }
+
+    private fun getOrOpenEngine(): FaceEngine = engine ?: FaceEngine(
+        this, installModelAssets(),
+        FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f,
+            enrollmentSideThreshold = 0.62f),
+        backend,
+    ).also { engine = it }
+
+    private fun nextSamplePose(lowAngleOnly: Boolean = false) {
+        if (!::analyzer.isInitialized) {
+            report("Front camera is unavailable")
+            return
+        }
+        worker.execute {
+            try {
+                if (samplePose >= 0 && poseSamples < SAMPLES_PER_POSE) return@execute
+                if (samplePose == sampleLabels.lastIndex && !lowAngleOnly) {
+                    finishSampling()
+                    report("Metric sampling complete")
+                    return@execute
+                }
+                session = null
+                val activeEngine = getOrOpenEngine()
+                activeEngine.stop()
+                activeEngine.clearSampleReference()
+                samplePose = if (lowAngleOnly) sampleLabels.lastIndex else samplePose + 1
+                poseSamples = 0
+                lastCapture = -1
+                val label = sampleLabels[samplePose]
+                Log.i("TekitFaceSample", "begin=$label backend=$backend")
+                runOnUiThread {
+                    preview.alpha = 0f
+                    sampleButton.isEnabled = false
+                }
+                report("Sampling $label · 0/$SAMPLES_PER_POSE")
+            } catch (failure: Exception) {
+                finishSampling()
+                report(failure.message ?: "Unable to start metric sampling")
+            }
+        }
+    }
+
+    private fun finishSampling() {
+        if (samplePose < 0) return
+        samplePose = -1
+        poseSamples = 0
+        engine?.clearSampleReference()
+        runOnUiThread {
+            preview.alpha = 1f
+            sampleButton.text = "Sample metrics"
+            sampleButton.isEnabled = true
+        }
+    }
+
+    private fun recordSample(bitmap: Bitmap, gap: Long, started: Long) {
+        val metrics = checkNotNull(engine).sampleMetrics(bitmap)
+        val label = sampleLabels[samplePose]
+        poseSamples++
+        Log.i("TekitFaceSample", "pose=$label n=$poseSamples frameGapMs=$gap " +
+            "processingMs=${SystemClock.elapsedRealtime() - started} $metrics")
+        if (poseSamples == SAMPLES_PER_POSE) {
+            engine?.clearSampleReference()
+            val next = sampleLabels.getOrNull(samplePose + 1)
+            report(if (next == null) "Samples complete" else "Position for $next, then tap to sample")
+            runOnUiThread {
+                sampleButton.text = if (next == null) "Finish sampling" else "Sample $next"
+                sampleButton.isEnabled = true
+            }
+        } else {
+            report("Sampling $label · $poseSamples/$SAMPLES_PER_POSE")
         }
     }
 
@@ -151,6 +229,7 @@ class FaceActivity : ComponentActivity() {
             .setPositiveButton("Delete") { _, _ ->
                 worker.execute {
                     try {
+                        finishSampling()
                         session = null
                         if (engine == null) {
                             report("Start a session before clearing enrollment")
@@ -205,7 +284,9 @@ class FaceActivity : ComponentActivity() {
 
     private fun analyze(image: ImageProxy) {
         try {
-            val active = session ?: return
+            val active = session
+            val sampling = samplePose >= 0 && poseSamples < SAMPLES_PER_POSE
+            if (active == null && !sampling) return
             val timestamp = image.imageInfo.timestamp / 1_000_000
             if (timestamp <= lastCapture) return
             val gap = if (lastCapture >= 0) timestamp - lastCapture else 0
@@ -218,6 +299,11 @@ class FaceActivity : ComponentActivity() {
                     Bitmap.createBitmap(source, 0, 0, source.width, source.height, transform, true)
                 }
                 try {
+                    if (sampling) {
+                        recordSample(upright, gap, started)
+                        return
+                    }
+                    checkNotNull(active)
                     val result = active.process(upright, timestamp)
                     val enrollment = active.enrollmentProgress
                     val observation = active.observation
@@ -236,6 +322,7 @@ class FaceActivity : ComponentActivity() {
                 source.recycle()
             }
         } catch (failure: Exception) {
+            finishSampling()
             session = null
             engine?.stop()
             if (debugDiagnostics) Log.i("TekitFaceDemo", "frameFailed=${failure.javaClass.simpleName}")
@@ -330,5 +417,9 @@ class FaceActivity : ComponentActivity() {
         worker.execute { engine?.close() }
         worker.shutdown()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val SAMPLES_PER_POSE = 6
     }
 }

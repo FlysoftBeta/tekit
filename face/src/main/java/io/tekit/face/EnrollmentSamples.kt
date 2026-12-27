@@ -25,8 +25,6 @@ internal fun FaceDetection.yawHint(): Float {
         (dx * dx + dy * dy) - 0.5f
 }
 
-internal fun FaceDetection.isFrontal() = yawHint() in -0.12f..0.12f
-
 internal class EnrollmentSamples(
     private val matchThreshold: Float,
     private val sideThreshold: Float,

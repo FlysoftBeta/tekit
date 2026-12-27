@@ -48,3 +48,9 @@ $env:TEKIT_FACE_LFW = (Resolve-Path develop/tmp/face-lfw).Path
 ```
 
 The benchmark reports detector and crop coverage and threshold results on scorable pairs. Set `TEKIT_FACE_LFW_PAIRS_PER_CLASS` to limit each pair class for a smoke run. LFW provides identity labels for still images. It supplies no presentation-attack labels, camera motion sequences, or measured yaw.
+
+## Camera metrics
+
+The debug demo's **Sample metrics** control collects six numeric samples per view. Capture a centered frontal view, a frontal view low in the frame, a centered side view, and the side view from below. Move into position before tapping each capture button. The preview is hidden during sampling. With the owner enrolled, the sampler reports the first model gate that rejected a frame, detector confidence, normalized framing and pose measurements, alignment error, luminance, liveness score, and best cosine match against the local templates.
+
+Sampling uses temporary frames. It writes numeric measurements to the `TekitFaceSample` log tag and leaves owner templates untouched. Within each view, it can also compare samples to the first capture that passes detection and liveness. That reference embedding stays in memory and is cleared when the capture finishes or stops. **Sample low angle** captures just the fourth view. Scores can be reported for a frame rejected by a gate when a diagnostic crop is possible. Those scores do not authorize a match.

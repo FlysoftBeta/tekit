@@ -51,7 +51,7 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         return OnnxFaceModel(environment, path, backend).also(sessions::add)
     }
 
-    fun detect(frame: RgbFrame): List<FaceDetection> {
+    fun detect(frame: RgbFrame, minimumConfidence: Float = 0.9f): List<FaceDetection> {
         val sx = frame.width.toFloat() / DETECTOR_SIZE
         val sy = frame.height.toFloat() / DETECTOR_SIZE
         val image = frame.tensor(DETECTOR_SIZE) { x, y ->
@@ -61,7 +61,7 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         val candidates = tensor(image, DETECTOR_SIZE).use { input ->
             detector.run(mapOf("image" to input)).use { result ->
                 decode(result.floats("bbox_regressions"), result.floats("classifications"),
-                    result.floats("landmark_regressions"), sx, sy)
+                    result.floats("landmark_regressions"), sx, sy, minimumConfidence)
             }
         }
         val faces = mutableListOf<FaceDetection>()
@@ -73,10 +73,11 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
 
     private fun decode(
         boxes: FloatBuffer, scores: FloatBuffer, landmarks: FloatBuffer, sx: Float, sy: Float,
+        minimumConfidence: Float,
     ): List<FaceDetection> = buildList {
         for ((i, anchor) in anchors.withIndex()) {
             val confidence = scores[i * 2 + 1]
-            if (!confidence.isFinite() || confidence < 0.9f) continue
+            if (!confidence.isFinite() || confidence < minimumConfidence) continue
             val offset = i * 4
             val x = anchor.x + boxes[offset] * 0.1f * anchor.size
             val y = anchor.y + boxes[offset + 1] * 0.1f * anchor.size
@@ -96,12 +97,23 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
         }
     }
 
-    fun alignedCrop(frame: RgbFrame, face: FaceDetection): FloatArray? {
+    fun alignedCrop(frame: RgbFrame, face: FaceDetection, diagnostic: CropDiagnostic? = null): FloatArray? {
         val box = face.box
         val eyes = face.eyeSpan
-        if (box.left < 0 || box.top < 0 || box.right >= frame.width || box.bottom >= frame.height ||
-            eyes < 24 || face.landmarks.any { it.x < 0 || it.x >= frame.width || it.y < 0 || it.y >= frame.height }
-        ) return null
+        val landmarkOutside = face.landmarks.any {
+            it.x < 0 || it.x >= frame.width || it.y < 0 || it.y >= frame.height
+        }
+        val failure = when {
+            landmarkOutside -> "LANDMARK_OUTSIDE_FRAME"
+            eyes < 24 -> "SMALL_EYE_SPAN"
+            box.left < 0 || box.top < 0 || box.right >= frame.width || box.bottom >= frame.height -> "BOX_CLIPPED"
+            else -> null
+        }
+        if (failure != null) {
+            if (diagnostic == null) return null
+            diagnostic.failure = failure
+            if (landmarkOutside || eyes < 14) return null
+        }
 
         val sourceCenter = Point(face.landmarks.map { it.x }.average().toFloat(),
             face.landmarks.map { it.y }.average().toFloat())
@@ -130,7 +142,13 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
             val dy = point.y - face.landmarks[index].y
             (dx * dx + dy * dy).toDouble()
         }
-        if (sqrt(error / 5) > eyes * 0.20f) return null
+        val normalizedError = (sqrt(error / 5) / eyes).toFloat()
+        if (diagnostic != null) diagnostic.alignmentError = normalizedError
+        if (normalizedError > 0.20f) {
+            if (diagnostic == null) return null
+            if (diagnostic.failure == null) diagnostic.failure = "ALIGNMENT_ERROR"
+            if (normalizedError > 0.45f) return null
+        }
 
         val crop = frame.tensor(CROP_SIZE) { x, y -> project(x.toFloat(), y.toFloat()) }
         var sum = 0.0
@@ -148,7 +166,16 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
             }
         }
         val mean = sum / samples
-        return crop.takeIf { mean in 0.12..0.89 && squares / samples - mean * mean >= 0.0025 }
+        val variance = squares / samples - mean * mean
+        if (diagnostic != null) {
+            diagnostic.luminance = mean.toFloat()
+            diagnostic.luminanceVariance = variance.toFloat()
+            if (diagnostic.failure == null && (mean !in 0.12..0.89 || variance < 0.0025)) {
+                diagnostic.failure = "LIGHTING_OR_CONTRAST"
+            }
+            return crop
+        }
+        return crop.takeIf { mean in 0.12..0.89 && variance >= 0.0025 }
     }
 
     fun liveProbability(frame: RgbFrame, face: FaceDetection): Float? {

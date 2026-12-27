@@ -33,11 +33,73 @@ class FaceEngine(
     private val store = OwnerTemplates(context)
     private var templates = store.load()
     private val models = FaceModels(modelDirectory, backend)
+    private var sampleReference: FloatArray? = null
     private var session: Session? = null
     private var closed = false
 
     @get:Synchronized
     val hasOwner: Boolean get() = templates.isNotEmpty()
+
+    @Synchronized
+    fun clearSampleReference() {
+        sampleReference?.fill(0f)
+        sampleReference = null
+    }
+
+    /** Evaluates a diagnostic frame without recording a template or affecting a session. */
+    @Synchronized
+    fun sampleMetrics(bitmap: Bitmap): FaceSample {
+        check(!closed)
+        val frame = RgbFrame(bitmap)
+        val detections = models.detect(frame, minimumConfidence = 0.45f)
+        val eligible = detections.filter { it.confidence >= 0.9f }
+        if (eligible.size > 1) return FaceSample("MULTIPLE_FACES", eligible.size)
+        val face = eligible.singleOrNull() ?: detections.firstOrNull()
+            ?: return FaceSample("NO_DETECTION_ABOVE_0_45", 0)
+
+        val diagnostic = CropDiagnostic()
+        val crop = models.alignedCrop(frame, face, diagnostic)
+        val live = if (crop != null) models.liveProbability(frame, face) else null
+        val embedding = crop?.let(models::embed)
+        val (score, poseReferenceScore) = try {
+            val ownerScore = embedding?.let { sample -> templates.maxOfOrNull { similarity(sample, it) } }
+            val referenceScore = embedding?.let { sample -> sampleReference?.let { similarity(sample, it) } }
+            if (embedding != null && sampleReference == null && eligible.isNotEmpty() &&
+                live != null && live >= settings.liveThreshold
+            ) {
+                sampleReference = embedding.copyOf()
+            }
+            ownerScore to referenceScore
+        } finally {
+            embedding?.fill(0f)
+        }
+        val stage = when {
+            eligible.isEmpty() -> "DETECTOR_CONFIDENCE"
+            diagnostic.failure != null -> checkNotNull(diagnostic.failure)
+            crop == null -> "CROP_UNAVAILABLE"
+            live == null -> "LIVENESS_UNAVAILABLE"
+            live < settings.liveThreshold -> "LIVENESS_THRESHOLD"
+            score == null -> "OWNER_SCORE_UNAVAILABLE"
+            score < settings.ownerThreshold -> "OWNER_THRESHOLD"
+            else -> "OWNER_MATCH"
+        }
+        return FaceSample(
+            stage = stage,
+            detections = eligible.size,
+            detectorConfidence = face.confidence,
+            centerX = face.box.centerX / frame.width,
+            centerY = face.box.centerY / frame.height,
+            relativeEyeSpan = face.eyeSpan / minOf(frame.width, frame.height),
+            yawHint = face.yawHint().takeIf(Float::isFinite),
+            pitchHint = face.pitchHint().takeIf(Float::isFinite),
+            alignmentError = diagnostic.alignmentError,
+            luminance = diagnostic.luminance,
+            luminanceVariance = diagnostic.luminanceVariance,
+            liveScore = live,
+            ownerScore = score,
+            poseReferenceScore = poseReferenceScore,
+        )
+    }
 
     /** The caller authorizes enrollment and acts on verification results. */
     @Synchronized
@@ -65,6 +127,7 @@ class FaceEngine(
         if (closed) return
         closed = true
         invalidateSession()
+        clearSampleReference()
         templates.forEach { it.fill(0f) }
         templates = emptyList()
         models.close()
@@ -144,7 +207,7 @@ class FaceEngine(
             embedding.fill(0f)
             return when {
                 score >= settings.ownerThreshold -> FaceResult.OWNER
-                theftRisk && score < settings.theftNonMatchThreshold && face.isFrontal() -> FaceResult.NON_MATCH
+                theftRisk && score < settings.theftNonMatchThreshold && face.suitableForNonMatch() -> FaceResult.NON_MATCH
                 !theftRisk && score < settings.nonMatchThreshold -> FaceResult.NON_MATCH
                 else -> FaceResult.INSUFFICIENT_EVIDENCE
             }

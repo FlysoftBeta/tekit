@@ -78,6 +78,17 @@ class EnrollmentSamplesTest {
         assertFalse(samples.poseMatches(Float.NaN))
     }
 
+    @Test
+    fun aNearZeroYawWithLowPitchDoesNotSupportANonMatch() {
+        fun face(noseY: Float) = FaceDetection(
+            box = FaceBox(0f, 0f, 120f, 150f),
+            landmarks = listOf(Point(10f, 40f), Point(110f, 40f), Point(65f, noseY)),
+            confidence = 0.99f,
+        )
+        assertTrue(face(83f).suitableForNonMatch())
+        assertFalse(face(58f).suitableForNonMatch())
+    }
+
     private fun anchored() = EnrollmentSamples(matchThreshold = 0.74f, sideThreshold = 0.62f).apply {
         for (time in 0L..4000L step 2000) {
             assertEquals(EnrollmentPose.FRONT, progress.pose)
