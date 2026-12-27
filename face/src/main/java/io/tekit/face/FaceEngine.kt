@@ -73,12 +73,18 @@ class FaceEngine(
 
     inner class Session internal constructor(private val purpose: FacePurpose) {
         private val riskPolicy = TheftRiskPolicy(settings.proximity)
-        private val samples = mutableListOf<FloatArray>()
+        private val enrollment = if (purpose == FacePurpose.ENROLLMENT) {
+            EnrollmentSamples(OwnerTemplates.SAMPLE_COUNT, settings.ownerThreshold)
+        } else {
+            null
+        }
         private var previous: FaceDetection? = null
         private var lastFrame = -1L
-        private var lastSample = -1L
         private var consecutiveMatches = 0
         private var terminal: FaceResult? = null
+
+        val enrollmentProgress: EnrollmentProgress?
+            get() = synchronized(this@FaceEngine) { enrollment?.progress }
 
         /**
          * Supply upright, unmirrored pixels and a monotonic capture timestamp.
@@ -92,7 +98,9 @@ class FaceEngine(
             check(session === this) { "Session is no longer active" }
             terminal?.let { return@synchronized it }
             require(timestampMillis >= 0 && timestampMillis > lastFrame)
-            if (lastFrame >= 0 && timestampMillis - lastFrame > 1000) resetTrack()
+            if (purpose == FacePurpose.UNLOCK && lastFrame >= 0 && timestampMillis - lastFrame > 1000) {
+                resetTrack()
+            }
             lastFrame = timestampMillis
             val frame = RgbFrame(bitmap)
             val faces = models.detect(frame)
@@ -103,6 +111,7 @@ class FaceEngine(
                 if (result == FaceResult.RISK_CONFIRMED) terminal = result
                 return@synchronized result
             }
+            if (enrollment != null) return@synchronized enroll(enrollment, frame, faces, timestampMillis)
             if (faces.size != 1) {
                 resetTrack()
                 return@synchronized if (faces.isEmpty()) FaceResult.NO_CANDIDATE else FaceResult.AMBIGUOUS
@@ -110,7 +119,6 @@ class FaceEngine(
             val face = faces.single()
             if (previous?.box?.overlap(face.box)?.let { it >= 0.35f } != true) resetTrack()
             previous = face
-            if (purpose == FacePurpose.ENROLLMENT) return@synchronized enroll(frame, face, timestampMillis)
 
             val result = verify(frame, face)
             consecutiveMatches = if (result == FaceResult.OWNER) consecutiveMatches + 1 else 0
@@ -132,49 +140,68 @@ class FaceEngine(
             }
         }
 
-        private fun enroll(frame: RgbFrame, face: FaceDetection, time: Long): FaceResult {
-            if (lastSample >= 0 && time - lastSample < 250) return FaceResult.ENROLLING
-            val crop = models.alignedCrop(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
-            val live = models.liveProbability(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
-            if (live < settings.liveThreshold) {
-                discardEnrollment()
-                return FaceResult.PRESENTATION_REJECTED
+        private fun enroll(
+            samples: EnrollmentSamples,
+            frame: RgbFrame,
+            faces: List<FaceDetection>,
+            time: Long,
+        ): FaceResult {
+            samples.expireIfIdle(time)
+            if (faces.isEmpty()) {
+                samples.report(EnrollmentStep.WAITING_FOR_FACE)
+                return FaceResult.NO_CANDIDATE
             }
-            val embedding = models.embed(crop) ?: return FaceResult.INSUFFICIENT_EVIDENCE
-            if (samples.firstOrNull()?.let { similarity(embedding, it) < settings.ownerThreshold } == true) {
-                discardEnrollment()
-                embedding.fill(0f)
-                return FaceResult.INSUFFICIENT_EVIDENCE
+            if (faces.size > 1) {
+                samples.report(EnrollmentStep.MULTIPLE_FACES, EnrollmentRestart.MULTIPLE_FACES)
+                return FaceResult.AMBIGUOUS
             }
-            if (samples.size < OwnerTemplates.SAMPLE_COUNT - 1) {
-                samples += embedding
-                lastSample = time
+            if (!samples.readyForSample(time)) {
+                samples.report(EnrollmentStep.WAITING_FOR_NEXT_SAMPLE)
                 return FaceResult.ENROLLING
             }
-            val newTemplates = samples + embedding
+
+            val face = faces.single()
+            val crop = models.alignedCrop(frame, face)
+            val live = if (crop != null) models.liveProbability(frame, face) else null
+            if (crop == null || live == null) {
+                samples.report(EnrollmentStep.LOW_QUALITY)
+                return FaceResult.INSUFFICIENT_EVIDENCE
+            }
+            if (live < settings.liveThreshold) {
+                samples.report(EnrollmentStep.PRESENTATION_REJECTED, EnrollmentRestart.PRESENTATION_REJECTED)
+                return FaceResult.PRESENTATION_REJECTED
+            }
+            val embedding = models.embed(crop)
+            if (embedding == null) {
+                samples.report(EnrollmentStep.LOW_QUALITY)
+                return FaceResult.INSUFFICIENT_EVIDENCE
+            }
+            when (samples.offer(embedding, time)) {
+                EnrollmentStep.DIFFERENT_FACE -> return FaceResult.INSUFFICIENT_EVIDENCE
+                EnrollmentStep.COMPLETE -> Unit
+                else -> return FaceResult.ENROLLING
+            }
+            val newTemplates = samples.completedTemplates()
             try {
                 store.save(newTemplates)
             } catch (failure: Exception) {
-                embedding.fill(0f)
+                samples.discard()
                 throw failure
             }
             templates.forEach { it.fill(0f) }
             templates = newTemplates
-            samples.clear()
+            samples.releaseTemplates()
             terminal = FaceResult.ENROLLED
             return FaceResult.ENROLLED
         }
 
         internal fun discardEnrollment() {
-            samples.forEach { it.fill(0f) }
-            samples.clear()
-            lastSample = -1L
+            enrollment?.discard()
         }
 
         private fun resetTrack() {
             previous = null
             consecutiveMatches = 0
-            discardEnrollment()
         }
     }
 }

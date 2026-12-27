@@ -21,6 +21,9 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import io.tekit.face.EnrollmentProgress
+import io.tekit.face.EnrollmentRestart
+import io.tekit.face.EnrollmentStep
 import io.tekit.face.FaceBackend
 import io.tekit.face.FaceEngine
 import io.tekit.face.FacePurpose
@@ -200,7 +203,7 @@ class FaceActivity : ComponentActivity() {
                 }
                 try {
                     val result = active.process(upright, timestamp)
-                    report(result.displayText())
+                    report(active.enrollmentProgress?.displayText() ?: result.displayText())
                     if (result in setOf(FaceResult.OWNER, FaceResult.ENROLLED, FaceResult.RISK_CONFIRMED)) {
                         session = null
                         engine?.stop()
@@ -218,6 +221,27 @@ class FaceActivity : ComponentActivity() {
         } finally {
             image.close()
         }
+    }
+
+    private fun EnrollmentProgress.displayText(): String {
+        val hint = when (step) {
+            EnrollmentStep.WAITING_FOR_FACE -> "Center your face in the camera"
+            EnrollmentStep.MULTIPLE_FACES -> "Keep only one face in view"
+            EnrollmentStep.LOW_QUALITY -> "Face the camera in even light and keep your whole face in view"
+            EnrollmentStep.PRESENTATION_REJECTED -> "Liveness check failed"
+            EnrollmentStep.DIFFERENT_FACE -> "Sample did not match the enrollment face"
+            EnrollmentStep.WAITING_FOR_NEXT_SAMPLE, EnrollmentStep.SAMPLE_ACCEPTED -> "Hold still"
+            EnrollmentStep.COMPLETE -> return "Owner enrolled ($accepted/$required samples)"
+        }
+        val restart = when (lastRestart) {
+            EnrollmentRestart.SAMPLE_TIMEOUT -> "sample timeout"
+            EnrollmentRestart.MULTIPLE_FACES -> "multiple faces"
+            EnrollmentRestart.PRESENTATION_REJECTED -> "liveness check"
+            EnrollmentRestart.DIFFERENT_FACE -> "face mismatch"
+            null -> null
+        }
+        val detail = restart?.let { "\nLast restart: $it" }.orEmpty()
+        return "Enrollment $accepted/$required · $hint$detail"
     }
 
     private fun FaceResult.displayText() = when (this) {

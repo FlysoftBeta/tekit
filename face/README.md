@@ -14,7 +14,7 @@
 
 ## Sessions
 
-1. **Enrollment** collects five presentation-checked samples from one continuous face track. The caller authorizes enrollment.
+1. **Enrollment** collects five presentation-checked samples of the same face, at least 250 ms apart. A brief missed detection or low-quality frame preserves accepted samples. A face mismatch, multiple faces, a failed presentation check, or more than 15 seconds without an accepted sample clears the pending samples. The demo shows the accepted count, current guidance, and the last restart reason. The caller authorizes enrollment.
 2. **Unlock** requires two consecutive presentation-checked owner matches. The demo displays the decision.
 3. **Theft risk** admits one face in the interaction area only after at least four observations spanning 1.5 seconds. Brief appearances, distant people and ambiguous scenes do not reach owner comparison. The gate uses calibrated relative eye spacing, or synchronized per-face depth when supplied. Two consecutive presentation-checked scores below the conservative non-match threshold return a latched `RISK_CONFIRMED` for that session. The demo displays the lock signal. The library caller owns any lock action.
 
