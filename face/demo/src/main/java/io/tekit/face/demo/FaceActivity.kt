@@ -230,7 +230,7 @@ class FaceActivity : ComponentActivity() {
             EnrollmentStep.LOW_QUALITY -> "Face the camera in even light and keep your whole face in view"
             EnrollmentStep.PRESENTATION_REJECTED -> "Liveness check failed"
             EnrollmentStep.DIFFERENT_FACE -> "Sample did not match the enrollment face"
-            EnrollmentStep.WAITING_FOR_NEXT_SAMPLE, EnrollmentStep.SAMPLE_ACCEPTED -> "Hold still"
+            EnrollmentStep.WAITING_FOR_NEXT_SAMPLE, EnrollmentStep.SAMPLE_ACCEPTED -> "Keep your face in view"
             EnrollmentStep.COMPLETE -> return "Owner enrolled ($accepted/$required samples)"
         }
         val restart = when (lastRestart) {
