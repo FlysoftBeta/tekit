@@ -32,7 +32,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         }
         when (runtime.hydration.state) {
             HydrationState.DEHYDRATED -> {
-                if (runtime.hydration.requestHydrate(onlyDehydrated = true) != HydrateAck.SCHEDULED) {
+                if (runtime.hydration.requestHydrateFromExclusive() != HydrateAck.SCHEDULED) {
                     throw RpcException(ErrorCode.UNAVAILABLE, "the daemon did not accept hydrate")
                 }
             }

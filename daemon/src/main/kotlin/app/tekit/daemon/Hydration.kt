@@ -43,6 +43,22 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         ) {
             return HydrateAck.UNAVAILABLE
         }
+        scheduleHydrateLocked()
+    }
+
+    /**
+     * Schedules the same hydrate job from a handler that already holds the lifecycle's exclusive
+     * gate. The job itself waits for that gate after this handler returns; the public request's
+     * `SERVING` precondition must not be applied to the already-exclusive caller.
+     */
+    fun requestHydrateFromExclusive(onlyDehydrated: Boolean = true): HydrateAck = synchronized(guard) {
+        if (closed || (onlyDehydrated && state != HydrationState.DEHYDRATED)) {
+            return HydrateAck.UNAVAILABLE
+        }
+        scheduleHydrateLocked()
+    }
+
+    private fun scheduleHydrateLocked(): HydrateAck =
         when (state) {
             HydrationState.HYDRATED -> HydrateAck.ALREADY
             HydrationState.HYDRATING -> {
@@ -65,7 +81,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                 HydrateAck.SCHEDULED
             }
         }
-    }
 
     /** A manual `DaemonMain hydrate` process waits for Companion to supply its AppSession. */
     fun awaitCompanionHydration() {
