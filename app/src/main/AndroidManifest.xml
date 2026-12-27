@@ -50,6 +50,25 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CompanionActivity"
+            android:exported="false"
+            android:label="tekit Companion"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity-alias
+            android:name=".CompanionLauncher"
+            android:enabled="false"
+            android:exported="true"
+            android:label="tekit Companion"
+            android:targetActivity=".CompanionActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Opens package files from other apps; it installs only after the user confirms. -->
         <activity
             android:name=".InstallActivity"

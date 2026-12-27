@@ -5,6 +5,7 @@ import android.app.usage.IUsageStatsManager
 import android.content.pm.IPackageInstaller
 import android.content.pm.IPackageManager
 import android.view.IWindowManager
+import app.tekit.protocol.AppRole
 
 /**
  * The App process this daemon is currently attached to.
@@ -16,6 +17,8 @@ import android.view.IWindowManager
  * App process was started from, or null when its build does not report it.
  */
 internal data class AppSession(
+    val role: AppRole,
+    val userId: Int,
     val appUid: Int,
     val packageName: String,
     val sourceDir: String,

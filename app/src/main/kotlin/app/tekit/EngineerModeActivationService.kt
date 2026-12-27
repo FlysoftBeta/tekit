@@ -82,6 +82,10 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     override fun onCreate() {
         super.onCreate()
+        if (!AppIdentity.isMain(this)) {
+            stopSelf()
+            return
+        }
         // SystemUI sends this broadcast, and before Android 13 a not-exported receiver only hears
         // the system UID and tekit itself. The action is protected, so no other app can send it.
         ContextCompat.registerReceiver(
@@ -94,6 +98,10 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (!AppIdentity.isMain(this)) {
+            stopSelf()
+            return
+        }
         instance = this
         val info = serviceInfo
         if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
@@ -112,6 +120,10 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     }
 
     override fun onDestroy() {
+        if (!AppIdentity.isMain(this)) {
+            super.onDestroy()
+            return
+        }
         if (running) {
             finishActivation("无障碍服务已断开")
         }

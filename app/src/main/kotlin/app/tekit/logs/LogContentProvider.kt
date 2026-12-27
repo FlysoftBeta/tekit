@@ -13,6 +13,7 @@ import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.OsConstants
+import app.tekit.AppIdentity
 import app.tekit.TekitApplication
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -26,15 +27,17 @@ import java.io.IOException
  */
 class LogContentProvider : ContentProvider() {
     private val handler by lazy { Handler(HandlerThread("tekit-log-content").apply { start() }.looper) }
+    private fun available(): Boolean = context?.let(AppIdentity::isMain) == true
 
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean = available()
 
-    override fun getType(uri: Uri): String = MIME_TYPE
+    override fun getType(uri: Uri): String? = if (available()) MIME_TYPE else null
 
     override fun openFile(
         uri: Uri,
         mode: String,
     ): ParcelFileDescriptor {
+        if (!available()) throw FileNotFoundException("logs are unavailable in this role")
         if (mode != "r") throw FileNotFoundException("log text is read-only")
         val document = document(uri)
         val callback = object : ProxyFileDescriptorCallback() {
@@ -67,7 +70,8 @@ class LogContentProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor {
+    ): Cursor? {
+        if (!available()) return null
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val row = columns.map { column ->
             when (column) {
@@ -86,20 +90,20 @@ class LogContentProvider : ContentProvider() {
     override fun insert(
         uri: Uri,
         values: ContentValues?,
-    ): Uri? = throw UnsupportedOperationException("log text is read-only")
+    ): Uri? = if (available()) throw UnsupportedOperationException("log text is read-only") else null
 
     override fun update(
         uri: Uri,
         values: ContentValues?,
         selection: String?,
         selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("log text is read-only")
+    ): Int = if (available()) throw UnsupportedOperationException("log text is read-only") else 0
 
     override fun delete(
         uri: Uri,
         selection: String?,
         selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("log text is read-only")
+    ): Int = if (available()) throw UnsupportedOperationException("log text is read-only") else 0
 
     private fun document(uri: Uri): LogDocument {
         val runtime = (requireNotNull(context).applicationContext as TekitApplication).runtime

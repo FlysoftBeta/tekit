@@ -31,7 +31,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var pendingHydrate = false
     private var job: Job? = null
     private var closed = false
-    private var entryHydrationAvailable = false
 
     /** Records the request and schedules work. The Action Key toggles only from DEHYDRATED. */
     fun requestHydrate(onlyDehydrated: Boolean = false): HydrateAck = synchronized(guard) {
@@ -67,20 +66,13 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         }
     }
 
-    /**
-     * The fresh `DaemonMain hydrate` process after the boot helper's package bring-up. It has no
-     * retained package binder. It notifies MDM once and launches the App; package work belongs to
-     * the helper and the App restores its owned rows from its own state and the installed packages.
-     * The entry branch stays active until the first hydration completes, so a dead or never-attached
-     * App can be launched again by a repeated hydrate request.
-     */
-    fun startEntryHydration() {
+    /** A manual `DaemonMain hydrate` process waits for Companion to supply its AppSession. */
+    fun awaitCompanionHydration() {
         synchronized(guard) {
             if (closed) return
-            entryHydrationAvailable = true
-            if (state == HydrationState.HYDRATING) return
-            state = HydrationState.HYDRATING
-            startJobLocked()
+            if (state == HydrationState.HYDRATED) {
+                state = HydrationState.DEHYDRATED
+            }
         }
     }
 
@@ -118,7 +110,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (closed || state != HydrationState.HYDRATING) return false
         if (runtime.lifecycle.state == DaemonState.STOPPING) return false
         state = HydrationState.HYDRATED
-        entryHydrationAvailable = false
         true
     }
 
@@ -127,7 +118,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val running = synchronized(guard) {
             closed = true
             pendingHydrate = false
-            entryHydrationAvailable = false
             val current = job
             job = null
             current
@@ -141,11 +131,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     private suspend fun runHydrate() {
-        // The boot-launched hydrate entry wins over an early App attach. The App may already hold
-        // this daemon's binder before the first hydrate job runs, but it has not written a self row
-        // yet; treating that binder as a daemon-led full hydrate would fail on the missing row.
-        // The entry branch stays active until the first hydration completes; a launch alone does
-        // not consume it, so a dead or never-attached App can be launched again.
         val gate = try {
             runtime.lifecycle.exclusive(HYDRATE_OPERATION, HYDRATE_EXCLUSIVE_TIMEOUT_MS)
         } catch (failure: RpcException) {
@@ -160,10 +145,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                 aborted = true
                 null
             } else {
-                val entry = entryBranchAvailable()
                 val hasBinder = runtime.retainedPackages() != null
                 when {
-                    entry -> refreshEntryBringUp()
                     hasBinder -> restoreTekit()
                     else -> "there is no retained package service binder to hydrate tekit"
                 }
@@ -196,6 +179,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val packages = runtime.retainedPackages()
             ?: return "there is no retained package service binder to hydrate tekit"
         val selfRow = runtime.selfRow
+            ?: runtime.mdmCatalog.queryByPackage(Endpoints.APP_PACKAGE)?.also { runtime.selfRow = it }
             ?: return "tekit's self MDM row is not known"
         try {
             runtime.mdmCatalog.upsert(selfRow)
@@ -219,21 +203,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         return null
     }
 
-    /**
-     * The boot helper already registered and unhid tekit before this fresh process started. Notify
-     * MDM once before launching the App; a refresh failure is recorded but does not prevent the
-     * App from attaching and writing its rows.
-     */
-    private fun refreshEntryBringUp(): String? {
-        val failure = refreshMdm()
-        if (failure != null) {
-            lastError = failure
-            runtime.recordError("hydrate: $failure")
-            Log.w(TAG, failure)
-        }
-        return null
-    }
-
     private fun refreshMdm(): String? = try {
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         null
@@ -241,10 +210,9 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         "could not refresh the MDM catalogue: ${failure.describe()}"
     }
 
-    private fun entryBranchAvailable(): Boolean = synchronized(guard) { entryHydrationAvailable }
-
     private fun launchApp(): String? = try {
         startActivityWithAm(APP_MAIN_COMPONENT)
+        runtime.bridge.setTargetUser(Endpoints.USER_ID)
         Log.i(TAG, "launched ${Endpoints.APP_PACKAGE} to continue hydration")
         null
     } catch (failure: Exception) {

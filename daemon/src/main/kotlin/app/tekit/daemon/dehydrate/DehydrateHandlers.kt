@@ -1,6 +1,7 @@
 package app.tekit.daemon.dehydrate
 
 import android.util.Log
+import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LifecycleReport
 import app.tekit.daemon.ensure.EnsureTargets
@@ -40,6 +41,13 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 "app.tekit is hidden separately and is not part of the apps list",
             )
         }
+        val companionUserId = CompanionProfile.ownedUserId(runtime.system)
+        if (companionUserId == null) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "dehydrate requires one verified Companion profile",
+            )
+        }
         if (!runtime.hydration.beginDehydrate(onlyHydrated = params.fromActionKey)) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
@@ -47,17 +55,21 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             )
         }
         val report = LifecycleReport()
+        var mainHidden = false
         try {
             if (params.fromActionKey) runtime.toast.show("脱水")
-            cleanup(packages, targets, report)
+            mainHidden = cleanup(packages, targets, report)
         } finally {
             runtime.hydration.finishDehydrate()
+        }
+        if (mainHidden) {
+            runtime.bridge.setTargetUser(companionUserId)
         }
         Log.i(TAG, "dehydrate finished in ${runtime.hydration.state} with ${report.failures.size} failures")
         return DehydrateResult(report.failures)
     }
 
-    private fun cleanup(packages: Packages, targets: List<String>, report: LifecycleReport) {
+    private fun cleanup(packages: Packages, targets: List<String>, report: LifecycleReport): Boolean {
         val engine = runtime.ensureEngine
         val oldPolicy = try {
             engine?.pause()
@@ -119,7 +131,8 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 hidden += packageName
             }
         }
-        if (hidePackage(packages, Endpoints.APP_PACKAGE, report)) {
+        val mainHidden = hidePackage(packages, Endpoints.APP_PACKAGE, report)
+        if (mainHidden) {
             hidden += Endpoints.APP_PACKAGE
         }
 
@@ -128,7 +141,9 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 report.record("mdm_policy", "remove tekit's MDM policy $device", failure)
             }
         }
-        val whitelist = lifecyclePackages(listOf(Endpoints.APP_PACKAGE) + targets)
+        // tekit stays installed and visible as Companion in its managed profile. Keep its global
+        // self row and whitelist so a fresh daemon can restore Main without reconstructing them.
+        val whitelist = lifecyclePackages(targets)
         attempt(report, "install_whitelist", "remove the apps from the install whitelist") {
             policyCleanup.removeInstallWhitelist(whitelist)
         }
@@ -138,6 +153,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             }
             deleteCatalogue(hidden, report)
         }
+        return mainHidden
     }
 
     /**
@@ -153,11 +169,6 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             return
         }
         val selected = catalogueRowsToDelete(rows, hidden)
-        // Keep the self row that is about to leave the provider: a daemon-led hydrate restores
-        // tekit from this cache before the App can write its own row.
-        selected.firstOrNull { it.packageName == Endpoints.APP_PACKAGE }?.let {
-            runtime.selfRow = it
-        }
         for (packageName in selected.map { it.packageName }.distinct()) {
             try {
                 runtime.mdmCatalog.delete(packageName)
@@ -167,9 +178,6 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
         attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
-        }
-        if (Endpoints.APP_PACKAGE in hidden) {
-            runtime.markSelfUnregistered()
         }
     }
 
@@ -218,4 +226,8 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
  * row belongs to a package that stayed visible or is not installed and keeps it.
  */
 internal fun catalogueRowsToDelete(rows: List<MdmRow>, hidden: Set<String>): List<MdmRow> =
-    rows.filter { row -> row.packageName.isNotBlank() && row.packageName in hidden }
+    rows.filter { row ->
+        row.packageName.isNotBlank() &&
+            row.packageName != Endpoints.APP_PACKAGE &&
+            row.packageName in hidden
+    }

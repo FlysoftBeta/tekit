@@ -70,6 +70,13 @@ enum class HydrationState {
     DEHYDRATING,
 }
 
+/** The App's own role: one APK installed as Main or in its managed Companion profile. */
+@Serializable
+enum class AppRole {
+    MAIN,
+    COMPANION,
+}
+
 @Serializable
 data class HydrationStatus(val state: HydrationState)
 

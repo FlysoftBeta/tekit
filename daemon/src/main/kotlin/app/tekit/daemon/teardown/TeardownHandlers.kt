@@ -1,7 +1,9 @@
 package app.tekit.daemon.teardown
 
+import android.os.UserManager
 import android.util.Log
 import app.tekit.daemon.AppSession
+import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.MdmPolicyCleanup
@@ -96,6 +98,37 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             restartEnsure()
             return
         }
+        val companionIds = CompanionProfile.ownedUserIds(runtime.system)
+        if (companionIds == null) {
+            report.record(
+                TeardownStep.UNINSTALL_SELF,
+                RpcException(
+                    ErrorCode.UNAVAILABLE,
+                    "cannot read Android profiles before teardown",
+                ).toError(),
+            )
+            reassertSelfRow(report)
+            restartEnsure()
+            return
+        }
+        if (companionIds.size > 1) {
+            report.record(
+                TeardownStep.UNINSTALL_SELF,
+                RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "more than one tekit Companion profile exists",
+                ).toError(),
+            )
+            reassertSelfRow(report)
+            restartEnsure()
+            return
+        }
+        val companionUserId = companionIds.singleOrNull()
+        if (companionUserId != null && !removeCompanionProfile(companionUserId, report)) {
+            reassertSelfRow(report)
+            restartEnsure()
+            return
+        }
         if (!removeSelfRow(removal, report)) {
             reassertSelfRow(report)
             restartEnsure()
@@ -112,6 +145,48 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
         Log.i(TAG, "scheduled self-uninstall after the reply")
     }
+
+    /** Removes the whole Companion profile before Main loses its own registration or APK. */
+    private fun removeCompanionProfile(userId: Int, report: TeardownReport): Boolean {
+        val manager = runtime.system.getSystemService(UserManager::class.java)
+        if (manager == null) {
+            report.record(
+                TeardownStep.UNINSTALL_SELF,
+                RpcException(ErrorCode.UNAVAILABLE, "the user manager is unavailable").toError(),
+            )
+            return false
+        }
+        return try {
+            if (userIds(manager).none { it == userId }) return true
+            val handleClass = Class.forName("android.os.UserHandle")
+            val handle = handleClass.getConstructor(Int::class.javaPrimitiveType).newInstance(userId)
+            val removed = UserManager::class.java
+                .getMethod("removeUser", handleClass)
+                .invoke(manager, handle) as? Boolean ?: false
+            val absent = userIds(manager).none { it == userId }
+            if (removed || absent) {
+                Log.i(TAG, "removed tekit Companion profile user $userId")
+                true
+            } else {
+                report.record(
+                    TeardownStep.UNINSTALL_SELF,
+                    RpcException(
+                        ErrorCode.UNAVAILABLE,
+                        "the Companion profile user $userId is still present",
+                    ).toError(),
+                )
+                false
+            }
+        } catch (failure: Exception) {
+            report.record(TeardownStep.UNINSTALL_SELF, "remove Companion profile user $userId", failure)
+            false
+        }
+    }
+
+    private fun userIds(manager: UserManager): List<Int> =
+        manager.getUserProfiles().map { handle ->
+            handle.javaClass.getMethod("getIdentifier").invoke(handle) as Int
+        }
 
     /**
      * Removes the self row/whitelist the successful run selected. False when any part failed; the

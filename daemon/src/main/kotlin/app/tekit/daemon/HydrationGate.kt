@@ -37,13 +37,16 @@ internal object HydrationGate {
     )
 
     private val dehydrateRetry = setOf(Methods.SystemDehydrate.name)
+    private val companionHydrate = setOf(Methods.SystemHydrateMain.name)
 
     fun allows(method: String, state: HydrationState): Boolean = when (state) {
-        HydrationState.HYDRATED -> method !in hydratingOnly
+        HydrationState.HYDRATED -> method !in hydratingOnly && method !in companionHydrate
         HydrationState.HYDRATING ->
-            method in alwaysAllowed || method in hydratingHandshake || method in hydratingOnly
+            method in alwaysAllowed || method in hydratingHandshake || method in hydratingOnly ||
+                method in companionHydrate
         HydrationState.DEHYDRATING -> method in alwaysAllowed
-        HydrationState.DEHYDRATED -> method in alwaysAllowed || method in dehydrateRetry
+        HydrationState.DEHYDRATED ->
+            method in alwaysAllowed || method in dehydrateRetry || method in companionHydrate
     }
 
     /** Whether the independent AIDL entries (log streams, task snapshots) may serve. */

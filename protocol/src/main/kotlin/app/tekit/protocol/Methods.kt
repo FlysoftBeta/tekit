@@ -17,6 +17,9 @@ object Methods {
     /** Read-only lifecycle state; answerable by an attached App in every hydration state. */
     val SystemHydration = Method("system.hydration", Unit.serializer(), HydrationStatus.serializer())
 
+    /** Companion's only state-changing entry: starts the daemon's existing dehydrate-key hydrate. */
+    val SystemHydrateMain = Method("system.hydrateMain", Unit.serializer(), Unit.serializer())
+
     /** Starts the reversible dehydrate transition. */
     val SystemDehydrate =
         Method("system.dehydrate", DehydrateParams.serializer(), DehydrateResult.serializer())

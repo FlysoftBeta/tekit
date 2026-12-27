@@ -11,6 +11,10 @@ import android.os.Bundle
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AppIdentity.isMain(this)) {
+            finish()
+            return
+        }
         startActivity(
             Intent(this, DockActivity::class.java)
                 .setAction(Intent.ACTION_ASSIST)

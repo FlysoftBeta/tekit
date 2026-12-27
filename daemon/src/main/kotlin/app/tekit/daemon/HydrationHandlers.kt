@@ -3,6 +3,7 @@ package app.tekit.daemon
 import android.util.Log
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.AppRole
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.HydrateAppsParams
@@ -17,9 +18,30 @@ import app.tekit.protocol.RpcException
  */
 internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
+        on(Methods.SystemHydrateMain) { hydrateFromCompanion() }
         on(Methods.SystemHydrateApps) { params -> hydrateApps(params) }
         on(Methods.SystemHydrateComplete) { hydrateComplete() }
         on(Methods.SystemHydrateApply) { plan -> applyHydration(plan) }
+    }
+
+    /** Companion only starts the same daemon-owned hydrate job as a long Action Key press. */
+    private fun hydrateFromCompanion() {
+        val session = requireAttached()
+        if (session.role != AppRole.COMPANION) {
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "hydrateMain requires the Companion role")
+        }
+        when (runtime.hydration.state) {
+            HydrationState.DEHYDRATED -> {
+                if (runtime.hydration.requestHydrate(onlyDehydrated = true) != HydrateAck.SCHEDULED) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "the daemon did not accept hydrate")
+                }
+            }
+            HydrationState.HYDRATING -> Unit
+            else -> throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "hydrateMain requires DEHYDRATED; the daemon is ${runtime.hydration.state}",
+            )
+        }
     }
 
     private fun applyHydration(plan: HydrateAppsParams): HydrateAppsResult {

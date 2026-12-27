@@ -18,20 +18,23 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot hydrate daemon launch, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate]` | 1000 | App's accessibility activation, the boot hydrate command, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
-| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` or `app.tekit.adb.HydrateMain` | 2000 | `boot/installer` or `boot/hydrate` over adb | self `APP_INFO` row via the engineering-mode shell, App install or hydrate bring-up, shell-side settings, storage permission check, installer appConfig extra |
+| Main App | `app.tekit` in user 0: `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | Companion launcher, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>]` | 1000 | Main's accessibility activation, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
+| `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
 
-Host-side boot and release tooling (`boot/installer`, `boot/hydrate`, `boot/rewriter`,
-`tools/release/package.js`) run on the build machine, not on the device.
+Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/release/package.js`)
+run on the build machine, not on the device. There is no host or adb hydrate entry.
 
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
-class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or `hydrate`; all build the
-same runtime, and a missing argument means `daemon`. The App's activation command always sends `boot`
+class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or
+`hydrate --companion-user <id>`; all build the same runtime, and a missing argument means `daemon`.
+The App's activation command sends `boot`
 ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt)); the update/restart path
-spawns `daemon`; the boot hydrate command submits `hydrate`. A `hydrate` start forwards its request
-to a running holder of the same or newer build through the instance lock and exits; it takes the
-instance when the holder is older or reports no version.
+spawns `daemon`; Companion's generated engineering-mode script submits `hydrate --companion-user`.
+The latter requires the Companion user id and waits for Companion's AppSession. A `hydrate` start
+forwards its request to a running holder of the same or newer build through the instance lock and
+exits; it takes the instance when the holder is older or reports no version.
 
 `tekit-daemon` startup order
 ([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
@@ -44,30 +47,35 @@ instance when the holder is older or reports no version.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, start the bridge attach loop and enter `SERVING`. A `hydrate`
-   start then enters `HYDRATING`.
-6. On every App attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
+   start enters `DEHYDRATED` and targets the Companion user's provider.
+6. On every Main attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
-7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` attach and
+   Companion attaches are never boot coordinators.
+7. The `EnsureEngine` (owned for the daemon instance) starts on the first `HYDRATED` Main attach and
    applies the default policy until the App pushes `system.policy`. While `HYDRATING` it records
    the App's policy and runs its first pass when hydration completes.
 
-The daemon has no boot service and no root; the App's activation, the boot hydrate command and the
+The daemon has no boot service and no root; Main's activation, Companion's manual script and the
 daemon's own update/restart path are its starts.
 
 `tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
 `/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, writes
 the install whitelist, installs the App with a shell-owned PackageInstaller session, grants its
-storage permissions, allows `android:activate_vpn`, enables the accessibility service and starts
-the App with the opaque installer appConfig extra. It never opens the OEM provider itself and never
-starts the daemon. See [bootstrap.md](bootstrap.md).
+storage permissions, provisions the Companion profile, allows `android:activate_vpn`, enables the
+accessibility service and starts Main with the opaque installer appConfig extra. It never opens the
+OEM provider itself and never starts the daemon. See [bootstrap.md](bootstrap.md).
 
-`HydrateMain` runs as uid 2000 from the boot hydrate command and works on the installed APK; it
-never pushes or installs one. It writes tekit's self row and install whitelist, unhides and
-re-enables tekit, checks that the storage permissions are already granted, then writes
-`/sdcard/tekit/hydrate.sh` and submits it through the engineering mode. The script starts
-`DaemonMain hydrate`. The helper never grants a permission, stops a running daemon or writes
-`daemon.sh`; the host command only observes the daemon pid.
+Profile provisioning runs as uid 1000 through a second bootstrap engineering-mode script. It
+creates or adopts the single profile named `tekit companion`, using the system-package allowlist
+to compute `createProfileForUserEvenWhenDisallowed`'s disallowed packages, then calls hidden
+`IPackageManager.installExistingPackageAsUser` for `app.tekit` and that user and enables the
+Companion launcher.
+
+The single APK has two App roles derived from the Android user. Main-only components return
+without starting runtime work in Companion; `CompanionActivity` returns in Main. The bridge keeps
+the shared AppSession shape and binders. Its reply adds the App role and user id, and daemon RPC
+and AIDL dispatch allow Companion only read-only system status plus `system.hydrateMain`.
 
 ## State ownership and bring-up order
 
@@ -90,10 +98,10 @@ restore owned rows or drive hydration without the App. Bring-up therefore goes f
 
 1. Ensure the App is installed. An absent App cannot provide a valid `CLASSPATH` for the daemon or
    the package binder; installing it is the installer's bring-up.
-2. Enable and unhide the App when it is disabled or hidden, so the daemon can obtain the complete
-   service binders and start the App. This is the hydrate helper's or activation's bring-up.
-3. Start the daemon and hand control to the App. Only then does the App push its configuration and
-   run the state-dependent work: `system.policy`, Ensure, owned rows, the package list it asks to
+2. Start the daemon. Companion's visible AppSession supplies the package binder that lets the
+   daemon unhide Main in user 0; activation does the same for a normal first start.
+3. Hand control to Main after it is launched. Only then does Main push its configuration and run
+   the state-dependent work: `system.policy`, Ensure, owned rows, the package list it asks to
    unhide, and hydration completion.
 
 Bring-up paths do not reconstruct App configuration from daemon-side snapshots or side files; the
@@ -118,7 +126,7 @@ rewriter -> okhttp (api), protocol
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
 | [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
-| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, `HydrateMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
+| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, `ProfileProvisionMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
 | [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and response rewrites |
@@ -217,47 +225,44 @@ latest one and falls back to the survivor when that one exits.
 
 ## Dehydrate and hydrate
 
-`system.dehydrate` suspends tekit. The App persists `notHydrated = true` before sending its plan to
-the attached daemon. The reply acknowledges the transition and lists cleanup failures; a missing
-reply leaves the App observing the daemon's lifecycle state. The daemon pauses Ensure, resets the
-App policy, and then:
+`system.dehydrate` suspends Main. The App persists `notHydrated = true` before sending its plan to
+the attached daemon. The uid-1000 daemon resolves its one named managed Companion profile before
+starting the transition. The reply acknowledges the transition and lists cleanup failures; a
+missing reply leaves the App observing the daemon's lifecycle state. The daemon pauses Ensure,
+resets the App policy, and then:
 
 1. Releases tekit's system associations through the shared restore primitives: accessibility,
    always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
    persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
-2. Hides every package in the request, then hides `app.tekit` last. A package whose hide fails
-   keeps its catalogue row.
-3. Removes the USB/Bluetooth helper rows and the app install-whitelist entries, then refreshes
-   mdmservice.
-4. Deletes the `APP_INFO` rows of the packages it hid and refreshes mdmservice; the daemon stays
-   alive in `DEHYDRATED` with Ensure stopped. Rows of packages that stayed visible remain in the
-   provider.
+2. Hides every requested package, then Main's `app.tekit`, in user 0 only. The same package in the
+   Companion user is not hidden. A package whose hide fails keeps its catalogue row.
+3. Removes the helper rows and install-whitelist entries of the requested packages. `app.tekit`'s
+   self row and whitelist entry remain.
+4. Deletes the `APP_INFO` rows of the requested packages it hid and refreshes mdmservice. The
+   daemon stays alive in `DEHYDRATED` with Ensure stopped and retargets its bridge to the
+   Companion user. Rows of packages that stayed visible remain in the provider.
 
 MDM ignores hidden packages, so a hidden package can lose its row without being uninstalled. A
 package that stayed visible keeps its row, and with it a disguise target the App can still use. The
 App's normal app list and configuration remain the source of truth; the App rebuilds its owned rows
 from its own state and the installed packages during hydration.
 
-The daemon keeps the package binder from the last App attachment across detach. A hydrate request
-to that daemon writes tekit's self row and whitelist, refreshes MDM, unhides tekit and launches the
-App; the daemon enters `HYDRATING`. The App pushes its normal policy, restores its owned MDM rows
-and submits the package list to the same daemon in `system.hydrateApply`. During that exclusive
-call the daemon checks the catalogue, restores package visibility, and completes hydration and
-resumes Ensure when all items succeed. The App clears its suspension after completion is confirmed
-by that daemon. The two-step `system.hydrateApps` and `system.hydrateComplete` contract serves
-peers without `system.hydrateApply`.
+The daemon keeps the package binder from the current AppSession. After dehydrate that session is
+Companion's; after a cold manual start Companion attaches before the trigger. A hydrate request
+writes tekit's retained self row and whitelist, refreshes MDM, unhides Main in user 0 and launches
+it; the daemon enters `HYDRATING`. The bridge then targets user 0. Main attaches, pushes its normal
+policy, restores its owned MDM rows and submits the package list to the same daemon in
+`system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package
+visibility, and completes hydration and resumes Ensure when all items succeed. Main clears its
+suspension after completion is confirmed. The two-step `system.hydrateApps` and
+`system.hydrateComplete` contract serves peers without `system.hydrateApply`.
 
-When no daemon survives, the boot hydrate helper has already written tekit's self row and install
-whitelist, unhidden and re-enabled tekit, and checked its storage permissions. The `DaemonMain
-hydrate` process enters `HYDRATING`, refreshes MDM once and launches the App; package work stays
-with the helper and the App completes the same handshake from its own state. The host command only observes and checks for the daemon pid; its success means the
-helper exited 0 and the daemon process exists, not that the App finished hydration. The boot/adb
-command can trigger hydration with or without a running daemon. The Action Key can trigger
-hydration while a dehydrated daemon is running.
-
-A repeated hydrate request while `HYDRATING` with no attached App and no running job starts the
-current entry or retained-binder branch again. The boot entry branch remains until the first
-hydration completes, so a dead App can be launched again.
+Companion and the long Action Key call the same `Hydration.requestHydrate(onlyDehydrated = true)`.
+Companion's only RPC is `system.hydrateMain`; Action Key is the in-daemon variant. When no daemon
+survives, `CompanionActivity` opens the engineering mode and the user manually runs its generated
+`DaemonMain hydrate --companion-user <id>` script. That process waits in `DEHYDRATED` for the
+Companion AppSession; no helper unhides tekit or starts the daemon automatically. A repeated
+request while `HYDRATING` is idempotent.
 
 ### Action Key
 
@@ -333,8 +338,9 @@ of `DaemonState`, `HelloResult` or the App state. The daemon also retains the la
 for a later daemon-led hydrate.
 
 The daemon keeps no hydration file. The App's `app-state.json` and the installed packages are the
-source for rebuilding the owned rows. A daemon restart loses the in-memory state; the App
-re-attaches, pushes policy and reconciles, or the boot hydrate path rebuilds the process.
+source for rebuilding the owned rows. A daemon restart loses the in-memory state; while hydrated
+the App re-attaches and pushes policy, while dehydrated Companion starts the same hydrate path with
+a new daemon process.
 
 ## Startup and activation
 
@@ -522,9 +528,11 @@ daemon is never restarted.
    tekit's, remove the VPN icon, clear tekit's assistant, restore DocumentsUI and the VPN confirm
    dialog, remove tekit, the engineering mode and the always-run entries from the persistent-app list, restore the VPN AppOps, and
    cancel an open density trial.
-5. `uninstall_self`: when this step is selected and every executed step succeeded, remove tekit's
-   row and whitelist, then wait for the self-uninstall. A failed uninstall reply is checked against
-   PackageManager before the daemon reports the result.
+5. `uninstall_self`: when this step is selected and every executed step succeeded, resolve the one
+   named managed Companion profile, remove it through uid 1000's user manager, then remove tekit's
+   row and whitelist and wait for the Main self-uninstall. A profile lookup failure, other cleanup
+   failure or failed profile removal keeps tekit registered and Main installed. A failed uninstall
+   reply is checked against PackageManager before the daemon reports the result.
 
 A cleanup failure returns the per-step failures, re-asserts tekit's registration and restarts
 Ensure. An unconfirmed self-uninstall reports the uninstall and any verification or registration
@@ -533,9 +541,10 @@ The compatibility method `teardown` acknowledges scheduled self-removal about on
 the daemon attempts it.
 
 Without a daemon, the App still opens the same plan: the daemon steps are shown greyed with `Daemon
-未连接`, and the available path asks the system uninstaller for each managed package, then for
-`app.tekit` itself. This partial uninstall cannot restore system settings or MDM state, and the plan
-says so. The system and MDM-policy steps use the same `SystemAssociationRestore`,
+未连接`, and the available path asks the system uninstaller for each managed package. It keeps
+tekit and Companion installed because the system uninstaller cannot remove their Managed Profile.
+This partial uninstall cannot restore system settings or MDM state, and the plan says so. The
+system and MDM-policy steps use the same `SystemAssociationRestore`,
 `MdmPolicyCleanup` and `VpnRestore` primitives as dehydrate. Teardown also uninstalls packages.
 
 ## Ensure

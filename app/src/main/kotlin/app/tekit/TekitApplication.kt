@@ -26,6 +26,9 @@ class TekitApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
+        // Companion is an AppRole, not a second product runtime. Its daemon bridge is independent
+        // of Application, so it must not construct ProductRuntime or start any Main tracks.
+        if (!AppIdentity.isMain(this)) return
         val deviceProtected = createDeviceProtectedStorageContext()
         val files = deviceProtected.filesDir
         runtime = ProductRuntime(

@@ -29,6 +29,7 @@ import app.tekit.daemon.system.VpnRestoreHandlers
 import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
+import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -179,7 +180,7 @@ internal class DaemonRuntime {
      * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
      * the caller, which exits 1.
      */
-    fun start(mode: StartMode): Boolean {
+    fun start(mode: StartMode, companionUserId: Int? = null): Boolean {
         val claim = claimInstance(mode)
         if (claim == InstanceClaim.Leave) {
             return false
@@ -259,7 +260,10 @@ internal class DaemonRuntime {
         // refused as "still starting".
         lifecycle.startServing()
         if (mode == StartMode.HYDRATE) {
-            hydration.startEntryHydration()
+            hydration.awaitCompanionHydration()
+        }
+        if (companionUserId != null) {
+            bridge.setTargetUser(companionUserId)
         }
         if (rebuildAppProcess) {
             rebuildAppProcess()
@@ -452,7 +456,7 @@ internal class DaemonRuntime {
         installer = Installer(packageStore, session.packageInstaller)
         this.session = session
         firstSession.complete()
-        if (hydration.state == HydrationState.HYDRATED) {
+        if (hydration.state == HydrationState.HYDRATED && session.role == AppRole.MAIN) {
             engine.start(scope)
             Log.i(
                 TAG,
@@ -466,7 +470,8 @@ internal class DaemonRuntime {
             Log.i(
                 TAG,
                 "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
-                    "attached as uid ${session.appUid} while ${hydration.state}; Ensure stays stopped",
+                    "attached as uid ${session.appUid} role ${session.role} user ${session.userId} " +
+                    "while ${hydration.state}; Ensure stays stopped",
             )
         }
     }

@@ -20,8 +20,8 @@ object DaemonMain {
     @JvmStatic
     @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
-        val mode = parseMode(args)
-        if (mode == null) {
+        val entry = parseEntry(args)
+        if (entry == null) {
             exitProcess(1)
         }
         try {
@@ -35,7 +35,7 @@ object DaemonMain {
         setProcessName(Endpoints.DAEMON_NICE_NAME)
         val runtime = DaemonRuntime()
         try {
-            if (!runtime.start(mode)) {
+            if (!runtime.start(entry.mode, entry.companionUserId)) {
                 exitProcess(0)
             }
         } catch (failure: Throwable) {
@@ -45,11 +45,25 @@ object DaemonMain {
         Looper.loop()
     }
 
-    private fun parseMode(args: Array<String>): StartMode? =
+    private data class Entry(val mode: StartMode, val companionUserId: Int?)
+
+    private fun parseEntry(args: Array<String>): Entry? =
         when (val entrypoint = args.firstOrNull()) {
-            null, "daemon" -> StartMode.DAEMON
-            "boot" -> StartMode.BOOT
-            "hydrate" -> StartMode.HYDRATE
+            null, "daemon" -> Entry(StartMode.DAEMON, null)
+            "boot" -> Entry(StartMode.BOOT, null)
+            "hydrate" -> {
+                val id = if (args.size == 3 && args[1] == "--companion-user") {
+                    args[2].toIntOrNull()?.takeIf { it > 0 }
+                } else {
+                    null
+                }
+                if (id == null) {
+                    Log.e(TAG, "hydrate requires --companion-user <id>")
+                    null
+                } else {
+                    Entry(StartMode.HYDRATE, id)
+                }
+            }
             else -> {
                 Log.e(TAG, "unknown tekit-daemon entrypoint: $entrypoint")
                 null

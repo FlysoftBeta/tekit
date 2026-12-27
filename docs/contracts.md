@@ -17,7 +17,7 @@ table:
 | --- | --- | --- |
 | `PROTOCOL_VERSION` | `1` | Bridge attach and every handshake |
 | `APP_PACKAGE` | `app.tekit` | App, self MDM row, self update |
-| `USER_ID` | `0` | Every provider, package and task call |
+| `USER_ID` | `0` | Main's Android user; targeted provider calls use their explicit user id |
 | `SYSTEM_UID` | `1000` | Daemon UID and bridge caller check |
 | `SHELL_UID` | `2000` | Bootstrap uid |
 | `BRIDGE_AUTHORITY` | `app.tekit.bridge` | App's exported ContentProvider |
@@ -27,6 +27,8 @@ table:
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
+| `COMPANION_PROFILE_NAME` | `tekit companion` | Stable name marker for the single Companion profile |
+| `COMPANION_LAUNCHER` | `app.tekit.CompanionLauncher` | Launcher alias enabled only in the Companion user |
 | `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `SettingsActivity` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
@@ -130,6 +132,8 @@ mismatch or a non-positive pid is an `IllegalStateException`. It stores the daem
 | `signature` | `String` | required | Lower-case hex MD5 of the signer DER certificate |
 | `md5` | `String` | required | Lower-case hex MD5 of the APK file |
 | `size` | `long` | required | APK file size in bytes |
+| `role` | `String` | required | This App process's `AppRole`: `MAIN` or `COMPANION` |
+| `userId` | `int` | required | Android user of this App process |
 | `protocolVersion` | `int` | not read | Same protocol version |
 | `session` | `long` | not read | Per-App-process random id |
 
@@ -139,8 +143,11 @@ an `appUid < 0` or any malformed reply into `PROTOCOL`. A daemon method call is 
 `PERMISSION_DENIED`. The App links the daemon binder to death; a call or stream whose daemon binder
 dies fails with `DISCONNECTED`, and a call with no daemon registered fails with `UNAVAILABLE`. A
 re-attach makes the new session current; the previous attachment stays as a handoff fallback.
+Both roles use the same AppSession and binders; `Main`-only RPCs and AIDL entries require
+`AppRole.MAIN`, and Companion may call only `system.hello`, `system.status`, `system.hydration`
+and `system.hydrateMain`.
 
-The provider also accepts `call("actionKeyDehydrate", null, extras)` from uid 1000. The `daemon`
+In Main only, the provider also accepts `call("actionKeyDehydrate", null, extras)` from uid 1000. The `daemon`
 extra must match the daemon binder currently in `DaemonRegistry`. The call returns an empty
 bundle after handing the request to the App runtime, which runs the normal dehydrate flow
 asynchronously. With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
@@ -254,6 +261,7 @@ and a failed post-install row correction keeps it.
 | `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
 | `system.policy` | `DevicePolicy` | `Unit` | — | yes |
 | `system.hydration` | `Unit` | `HydrationStatus` | — | no |
+| `system.hydrateMain` | `Unit` | `Unit` | — | yes |
 | `system.dehydrate` | `DehydrateParams` | `DehydrateResult` | — | yes |
 | `system.hydrateApps` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
 | `system.hydrateComplete` | `Unit` | `Unit` | — | yes |
@@ -310,42 +318,44 @@ The protocol shapes in
 | --- | --- |
 | `HydrationStatus` | `state: HydrationState` |
 | `LifecycleFailure` | `step: String`, `error: RpcError` |
-| `DehydrateParams` | `apps: List<String>`, optional `fromActionKey: Boolean` (default `false`, omitted when false). The key path requires `HYDRATED` and requests a daemon Toast on entry. |
+| `DehydrateParams` | `apps: List<String>`, optional `fromActionKey: Boolean` (default `false`, omitted when false). The key path requires `HYDRATED` and requests a daemon Toast on entry. The daemon resolves its own named managed Companion profile before dehydrate. |
 | `HydrateAppsParams` | `apps: List<String>` |
 | `DehydrateResult` / `HydrateAppsResult` | `failures: List<LifecycleFailure>` |
 
 `apps` never contains `app.tekit`; the daemon handles tekit separately and rejects it in that list
 with `BAD_REQUEST`. `system.hydration` is read-only and returns the current state. There is no
-`system.hydrate` RPC.
+`system.hydrate` RPC. `system.hydrateMain` is Companion's only state-changing RPC and calls the same
+`Hydration.requestHydrate(onlyDehydrated = true)` entry as a long Action Key press.
 
 The RPC gate accepts:
 
 | State | Accepted methods |
 | --- | --- |
-| `HYDRATED` | The normal method table without the three hydrate methods |
-| `HYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete` |
+| `HYDRATED` | The normal method table without the three hydrate methods and `system.hydrateMain` |
+| `HYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete`, idempotent `system.hydrateMain` |
 | `DEHYDRATING` | `system.hello`, `system.status`, `system.hydration`, `system.stop` |
-| `DEHYDRATED` | The `DEHYDRATING` set plus a `system.dehydrate` retry |
+| `DEHYDRATED` | The `DEHYDRATING` set plus a `system.dehydrate` retry and `system.hydrateMain` |
 
 The independent AIDL entries (log streams and `openTaskSnapshot`) are served only in `HYDRATED`.
 `system.hydrateApply`, `system.hydrateApps` and `system.hydrateComplete` require an attached App and
-`HYDRATING`. Completion requires that the App pushed a policy during hydration. A
-retained-binder full hydrate that cannot register, refresh or unhide tekit returns the daemon to
-`DEHYDRATED` and records the failure in `system.status`; the boot-entry branch records a refresh
-failure there and still launches the App.
+`HYDRATING`. Completion requires that Main pushed a policy during hydration. A hydrate that cannot
+register, refresh or unhide tekit returns the daemon to `DEHYDRATED` and records the failure in
+`system.status`.
 
 `dehydrate` takes the App's package list and, in order: pauses Ensure and resets its policy;
 releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
-revoking permission or AppOps grants; hides the listed packages and then `app.tekit`; removes the
-helper policy rows and install-whitelist entries and refreshes mdmservice; deletes the `APP_INFO`
-catalogue rows of the packages it hid and refreshes mdmservice. A package whose hide fails keeps
-its row, and rows of packages that stayed visible remain in the provider. The daemon stays alive in
-`DEHYDRATED` and Ensure stays stopped.
+revoking permission or AppOps grants; hides the listed packages and then Main's `app.tekit` in
+user 0 only; removes the helper policy rows and install-whitelist entries of the listed packages
+and refreshes mdmservice; deletes their `APP_INFO` catalogue rows and refreshes mdmservice.
+`app.tekit`'s self row and whitelist entry remain for the visible Companion and for cold recovery.
+A package whose hide fails keeps its row, and rows of packages that stayed visible remain in the
+provider. The daemon stays alive in `DEHYDRATED`, Ensure stays stopped, and the bridge retargets to
+the Companion user id supplied by Main.
 
-The daemon keeps the package binder from the last App attachment after detach so a later hydrate can
-write tekit's self row and whitelist, refresh MDM, unhide tekit and launch the App without an
-attached App. The retained binder is replaced by a newer App session and is not an RPC capability.
+The daemon keeps the package binder from the current App attachment, including Companion's, so a
+hydrate can refresh MDM, unhide Main in user 0 and launch it. The retained binder is replaced by a
+newer App session and is not an RPC capability.
 The App pushes its policy and restores its owned MDM rows from its own state and the installed
 packages. It then sends `system.hydrateApply` to that daemon. The daemon checks that all target
 rows exist before restoring package visibility and completes hydration under the same exclusive
@@ -370,18 +380,11 @@ does not call `system.hydrateApps`; packages were not hidden on this path. If th
 keeps the daemon reported as hydrating and retries the normal handshake without publishing the full
 connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing handshake.
 
-When no daemon exists, `boot/hydrate` runs the shell-side `HydrateMain` helper. It uses the
-installed APK, registers tekit's self row and install whitelist, unhides and re-enables tekit,
-checks that the storage permissions are granted, and submits an internal `hydrate.sh` through the
-engineering mode. That script starts `DaemonMain hydrate`. The new process enters `HYDRATING`,
-refreshes MDM once and launches the App; package bring-up stays with the helper and the App
-rebuilds its owned rows from its own state. The host command checks the helper exit code and
-observes the daemon pid; it does not wait for the App to finish hydration or drive the recovery
-handshake.
-
-A repeated hydrate request while `HYDRATING` with no attached App and no running job starts the
-current entry or retained-binder branch again. The boot entry branch remains until the first
-hydration completes, so a dead App can be launched again.
+When no daemon exists, `CompanionActivity` opens the engineering mode and the user runs its
+generated `DaemonMain hydrate --companion-user <id>` script as uid 1000. The new process enters
+`DEHYDRATED`, targets that user's provider and waits for Companion's AppSession; the Activity then
+calls `system.hydrateMain`. After Main is launched, the bridge targets user 0 and Main's normal
+handshake completes hydration. A repeated Companion request while `HYDRATING` is idempotent.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
 `mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),

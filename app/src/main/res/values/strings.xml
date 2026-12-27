@@ -442,12 +442,12 @@
     <string name="maintenance_teardown">卸载 tekit</string>
     <string name="maintenance_teardown_warning">移除托管应用、MDM 记录与 tekit 自身；Daemon 未连接时可手动部分卸载</string>
     <string name="uninstall_hint_connected">将执行以下全部步骤，不可撤销。</string>
-    <string name="uninstall_hint_partial">Daemon 未连接：灰色步骤当前无法执行。可手动逐个卸载托管应用，最后卸载 tekit；系统设置与 MDM 记录会保留。</string>
-    <string name="uninstall_step_manual">逐个确认卸载托管应用，最后卸载 tekit</string>
+    <string name="uninstall_hint_partial">Daemon 未连接：灰色步骤当前无法执行。可手动逐个卸载托管应用；tekit、Companion、系统设置与 MDM 记录会保留，完整 teardown 需要连接 daemon。</string>
+    <string name="uninstall_step_manual">逐个确认卸载托管应用（保留 tekit 与 Companion）</string>
     <string name="uninstall_needs_daemon">Daemon 未连接</string>
     <string name="uninstall_confirm">卸载</string>
     <string name="uninstall_manual_running">等待确认卸载 %1$s…</string>
-    <string name="uninstall_manual_stopped">tekit 没有被卸载</string>
+    <string name="uninstall_manual_stopped">手动卸载流程已结束；tekit 与 Companion 仍保留</string>
 
     <string name="log_filter_source">来源</string>
     <string name="log_filter_source_hint">同时选中时按时间交错显示；时间前带 ~ 的内核行为近似时间。</string>

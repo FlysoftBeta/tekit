@@ -1,9 +1,0 @@
-{
-  "serial": null,
-  "timeouts": {
-    "deviceSec": 30,
-    "unlockSec": 120,
-    "hydrateSec": 240,
-    "daemonSec": 120
-  }
-}

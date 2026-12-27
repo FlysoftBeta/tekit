@@ -7,6 +7,7 @@ import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.AppRole
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Handlers
@@ -118,8 +119,12 @@ internal class DaemonServer(
      * synchronous because the descriptor travels in this transaction, not in a reply frame.
      */
     override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
-        if (session()?.appUid != Binder.getCallingUid()) {
+        val app = session()
+        if (app?.appUid != Binder.getCallingUid()) {
             return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
+        }
+        if (app.role != AppRole.MAIN) {
+            return encodeFailure(ErrorCode.PERMISSION_DENIED, "task snapshots require the Main role")
         }
         val state = hydration()
         if (!HydrationGate.allowsAidl(state)) {
@@ -181,13 +186,25 @@ internal class DaemonServer(
             Log.w(TAG, "dropping a log stream without a callback")
             return
         }
-        if (session()?.appUid != Binder.getCallingUid()) {
+        val app = session()
+        if (app?.appUid != Binder.getCallingUid()) {
             sink?.let(::closeFd)
             reply(
                 callback,
                 Frame.Failure(
                     0,
                     RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+                ),
+            )
+            return
+        }
+        if (app.role != AppRole.MAIN) {
+            sink?.let(::closeFd)
+            reply(
+                callback,
+                Frame.Failure(
+                    0,
+                    RpcError(ErrorCode.PERMISSION_DENIED, "log streams require the Main role"),
                 ),
             )
             return
@@ -270,6 +287,15 @@ internal class DaemonServer(
         }
         val name = method?.takeIf { it.isNotBlank() }
             ?: return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the method name is required"))
+        if (!RoleAccess.allows(app.role, name)) {
+            return Frame.Failure(
+                0,
+                RpcError(
+                    ErrorCode.PERMISSION_DENIED,
+                    "$name is not available to the ${app.role.name.lowercase()} App role",
+                ),
+            )
+        }
         if (requiresFile && files.isEmpty()) {
             return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a file descriptor is required"))
         }

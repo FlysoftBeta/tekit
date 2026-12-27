@@ -36,6 +36,15 @@ class DehydrateCatalogueTest {
         assertEquals(emptyList<MdmRow>(), selected)
     }
 
+    @Test
+    fun tekitSelfRowIsKeptForCompanionRecovery() {
+        val rows = listOf(row("app.tekit"), row("com.example.hidden"))
+
+        val selected = catalogueRowsToDelete(rows, hidden = setOf("app.tekit", "com.example.hidden"))
+
+        assertEquals(listOf("com.example.hidden"), selected.map { it.packageName })
+    }
+
     private fun row(packageName: String): MdmRow =
         MdmRow(
             appId = 0L,

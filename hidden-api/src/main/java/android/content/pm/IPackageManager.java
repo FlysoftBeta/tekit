@@ -5,6 +5,7 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.RemoteException;
+import java.util.List;
 
 /** Compile-time subset of the device's IPackageManager ("package"). */
 public interface IPackageManager extends IInterface {
@@ -28,6 +29,12 @@ public interface IPackageManager extends IInterface {
             throws RemoteException;
 
     boolean getApplicationHiddenSettingAsUser(String packageName, int userId) throws RemoteException;
+
+    int installExistingPackageAsUser(String packageName, int userId, int installFlags,
+            int installReason) throws RemoteException;
+
+    int installExistingPackageAsUser(String packageName, int userId, int installFlags,
+            int installReason, List<String> whiteListedPermissions) throws RemoteException;
 
     void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId)
             throws RemoteException;

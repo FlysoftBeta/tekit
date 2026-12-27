@@ -19,6 +19,7 @@ class MutatingMethodsTest {
             Methods.SystemHydrateApps.name to true,
             Methods.SystemHydrateComplete.name to true,
             Methods.SystemHydrateApply.name to true,
+            Methods.SystemHydrateMain.name to true,
             Methods.VpnRestore.name to true,
             Methods.SystemStartActivity.name to true,
             Methods.SystemReboot.name to true,

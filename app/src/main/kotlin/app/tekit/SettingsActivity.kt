@@ -18,6 +18,10 @@ import app.tekit.ui.TekitTheme
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AppIdentity.isMain(this)) {
+            finish()
+            return
+        }
         enableEdgeToEdge()
         val runtime = (application as TekitApplication).runtime
         // The installer hands the opaque appConfig over as an intent extra. Applying it here, before

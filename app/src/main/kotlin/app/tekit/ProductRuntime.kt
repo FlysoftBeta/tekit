@@ -2029,7 +2029,7 @@ class ProductRuntime(
     }
 
     /**
-     * The ordinary App can attach to a daemon that boot hydrate started in `HYDRATING`. Its normal
+     * The ordinary App can attach to a daemon that Companion recovery started in `HYDRATING`. Its normal
      * handshake calls are allowed in that state, so the App finishes the transition here without
      * `hydrateApps`: its packages were never hidden by this path. Returns a message when the daemon
      * is not safely usable, so the caller keeps the UI out of the fully connected state and retries.

@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.IWindowManager
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.AppRole
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -60,6 +61,18 @@ internal class AppBridge(
 
     @Volatile
     private var current: Attachment? = null
+
+    @Volatile
+    private var targetUserId: Int = Endpoints.USER_ID
+
+    /** Chooses which Android user's exported provider receives this daemon's binder. */
+    fun setTargetUser(userId: Int) {
+        if (userId < 0) return
+        if (targetUserId == userId) return
+        targetUserId = userId
+        Log.i(TAG, "bridge target user changed to $userId")
+        reattach()
+    }
 
     fun requestActionKeyDehydrate() {
         val attachment = current ?: return
@@ -262,7 +275,8 @@ internal class AppBridge(
     }
 
     private fun attach(): Attachment {
-        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY)
+        val target = targetUserId
+        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, target)
         try {
             val provider = handle.provider
             val extras = Bundle().apply {
@@ -278,7 +292,7 @@ internal class AppBridge(
                 null,
                 extras,
             ) ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge attach returned no reply")
-            val session = sessionFrom(reply)
+            val session = sessionFrom(reply, target)
             val attachment = Attachment(provider, session)
             try {
                 attachment.binder.linkToDeath(attachment, 0)
@@ -291,7 +305,7 @@ internal class AppBridge(
         }
     }
 
-    private fun sessionFrom(reply: Bundle): AppSession = try {
+    private fun sessionFrom(reply: Bundle, targetUserId: Int): AppSession = try {
         val packageManager = reply.getBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER)
             ?.let { binder -> IPackageManager.Stub.asInterface(binder) }
             ?: throw RpcException(
@@ -322,7 +336,38 @@ internal class AppBridge(
         if (appUid < 0) {
             throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
         }
+        if (appUid / PER_USER_RANGE != targetUserId) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "the App uid $appUid does not belong to target user $targetUserId",
+            )
+        }
+        val role = reply.getString(Endpoints.BRIDGE_REPLY_ROLE)?.let { value ->
+            AppRole.entries.firstOrNull { it.name == value }
+                ?: throw RpcException(ErrorCode.PROTOCOL, "unknown App role: $value")
+        } ?: if (targetUserId == Endpoints.USER_ID) {
+            // Replies from pre-Companion builds have no role fields; only user 0 can be Main.
+            AppRole.MAIN
+        } else {
+            throw RpcException(ErrorCode.PROTOCOL, "the Companion bridge reply has no role")
+        }
+        val userId = if (reply.containsKey(Endpoints.BRIDGE_REPLY_USER_ID)) {
+            requiredInt(reply, Endpoints.BRIDGE_REPLY_USER_ID)
+        } else if (targetUserId == Endpoints.USER_ID) {
+            Endpoints.USER_ID
+        } else {
+            throw RpcException(ErrorCode.PROTOCOL, "the Companion bridge reply has no userId")
+        }
+        val expectedRole = if (targetUserId == Endpoints.USER_ID) AppRole.MAIN else AppRole.COMPANION
+        if (userId != targetUserId || role != expectedRole) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "bridge reply role $role user $userId does not match target user $targetUserId",
+            )
+        }
         AppSession(
+            role = role,
+            userId = userId,
             appUid = appUid,
             packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
             sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR),
@@ -380,6 +425,7 @@ internal class AppBridge(
         const val TAG = "tekit-daemon-bridge"
         const val RETRY_MS = 1_000L
         const val ANNOUNCE_RETRY_MS = 200L
+        const val PER_USER_RANGE = 100_000
     }
 }
 

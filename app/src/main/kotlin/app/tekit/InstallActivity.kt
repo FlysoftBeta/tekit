@@ -24,6 +24,10 @@ class InstallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AppIdentity.isMain(this)) {
+            finish()
+            return
+        }
         enableEdgeToEdge()
         val uri = intent?.data
         if (uri == null) {

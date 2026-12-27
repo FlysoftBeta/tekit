@@ -41,6 +41,10 @@ class DockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AppIdentity.isMain(this)) {
+            finish()
+            return
+        }
         enableEdgeToEdge()
         val runtime = (application as TekitApplication).runtime
         if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
@@ -59,6 +63,7 @@ class DockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!AppIdentity.isMain(this)) return
         window.onResumed()
         resumedDock = this
         val runtime = (application as TekitApplication).runtime
@@ -78,6 +83,7 @@ class DockActivity : ComponentActivity() {
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!AppIdentity.isMain(this)) return
         setIntent(intent)
         if (window.resetOnNewIntent()) {
             val runtime = (application as TekitApplication).runtime

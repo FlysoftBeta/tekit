@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
 import java.io.File
 import java.security.MessageDigest
@@ -52,7 +53,9 @@ class BridgeProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        val role = context?.let(AppIdentity::role)
         if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
+            if (role != AppRole.MAIN) throw SecurityException("Action Key requires the Main role")
             val daemon = requireActionKeyDaemon(extras)
             val app = context?.applicationContext as? TekitApplication
                 ?: throw IllegalStateException("the App runtime is unavailable")
@@ -60,6 +63,7 @@ class BridgeProvider : ContentProvider() {
             return Bundle.EMPTY
         }
         if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_CLOSE_DOCK) {
+            if (role != AppRole.MAIN) throw SecurityException("Action Key requires the Main role")
             val daemon = requireActionKeyDaemon(extras)
             val closed = closeDockOnMainThread(daemon)
             return Bundle().apply { putBoolean(Endpoints.BRIDGE_REPLY_DOCK_CLOSED, closed) }
@@ -186,6 +190,8 @@ class BridgeProvider : ContentProvider() {
             putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
             putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)
             putLong(Endpoints.BRIDGE_REPLY_SIZE, digest.size)
+            putString(Endpoints.BRIDGE_REPLY_ROLE, AppIdentity.role(appContext)?.name)
+            putInt(Endpoints.BRIDGE_REPLY_USER_ID, AppIdentity.currentUserId())
             putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
             putLong(Endpoints.BRIDGE_REPLY_SESSION, SESSION_ID)
         }

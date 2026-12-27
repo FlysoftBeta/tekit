@@ -1,7 +1,7 @@
 # tekit
 
-The design: one signed APK, one uid-1000 `app_process` daemon and shell-side bootstrap and hydrate
-helpers.
+The design: one signed APK in two App roles, one uid-1000 `app_process` daemon and a shell-side
+bootstrap helper. Main runs in user 0; Companion runs in tekit's minimal Managed Profile.
 This directory is a self-contained Gradle project; the build, signing and release inputs live below
 it.
 
@@ -11,8 +11,8 @@ it.
   MDM, VPN/rewriter/proxy, UI and build.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, hydration lifecycle, `app-state.json` version 4 and daemon version constants.
-- [Bootstrap and boot host](docs/bootstrap.md) — install and hydrate helper flows, installer and
-  hydrate phases, rewriter, composite package, the CLI failure report and failure modes.
+- [Bootstrap and boot host](docs/bootstrap.md) — install, Companion profile provisioning and manual
+  recovery, installer phases, rewriter, composite package and failure modes.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.
@@ -20,14 +20,15 @@ it.
 
 ## Processes
 
-- App (`app.tekit`) — Compose UI, `app-state.json`, bridge provider, accessibility activation,
-  VPN/rewriter/proxy.
+- Main App (`app.tekit` in user 0) — Compose UI, `app-state.json`, bridge provider, accessibility
+  activation, VPN/rewriter/proxy. Companion in the Managed Profile shares the APK and bridge but
+  has no Main runtime.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
-- `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain` (install bootstrap) or
-  `app.tekit.adb.HydrateMain` (hydrate bring-up).
-- Host boot suite and release — `boot/installer`, `boot/hydrate`, `boot/rewriter`,
-  `tools/release/package.js`; they run on the build machine, not on the device.
+- `tekit-adb` — uid 2000 `BootstrapMain` for the install, plus a uid-1000
+  `ProfileProvisionMain` launched through engineering mode.
+- Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`;
+  they run on the build machine, not on the device.
 
 ## Build and test
 
@@ -67,21 +68,12 @@ From the source tree set `"apk"` in that config; the composite package has `upda
 root and needs no `apk`. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases
 and failure report in [boot/README.md](boot/README.md).
 
-## Boot hydrate
+## Companion recovery
 
-The host hydrate command starts the hydrate bring-up for a dehydrated tekit without pushing or
-installing an APK. It uses the installed App, runs the shell helper that registers tekit, unhides it
-and submits the daemon hydrate entry, then checks that `tekit-daemon` exists. The run does not wait
-for the App to finish hydration; the App or device continues that handshake:
-
-```powershell
-node boot/hydrate/index.js
-```
-
-The config `boot/config/hydrate.json` is optional; create it from
-`boot/config.example/hydrate.json` only for a serial or timeout override. The flow is in
-[docs/bootstrap.md](docs/bootstrap.md#hydrate-command); the command and phases are in
-[boot/README.md](boot/README.md#hydrate).
+There is no host or adb hydrate entry. A dehydrated tekit is recovered from the Companion launcher
+inside its Managed Profile. Companion connects to a running daemon, or opens the engineering mode
+for the user to run its generated script, and triggers the same daemon-owned hydrate job as the
+Action Key. The flow is in [docs/bootstrap.md](docs/bootstrap.md#companion-recovery).
 
 ## Versions
 

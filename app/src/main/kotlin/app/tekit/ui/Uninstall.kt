@@ -41,7 +41,7 @@ internal enum class UninstallStep(@StringRes val title: Int, val teardown: Teard
     SYSTEM(R.string.teardown_step_system, TeardownStep.SYSTEM),
     UNINSTALL_SELF(R.string.teardown_step_uninstall_self, TeardownStep.UNINSTALL_SELF),
 
-    /** Without the daemon: the system uninstaller asks for each managed app, tekit last. */
+    /** Without the daemon: the system uninstaller can remove only managed apps. */
     MANUAL_UNINSTALL(R.string.uninstall_step_manual, null),
 }
 
@@ -69,7 +69,8 @@ internal object UninstallPlanner {
 
 /**
  * The uninstall plan and its two paths: the full daemon teardown, or the daemon-free manual
- * sequence that asks the system uninstaller for each managed app and finally tekit itself.
+ * sequence that asks the system uninstaller for each managed app. Removing tekit also requires
+ * the managed profile, which only the uid-1000 daemon can remove.
  */
 @Composable
 internal fun UninstallDialog(
@@ -98,6 +99,11 @@ internal fun UninstallDialog(
     }
     LaunchedEffect(manualPackages, manualLaunched) {
         val packages = manualPackages ?: return@LaunchedEffect
+        if (packages.isEmpty()) {
+            manualPackages = null
+            manualStopped = true
+            return@LaunchedEffect
+        }
         if (manualLaunched) return@LaunchedEffect
         manualLaunched = true
         uninstaller.launch(Intent(Intent.ACTION_DELETE, Uri.parse("package:${packages.first()}")))
@@ -148,8 +154,7 @@ internal fun UninstallDialog(
                         manualStopped = false
                         manualLaunched = false
                         manualPackages =
-                            snapshot.state.managedApps.filter { it != Endpoints.APP_PACKAGE } +
-                                Endpoints.APP_PACKAGE
+                            snapshot.state.managedApps.filter { it != Endpoints.APP_PACKAGE }
                     }
                 },
                 enabled = !working && plan.any { it.available },

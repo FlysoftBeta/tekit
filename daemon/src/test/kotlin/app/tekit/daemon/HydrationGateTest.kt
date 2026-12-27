@@ -17,6 +17,7 @@ class HydrationGateTest {
             HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.HYDRATED),
         )
         assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.HYDRATED))
+        assertFalse(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.HYDRATED))
     }
 
     @Test
@@ -32,6 +33,7 @@ class HydrationGateTest {
         assertTrue(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.HYDRATING))
         assertFalse(HydrationGate.allows(Methods.SystemDehydrate.name, HydrationState.HYDRATING))
         assertFalse(HydrationGate.allows(Methods.MdmRowWrite.name, HydrationState.HYDRATING))
+        assertTrue(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.HYDRATING))
     }
 
     @Test
@@ -43,6 +45,7 @@ class HydrationGateTest {
                 Methods.SystemHydration.name,
                 Methods.SystemStop.name,
                 Methods.SystemDehydrate.name,
+                Methods.SystemHydrateMain.name,
             )
         for (method in allowed) {
             assertTrue(method, HydrationGate.allows(method, HydrationState.DEHYDRATED))
@@ -55,6 +58,7 @@ class HydrationGateTest {
         )
         assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.DEHYDRATED))
         assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.DEHYDRATING))
+        assertFalse(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.DEHYDRATING))
     }
 
     @Test
