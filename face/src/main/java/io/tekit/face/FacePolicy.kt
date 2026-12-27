@@ -78,6 +78,7 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
     private var lastFrame = -1L
     private var frames = 0
     private var consecutiveNonMatches = 0
+    private var firstNonMatchAt = 0L
     private var locked = false
     var observation = FaceObservation.CHECKING_PROXIMITY
         private set
@@ -129,16 +130,18 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
             return FaceResult.OBSERVING
         }
         val result = verify(face)
-        consecutiveNonMatches = if (result == FaceResult.NON_MATCH) consecutiveNonMatches + 1 else 0
-        if (consecutiveNonMatches >= 2) {
+        if (result != FaceResult.NON_MATCH) {
+            consecutiveNonMatches = 0
+            return result
+        }
+        if (consecutiveNonMatches == 0) firstNonMatchAt = time
+        consecutiveNonMatches++
+        if (consecutiveNonMatches >= 3 && time - firstNonMatchAt >= 1200) {
             locked = true
             return FaceResult.RISK_CONFIRMED
         }
-        if (result == FaceResult.NON_MATCH) {
-            observation = FaceObservation.CONFIRMING_NON_MATCH
-            return FaceResult.OBSERVING
-        }
-        return result
+        observation = FaceObservation.CONFIRMING_NON_MATCH
+        return FaceResult.OBSERVING
     }
 
     private fun resetTrack() {

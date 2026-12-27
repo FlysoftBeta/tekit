@@ -13,11 +13,13 @@ data class FaceSettings(
     val liveThreshold: Float,
     val proximity: ProximitySettings = ProximitySettings(),
     val enrollmentSideThreshold: Float = ownerThreshold,
+    val theftNonMatchThreshold: Float = minOf(nonMatchThreshold, 0.30f),
 ) {
     init {
         require(ownerThreshold in 0f..1f && nonMatchThreshold in 0f..<ownerThreshold)
         require(liveThreshold in 0.5f..1f)
         require(enrollmentSideThreshold in nonMatchThreshold..ownerThreshold)
+        require(theftNonMatchThreshold in 0f..nonMatchThreshold)
     }
 }
 
@@ -114,7 +116,7 @@ class FaceEngine(
             val faces = models.detect(frame)
             if (purpose == FacePurpose.THEFT_RISK) {
                 val result = riskPolicy.evaluate(faces, frame.width, frame.height, timestampMillis, depthMeters) {
-                    verify(frame, it)
+                    verify(frame, it, theftRisk = true)
                 }
                 consecutiveRiskGaps = if (result == FaceResult.OBSERVING &&
                     riskPolicy.observation == FaceObservation.PROXIMITY_INTERRUPTED
@@ -134,7 +136,7 @@ class FaceEngine(
             result
         }
 
-        private fun verify(frame: RgbFrame, face: FaceDetection): FaceResult {
+        private fun verify(frame: RgbFrame, face: FaceDetection, theftRisk: Boolean = false): FaceResult {
             val crop = models.alignedCrop(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
             val live = models.liveProbability(frame, face) ?: return FaceResult.INSUFFICIENT_EVIDENCE
             if (live < settings.liveThreshold) return FaceResult.PRESENTATION_REJECTED
@@ -143,7 +145,8 @@ class FaceEngine(
             embedding.fill(0f)
             return when {
                 score >= settings.ownerThreshold -> FaceResult.OWNER
-                score < settings.nonMatchThreshold -> FaceResult.NON_MATCH
+                theftRisk && score < settings.theftNonMatchThreshold && face.isFrontal() -> FaceResult.NON_MATCH
+                !theftRisk && score < settings.nonMatchThreshold -> FaceResult.NON_MATCH
                 else -> FaceResult.INSUFFICIENT_EVIDENCE
             }
         }

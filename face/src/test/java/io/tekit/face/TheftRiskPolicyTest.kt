@@ -23,7 +23,7 @@ class TheftRiskPolicyTest {
     }
 
     @Test
-    fun sustainedCloseNonMatchLatchesAfterTwoClearResults() {
+    fun sustainedCloseNonMatchLatchesOnlyAfterTheConfirmationWindow() {
         val policy = TheftRiskPolicy(ProximitySettings())
         for (time in 0L until 1500L step 250) {
             assertEquals(FaceResult.OBSERVING,
@@ -36,10 +36,14 @@ class TheftRiskPolicyTest {
         assertEquals(FaceResult.OBSERVING,
             policy.evaluate(listOf(close, far), 1000, 1000, 1500, null, verify))
         assertEquals(FaceObservation.CONFIRMING_NON_MATCH, policy.observation)
+        for (time in listOf(1750L, 2000L, 2250L, 2500L)) {
+            assertEquals(FaceResult.OBSERVING,
+                policy.evaluate(listOf(close, far), 1000, 1000, time, null, verify))
+        }
         assertEquals(FaceResult.RISK_CONFIRMED,
-            policy.evaluate(listOf(close, far), 1000, 1000, 1750, null, verify))
+            policy.evaluate(listOf(close, far), 1000, 1000, 2700, null, verify))
         assertEquals(FaceResult.RISK_CONFIRMED,
-            policy.evaluate(emptyList(), 1000, 1000, 2000, null, ::unexpectedVerification))
+            policy.evaluate(emptyList(), 1000, 1000, 3000, null, ::unexpectedVerification))
     }
 
     @Test
@@ -81,6 +85,24 @@ class TheftRiskPolicyTest {
             policy.evaluate(listOf(close), 1000, 1000, 2000, null) { FaceResult.NON_MATCH })
         assertEquals(FaceResult.OWNER,
             policy.evaluate(listOf(close), 1000, 1000, 2250, null) { FaceResult.OWNER })
+    }
+
+    @Test
+    fun anOwnerMatchInterruptsASequenceOfLowScores() {
+        val policy = TheftRiskPolicy(ProximitySettings())
+        for (time in 0L until 1500L step 250) {
+            policy.evaluate(listOf(close), 1000, 1000, time, null, ::unexpectedVerification)
+        }
+        for (time in listOf(1500L, 2000L)) {
+            assertEquals(FaceResult.OBSERVING,
+                policy.evaluate(listOf(close), 1000, 1000, time, null) { FaceResult.NON_MATCH })
+        }
+        assertEquals(FaceResult.OWNER,
+            policy.evaluate(listOf(close), 1000, 1000, 2500, null) { FaceResult.OWNER })
+        for (time in listOf(2700L, 3200L, 3700L)) {
+            assertEquals(FaceResult.OBSERVING,
+                policy.evaluate(listOf(close), 1000, 1000, time, null) { FaceResult.NON_MATCH })
+        }
     }
 
     private fun unexpectedVerification(face: FaceDetection): FaceResult =

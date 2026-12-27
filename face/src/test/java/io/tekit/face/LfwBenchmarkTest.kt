@@ -62,7 +62,7 @@ class LfwBenchmarkTest {
         }
         println("LFW images=${memo.size} detected=$detected qualityAccepted=$cropped")
         println("LFW pairs scored same=${genuine.size}/${same.size} different=${impostors.size}/${different.size}")
-        for (threshold in listOf(0.45f, 0.62f, 0.74f)) {
+        for (threshold in listOf(0.30f, 0.45f, 0.62f, 0.74f)) {
             println("LFW cosine $threshold genuineMatches=${genuine.count { it >= threshold }}/${genuine.size} " +
                 "impostorMatches=${impostors.count { it >= threshold }}/${impostors.size} " +
                 "frontSideGenuineMatches=${frontalToSide.count { it >= threshold }}/${frontalToSide.size}")

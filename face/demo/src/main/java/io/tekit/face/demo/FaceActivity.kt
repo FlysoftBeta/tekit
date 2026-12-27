@@ -290,7 +290,7 @@ class FaceActivity : ComponentActivity() {
             FaceObservation.CONFIRMING_OWNER -> "Owner matched 1/2 · confirming"
             FaceObservation.CHECKING_PROXIMITY -> "Checking sustained close presence"
             FaceObservation.PROXIMITY_INTERRUPTED -> "Camera frames too far apart · restarting proximity check"
-            FaceObservation.CONFIRMING_NON_MATCH -> "Close face did not match · confirming"
+            FaceObservation.CONFIRMING_NON_MATCH -> "Owner not verified · checking again"
         }
         FaceResult.TIMED_OUT -> "Unlock timed out · select Verify unlock to retry"
         FaceResult.AMBIGUOUS -> "More than one face qualifies"
@@ -298,7 +298,7 @@ class FaceActivity : ComponentActivity() {
         FaceResult.OWNER -> "Owner verified"
         FaceResult.NON_MATCH -> "Face does not match the owner"
         FaceResult.PRESENTATION_REJECTED -> "Presentation check failed"
-        FaceResult.RISK_CONFIRMED -> "Close non-owner confirmed • lock signal"
+        FaceResult.RISK_CONFIRMED -> "Owner could not be verified up close · lock signal"
         FaceResult.ENROLLING -> "Capturing enrollment samples"
         FaceResult.ENROLLED -> "Owner enrolled"
     }
