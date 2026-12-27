@@ -39,8 +39,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 112
-        versionName = "2.6.0"
+        versionCode = 113
+        versionName = "3.0.0"
 
         buildConfigField(
             "String",
