@@ -1,0 +1,261 @@
+package io.tekit.face.demo
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.os.Bundle
+import android.view.Gravity
+import android.view.Surface
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import io.tekit.face.FaceBackend
+import io.tekit.face.FaceEngine
+import io.tekit.face.FacePurpose
+import io.tekit.face.FaceResult
+import io.tekit.face.FaceSettings
+import java.io.File
+import java.util.concurrent.Executors
+
+class FaceActivity : ComponentActivity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var preview: PreviewView
+    private lateinit var status: TextView
+    private lateinit var cameraPreview: Preview
+    private lateinit var analyzer: ImageAnalysis
+    private var engine: FaceEngine? = null
+    private var backend = FaceBackend.CPU
+    private var session: FaceEngine.Session? = null
+    private var lastCapture = -1L
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) bindCamera() else report("Camera permission is required")
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
+        status = TextView(this).apply {
+            text = "Select a session"
+            gravity = Gravity.CENTER
+            setPadding(12, 16, 12, 16)
+            accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(status, LinearLayout.LayoutParams(-1, -2))
+            addView(CheckBox(this@FaceActivity).apply {
+                text = "Prefer NNAPI acceleration"
+                setOnCheckedChangeListener { _, enabled -> selectBackend(enabled) }
+            })
+            addView(row(action("Enroll owner") { start(FacePurpose.ENROLLMENT) },
+                action("Verify unlock") { start(FacePurpose.UNLOCK) }))
+            addView(row(action("Check theft risk") { start(FacePurpose.THEFT_RISK) },
+                action("Stop") { stopSession() }, action("Clear owner") { confirmClear() }))
+        }
+        setContentView(controls)
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            bindCamera()
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun row(vararg buttons: Button) = LinearLayout(this).apply {
+        buttons.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+    }
+
+    private fun action(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        setOnClickListener { onClick() }
+    }
+
+    private fun selectBackend(enabled: Boolean) {
+        worker.execute {
+            session = null
+            engine?.close()
+            engine = null
+            backend = if (enabled) FaceBackend.NNAPI else FaceBackend.CPU
+            report("Inference backend changed. Select a session.")
+        }
+    }
+
+    private fun start(purpose: FacePurpose) {
+        if (!::analyzer.isInitialized) {
+            report("Front camera is unavailable")
+            return
+        }
+        worker.execute {
+            try {
+                session = null
+                engine?.stop()
+                val activeEngine = engine ?: FaceEngine(
+                    this, installModelAssets(),
+                    FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f),
+                    backend,
+                ).also { engine = it }
+                session = activeEngine.start(purpose)
+                lastCapture = -1
+                report(when (purpose) {
+                    FacePurpose.ENROLLMENT -> "Look toward the camera for enrollment"
+                    FacePurpose.UNLOCK -> "Look toward the camera to verify"
+                    FacePurpose.THEFT_RISK -> "Checking for sustained close presence"
+                })
+            } catch (failure: Exception) {
+                report(failure.message ?: "Unable to start face session")
+            }
+        }
+    }
+
+    private fun stopSession(message: String? = "Session stopped") {
+        worker.execute {
+            session = null
+            engine?.stop()
+            message?.let(::report)
+        }
+    }
+
+    private fun confirmClear() {
+        android.app.AlertDialog.Builder(this)
+            .setMessage("Delete the enrolled owner from this demo?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                worker.execute {
+                    try {
+                        session = null
+                        if (engine == null) {
+                            report("Start a session before clearing enrollment")
+                        } else {
+                            engine?.clearOwner()
+                            report("Owner enrollment cleared")
+                        }
+                    } catch (failure: Exception) {
+                        report(failure.message ?: "Unable to clear enrollment")
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun installModelAssets(): File {
+        val directory = File(cacheDir, "face-models-v1").apply { mkdirs() }
+        for (name in listOf("face_detector.onnx", "face_recognizer.onnx", "minifasnet.onnx")) {
+            try {
+                assets.open(name).use { input ->
+                    directory.resolve(name).outputStream().use { output -> input.copyTo(output) }
+                }
+            } catch (_: java.io.FileNotFoundException) {
+                error("Run prepare_models.py and rebuild the demo to install the model assets")
+            }
+        }
+        return directory
+    }
+
+    private fun bindCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            if (isDestroyed || isFinishing) return@addListener
+            try {
+                val rotation = preview.display?.rotation ?: Surface.ROTATION_0
+                val provider = future.get()
+                val viewfinder = Preview.Builder().setTargetRotation(rotation).build()
+                viewfinder.surfaceProvider = preview.surfaceProvider
+                val analysis = ImageAnalysis.Builder()
+                    .setTargetRotation(rotation)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, viewfinder, analysis)
+                analysis.setAnalyzer(worker, ::analyze)
+                cameraPreview = viewfinder
+                analyzer = analysis
+            } catch (failure: Exception) {
+                report(failure.message ?: "Front camera unavailable")
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun analyze(image: ImageProxy) {
+        try {
+            val active = session ?: return
+            val timestamp = image.imageInfo.timestamp / 1_000_000
+            if (timestamp <= lastCapture) return
+            lastCapture = timestamp
+            val source = image.toBitmap()
+            try {
+                val upright = if (image.imageInfo.rotationDegrees == 0) source else {
+                    val transform = Matrix().apply { postRotate(image.imageInfo.rotationDegrees.toFloat()) }
+                    Bitmap.createBitmap(source, 0, 0, source.width, source.height, transform, true)
+                }
+                try {
+                    val result = active.process(upright, timestamp)
+                    report(result.displayText())
+                    if (result in setOf(FaceResult.OWNER, FaceResult.ENROLLED, FaceResult.RISK_CONFIRMED)) {
+                        session = null
+                        engine?.stop()
+                    }
+                } finally {
+                    if (upright !== source) upright.recycle()
+                }
+            } finally {
+                source.recycle()
+            }
+        } catch (failure: Exception) {
+            session = null
+            engine?.stop()
+            report(failure.message ?: "Face session failed")
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun FaceResult.displayText() = when (this) {
+        FaceResult.NO_CANDIDATE -> "Waiting for a face in range"
+        FaceResult.OBSERVING -> "Checking this face"
+        FaceResult.AMBIGUOUS -> "More than one face qualifies"
+        FaceResult.INSUFFICIENT_EVIDENCE -> "Could not verify from this frame"
+        FaceResult.OWNER -> "Owner verified"
+        FaceResult.NON_MATCH -> "Face does not match the owner"
+        FaceResult.PRESENTATION_REJECTED -> "Presentation check failed"
+        FaceResult.RISK_CONFIRMED -> "Close non-owner confirmed • lock signal"
+        FaceResult.ENROLLING -> "Capturing enrollment samples"
+        FaceResult.ENROLLED -> "Owner enrolled"
+    }
+
+    private fun report(message: String) = runOnUiThread {
+        if (!isDestroyed && status.text != message) status.text = message
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::analyzer.isInitialized) {
+            val rotation = preview.display?.rotation ?: Surface.ROTATION_0
+            analyzer.targetRotation = rotation
+            cameraPreview.targetRotation = rotation
+            stopSession("Orientation changed. Start a new session.")
+        }
+    }
+
+    override fun onStop() {
+        stopSession()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (::analyzer.isInitialized) analyzer.clearAnalyzer()
+        worker.execute { engine?.close() }
+        worker.shutdown()
+        super.onDestroy()
+    }
+}
