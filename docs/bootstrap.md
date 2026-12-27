@@ -90,6 +90,9 @@ this handoff is required. The provisioner:
 4. Calls hidden `IPackageManager.installExistingPackageAsUser` for `app.tekit` and `<profileId>`
    (the four-argument API 28 form or the five-argument API 29+ form) and verifies the package is
    installed in that user.
+5. Starts the Companion user in the background through hidden
+   `IActivityManager.startUserInBackground`, so the daemon can connect its provider immediately
+   after bootstrap.
 
 A repeated bootstrap is idempotent: it adopts the named profile and retries the existing-package
 install. The system package snapshot is used only when creating the
@@ -106,26 +109,30 @@ installed and visible in its managed profile. `app.tekit`'s MDM self row and ins
 remain while Main is suspended so a fresh daemon can restore Main even after losing its in-memory
 state. Teardown removes that identity and the whole Companion profile.
 
-Companion handshake uses the existing AppSession and bridge binders. The daemon records the App
-role and user ID in the session; Main-only capabilities and RPCs are gated from the Companion
-session. The bridge can target a provider in another Android user with explicit user IDs, using
-`getContentProviderExternal` as uid 1000.
+Companion handshake uses the existing AppSession and bridge binders. The daemon keeps a Main bridge
+to user 0 and a second Companion bridge to the profile user, so Companion can see the daemon and
+its hydration state while Main is still running. The daemon records the App role and user ID in
+each session; Main-only capabilities and RPCs are gated from the Companion session. Provider
+access names the Android user explicitly and uses `getContentProviderExternal` as uid 1000.
 
 Recovery has two entry paths:
 
-- **Warm daemon:** after dehydrate the daemon retargets its bridge to the Companion user. When
-  `CompanionActivity` observes the attached daemon it sends `system.hydrateMain`.
+- **Daemon present:** the Compose `CompanionActivity` reads `system.hydration`. It shows
+  “tekit 已复水” without a hydration button while Main is running, and shows “开始复水” only in
+  `DEHYDRATED`; pressing it sends `system.hydrateMain`.
 - **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` in its
-  external files directory and opens the vendor engineering mode. The user runs the displayed
-  `/system/bin/sh <path>` command. The script starts `DaemonMain hydrate --companion-user <id>` as
-  uid 1000; that daemon waits for Companion, then receives the same trigger.
+  external files directory, copies the command, and opens the vendor engineering mode. The user
+  runs the displayed `/system/bin/sh <path>` command. The script starts
+  `DaemonMain hydrate --companion-user <id>` as uid 1000. Once Companion attaches, the daemon
+  checks whether Main is hidden in user 0 and reports `DEHYDRATED` or `HYDRATED` accordingly; the
+  Activity then shows the matching conditional action.
 
 `system.hydrateMain` is the only state-changing RPC allowed from Companion. Its handler calls
 `Hydration.requestHydrate(onlyDehydrated = true)`, the same entry as the long Action Key press. The
 daemon restores its self registration, whitelist, visibility and launches Main; it does not run a
-separate Companion hydration implementation. Once Main is launched, the bridge retargets to user 0,
-Main replaces the Companion session, and Main's normal hydration handshake restores the managed
-packages and completes hydration. The Companion UI observes only read-only hydration status.
+separate Companion hydration implementation. Main joins as its own concurrent session and runs its
+normal hydration handshake to restore managed packages and complete hydration. Companion keeps its
+read-only hydration view while Main is active.
 
 The uid-1000 daemon uses the package binder supplied by Companion, with target user 0 explicitly.
 The installer's `install_whitelist` write is unchanged.

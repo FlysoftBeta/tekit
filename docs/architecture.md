@@ -46,8 +46,10 @@ exits; it takes the instance when the holder is older or reports no version.
    daemon keeps the launcher's lifetime.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
-   primitives, register handlers, start the bridge attach loop and enter `SERVING`. A `hydrate`
-   start enters `DEHYDRATED` and targets the Companion user's provider.
+   primitives, register handlers, start the Main bridge and the Companion bridge (when the named
+   profile exists) and enter `SERVING`. A `hydrate` start waits for Companion's state; the daemon
+   classifies the new process as `DEHYDRATED` or `HYDRATED` from Main's visibility when Companion
+   attaches.
 6. On every Main attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
    Companion attaches are never boot coordinators.
@@ -240,30 +242,31 @@ resets the App policy, and then:
 3. Removes the helper rows and install-whitelist entries of the requested packages. `app.tekit`'s
    self row and whitelist entry remain.
 4. Deletes the `APP_INFO` rows of the requested packages it hid and refreshes mdmservice. The
-   daemon stays alive in `DEHYDRATED` with Ensure stopped and retargets its bridge to the
-   Companion user. Rows of packages that stayed visible remain in the provider.
+   daemon stays alive in `DEHYDRATED` with Ensure stopped. Rows of packages that stayed visible
+   remain in the provider.
 
 MDM ignores hidden packages, so a hidden package can lose its row without being uninstalled. A
 package that stayed visible keeps its row, and with it a disguise target the App can still use. The
 App's normal app list and configuration remain the source of truth; the App rebuilds its owned rows
 from its own state and the installed packages during hydration.
 
-The daemon keeps the package binder from the current AppSession. After dehydrate that session is
-Companion's; after a cold manual start Companion attaches before the trigger. A hydrate request
+The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
+binder is available whether or not Main is still running. A hydrate request
 writes tekit's retained self row and whitelist, refreshes MDM, unhides Main in user 0 and launches
-it; the daemon enters `HYDRATING`. The bridge then targets user 0. Main attaches, pushes its normal
-policy, restores its owned MDM rows and submits the package list to the same daemon in
+it; the daemon enters `HYDRATING`. Main attaches on the Main bridge, pushes its normal policy,
+restores its owned MDM rows and submits the package list to the same daemon in
 `system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package
 visibility, and completes hydration and resumes Ensure when all items succeed. Main clears its
 suspension after completion is confirmed. The two-step `system.hydrateApps` and
 `system.hydrateComplete` contract serves peers without `system.hydrateApply`.
 
 Companion and the long Action Key call the same `Hydration.requestHydrate(onlyDehydrated = true)`.
-Companion's only RPC is `system.hydrateMain`; Action Key is the in-daemon variant. When no daemon
-survives, `CompanionActivity` opens the engineering mode and the user manually runs its generated
-`DaemonMain hydrate --companion-user <id>` script. That process waits in `DEHYDRATED` for the
-Companion AppSession; no helper unhides tekit or starts the daemon automatically. A repeated
-request while `HYDRATING` is idempotent.
+Companion's only state-changing RPC is `system.hydrateMain`; Action Key is the in-daemon variant.
+`CompanionActivity` reads `system.hydration` to show that action only in `DEHYDRATED`. When no
+daemon survives, it opens the engineering mode and the user manually runs its generated
+`DaemonMain hydrate --companion-user <id>` script. That process waits for the Companion AppSession
+and classifies the state from Main's visibility; no helper unhides tekit or starts the daemon
+automatically. A repeated request while `HYDRATING` is idempotent.
 
 ### Action Key
 

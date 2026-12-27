@@ -31,6 +31,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var pendingHydrate = false
     private var job: Job? = null
     private var closed = false
+    private var companionEntryPending = false
 
     /** Records the request and schedules work. The Action Key toggles only from DEHYDRATED. */
     fun requestHydrate(onlyDehydrated: Boolean = false): HydrateAck = synchronized(guard) {
@@ -70,8 +71,17 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     fun awaitCompanionHydration() {
         synchronized(guard) {
             if (closed) return
+            companionEntryPending = true
+        }
+    }
+
+    /** A cold daemon classifies the actual Main visibility when Companion first attaches. */
+    fun reconcileCompanionEntry(mainHidden: Boolean?) {
+        synchronized(guard) {
+            if (closed || !companionEntryPending) return
+            companionEntryPending = false
             if (state == HydrationState.HYDRATED) {
-                state = HydrationState.DEHYDRATED
+                state = if (mainHidden == false) HydrationState.HYDRATED else HydrationState.DEHYDRATED
             }
         }
     }
@@ -118,6 +128,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val running = synchronized(guard) {
             closed = true
             pendingHydrate = false
+            companionEntryPending = false
             val current = job
             job = null
             current
@@ -145,7 +156,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                 aborted = true
                 null
             } else {
-                val hasBinder = runtime.retainedPackages() != null
+                val hasBinder = runtime.hydrationPackages() != null
                 when {
                     hasBinder -> restoreTekit()
                     else -> "there is no retained package service binder to hydrate tekit"
@@ -176,7 +187,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
      * released so the App's hydration handshake is not blocked by the launch.
      */
     private fun restoreTekit(): String? {
-        val packages = runtime.retainedPackages()
+        val packages = runtime.hydrationPackages()
             ?: return "there is no retained package service binder to hydrate tekit"
         val selfRow = runtime.selfRow
             ?: runtime.mdmCatalog.queryByPackage(Endpoints.APP_PACKAGE)?.also { runtime.selfRow = it }
@@ -212,7 +223,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
 
     private fun launchApp(): String? = try {
         startActivityWithAm(APP_MAIN_COMPONENT)
-        runtime.bridge.setTargetUser(Endpoints.USER_ID)
         Log.i(TAG, "launched ${Endpoints.APP_PACKAGE} to continue hydration")
         null
     } catch (failure: Exception) {

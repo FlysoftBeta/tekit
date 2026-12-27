@@ -43,6 +43,7 @@ internal class AppBridge(
     private val providers: ProviderClient,
     private val daemon: IBinder,
     private val scope: CoroutineScope,
+    private val targetUserId: Int,
     private val onAttached: (AppSession) -> Unit,
     private val onDetached: () -> Unit,
 ) {
@@ -61,18 +62,6 @@ internal class AppBridge(
 
     @Volatile
     private var current: Attachment? = null
-
-    @Volatile
-    private var targetUserId: Int = Endpoints.USER_ID
-
-    /** Chooses which Android user's exported provider receives this daemon's binder. */
-    fun setTargetUser(userId: Int) {
-        if (userId < 0) return
-        if (targetUserId == userId) return
-        targetUserId = userId
-        Log.i(TAG, "bridge target user changed to $userId")
-        reattach()
-    }
 
     fun requestActionKeyDehydrate() {
         val attachment = current ?: return

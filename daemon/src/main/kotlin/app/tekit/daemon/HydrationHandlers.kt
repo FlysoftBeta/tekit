@@ -26,8 +26,8 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
 
     /** Companion only starts the same daemon-owned hydrate job as a long Action Key press. */
     private fun hydrateFromCompanion() {
-        val session = requireAttached()
-        if (session.role != AppRole.COMPANION) {
+        val session = runtime.companionSession
+        if (session == null || session.role != AppRole.COMPANION) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "hydrateMain requires the Companion role")
         }
         when (runtime.hydration.state) {

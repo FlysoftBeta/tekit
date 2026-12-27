@@ -349,8 +349,9 @@ user 0 only; removes the helper policy rows and install-whitelist entries of the
 and refreshes mdmservice; deletes their `APP_INFO` catalogue rows and refreshes mdmservice.
 `app.tekit`'s self row and whitelist entry remain for the visible Companion and for cold recovery.
 A package whose hide fails keeps its row, and rows of packages that stayed visible remain in the
-provider. The daemon stays alive in `DEHYDRATED`, Ensure stays stopped, and the bridge retargets to
-the Companion user id supplied by Main.
+provider. The daemon stays alive in `DEHYDRATED` and Ensure stays stopped. Its Companion bridge is
+attached independently of Main's bridge, so Companion sees the state both before and after
+dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
 hydrate can refresh MDM, unhide Main in user 0 and launch it. The retained binder is replaced by a
@@ -380,10 +381,11 @@ keeps the daemon reported as hydrating and retries the normal handshake without 
 connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing handshake.
 
 When no daemon exists, `CompanionActivity` opens the engineering mode and the user runs its
-generated `DaemonMain hydrate --companion-user <id>` script as uid 1000. The new process enters
-`DEHYDRATED`, targets that user's provider and waits for Companion's AppSession; the Activity then
-calls `system.hydrateMain`. After Main is launched, the bridge targets user 0 and Main's normal
-handshake completes hydration. A repeated Companion request while `HYDRATING` is idempotent.
+generated `DaemonMain hydrate --companion-user <id>` script as uid 1000. The new process waits for
+Companion's AppSession and classifies itself from Main's visibility in user 0. The Activity shows
+the hydration button only in `DEHYDRATED`; pressing it calls `system.hydrateMain`. Main attaches on
+its separate bridge and performs the normal hydration handshake. A repeated Companion request
+while `HYDRATING` is idempotent.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
 `mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),

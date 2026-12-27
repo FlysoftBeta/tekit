@@ -57,13 +57,18 @@ internal enum class StartMode {
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
  * package services, the lifecycle, the RPC surface and the App bridge.
  *
- * The runtime publishes at most one [session]. [onAppAttached] replaces it and builds the package
- * wrappers; [onAppDetached] withdraws it, so [DaemonServer] refuses calls from a dead App process.
- * [lastError] is the most recent unexpected handler failure and is reported by `system.status`.
+ * Main owns [session] and [packages]; Companion has an independent [companionSession] attached
+ * through its own bridge. The two roles never replace each other. [DaemonServer] routes calls by
+ * caller UID, and [lastError] is the most recent unexpected handler failure for `system.status`.
  */
 internal class DaemonRuntime {
     @Volatile
     var session: AppSession? = null
+        private set
+
+    /** Companion's independent AppSession; it never replaces the Main session. */
+    @Volatile
+    var companionSession: AppSession? = null
         private set
 
     @Volatile
@@ -159,6 +164,9 @@ internal class DaemonRuntime {
     lateinit var bridge: AppBridge
         private set
 
+    var companionBridge: AppBridge? = null
+        private set
+
     lateinit var scope: CoroutineScope
         private set
 
@@ -170,7 +178,7 @@ internal class DaemonRuntime {
     /** Set by [takeOver] when the App process has to be rebuilt after the holder has left. */
     private var rebuildAppProcess = false
 
-    /** Completed when the first [session] is published. */
+    /** Completed when the first Main or Companion session is published. */
     private val firstSession = Job()
 
     private lateinit var bootCoordinator: BootCoordinator
@@ -221,6 +229,7 @@ internal class DaemonRuntime {
             tasks,
             logStreams,
             { session },
+            { companionSession },
             firstSession,
             exclusive = { method ->
                 lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
@@ -241,12 +250,31 @@ internal class DaemonRuntime {
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
-        bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
+        bridge = AppBridge(
+            providers,
+            server.asBinder(),
+            scope,
+            Endpoints.USER_ID,
+            ::onAppAttached,
+            ::onAppDetached,
+        )
+        val companionUser = companionUserId ?: CompanionProfile.ownedUserId(system)
+        if (companionUser != null && companionUser != Endpoints.USER_ID) {
+            companionBridge = AppBridge(
+                providers,
+                server.asBinder(),
+                scope,
+                companionUser,
+                ::onCompanionAttached,
+                ::onCompanionDetached,
+            )
+        }
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         val actionKey = ActionKey(this)
         lifecycle.onExit("Action Key") { actionKey.close() }
         lifecycle.onExit("App bridge") { bridge.stop() }
+        lifecycle.onExit("Companion bridge") { companionBridge?.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
         lifecycle.onExit("hydration") { hydration.close() }
@@ -262,13 +290,11 @@ internal class DaemonRuntime {
         if (mode == StartMode.HYDRATE) {
             hydration.awaitCompanionHydration()
         }
-        if (companionUserId != null) {
-            bridge.setTargetUser(companionUserId)
-        }
         if (rebuildAppProcess) {
             rebuildAppProcess()
         }
         bridge.start()
+        companionBridge?.start()
         actionKey.start()
         Log.i(
             TAG,
@@ -346,6 +372,7 @@ internal class DaemonRuntime {
         if (this::bridge.isInitialized) {
             bridge.stop()
         }
+        companionBridge?.stop()
         ensureEngine?.stop()
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
@@ -483,6 +510,42 @@ internal class DaemonRuntime {
         session = null
         packages = null
         installer = null
+    }
+
+    private fun onCompanionAttached(session: AppSession) {
+        companionSession = session
+        firstSession.complete()
+        val mainHidden = try {
+            Packages(session.packageManager).isApplicationHidden(Endpoints.APP_PACKAGE)
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not read Main visibility for hydration state: ${failure.describe()}", failure)
+            null
+        }
+        hydration.reconcileCompanionEntry(mainHidden)
+        Log.i(
+            TAG,
+            "Companion ${session.packageName} ${session.versionName} attached " +
+                "as uid ${session.appUid} user ${session.userId}; Main hidden=$mainHidden",
+        )
+    }
+
+    private fun onCompanionDetached() {
+        if (companionSession != null) {
+            Log.i(TAG, "the Companion session is gone")
+        }
+        companionSession = null
+    }
+
+    /**
+     * Package service for the hydrate job: Companion supplies it while Main is dehydrated; once
+     * Main is attached it supplies the normal operations. The retained binder is the Action Key
+     * fallback when no live session exists.
+     */
+    fun hydrationPackages(): Packages? {
+        val manager = companionSession?.packageManager
+            ?: session?.packageManager
+            ?: retainedPackageManager
+        return manager?.let(::Packages)
     }
 
     private fun serveLock(lock: DaemonLock) {

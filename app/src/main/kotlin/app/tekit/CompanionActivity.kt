@@ -1,39 +1,69 @@
 package app.tekit
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
-import android.os.IBinder
-import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import app.tekit.bridge.IDaemonService
 import app.tekit.companion.CompanionCommand
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.ui.TekitTheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+private data class CompanionState(
+    val initialized: Boolean = false,
+    val daemonConnected: Boolean = false,
+    val hydration: HydrationState? = null,
+    val busy: Boolean = false,
+    val error: String? = null,
+    val command: String? = null,
+)
 
 /**
- * The manual recovery surface of the App's Companion role in its managed profile. It never drives
- * accessibility: the user opens the vendor engineering-mode page and runs the generated script.
+ * Compose recovery surface of the Companion role in its managed profile. The daemon exposes a
+ * second AppSession to this Role even while Main is running, so the page can show the real
+ * hydration state and only the action that state allows.
  */
 class CompanionActivity : ComponentActivity() {
-    private lateinit var status: TextView
-    private var command: String = ""
-    private var requested: IBinder? = null
+    private val state = MutableStateFlow(CompanionState())
+    private var daemon: IDaemonService? = null
+    private var observation: Job? = null
 
     private val listener = DaemonRegistry.Listener { daemon ->
-        runOnUiThread { onDaemon(daemon) }
+        runOnUiThread { onDaemonChanged(daemon) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,29 +72,16 @@ class CompanionActivity : ComponentActivity() {
             finish()
             return
         }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(48, 64, 48, 32)
+        setContent {
+            TekitTheme {
+                val current by state.collectAsStateWithLifecycle()
+                CompanionScreen(
+                    state = current,
+                    onHydrate = ::requestHydrate,
+                    onEngineeringMode = ::openEngineeringMode,
+                )
+            }
         }
-        root.addView(TextView(this).apply {
-            text = "tekit Companion"
-            textSize = 26f
-        })
-        status = TextView(this).apply {
-            text = "正在查找 daemon…"
-            textSize = 17f
-            setPadding(0, 32, 0, 32)
-        }
-        root.addView(status)
-        root.addView(Button(this).apply {
-            text = "打开工程模式激活"
-            setOnClickListener { openEngineeringMode() }
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        setContentView(root)
     }
 
     override fun onStart() {
@@ -74,124 +91,171 @@ class CompanionActivity : ComponentActivity() {
 
     override fun onStop() {
         DaemonRegistry.removeListener(listener)
+        observation?.cancel()
+        observation = null
         super.onStop()
     }
 
-    private fun onDaemon(daemon: app.tekit.bridge.IDaemonService?) {
+    private fun onDaemonChanged(daemon: IDaemonService?) {
+        if (!AppIdentity.isCompanion(this)) return
+        this.daemon = daemon
+        observation?.cancel()
+        observation = null
         if (daemon == null) {
-            if (requested != null) {
-                requested = null
-                status.text = "daemon 已断开，请重新打开工程模式激活。"
-            } else if (status.text == "正在查找 daemon…") {
-                status.text = "未检测到 daemon。请打开工程模式并手动执行命令。"
+            state.update {
+                it.copy(
+                    initialized = true,
+                    daemonConnected = false,
+                    hydration = null,
+                    busy = false,
+                )
             }
             return
         }
-        val binder = daemon.asBinder()
-        if (requested == binder) return
-        requested = binder
-        status.text = "daemon 已连接，正在开始恢复…"
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                DaemonClient().call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
-                runOnUiThread {
-                    if (requested == binder) status.text = "恢复已开始，等待 Main 接管 daemon…"
-                }
-                observeHydration(daemon)
-            } catch (failure: RpcException) {
-                runOnUiThread {
-                    if (requested == binder) {
-                        requested = null
-                        status.text = "无法开始恢复：${failure.describe()}"
-                    }
-                }
-            } catch (failure: RuntimeException) {
-                runOnUiThread {
-                    if (requested == binder) {
-                        requested = null
-                        status.text = "无法开始恢复：${failure.describe()}"
-                    }
-                }
-            }
+        state.update {
+            it.copy(
+                initialized = true,
+                daemonConnected = true,
+                hydration = null,
+                error = null,
+                command = null,
+            )
+        }
+        observation = lifecycleScope.launch {
+            observeHydration(daemon)
         }
     }
 
-    private suspend fun observeHydration(daemon: app.tekit.bridge.IDaemonService) {
+    private suspend fun observeHydration(daemon: IDaemonService) {
         val binder = daemon.asBinder()
-        while (lifecycleScope.isActive && requested == binder) {
-            delay(1_000)
-            val hydrated = try {
+        while (lifecycleScope.isActive) {
+            val status = try {
                 DaemonClient().call(Methods.SystemHydration, Unit, expectedDaemon = daemon)
             } catch (failure: RpcException) {
-                if (failure.code == ErrorCode.PERMISSION_DENIED ||
-                    failure.code == ErrorCode.DISCONNECTED
+                if (failure.code == app.tekit.protocol.ErrorCode.DISCONNECTED ||
+                    failure.code == app.tekit.protocol.ErrorCode.PERMISSION_DENIED
                 ) {
-                    runOnUiThread {
-                        if (requested == binder) {
-                            requested = null
-                            status.text = "Main 已接管 daemon，恢复流程由 daemon 接续完成。"
-                        }
-                    }
                     return
                 }
+                delay(1_000)
                 continue
             } catch (_: RuntimeException) {
+                delay(1_000)
                 continue
             }
-            if (hydrated.state.name == "DEHYDRATED") {
-                runOnUiThread {
-                    if (requested == binder) {
-                        status.text = "上次恢复没有完成，正在重试…"
-                    }
-                }
-                delay(1_500)
-                try {
-                    if (requested == binder) {
-                        DaemonClient().call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
-                    }
-                } catch (failure: RpcException) {
-                    if (failure.code == ErrorCode.DISCONNECTED) return
-                } catch (_: RuntimeException) {
-                    // The status call on the next iteration reports a released session.
-                }
-                continue
-            }
-            runOnUiThread {
-                if (requested == binder) {
-                    status.text = when (hydrated.state.name) {
-                        "HYDRATED" -> "恢复完成。"
-                        "HYDRATING" -> "正在恢复 Main…"
-                        else -> "等待 daemon 完成恢复…"
-                    }
+            withContext(Dispatchers.Main.immediate) {
+                if (this@CompanionActivity.daemon?.asBinder() != binder) return@withContext
+                state.update {
+                    it.copy(
+                        daemonConnected = true,
+                        hydration = status.state,
+                        initialized = true,
+                    )
                 }
             }
+            delay(1_000)
+        }
+    }
+
+    private fun requestHydrate() {
+        val daemon = daemon ?: return
+        if (state.value.busy || state.value.hydration != HydrationState.DEHYDRATED) return
+        state.update { it.copy(busy = true, error = null) }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val error = try {
+                DaemonClient().call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
+                null
+            } catch (failure: RpcException) {
+                "无法开始复水：${failure.describe()}"
+            } catch (failure: RuntimeException) {
+                "无法开始复水：${failure.describe()}"
+            }
+            state.update { it.copy(busy = false, error = error) }
         }
     }
 
     private fun openEngineeringMode() {
         val directory = getExternalFilesDir(null)
         if (directory == null) {
-            status.text = "无法取得外部文件目录。"
+            state.update { it.copy(error = "无法取得外部文件目录。") }
             return
         }
         val file = File(directory, CompanionCommand.SCRIPT_NAME)
-        try {
-            val sourceDir = applicationInfo.sourceDir
-            file.writeText(CompanionCommand.script(sourceDir, AppIdentity.currentUserId()))
+        val command = try {
+            file.writeText(CompanionCommand.script(applicationInfo.sourceDir, AppIdentity.currentUserId()))
             file.setReadable(true, false)
-            command = CompanionCommand.command(file.absolutePath)
+            CompanionCommand.command(file.absolutePath)
         } catch (failure: RuntimeException) {
-            status.text = "无法生成恢复脚本：${failure.describe()}"
+            state.update { it.copy(error = "无法生成恢复脚本：${failure.describe()}") }
             return
         }
-        status.text = "请在工程模式的 Adb shell 中手动执行：\n$command\n\n执行后返回本页等待 daemon 连接。"
-        val intent = Intent().setComponent(
-            ComponentName(Endpoints.ENGINEER_MODE_PACKAGE, Endpoints.ENGINEER_MODE_ACTIVITY),
-        )
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("tekit Companion", command))
+        state.update { it.copy(command = command, error = null) }
         try {
-            startActivity(intent)
+            startActivity(
+                Intent().setComponent(
+                    ComponentName(Endpoints.ENGINEER_MODE_PACKAGE, Endpoints.ENGINEER_MODE_ACTIVITY),
+                ),
+            )
         } catch (failure: RuntimeException) {
-            status.text = "无法打开工程模式：${failure.describe()}"
+            state.update { it.copy(error = "无法打开工程模式：${failure.describe()}") }
+        }
+    }
+}
+
+@Composable
+private fun CompanionScreen(
+    state: CompanionState,
+    onHydrate: () -> Unit,
+    onEngineeringMode: () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Text("tekit Companion", style = MaterialTheme.typography.headlineMedium)
+            val (headline, detail) = when {
+                !state.initialized -> "正在查找 daemon…" to "读取当前运行状态"
+                !state.daemonConnected -> "未检测到 daemon" to "打开工程模式并手动执行启动命令"
+                state.hydration == null -> "daemon 已连接" to "正在读取 hydrate 状态…"
+                state.hydration == HydrationState.HYDRATED ->
+                    "tekit 已复水" to "Main 正在运行，无需恢复。"
+                state.hydration == HydrationState.DEHYDRATED ->
+                    "tekit 已脱水" to "点击下方按钮开始复水。"
+                state.hydration == HydrationState.HYDRATING ->
+                    "正在复水…" to "等待 daemon 恢复 Main。"
+                else -> "正在脱水…" to "等待当前操作完成。"
+            }
+            Text(headline, style = MaterialTheme.typography.titleLarge)
+            Text(detail, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            if (state.daemonConnected && state.hydration == HydrationState.DEHYDRATED) {
+                Button(
+                    onClick = onHydrate,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.busy) "正在开始…" else "开始复水")
+                }
+            }
+            if (state.initialized && !state.daemonConnected) {
+                Button(onClick = onEngineeringMode, modifier = Modifier.fillMaxWidth()) {
+                    Text("打开工程模式激活")
+                }
+            }
+            state.command?.let { command ->
+                Text(
+                    text = "已复制启动命令。请在工程模式的 Adb shell 中手动执行：\n$command",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.error?.let { error ->
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }

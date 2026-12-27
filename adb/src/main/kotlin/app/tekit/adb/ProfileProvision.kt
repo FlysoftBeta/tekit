@@ -3,6 +3,7 @@ package app.tekit.adb
 import android.content.Context
 import android.content.pm.IPackageManager
 import android.content.pm.PackageManager
+import android.app.IActivityManager
 import android.os.Build
 import android.os.Looper
 import android.os.ServiceManager
@@ -69,6 +70,7 @@ internal object ManagedProfileProvisioner {
         val userId = intField(profile, "id")
         if (userId <= 0) throw BootstrapFailure("the Companion profile has invalid user id $userId")
         installExisting(userId)
+        startUser(userId)
         Log.i(TAG, "Companion profile user $userId is ready")
         return userId
     }
@@ -192,6 +194,21 @@ internal object ManagedProfileProvisioner {
             )
         }
         Log.i(TAG, "installed existing ${Endpoints.APP_PACKAGE} in user $userId")
+    }
+
+    private fun startUser(userId: Int) {
+        val activityManager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+            ?: throw BootstrapFailure("the activity service is unavailable")
+        try {
+            if (!activityManager.startUserInBackground(userId)) {
+                throw BootstrapFailure("Android refused to start Companion user $userId")
+            }
+        } catch (failure: BootstrapFailure) {
+            throw failure
+        } catch (failure: Exception) {
+            throw BootstrapFailure("could not start Companion user $userId: ${failure.describe()}", failure)
+        }
+        Log.i(TAG, "started Companion user $userId in the background")
     }
 
     private fun intField(target: Any, name: String): Int = try {

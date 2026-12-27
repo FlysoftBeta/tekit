@@ -34,6 +34,8 @@ public interface IActivityManager extends IInterface {
 
     boolean removeTask(int taskId) throws RemoteException;
 
+    boolean startUserInBackground(int userId) throws RemoteException;
+
     abstract class Stub extends Binder implements IActivityManager {
         public Stub() {
             throw new RuntimeException("Stub!");

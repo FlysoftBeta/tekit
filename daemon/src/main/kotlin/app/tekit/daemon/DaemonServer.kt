@@ -54,6 +54,7 @@ internal class DaemonServer(
     private val tasks: SystemTasks,
     private val logs: LogStreams,
     private val session: () -> AppSession?,
+    private val companionSession: () -> AppSession?,
     private val firstSession: Job,
     private val exclusive: (String) -> AutoCloseable,
     private val hydration: () -> HydrationState,
@@ -279,7 +280,13 @@ internal class DaemonServer(
     ): Frame {
         withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
         val app = session()
-        if (app == null || app.appUid != callerUid) {
+        val companion = companionSession()
+        val caller = when (callerUid) {
+            app?.appUid -> app
+            companion?.appUid -> companion
+            else -> null
+        }
+        if (caller == null) {
             return Frame.Failure(
                 0,
                 RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
@@ -287,12 +294,12 @@ internal class DaemonServer(
         }
         val name = method?.takeIf { it.isNotBlank() }
             ?: return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the method name is required"))
-        if (!RoleAccess.allows(app.role, name)) {
+        if (!RoleAccess.allows(caller.role, name)) {
             return Frame.Failure(
                 0,
                 RpcError(
                     ErrorCode.PERMISSION_DENIED,
-                    "$name is not available to the ${app.role.name.lowercase()} App role",
+                    "$name is not available to the ${caller.role.name.lowercase()} App role",
                 ),
             )
         }

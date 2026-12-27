@@ -62,8 +62,8 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         } finally {
             runtime.hydration.finishDehydrate()
         }
-        if (mainHidden) {
-            runtime.bridge.setTargetUser(companionUserId)
+        if (!mainHidden) {
+            Log.w(TAG, "Main stays visible because its hide failed; Companion may still trigger retry")
         }
         Log.i(TAG, "dehydrate finished in ${runtime.hydration.state} with ${report.failures.size} failures")
         return DehydrateResult(report.failures)
