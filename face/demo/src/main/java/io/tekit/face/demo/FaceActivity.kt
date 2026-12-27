@@ -48,6 +48,7 @@ class FaceActivity : ComponentActivity() {
     private lateinit var lowAngleButton: Button
     private var engine: FaceEngine? = null
     private var backend = FaceBackend.CPU
+    private var poseAwareMatching = false
     private var session: FaceEngine.Session? = null
     private var activePurpose: FacePurpose? = null
     private var lastCapture = -1L
@@ -77,8 +78,18 @@ class FaceActivity : ComponentActivity() {
             addView(status, LinearLayout.LayoutParams(-1, -2))
             addView(CheckBox(this@FaceActivity).apply {
                 text = "Prefer NNAPI acceleration"
-                setOnCheckedChangeListener { _, enabled -> selectBackend(enabled) }
+                setOnCheckedChangeListener { _, enabled ->
+                    reconfigureInference { backend = if (enabled) FaceBackend.NNAPI else FaceBackend.CPU }
+                }
             })
+            if (debugDiagnostics) {
+                addView(CheckBox(this@FaceActivity).apply {
+                    text = "Try pose-aware matching"
+                    setOnCheckedChangeListener { _, enabled ->
+                        reconfigureInference { poseAwareMatching = enabled }
+                    }
+                })
+            }
             lowAngleButton = action("Add low angle") { start(FacePurpose.LOW_ANGLE_ENROLLMENT) }
             addView(row(action("Enroll owner") { start(FacePurpose.ENROLLMENT) },
                 lowAngleButton,
@@ -107,14 +118,15 @@ class FaceActivity : ComponentActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun selectBackend(enabled: Boolean) {
+    private fun reconfigureInference(update: () -> Unit) {
         worker.execute {
             finishSampling()
             session = null
             engine?.close()
             engine = null
-            backend = if (enabled) FaceBackend.NNAPI else FaceBackend.CPU
-            report("Inference backend changed. Select a session.")
+            update()
+            runOnUiThread { updateLowAngleButton(null) }
+            report("Inference settings changed. Select a session.")
         }
     }
 
@@ -141,7 +153,8 @@ class FaceActivity : ComponentActivity() {
                 lastDiagnosticAt = -1
                 lastDiagnosticState = null
                 if (debugDiagnostics) {
-                    Log.i("TekitFaceDemo", "session=$purpose backend=$backend callerAuthorized=$callerAuthorized")
+                    Log.i("TekitFaceDemo",
+                        "session=$purpose backend=$backend poseAware=$poseAwareMatching callerAuthorized=$callerAuthorized")
                 }
                 report(when (purpose) {
                     FacePurpose.ENROLLMENT -> "Look toward the camera for enrollment"
@@ -177,7 +190,7 @@ class FaceActivity : ComponentActivity() {
     private fun getOrOpenEngine(): FaceEngine = engine ?: FaceEngine(
         this, installModelAssets(),
         FaceSettings(ownerThreshold = 0.74f, nonMatchThreshold = 0.45f, liveThreshold = 0.85f,
-            enrollmentSideThreshold = 0.62f),
+            enrollmentSideThreshold = 0.62f, poseAwareMatching = poseAwareMatching),
         backend,
     ).also { engine = it }
 

@@ -29,7 +29,7 @@ class LowAngleEnrollmentTest {
         capture.observe(box, 4500)
         assertTrue(capture.offer(floatArrayOf(1f, 0f), 4500))
         assertEquals(7, capture.completedTemplates().size)
-        assertTrue(capture.completedTemplates().all { it[0] == 1f })
+        assertTrue(capture.completedTemplates().all { it.embedding[0] == 1f })
     }
 
     @Test

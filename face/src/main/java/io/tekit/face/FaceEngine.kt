@@ -16,6 +16,7 @@ data class FaceSettings(
     val proximity: ProximitySettings = ProximitySettings(),
     val enrollmentSideThreshold: Float = ownerThreshold,
     val theftNonMatchThreshold: Float = minOf(nonMatchThreshold, 0.30f),
+    val poseAwareMatching: Boolean = false,
 ) {
     init {
         require(ownerThreshold in 0f..1f && nonMatchThreshold in 0f..<ownerThreshold)
@@ -66,7 +67,7 @@ class FaceEngine(
         val live = if (crop != null) models.liveProbability(frame, face) else null
         val embedding = crop?.let(models::embed)
         val (score, poseReferenceScore) = try {
-            val ownerScore = embedding?.let { sample -> templates.maxOfOrNull { similarity(sample, it) } }
+            val ownerScore = embedding?.let { PoseMatcher.maximum(it, templates) }
             val referenceScore = embedding?.let { sample -> sampleReference?.let { similarity(sample, it) } }
             if (embedding != null && sampleReference == null && eligible.isNotEmpty() &&
                 live != null && live >= settings.liveThreshold
@@ -121,8 +122,8 @@ class FaceEngine(
         invalidateSession()
         store.clear()
         lowAngleStore.clear()
-        templates.forEach { it.fill(0f) }
-        lowAngleTemplates.forEach { it.fill(0f) }
+        templates.forEach { it.embedding.fill(0f) }
+        lowAngleTemplates.forEach { it.embedding.fill(0f) }
         templates = emptyList()
         lowAngleTemplates = emptyList()
     }
@@ -136,8 +137,8 @@ class FaceEngine(
         closed = true
         invalidateSession()
         clearSampleReference()
-        templates.forEach { it.fill(0f) }
-        lowAngleTemplates.forEach { it.fill(0f) }
+        templates.forEach { it.embedding.fill(0f) }
+        lowAngleTemplates.forEach { it.embedding.fill(0f) }
         templates = emptyList()
         lowAngleTemplates = emptyList()
         models.close()
@@ -256,9 +257,16 @@ class FaceEngine(
             if (live < settings.liveThreshold) return FaceResult.PRESENTATION_REJECTED
             val embedding = models.embed(crop) ?: return FaceResult.INSUFFICIENT_EVIDENCE
             val scores = try {
+                val pose = face.pose()
+                fun match(bank: List<FaceTemplate>): Float? =
+                    if (settings.poseAwareMatching && allowSupplemental && !theftRisk) {
+                        PoseMatcher.sideAugmented(embedding, pose, bank)
+                    } else {
+                        PoseMatcher.maximum(embedding, bank)
+                    }
                 VerificationMetrics(
-                    strict?.let { templates.maxOf { template -> similarity(embedding, template) } },
-                    if (useLowAngle) lowAngleTemplates.maxOf { similarity(embedding, it) } else null,
+                    strict?.let { match(templates) },
+                    if (useLowAngle) match(lowAngleTemplates) else null,
                     live,
                 )
             } finally {
@@ -303,7 +311,7 @@ class FaceEngine(
                 return FaceResult.PRESENTATION_REJECTED
             }
             val embedding = models.embed(crop) ?: return FaceResult.INSUFFICIENT_EVIDENCE
-            if (!samples.offer(embedding, time)) return FaceResult.ENROLLING
+            if (!samples.offer(embedding, time, face.pose())) return FaceResult.ENROLLING
             val newTemplates = samples.completedTemplates()
             try {
                 lowAngleStore.save(newTemplates, store.binding())
@@ -311,7 +319,7 @@ class FaceEngine(
                 samples.reset()
                 throw failure
             }
-            lowAngleTemplates.forEach { it.fill(0f) }
+            lowAngleTemplates.forEach { it.embedding.fill(0f) }
             lowAngleTemplates = newTemplates
             completedLowAngleProgress = samples.progress
             samples.releaseTemplates()
@@ -356,7 +364,7 @@ class FaceEngine(
                 samples.report(EnrollmentStep.LOW_QUALITY)
                 return FaceResult.INSUFFICIENT_EVIDENCE
             }
-            when (samples.offer(embedding, time)) {
+            when (samples.offer(embedding, time, face.pose())) {
                 EnrollmentStep.SAMPLE_NOT_MATCHED -> return FaceResult.INSUFFICIENT_EVIDENCE
                 EnrollmentStep.COMPLETE -> Unit
                 else -> return FaceResult.ENROLLING
@@ -368,9 +376,9 @@ class FaceEngine(
                 samples.discard()
                 throw failure
             }
-            templates.forEach { it.fill(0f) }
+            templates.forEach { it.embedding.fill(0f) }
             templates = newTemplates
-            lowAngleTemplates.forEach { it.fill(0f) }
+            lowAngleTemplates.forEach { it.embedding.fill(0f) }
             lowAngleTemplates = emptyList()
             samples.releaseTemplates()
             terminal = FaceResult.ENROLLED

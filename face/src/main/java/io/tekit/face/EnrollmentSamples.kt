@@ -29,7 +29,7 @@ internal class EnrollmentSamples(
     private val matchThreshold: Float,
     private val sideThreshold: Float,
 ) {
-    private val samples = mutableListOf<FloatArray>()
+    private val samples = mutableListOf<FaceTemplate>()
     private var lastSampleAt = -1L
     private var previousBox: FaceBox? = null
     private var reconnecting = false
@@ -79,11 +79,11 @@ internal class EnrollmentSamples(
         this.step = step
     }
 
-    fun offer(embedding: FloatArray, time: Long): EnrollmentStep {
+    fun offer(embedding: FloatArray, time: Long, pose: FacePose? = null): EnrollmentStep {
         val frontal = reconnecting || samples.size < FRONT_COUNT
         val anchors = samples.take(FRONT_COUNT)
         val threshold = if (frontal) matchThreshold else sideThreshold
-        val matches = anchors.count { similarity(embedding, it) >= threshold }
+        val matches = anchors.count { similarity(embedding, it.embedding) >= threshold }
         if (matches < minOf(anchors.size, 2)) {
             embedding.fill(0f)
             report(EnrollmentStep.SAMPLE_NOT_MATCHED)
@@ -92,14 +92,14 @@ internal class EnrollmentSamples(
             reconnecting = false
             report(EnrollmentStep.FOLLOW_GUIDE)
         } else {
-            samples += embedding
+            samples += FaceTemplate(embedding, pose)
             lastSampleAt = time
             report(if (samples.size == SAMPLE_COUNT) EnrollmentStep.COMPLETE else EnrollmentStep.SAMPLE_ACCEPTED)
         }
         return step
     }
 
-    fun completedTemplates(): List<FloatArray> {
+    fun completedTemplates(): List<FaceTemplate> {
         check(step == EnrollmentStep.COMPLETE)
         return samples.toList()
     }
@@ -107,7 +107,7 @@ internal class EnrollmentSamples(
     fun releaseTemplates() = samples.clear()
 
     fun discard() {
-        samples.forEach { it.fill(0f) }
+        samples.forEach { it.embedding.fill(0f) }
         samples.clear()
         lastSampleAt = -1L
         previousBox = null

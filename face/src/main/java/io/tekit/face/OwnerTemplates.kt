@@ -5,9 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import io.tekit.face.EnrollmentSamples.Companion.SAMPLE_COUNT
-import java.io.DataInputStream
 import java.io.FileNotFoundException
-import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -24,7 +22,7 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
 
     fun binding(): ByteArray = MessageDigest.getInstance("SHA-256").digest(file.readFully())
 
-    fun load(binding: ByteArray = byteArrayOf()): List<FloatArray> {
+    fun load(binding: ByteArray = byteArrayOf()): List<FaceTemplate> {
         require(lowAngle == binding.isNotEmpty())
         val encrypted = try {
             file.readFully()
@@ -34,8 +32,7 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
         if (!encrypted.copyOf(binding.size).contentEquals(binding)) return emptyList()
         val headerSize = binding.size + IV_LENGTH
         val payloadBytes = encrypted.size - headerSize - 16
-        val count = payloadBytes / EMBEDDING_BYTES
-        check(payloadBytes % EMBEDDING_BYTES == 0 && validCount(count)) { "Invalid owner template file" }
+        check(TemplatePayload.plausibleLength(payloadBytes, allowedCounts)) { "Invalid owner template file" }
         val key = keyStore.getKey(keyAlias, null) as? SecretKey
             ?: error("Owner template key is unavailable")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -43,20 +40,15 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
         if (binding.isNotEmpty()) cipher.updateAAD(binding)
         val plaintext = cipher.doFinal(encrypted, headerSize, encrypted.size - headerSize)
         try {
-            return DataInputStream(plaintext.inputStream()).use { input ->
-                List(count) {
-                    unitEmbedding(FloatArray(128) { input.readFloat() })
-                        ?: error("Invalid owner embedding")
-                }
-            }
+            return TemplatePayload.decode(plaintext, allowedCounts)
         } finally {
             plaintext.fill(0)
         }
     }
 
-    fun save(templates: List<FloatArray>, binding: ByteArray = byteArrayOf()) {
+    fun save(templates: List<FaceTemplate>, binding: ByteArray = byteArrayOf()) {
         require(lowAngle == binding.isNotEmpty())
-        require(validCount(templates.size) && templates.all { it.size == 128 })
+        require(templates.size in allowedCounts)
         val key = keyStore.getKey(keyAlias, null) as? SecretKey ?: createKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -65,9 +57,7 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
         try {
             stream.write(binding)
             stream.write(cipher.iv)
-            val plaintext = ByteBuffer.allocate(templates.size * EMBEDDING_BYTES).apply {
-                templates.forEach { embedding -> embedding.forEach { putFloat(it) } }
-            }.array()
+            val plaintext = TemplatePayload.encode(templates)
             try {
                 stream.write(cipher.doFinal(plaintext))
             } finally {
@@ -85,8 +75,11 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
         keyStore.deleteEntry(keyAlias)
     }
 
-    private fun validCount(count: Int) =
-        if (lowAngle) count in LowAngleEnrollment.MIN_TEMPLATES..LowAngleEnrollment.MAX_TEMPLATES else count == SAMPLE_COUNT
+    private val allowedCounts = if (lowAngle) {
+        LowAngleEnrollment.MIN_TEMPLATES..LowAngleEnrollment.MAX_TEMPLATES
+    } else {
+        SAMPLE_COUNT..SAMPLE_COUNT
+    }
 
     private fun createKey(): SecretKey =
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -100,7 +93,6 @@ internal class OwnerTemplates(context: Context, private val lowAngle: Boolean = 
     companion object {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
-        private const val EMBEDDING_BYTES = 128 * Float.SIZE_BYTES
         private const val KEY_ALIAS = "tekit.face.qualcomm-mobile-facenet.v0.70.0.align-v1"
     }
 }

@@ -49,6 +49,10 @@ $env:TEKIT_FACE_LFW = (Resolve-Path develop/tmp/face-lfw).Path
 
 The benchmark reports detector and crop coverage and threshold results on scorable pairs. Set `TEKIT_FACE_LFW_PAIRS_PER_CLASS` to limit each pair class for a smoke run. LFW provides identity labels for still images. It supplies no presentation-attack labels, camera motion sequences, or measured yaw.
 
+The optional multi-template benchmark uses the same LFW image directory. It deterministically selects 14 images per identity, builds a five-template enrollment from the first eight, and scores the final six against their own enrollment and every other enrollment. Run `testDebugUnitTest --tests io.tekit.face.LfwPoseBenchmarkTest --rerun-tasks --info` with the same environment. The development cohort uses the first 72 eligible identities in a seeded ordering and writes `pose-comparisons.csv`. Set `TEKIT_FACE_LFW_POSE_COHORT=held-out` to evaluate the remaining identities and write `pose-comparisons-held-out.csv`. These are image comparisons within LFW.
+
+The debug demo's **Try pose-aware matching** option retains the maximum individual match score. For side views with a nearby group of pose-tagged templates, it also checks a normalized average of corroborating embeddings. New enrollments save pose hints alongside each encrypted embedding. Legacy templates remain usable through individual matching. The demo retains the same unlock threshold in both modes.
+
 ## Camera metrics
 
 **Add low angle** verifies the owner against the original templates twice, then guides a continuous turn to a low camera angle. Tap **Capture this angle** to collect at least eight live frames and save a consistent set of five to eight embeddings in the app's encrypted, no-backup storage. Those embeddings are separate from the original enrollment and bound to its current version. Unlock applies the same owner threshold to eligible supplemental and original templates. Replacing the original enrollment invalidates its supplemental set.

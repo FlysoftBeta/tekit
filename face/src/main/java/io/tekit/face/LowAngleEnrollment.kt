@@ -15,13 +15,13 @@ internal fun FaceDetection.supportsSupplementalCrop(): Boolean =
     abs(yawHint()) <= 0.50f && pitchHint() in -0.22f..0.75f
 
 internal class LowAngleEnrollment(private val matchThreshold: Float) {
-    private val candidates = mutableListOf<FloatArray>()
+    private val candidates = mutableListOf<FaceTemplate>()
     private var previousBox: FaceBox? = null
     private var lastObservation = -1L
     private var lastAccepted = -1L
     private var authorizedAt = -1L
     private var ownerMatches = 0
-    private var selected = emptyList<FloatArray>()
+    private var selected = emptyList<FaceTemplate>()
     private var step = LowAngleStep.VERIFY_OWNER
 
     val authorized get() = authorizedAt >= 0
@@ -54,39 +54,39 @@ internal class LowAngleEnrollment(private val matchThreshold: Float) {
         if (step == LowAngleStep.MOVE_TO_LOW_ANGLE) step = LowAngleStep.COLLECTING
     }
 
-    fun offer(embedding: FloatArray, time: Long): Boolean {
+    fun offer(embedding: FloatArray, time: Long, pose: FacePose? = null): Boolean {
         check(authorized && capturing && ready(time))
-        if (candidates.size == 16) candidates.removeAt(0).fill(0f)
-        candidates += embedding
+        if (candidates.size == 16) candidates.removeAt(0).embedding.fill(0f)
+        candidates += FaceTemplate(embedding, pose)
         lastAccepted = time
         step = LowAngleStep.COLLECTING
         if (candidates.size < MIN_FRAMES) return false
 
         // Pick a mutually corroborated cluster rather than trusting the first crop.
         val cluster = candidates.map { anchor ->
-            candidates.filter { similarity(anchor, it) >= matchThreshold }
+            candidates.filter { similarity(anchor.embedding, it.embedding) >= matchThreshold }
         }.maxBy { it.size }
         selected = cluster.filter { sample ->
-            cluster.count { it !== sample && similarity(sample, it) >= matchThreshold } >= 2
+            cluster.count { it !== sample && similarity(sample.embedding, it.embedding) >= matchThreshold } >= 2
         }.takeLast(MAX_TEMPLATES)
         if (selected.size < MIN_TEMPLATES) return false
         step = LowAngleStep.COMPLETE
         return true
     }
 
-    fun completedTemplates(): List<FloatArray> {
+    fun completedTemplates(): List<FaceTemplate> {
         check(step == LowAngleStep.COMPLETE)
         return selected
     }
 
     fun releaseTemplates() {
-        candidates.filter { candidate -> selected.none { it === candidate } }.forEach { it.fill(0f) }
+        candidates.filter { candidate -> selected.none { it === candidate } }.forEach { it.embedding.fill(0f) }
         candidates.clear()
         selected = emptyList()
     }
 
     fun reset() {
-        candidates.forEach { it.fill(0f) }
+        candidates.forEach { it.embedding.fill(0f) }
         candidates.clear()
         selected = emptyList()
         previousBox = null
