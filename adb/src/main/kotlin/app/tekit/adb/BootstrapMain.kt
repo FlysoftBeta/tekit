@@ -195,6 +195,7 @@ private object Bootstrap {
         installApk(apkPath)
         grantStoragePermissions()
         provisionCompanionProfile(systemContext)
+        replaceDaemon(systemContext)
         allowVpnAppOp(shellContext)
         enableAccessibility()
         startApp(appConfigBase64)
@@ -220,6 +221,12 @@ private object Bootstrap {
     private fun allowVpnAppOp(shellContext: Context) {
         ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE)
         Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE}")
+    }
+
+    /** The newly installed APK explicitly replaces any old daemon process. */
+    private fun replaceDaemon(systemContext: Context) {
+        DaemonReplaceChannel.replace(systemContext)
+        Log.i(TAG, "the new daemon replaced the previous instance")
     }
 
     /**

@@ -10,7 +10,7 @@ it.
 - [Architecture](docs/architecture.md) — processes, modules, bridge, state, install/update,
   MDM, VPN/rewriter/proxy, UI and build.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
-  frames, errors, hydration lifecycle, `app-state.json` version 4 and daemon version constants.
+  frames, errors, hydration lifecycle, `app-state.json` version 4 and daemon wire constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — install, Companion profile provisioning and manual
   recovery, installer phases, rewriter, composite package and failure modes.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.

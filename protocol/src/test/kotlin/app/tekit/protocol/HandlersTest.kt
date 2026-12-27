@@ -17,7 +17,7 @@ class HandlersTest {
 
     @Test
     fun dispatchReturnsTheHandlerResult() = runBlocking {
-        val hello = HelloResult(Endpoints.PROTOCOL_VERSION, 55, 1234, Endpoints.SYSTEM_UID, DaemonState.SERVING)
+        val hello = HelloResult(Endpoints.PROTOCOL_VERSION, 1234, Endpoints.SYSTEM_UID, DaemonState.SERVING)
         val handlers = Handlers(noUnexpected)
         handlers.on(Methods.SystemHello) { hello }
 

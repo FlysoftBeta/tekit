@@ -188,8 +188,12 @@ internal class DaemonRuntime {
      * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
      * the caller, which exits 1.
      */
-    fun start(mode: StartMode, companionUserId: Int? = null): Boolean {
-        val claim = claimInstance(mode)
+    fun start(
+        mode: StartMode,
+        companionUserId: Int? = null,
+        replace: Boolean = false,
+    ): Boolean {
+        val claim = claimInstance(mode, replace)
         if (claim == InstanceClaim.Leave) {
             return false
         }
@@ -298,8 +302,7 @@ internal class DaemonRuntime {
         actionKey.start()
         Log.i(
             TAG,
-            "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}, ${mode.name.lowercase()}) " +
-                "is serving as uid ${Process.myUid()}",
+            "tekit-daemon (${mode.name.lowercase()}, replace=$replace) is serving as uid ${Process.myUid()}",
         )
         return true
     }
@@ -403,6 +406,7 @@ internal class DaemonRuntime {
             "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
             MAIN_CLASS,
             ARG_DAEMON,
+            ARG_REPLACE,
         )
         builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
@@ -560,7 +564,7 @@ internal class DaemonRuntime {
     }
 
     /** Binds the instance lock, or decides what to do about the instance that holds it. */
-    private fun claimInstance(mode: StartMode): InstanceClaim {
+    private fun claimInstance(mode: StartMode, replace: Boolean): InstanceClaim {
         val deadline = System.nanoTime() + HYDRATE_CLAIM_TIMEOUT_MS
         while (true) {
             when (val acquisition = DaemonLock.acquire { session?.appUid }) {
@@ -572,31 +576,30 @@ internal class DaemonRuntime {
                 )
                 LockAcquisition.InUse -> Unit
             }
-            val holder = DaemonLock.holderVersion()
-            when (heldLockAction(mode, holder, DaemonVersion.code)) {
+            when (heldLockAction(mode, replace)) {
                 HeldLockAction.REATTACH -> {
-                    Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
+                    Log.i(TAG, "tekit-daemon is already running; asking it to attach again")
                     DaemonLock.requestAttach()
                     return InstanceClaim.Leave
                 }
                 HeldLockAction.TAKE_OVER -> {
-                    Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
+                    Log.i(TAG, "taking the instance over from tekit-daemon")
                     return InstanceClaim.TakeOver
                 }
                 HeldLockAction.HYDRATE_HOLDER -> {
                     when (DaemonLock.requestHydrate()) {
                         HydrateAck.SCHEDULED, HydrateAck.ALREADY -> {
-                            Log.i(TAG, "handed the hydrate request to tekit-daemon $holder")
+                            Log.i(TAG, "handed the hydrate request to tekit-daemon")
                             return InstanceClaim.Leave
                         }
                         HydrateAck.UNAVAILABLE, null -> {
                             if (System.nanoTime() >= deadline) {
                                 throw IllegalStateException(
-                                    "tekit-daemon $holder did not accept the hydrate request " +
+                                    "tekit-daemon did not accept the hydrate request " +
                                         "within ${HYDRATE_CLAIM_TIMEOUT_MS}ms",
                                 )
                             }
-                            Log.i(TAG, "tekit-daemon $holder did not accept hydrate yet; retrying")
+                            Log.i(TAG, "tekit-daemon did not accept hydrate yet; retrying")
                             Thread.sleep(HYDRATE_CLAIM_POLL_MS)
                         }
                     }
@@ -610,11 +613,13 @@ internal class DaemonRuntime {
      * has a daemon during the whole handoff. An App that cannot be reached does not block it.
      */
     private fun takeOver(): DaemonLock {
-        when (bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
-            Announcement.ANSWERED -> Unit
-            Announcement.PERSISTENT -> rebuildAppProcess = true
-            Announcement.NO_ANSWER ->
-                Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
+        if (mode != StartMode.HYDRATE) {
+            when (bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
+                Announcement.ANSWERED -> Unit
+                Announcement.PERSISTENT -> rebuildAppProcess = true
+                Announcement.NO_ANSWER ->
+                    Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
+            }
         }
         return DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS) { session?.appUid }
             ?: throw IllegalStateException(
@@ -673,9 +678,10 @@ internal class DaemonRuntime {
 
         /** Bounds the wait for the holder's reply grace and exit hooks. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L
-
-        /** How long a hydrate entry waits for an equal/newer holder to accept the request. */
         const val HYDRATE_CLAIM_TIMEOUT_MS = 10_000L
         const val HYDRATE_CLAIM_POLL_MS = 100L
+        const val ARG_REPLACE = "--replace"
+
+        /** How long a hydrate entry waits for an equal/newer holder to accept the request. */
     }
 }

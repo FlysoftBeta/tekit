@@ -143,10 +143,6 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
             SectionRow { Hint(stringResource(R.string.session_empty)) }
         } else {
             DetailRow(
-                label = stringResource(R.string.session_daemon_version),
-                value = status.daemonVersionCode.toString(),
-            )
-            DetailRow(
                 label = stringResource(R.string.session_protocol),
                 value = status.protocolVersion.toString(),
             )

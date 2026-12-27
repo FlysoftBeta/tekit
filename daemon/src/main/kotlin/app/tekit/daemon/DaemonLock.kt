@@ -6,7 +6,6 @@ import android.net.LocalSocketAddress
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
-import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -24,7 +23,6 @@ import kotlin.concurrent.thread
  * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
  * - a single [HYDRATE_REQUEST] byte asks the daemon to run its hydrate entry;
  * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it;
- * - a single [VERSION_REQUEST] byte is answered with the holder's version code as one big-endian int.
  *
  * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
  * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
@@ -116,14 +114,6 @@ class DaemonLock private constructor(
             } else {
                 Log.w(TAG, "uid $uid may not ask the daemon to yield")
             }
-            VERSION_REQUEST.toInt() -> try {
-                DataOutputStream(peer.outputStream).apply {
-                    writeInt(DaemonVersion.code)
-                    flush()
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not answer a version request: ${failure.describe()}", failure)
-            }
             else -> Log.w(TAG, "ignoring lock request $request from uid $uid")
         }
     }
@@ -161,7 +151,6 @@ class DaemonLock private constructor(
         internal const val ATTACH_REQUEST: Byte = 0x41
         internal const val HYDRATE_REQUEST: Byte = 0x48
         internal const val YIELD_REQUEST: Byte = 0x59
-        internal const val VERSION_REQUEST: Byte = 0x56
 
         /**
          * Binds the instance lock. [appUid] supplies the attached App's uid so its attach requests
@@ -201,20 +190,6 @@ class DaemonLock private constructor(
                 }
                 Thread.sleep(TAKE_OVER_POLL_MS)
             }
-        }
-
-        /** The holder's version code, or null when it gives no answer. */
-        internal fun holderVersion(): Int? = try {
-            LocalSocket().use { socket ->
-                socket.connect(address())
-                socket.soTimeout = READ_TIMEOUT_MS
-                socket.outputStream.write(VERSION_REQUEST.toInt())
-                socket.outputStream.flush()
-                DataInputStream(socket.inputStream).readInt()
-            }
-        } catch (failure: IOException) {
-            Log.i(TAG, "the lock holder reports no version: ${failure.describe()}")
-            null
         }
 
         private fun classify(failure: Throwable): LockAcquisition {

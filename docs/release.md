@@ -74,11 +74,9 @@ The script never uploads and never reads credentials from the environment.
 
 ## Version bump
 
-The version lives only in two files. A version change is its own commit, separate from code changes:
+The App version lives only in `app/build.gradle.kts`. A version change is its own commit, separate from code changes:
 
 - `app/build.gradle.kts`: `versionCode` and `versionName`;
-- `daemon/build.gradle.kts`: `buildConfigField("int", "VERSION_CODE", ...)` and
-  `buildConfigField("String", "VERSION_NAME", ...)`.
 
 Build again after the bump, then commit, then push to `origin v2` before creating a release.
 

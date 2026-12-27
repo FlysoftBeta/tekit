@@ -55,11 +55,15 @@ order:
    row marker. The script upserts tekit's MDM self `APP_INFO` row and checks it is present.
 4. Merge `app.tekit` into `Settings.Global.install_whitelist` as `com.android.shell`; existing
    entries are preserved.
-5. Install the pushed APK for user 0 with a shell-owned PackageInstaller session, then grant its
-   storage permissions and its `android:activate_vpn` AppOp and enable the Main accessibility
-   component in user 0's secure settings.
+5. Install the pushed APK for user 0 with a shell-owned PackageInstaller session and grant its
+   storage permissions.
 6. Launch the Companion profile handoff below.
-7. Start `app.tekit/.SettingsActivity` with the Base64 appConfig extra when one was passed, verify
+7. Run `DaemonMain boot --replace` as uid 1000 through engineering mode and wait until the previous
+   daemon PID is gone and a replacement is running. This is the installer's explicit replace
+   path; it never compares versions.
+8. Allow `android:activate_vpn`, enable the Main accessibility component in user 0's secure
+   settings, start `app.tekit/.SettingsActivity` with the Base64 appConfig extra when one was
+   passed, verify
    `app.tekit` in user 0, delete the pushed APK under `/data/local/tmp`, and exit 0.
 
 The helper never opens the OEM MDM provider directly, never uses root, and keeps no deployment
@@ -123,9 +127,10 @@ Recovery has two entry paths:
 - **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` in its
   external files directory, copies the command, and opens the vendor engineering mode. The user
   runs the displayed `/system/bin/sh <path>` command. The script starts
-  `DaemonMain hydrate --companion-user <id>` as uid 1000. Once Companion attaches, the daemon
+  `DaemonMain hydrate --companion-user <id> --replace` as uid 1000. Once Companion attaches, the daemon
   checks whether Main is hidden in user 0 and reports `DEHYDRATED` or `HYDRATED` accordingly; the
-  Activity then shows the matching conditional action.
+  Activity then shows the matching conditional action. The generated `--replace` flag makes this
+  manual start take over an existing daemon instead of forwarding to it.
 
 `system.hydrateMain` is the only state-changing RPC allowed from Companion. Its handler calls
 `Hydration.requestHydrate(onlyDehydrated = true)`, the same entry as the long Action Key press. The

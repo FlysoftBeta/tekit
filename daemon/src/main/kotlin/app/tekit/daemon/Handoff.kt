@@ -79,19 +79,12 @@ internal enum class HeldLockAction {
 }
 
 /**
- * A `daemon` start is the replacement its holder spawned, so it always takes over. A `boot` start
- * is an activation: it replaces a holder that is older than this build or reports no version, and
- * otherwise only makes the running holder attach again. A `hydrate` start replaces an older holder
- * and otherwise asks the running holder to hydrate.
+ * The explicit `--replace` flag is the only way to take the instance from a live holder. Without
+ * it, a boot/daemon start reattaches to the holder and a hydrate start forwards its request.
  */
-internal fun heldLockAction(mode: StartMode, holderVersion: Int?, ownVersion: Int): HeldLockAction =
+internal fun heldLockAction(mode: StartMode, replace: Boolean): HeldLockAction =
     when {
-        mode == StartMode.DAEMON -> HeldLockAction.TAKE_OVER
-        mode == StartMode.HYDRATE -> if (holderVersion == null || holderVersion < ownVersion) {
-            HeldLockAction.TAKE_OVER
-        } else {
-            HeldLockAction.HYDRATE_HOLDER
-        }
-        holderVersion == null || holderVersion < ownVersion -> HeldLockAction.TAKE_OVER
+        replace -> HeldLockAction.TAKE_OVER
+        mode == StartMode.HYDRATE -> HeldLockAction.HYDRATE_HOLDER
         else -> HeldLockAction.REATTACH
     }

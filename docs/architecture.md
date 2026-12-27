@@ -20,7 +20,7 @@ document and [contracts.md](contracts.md).
 | --- | --- | --- | --- | --- |
 | Main App | `app.tekit` in user 0: `TekitApplication` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>]` | 1000 | Main's accessibility activation, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | 1000 | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/release/package.js`)
@@ -28,13 +28,13 @@ run on the build machine, not on the device. There is no host or adb hydrate ent
 
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
 class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or
-`hydrate --companion-user <id>`; all build the same runtime, and a missing argument means `daemon`.
-The App's activation command sends `boot`
+`hydrate --companion-user <id>`, with an explicit `--replace` flag; all build the same runtime, and
+a missing mode argument means `daemon`. The App's activation command sends `boot`
 ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt)); the update/restart path
-spawns `daemon`; Companion's generated engineering-mode script submits `hydrate --companion-user`.
-The latter requires the Companion user id and waits for Companion's AppSession. A `hydrate` start
-forwards its request to a running holder of the same or newer build through the instance lock and
-exits; it takes the instance when the holder is older or reports no version.
+spawns `daemon --replace`; the installer starts `boot --replace`; Companion's generated
+engineering-mode script submits `hydrate --companion-user <id> --replace`. Without `--replace`, a
+boot/daemon start only asks the holder to attach again, and a hydrate start forwards its request.
+With `--replace`, the new process takes the instance even when a holder from any build exists.
 
 `tekit-daemon` startup order
 ([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
@@ -135,7 +135,7 @@ rewriter -> okhttp (api), protocol
 | [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and response rewrites |
 | [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
 | [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
-| [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer, hydrate and rewriter, `tools/release/package.js` |
+| [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer and rewriter, `tools/release/package.js` |
 
 In the App, `catalog` owns catalogue mapping and synchronization, `install` owns package
 selection and install UI state, `network` owns OEM requests and transport, and `update` owns
@@ -170,10 +170,9 @@ stream once accepted.
 
 The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
-byte is a probe; `0x41` asks the daemon to attach to the App; `0x48` asks it to run its hydrate
-entry and is answered with one ack byte (`0x01` scheduled or pending, `0x02` already hydrated or
-hydrating, `0x03` unavailable); `0x59` asks it to yield; `0x56` is answered with the holder's
-version code as a big-endian int. Only uid 1000 may ask for a yield, and only uid 1000 or the
+    byte is a probe; `0x41` asks the daemon to attach to the App; `0x48` asks it to run its hydrate
+    entry and is answered with one ack byte (`0x01` scheduled or pending, `0x02` already hydrated or
+    hydrating, `0x03` unavailable); `0x59` asks it to yield. Only uid 1000 may ask for a yield, and only uid 1000 or the
 attached App uid may send the other requests. The App only probes: a refused connect tells it that
 no daemon exists. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
@@ -195,7 +194,7 @@ APK; the App's activation is not involved. The running instance keeps the lock a
 while the new `app_process` starts, because the first start from a freshly installed APK can take
 many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
 
-1. The running instance spawns `DaemonMain daemon` and waits up to 120 s. Calls that arrive
+1. The running instance spawns `DaemonMain daemon --replace` and waits up to 120 s. Calls that arrive
    meanwhile share the outcome.
 2. The new process finds the lock held, builds its runtime and pushes its binder into the App, for up
    to 30 s. The App holds both daemons from here on, so it is never disconnected during the handoff.
@@ -217,14 +216,12 @@ many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Hand
 
 If the new process dies or never asks, the running instance stays in charge and reports the failure.
 
-A `boot` start that finds the lock held takes over the same way when the holder is older than its
-own build or reports no version; otherwise it asks the holder to attach to the App again and exits.
-A `hydrate` start takes over from an older holder or one that reports no version; otherwise it
-sends the hydrate request and leaves the holder in charge.
-
-The App detects a stale daemon from `system.hello`'s `daemonVersionCode` and asks it to restart at
-most once per attach. When two daemons are attached during a handoff, `DaemonRegistry` uses the
-latest one and falls back to the survivor when that one exits.
+`--replace` is the only way a new process takes the lock from a live holder. The installer uses it
+after installing an APK; the self-update/restart path uses it when spawning
+`DaemonMain daemon --replace`; Companion's manual script uses it with `hydrate`. A plain `boot`
+only requests a reattach, a plain `hydrate` forwards its request to the holder, and a plain `daemon`
+does not displace a holder. When two daemons are attached during a handoff, `DaemonRegistry` uses
+the latest one and falls back to the survivor when that one exits.
 
 ## Dehydrate and hydrate
 
@@ -264,9 +261,13 @@ Companion and the long Action Key call the same `Hydration.requestHydrate(onlyDe
 Companion's only state-changing RPC is `system.hydrateMain`; Action Key is the in-daemon variant.
 `CompanionActivity` reads `system.hydration` to show that action only in `DEHYDRATED`. When no
 daemon survives, it opens the engineering mode and the user manually runs its generated
-`DaemonMain hydrate --companion-user <id>` script. That process waits for the Companion AppSession
+`DaemonMain hydrate --companion-user <id> --replace` script. That process waits for the Companion AppSession
 and classifies the state from Main's visibility; no helper unhides tekit or starts the daemon
 automatically. A repeated request while `HYDRATING` is idempotent.
+
+The installer starts the new daemon with `boot --replace`, and Companion's engineering-mode script
+uses `hydrate ... --replace`. Both paths explicitly displace a stale daemon so its replacement
+exposes the independent Companion bridge; no version comparison is part of the decision.
 
 ### Action Key
 
@@ -517,8 +518,8 @@ version PackageManager reports.
 
 The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
 660 s; then a version below the target becomes `FAILED`, but a later observed success turns
-`FAILED` back to `COMPLETE`. An older daemon detected in the handshake is restarted once; a newer
-daemon is never restarted.
+`FAILED` back to `COMPLETE`. Replacing the running daemon is an explicit installer/update action,
+not a handshake version decision.
 
 ### Teardown
 
@@ -874,8 +875,8 @@ The build prerequisites, the debug build and the JVM test command are in the
 [README](../README.md#build-and-test); signing, packaging and uploads are in [release.md](release.md);
 the host installer is in [bootstrap.md](bootstrap.md). The product-level facts they share:
 
-- `app/build.gradle.kts` and `daemon/build.gradle.kts` carry the same version, which the daemon reports
-  in `system.hello` ([Version identity](contracts.md#version-identity)).
+- `app/build.gradle.kts` owns the App version; the daemon has no separate version identity. Installer,
+  self-update and Companion's manual script carry the explicit `--replace` flag instead.
 - Debug APKs ship only `x86_64`, release APKs only `arm64-v8a`; `:proxy` builds `libmihomo.so` with Go
   and the NDK.
 - R8 runs on the release (`isMinifyEnabled = true`); `app/proguard-rules.pro` holds the keep rules,

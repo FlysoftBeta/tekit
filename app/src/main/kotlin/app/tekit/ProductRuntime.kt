@@ -13,8 +13,6 @@ import androidx.core.content.ContextCompat
 import app.tekit.bridge.IDaemonService
 import app.tekit.catalog.AppListSync
 import app.tekit.catalog.OwnedApps
-import app.tekit.client.DaemonVersionCheck
-import app.tekit.client.DaemonVersionRelation
 import app.tekit.install.ClaimedPackage
 import app.tekit.install.InstallClaimSettlement
 import app.tekit.install.InstallPackageException
@@ -161,20 +159,7 @@ class ProductRuntime(
         fun onRuntimeChanged(snapshot: Snapshot)
     }
 
-    /**
-     * One `system.restart` in flight: [previous] is the instance that reported the older build.
-     *
-     * [delivered] and [finished] are guarded by [ProductRuntime.restartLock]; the daemon listener
-     * completes [attached] under that lock, so an attach that races the timeout is either returned
-     * to the waiting handshake or observed as a normal attach, never lost.
-     */
-    private class RestartWait(val previous: IDaemonService) {
-        val attached = CompletableDeferred<IDaemonService>()
-        var delivered: IDaemonService? = null
-        var finished = false
-    }
-
-    /** The hello/status pair of one handshake, taken before the version decision. */
+    /** The hello/status pair of one handshake. */
     private data class HandshakeReply(val hello: HelloResult, val status: DaemonStatus)
 
     /** An unresolved request, with no peer identity when the intent was read from disk. */
@@ -209,12 +194,6 @@ class ProductRuntime(
 
     @Volatile
     private var installerConfigApplied = false
-
-    /** Guards [restartWait] between the handshake coroutine and the binder-thread listener. */
-    private val restartLock = Any()
-
-    /** Set while a handshake waits for the instance it restarted; the listener delivers it. */
-    private var restartWait: RestartWait? = null
 
     /** Guards the single dehydrate request of this process. */
     private val dehydrateLock = Any()
@@ -1682,16 +1661,6 @@ class ProductRuntime(
         openLogs?.collector?.onDaemonChanged(daemon != null)
         // A dead daemon can no longer own a trial; recovery settles its record on the next attach.
         if (daemon == null) displayTrialLive = false
-        if (daemon != null && deliverToRestartWait(daemon)) {
-            scope.launch { recoverUpdate() }
-            return
-        }
-        val waiting = synchronized(restartLock) { restartWait != null }
-        if (waiting) {
-            // The restarted instance's old binder died or the old instance re-attached. The
-            // waiting handshake owns the next publish instead of a second one starting here.
-            return
-        }
         handshakeJob?.cancel()
         handshakeJob = null
         if (daemon == null) {
@@ -1733,23 +1702,6 @@ class ProductRuntime(
     }
 
     /**
-     * Hands [daemon] to the handshake that waits for its restarted instance.
-     *
-     * Returns false for the normal attach path: there is no wait, the wait already timed out, or
-     * this is the old instance re-attaching. Completion happens under [restartLock] so the waiter
-     * either receives the attachment or sees it as a normal attach on its next registry event.
-     */
-    private fun deliverToRestartWait(daemon: IDaemonService): Boolean =
-        synchronized(restartLock) {
-            val wait = restartWait ?: return false
-            if (wait.finished || daemon.asBinder() === wait.previous.asBinder()) return false
-            wait.delivered = daemon
-            wait.attached.complete(daemon)
-            restartWait = null
-            true
-        }
-
-    /**
      * Runs the hello/status pair of the initial handshake. The daemon publishes its App session only
      * after `BridgeProvider.attach()` returns, so a handshake started from inside that provider call
      * can see PERMISSION_DENIED or UNAVAILABLE for a few milliseconds. Both methods are idempotent;
@@ -1778,12 +1730,8 @@ class ProductRuntime(
         throw lastFailure ?: RpcException(ErrorCode.INTERNAL, "the daemon handshake made no attempt")
     }
 
-    /**
-     * Runs one daemon handshake. A daemon that reports an older build is restarted once, then the
-     * handshake repeats against the replacement; neither a newer daemon nor a replacement that is
-     * still older is retried, so a version mismatch can never become a restart loop.
-     */
-    private suspend fun handshake(daemon: IDaemonService, allowRestart: Boolean = true) {
+    /** Runs one daemon handshake without comparing daemon builds. */
+    private suspend fun handshake(daemon: IDaemonService) {
         if (isBlockedForNormal()) return
         val reply = try {
             handshakeReply()
@@ -1801,143 +1749,7 @@ class ProductRuntime(
             return
         }
         if (isBlockedForNormal()) return
-        when (DaemonVersionCheck.relation(reply.hello.daemonVersionCode)) {
-            DaemonVersionRelation.DAEMON_NEWER ->
-                publishVersionMismatch(
-                    daemon,
-                    reply.status,
-                    "daemon 版本 ${reply.hello.daemonVersionCode} 高于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}；版本回退不受支持，daemon 未重启",
-                )
-            DaemonVersionRelation.DAEMON_OLDER -> {
-                if (!allowRestart) {
-                    publishVersionMismatch(
-                        daemon,
-                        reply.status,
-                        "daemon 重启后版本仍为 ${reply.hello.daemonVersionCode}，低于 App 版本 " +
-                            "${DaemonVersionCheck.appCode}；请重新安装 tekit",
-                    )
-                    return
-                }
-                val restarted = restartOlderDaemon(daemon, reply)
-                if (restarted != null) handshake(restarted, allowRestart = false)
-            }
-            DaemonVersionRelation.MATCH -> runHandshakeSteps(daemon, reply.status)
-        }
-    }
-
-    /**
-     * Restarts [daemon] because it reports an older build and waits for the replacement to attach.
-     *
-     * The wait is armed before `system.restart` is sent, so the replacement's attach cannot be
-     * missed and the old binder's death during the call cannot cancel this handshake: the daemon
-     * listener delivers both events here instead of starting another handshake. The daemon answers
-     * after the new instance asked for the instance lock and then exits, so the new instance
-     * attaches shortly after the reply. Returns the replacement attachment, or null after
-     * publishing the failure; the caller must not restart again. A replacement that attaches later
-     * gets its own handshake from the daemon listener.
-     */
-    private suspend fun restartOlderDaemon(
-        daemon: IDaemonService,
-        reply: HandshakeReply,
-    ): IDaemonService? {
-        if (isBlockedForNormal()) return null
-        val wait = RestartWait(daemon)
-        synchronized(restartLock) { restartWait = wait }
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = reply.status,
-                permissions = null,
-                statusText =
-                    "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}，正在重启…",
-                lastError = null,
-            )
-        }
-        var restartFailure: RpcException? = null
-        val waited = try {
-            daemonClient.call(Methods.SystemRestart, Unit, RESTART_RPC_TIMEOUT_MS)
-            withTimeoutOrNull(RESTART_ATTACH_TIMEOUT_MS) { wait.attached.await() }
-        } catch (failure: RpcException) {
-            restartFailure = failure
-            null
-        } finally {
-            // Also reached on cancellation; the registry then treats a later attach normally.
-            finishRestartWait(wait)
-        }
-        val replacement = restartedDaemon(wait) ?: waited
-        if (replacement != null) return replacement
-        val failure = restartFailure
-        if (failure != null) {
-            publishRestartFailure(daemon, reply.status, "重启 daemon 失败：${failure.describe()}")
-        } else {
-            publishRestartFailure(
-                daemon,
-                reply.status,
-                "daemon 重启后 ${RESTART_ATTACH_TIMEOUT_MS / 1000} 秒内未重新连接；版本 " +
-                    "${reply.hello.daemonVersionCode} 低于 App 版本 ${DaemonVersionCheck.appCode}",
-            )
-        }
-        return null
-    }
-
-    /** Stops accepting a replacement for [wait]; the registry handles later attaches normally. */
-    private fun finishRestartWait(wait: RestartWait) {
-        synchronized(restartLock) {
-            wait.finished = true
-            if (restartWait === wait) restartWait = null
-        }
-    }
-
-    /** The replacement delivered before [wait] finished, if any. */
-    private fun restartedDaemon(wait: RestartWait): IDaemonService? =
-        synchronized(restartLock) { wait.delivered }
-
-    /** Publishes a daemon build this App cannot drive, keeping its status for the UI. */
-    private fun publishVersionMismatch(
-        daemon: IDaemonService,
-        status: DaemonStatus,
-        message: String,
-    ) {
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = status,
-                permissions = null,
-                statusText = STATUS_VERSION_MISMATCH,
-                lastError = message,
-            )
-        }
-    }
-
-    /**
-     * Publishes a failed or timed-out restart. A replacement that attached meanwhile owns the
-     * state; otherwise the snapshot reports whether the old daemon is still attached.
-     */
-    private fun publishRestartFailure(
-        daemon: IDaemonService,
-        status: DaemonStatus,
-        message: String,
-    ) {
-        publish { snapshot ->
-            val current = DaemonRegistry.daemon()
-            if (current != null && current.asBinder() !== daemon.asBinder()) {
-                snapshot
-            } else {
-                snapshot.copy(
-                    daemonConnected = current != null,
-                    daemonStatus = if (current != null) status else null,
-                    permissions = null,
-                    statusText = if (current != null) {
-                        STATUS_VERSION_MISMATCH
-                    } else {
-                        STATUS_DISCONNECTED
-                    },
-                    lastError = message,
-                )
-            }
-        }
+        runHandshakeSteps(daemon, reply.status)
     }
 
     /**
@@ -2358,11 +2170,8 @@ class ProductRuntime(
         private const val STATUS_CONNECTING = "正在连接 daemon…"
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
         private const val STATUS_HYDRATING = "daemon 正在完成 hydration…"
-        private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
-        private const val RESTART_RPC_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS + 10_000L
-        private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
         private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 

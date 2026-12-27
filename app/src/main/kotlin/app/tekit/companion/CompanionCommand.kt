@@ -13,7 +13,7 @@ internal object CompanionCommand {
             #!/system/bin/sh
             CLASSPATH=$quoted
             export CLASSPATH
-            exec /system/bin/app_process /system/bin --nice-name=${Endpoints.DAEMON_NICE_NAME} app.tekit.daemon.DaemonMain hydrate --companion-user $companionUserId
+            exec /system/bin/app_process /system/bin --nice-name=${Endpoints.DAEMON_NICE_NAME} app.tekit.daemon.DaemonMain hydrate --companion-user $companionUserId --replace
         """.trimIndent() + "\n"
     }
 

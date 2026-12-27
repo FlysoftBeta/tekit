@@ -3,8 +3,7 @@
 The wire and state contracts shared by the App, `tekit-daemon` and `tekit-adb`. They are checked
 against [`protocol`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt),
 [`bridge`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl),
-[`app-state`](../app/src/main/kotlin/app/tekit/state/AppState.kt) and
-[`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt). A change here must
+[`app-state`](../app/src/main/kotlin/app/tekit/state/AppState.kt). A change here must
 change every peer in the same release; the AIDL transaction order and the bridge attach keys are
 append-only.
 
@@ -64,8 +63,7 @@ sent by [`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog
 The abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)) carries one-byte
 requests. A connection with no byte is a probe. `0x41` asks the daemon to attach to the App again;
-`0x48` asks it to run its hydrate entry and is answered with one ack byte; `0x59` asks it to yield
-and `0x56` requests the holder's version code as a big-endian int.
+`0x48` asks it to run its hydrate entry and is answered with one ack byte; `0x59` asks it to yield.
 
 The hydrate ack is `0x01` when a job is scheduled or pending, `0x02` when the daemon is already
 hydrated or hydrating, and `0x03` when it cannot accept the request. Only uid 1000 may ask for a
@@ -341,6 +339,12 @@ The independent AIDL entries (log streams and `openTaskSnapshot`) are served onl
 register, refresh or unhide tekit returns the daemon to `DEHYDRATED` and records the failure in
 `system.status`.
 
+The daemon has no compiled version identity in its handshake. `--replace` on `DaemonMain` is the
+explicit instruction to take the instance lock from a live holder: the installer uses
+`boot --replace`, self-update/restart uses `daemon --replace`, and Companion's manual script uses
+`hydrate --companion-user <id> --replace`. Without the flag, `boot`/`daemon` only request a
+reattach and `hydrate` forwards the hydrate request to the holder.
+
 `dehydrate` takes the App's package list and, in order: pauses Ensure and resets its policy;
 releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
@@ -607,18 +611,9 @@ coarse-to-fine bring-up order are in
 and the in-memory hydration state are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
-## Version identity
+## Daemon identity
 
-[`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt) reports the version
-compiled into the APK the daemon was started from, not the attached App's version.
-
-| Constant | Source |
-| --- | --- |
-| `PROTOCOL_VERSION` | `Endpoints` |
-| App `versionCode` / `versionName` | `app/build.gradle.kts` |
-| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` (`buildConfigField`) |
-
-A release bumps the two App fields and the two daemon fields together.
-[`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/client/DaemonVersionCheck.kt) compares
-`HelloResult.daemonVersionCode` with the App's code: older permits one `system.restart`, newer is
-reported and never restarted, equal runs the handshake steps.
+The daemon has no separate version code or name. `Endpoints.PROTOCOL_VERSION` is the wire
+compatibility identifier for both peers; replacement is driven only by the explicit `--replace`
+flag from installer, self-update/restart, and Companion's manual script. App `versionCode` and
+`versionName` live only in `app/build.gradle.kts` and remain update metadata.

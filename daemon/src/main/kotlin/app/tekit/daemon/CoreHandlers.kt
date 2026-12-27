@@ -20,7 +20,6 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
         on(Methods.SystemHello) {
             HelloResult(
                 protocolVersion = Endpoints.PROTOCOL_VERSION,
-                daemonVersionCode = DaemonVersion.code,
                 pid = Process.myPid(),
                 uid = Process.myUid(),
                 state = runtime.lifecycle.state,
@@ -33,7 +32,6 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                 pid = Process.myPid(),
                 uid = Process.myUid(),
                 state = runtime.lifecycle.state,
-                daemonVersionCode = DaemonVersion.code,
                 appUid = session?.appUid ?: -1,
                 appConnected = session != null,
                 selfRegistered = runtime.selfRegistered,

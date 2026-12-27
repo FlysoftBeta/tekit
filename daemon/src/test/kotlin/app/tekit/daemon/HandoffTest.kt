@@ -65,25 +65,16 @@ class HandoffTest {
     }
 
     @Test
-    fun aSpawnedReplacementAlwaysTakesOver() {
-        for (holder in listOf(null, 100, 101, 102)) {
-            assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.DAEMON, holder, 101))
+    fun explicitReplaceAlwaysTakesOver() {
+        for (mode in StartMode.entries) {
+            assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(mode, replace = true))
         }
     }
 
     @Test
-    fun anActivationReplacesOnlyAnOlderOrUnknownHolder() {
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, null, 101))
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, 100, 101))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101))
-    }
-
-    @Test
-    fun aHydrateEntryHandsTheRequestToAnEqualOrNewerHolder() {
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.HYDRATE, null, 101))
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.HYDRATE, 100, 101))
-        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, 101, 101))
-        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, 102, 101))
+    fun withoutReplaceAnActivationOnlyReattachesAndHydrateForwards() {
+        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, replace = false))
+        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.DAEMON, replace = false))
+        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, replace = false))
     }
 }

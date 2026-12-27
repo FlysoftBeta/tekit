@@ -33,7 +33,6 @@ data class BootPassthroughResponse(
 @Serializable
 data class HelloResult(
     val protocolVersion: Int,
-    val daemonVersionCode: Int,
     val pid: Int,
     val uid: Int,
     val state: DaemonState,
@@ -53,7 +52,6 @@ data class DaemonStatus(
     val pid: Int,
     val uid: Int,
     val state: DaemonState,
-    val daemonVersionCode: Int,
     val appUid: Int,
     val appConnected: Boolean,
     val selfRegistered: Boolean,

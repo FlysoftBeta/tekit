@@ -9,12 +9,11 @@ import app.tekit.protocol.describe
 import kotlin.system.exitProcess
 
 /**
- * The `app_process` entrypoint. `boot` is the first activation after installation, `daemon` a later
- * one (including the process the restart path spawns), and `hydrate` the boot/adb-side hydration
- * entry after package bring-up. All build the same runtime; `hydrate` joins a running holder by
- * forwarding the hydrate request and otherwise becomes the daemon and starts hydration. The class
- * name is wire-visible because the App's activation command starts
- * `app.tekit.daemon.DaemonMain`.
+ * The `app_process` entrypoint. `boot` is App activation or the installer replacement, `daemon` is
+ * the self-update/restart replacement, and `hydrate --companion-user <id>` is Companion's manual
+ * recovery entry. `--replace` alone makes a new process take the instance from a live holder; the
+ * other starts reattach or forward hydrate. The class name is wire-visible because the App's
+ * activation command starts `app.tekit.daemon.DaemonMain`.
  */
 object DaemonMain {
     @JvmStatic
@@ -35,7 +34,7 @@ object DaemonMain {
         setProcessName(Endpoints.DAEMON_NICE_NAME)
         val runtime = DaemonRuntime()
         try {
-            if (!runtime.start(entry.mode, entry.companionUserId)) {
+            if (!runtime.start(entry.mode, entry.companionUserId, entry.replace)) {
                 exitProcess(0)
             }
         } catch (failure: Throwable) {
@@ -45,30 +44,49 @@ object DaemonMain {
         Looper.loop()
     }
 
-    private data class Entry(val mode: StartMode, val companionUserId: Int?)
+    private data class Entry(
+        val mode: StartMode,
+        val companionUserId: Int? = null,
+        val replace: Boolean = false,
+    )
 
-    private fun parseEntry(args: Array<String>): Entry? =
-        when (val entrypoint = args.firstOrNull()) {
-            null, "daemon" -> Entry(StartMode.DAEMON, null)
-            "boot" -> Entry(StartMode.BOOT, null)
-            "hydrate" -> {
-                val id = if (args.size == 3 && args[1] == "--companion-user") {
-                    args[2].toIntOrNull()?.takeIf { it > 0 }
-                } else {
-                    null
-                }
-                if (id == null) {
-                    Log.e(TAG, "hydrate requires --companion-user <id>")
-                    null
-                } else {
-                    Entry(StartMode.HYDRATE, id)
-                }
-            }
+    private fun parseEntry(args: Array<String>): Entry? {
+        val mode = when (val entrypoint = args.firstOrNull()) {
+            null, "daemon" -> StartMode.DAEMON
+            "boot" -> StartMode.BOOT
+            "hydrate" -> StartMode.HYDRATE
             else -> {
                 Log.e(TAG, "unknown tekit-daemon entrypoint: $entrypoint")
-                null
+                return null
             }
         }
+        var companionUserId: Int? = null
+        var replace = false
+        var index = 1
+        while (index < args.size) {
+            when (val option = args[index]) {
+                "--replace" -> replace = true
+                "--companion-user" -> {
+                    companionUserId = args.getOrNull(index + 1)?.toIntOrNull()?.takeIf { it > 0 }
+                    if (companionUserId == null) {
+                        Log.e(TAG, "$option requires a positive user id")
+                        return null
+                    }
+                    index += 1
+                }
+                else -> {
+                    Log.e(TAG, "unknown tekit-daemon option: $option")
+                    return null
+                }
+            }
+            index += 1
+        }
+        if (mode == StartMode.HYDRATE && companionUserId == null) {
+            Log.e(TAG, "hydrate requires --companion-user <id>")
+            return null
+        }
+        return Entry(mode, companionUserId.takeIf { mode == StartMode.HYDRATE }, replace)
+    }
 
     private fun setProcessName(name: String) {
         try {
