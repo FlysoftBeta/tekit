@@ -103,13 +103,9 @@ internal object DockController {
     /** A snapshot is halved until its longer side is at most this. */
     private const val THUMBNAIL_MAX_SIDE = 1200
 
-    /**
-     * The dock's own window and the launcher entry that opens it: never a card, and their resumes
-     * are not app switches.
-     */
+    /** The dock's own window is never a card, and its resumes are not app switches. */
     private val HIDDEN_ACTIVITIES = setOf(
         "${Endpoints.APP_PACKAGE}/app.tekit.DockActivity",
-        "${Endpoints.APP_PACKAGE}/app.tekit.MainActivity",
     )
 
     /** The vendor engineering mode is the page the activation drives; it never gets a card. */

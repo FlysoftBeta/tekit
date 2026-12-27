@@ -28,7 +28,6 @@ table:
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
 | `COMPANION_PROFILE_NAME` | `tekit companion` | Stable name marker for the single Companion profile |
-| `COMPANION_LAUNCHER` | `app.tekit.CompanionLauncher` | Launcher alias enabled only in the Companion user |
 | `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `SettingsActivity` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |

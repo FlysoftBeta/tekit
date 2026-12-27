@@ -36,7 +36,7 @@ class DockPresenterTest {
             tasks = tasks,
             history = history,
             now = now,
-            hiddenActivities = setOf("app.tekit/app.tekit.DockActivity", "app.tekit/app.tekit.MainActivity"),
+            hiddenActivities = setOf("app.tekit/app.tekit.DockActivity"),
             appLabel = { labels[it] ?: it },
             installed = installed,
         ),
@@ -137,7 +137,6 @@ class DockPresenterTest {
             listOf(
                 task(1, "app.tekit", at = now - 1000, base = "app.tekit/app.tekit.DockActivity"),
                 task(2, "app.tekit", at = now - 2000, base = "app.tekit/app.tekit.SettingsActivity"),
-                task(3, "app.tekit", at = now - 3000, base = "app.tekit/app.tekit.MainActivity"),
             ),
         )
         assertEquals(listOf("task-2"), cards.keys)
@@ -256,7 +255,7 @@ class DockPresenterTest {
                 tasks = listOf(task(1, "com.a", at = now - 1000)),
                 history = DockHistory(packages = listOf(use("com.a", 3.0))),
                 now = at,
-                hiddenActivities = setOf("app.tekit/app.tekit.DockActivity", "app.tekit/app.tekit.MainActivity"),
+                hiddenActivities = setOf("app.tekit/app.tekit.DockActivity"),
                 appLabel = { labels[it] ?: it },
                 installed = { true },
             ),

@@ -19,7 +19,7 @@ import app.tekit.ui.TekitTheme
 
 /**
  * The dock over whatever app is in front. Long-press Home launches it because tekit-daemon
- * registered it as the system assistant, and the launcher entry [MainActivity] opens it too.
+ * registered it as the system assistant, and exported entry points open it explicitly too.
  */
 class DockActivity : ComponentActivity() {
     private val window = DockWindowGate()

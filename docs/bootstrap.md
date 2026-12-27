@@ -3,9 +3,8 @@
 First install of tekit without root: the host installer pushes the signed App APK and, when
 configured, the opaque installer `appConfig`, runs the shell-side `BootstrapMain` helper, and the
 helper writes tekit's self MDM row through the vendor engineering mode before installing the App.
-After the Main installation exists, a uid-1000 helper creates the Managed Profile, installs the
-already-installed APK there with `IPackageManager.installExistingPackageAsUser`, and enables the
-Companion launcher.
+After the Main installation exists, a uid-1000 helper creates the Managed Profile and installs the
+already-installed APK there with `IPackageManager.installExistingPackageAsUser`.
 
 There is no host or adb hydrate command. After dehydrate, Main is hidden in user 0 while its
 Companion remains visible in the Managed Profile. The user opens Companion; it connects to the
@@ -89,15 +88,16 @@ this handoff is required. The provisioner:
    `android.os.usertype.profile.MANAGED` before the flags and parent user, matching the framework
    method on that release.
 4. Calls hidden `IPackageManager.installExistingPackageAsUser` for `app.tekit` and `<profileId>`
-   (the four-argument API 28 form or the five-argument API 29+ form), verifies the package is
-   installed in that user, and enables the `CompanionLauncher` activity alias only for that user.
+   (the four-argument API 28 form or the five-argument API 29+ form) and verifies the package is
+   installed in that user.
 
-A repeated bootstrap is idempotent: it adopts the named profile, retries the existing-package
-install and re-enables the launcher. The system package snapshot is used only when creating the
+A repeated bootstrap is idempotent: it adopts the named profile and retries the existing-package
+install. The system package snapshot is used only when creating the
 profile; an existing profile is not trimmed again on later runs or system upgrades.
 
-The Companion launcher opens [`CompanionActivity`](../app/src/main/kotlin/app/tekit/CompanionActivity.kt).
-It has no accessibility path, VPN, dock, Install, Settings or background startup tracks.
+The exported [`CompanionActivity`](../app/src/main/kotlin/app/tekit/CompanionActivity.kt) is the
+Companion entry; neither user has a `MAIN`/`LAUNCHER` entry or launcher icon. It has no
+accessibility path, VPN, dock, Install, Settings or background startup tracks.
 
 ## Companion recovery
 

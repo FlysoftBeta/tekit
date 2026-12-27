@@ -15,20 +15,6 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-        <!-- The launcher entry opens the dock and finishes. -->
-        <activity
-            android:name=".MainActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="@string/launcher_label"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
         <activity
             android:name=".SettingsActivity"
             android:label="@string/dock_console"
@@ -52,22 +38,10 @@
 
         <activity
             android:name=".CompanionActivity"
-            android:exported="false"
+            android:exported="true"
             android:label="tekit Companion"
             android:taskAffinity=""
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-
-        <activity-alias
-            android:name=".CompanionLauncher"
-            android:enabled="false"
-            android:exported="true"
-            android:label="tekit Companion"
-            android:targetActivity=".CompanionActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <!-- Opens package files from other apps; it installs only after the user confirms. -->
         <activity

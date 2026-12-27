@@ -1,6 +1,5 @@
 package app.tekit.adb
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.pm.IPackageManager
 import android.content.pm.PackageManager
@@ -70,7 +69,6 @@ internal object ManagedProfileProvisioner {
         val userId = intField(profile, "id")
         if (userId <= 0) throw BootstrapFailure("the Companion profile has invalid user id $userId")
         installExisting(userId)
-        enableCompanionLauncher(userId)
         Log.i(TAG, "Companion profile user $userId is ready")
         return userId
     }
@@ -196,21 +194,6 @@ internal object ManagedProfileProvisioner {
         Log.i(TAG, "installed existing ${Endpoints.APP_PACKAGE} in user $userId")
     }
 
-    private fun enableCompanionLauncher(userId: Int) {
-        val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
-            ?: throw BootstrapFailure("the package service is unavailable")
-        val component = ComponentName(Endpoints.APP_PACKAGE, Endpoints.COMPANION_LAUNCHER)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                packageManager.setComponentEnabledSetting(component, COMPONENT_ENABLED, DONT_KILL_APP, userId, "android")
-            } else {
-                packageManager.setComponentEnabledSetting(component, COMPONENT_ENABLED, DONT_KILL_APP, userId)
-            }
-        } catch (failure: Exception) {
-            throw BootstrapFailure("could not enable the Companion launcher: ${failure.describe()}", failure)
-        }
-    }
-
     private fun intField(target: Any, name: String): Int = try {
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }.getInt(target)
     } catch (failure: ReflectiveOperationException) {
@@ -223,8 +206,6 @@ internal object ManagedProfileProvisioner {
         throw BootstrapFailure("cannot read UserInfo.$name: ${failure.describe()}", failure)
     }
 
-    private const val COMPONENT_ENABLED = 1
-    private const val DONT_KILL_APP = 1
     private const val INSTALL_REASON_UNKNOWN = 0
     private const val INSTALL_SUCCEEDED = 1
     private const val USER_TYPE_PROFILE_MANAGED = "android.os.usertype.profile.MANAGED"

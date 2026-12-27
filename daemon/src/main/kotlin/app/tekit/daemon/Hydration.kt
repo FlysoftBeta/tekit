@@ -236,6 +236,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-hydration"
         const val HYDRATE_OPERATION = "hydrate"
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
-        const val APP_MAIN_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.MainActivity"
+        const val APP_MAIN_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.DockActivity"
     }
 }

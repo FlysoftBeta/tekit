@@ -18,8 +18,8 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| Main App | `app.tekit` in user 0: `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | Companion launcher, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
+| Main App | `app.tekit` in user 0: `TekitApplication` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>]` | 1000 | Main's accessibility activation, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
 
@@ -69,8 +69,9 @@ OEM provider itself and never starts the daemon. See [bootstrap.md](bootstrap.md
 Profile provisioning runs as uid 1000 through a second bootstrap engineering-mode script. It
 creates or adopts the single profile named `tekit companion`, using the system-package allowlist
 to compute `createProfileForUserEvenWhenDisallowed`'s disallowed packages, then calls hidden
-`IPackageManager.installExistingPackageAsUser` for `app.tekit` and that user and enables the
-Companion launcher.
+`IPackageManager.installExistingPackageAsUser` for `app.tekit` and that user. The App declares no
+`MAIN`/`LAUNCHER` entry in either user; `DockActivity`, `SettingsActivity`, `CompanionActivity` and
+`InstallActivity` are exported and started explicitly.
 
 The single APK has two App roles derived from the Android user. Main-only components return
 without starting runtime work in Companion; `CompanionActivity` returns in Main. The bridge keeps
@@ -800,12 +801,12 @@ icon's color, and it cannot be dismissed while an install runs. The Activity's f
 with any or no MIME type, and `application/octet-stream` from the system download and media providers,
 whose URIs carry no file name.
 
-The App's package label is `AAA_core`; its Activities carry tekit labels. `MainActivity` is the
-launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window, opens `DockActivity` and
-finishes. `DockActivity` shows the dock over the current app; the daemon also registers it as
+The App's package label is `AAA_core`; its Activities carry tekit labels. There is no launcher icon:
+`DockActivity` is an exported explicit entry and shows the dock over the current app; the daemon also registers it as
 `Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
-bootstrap starts it with the installer appConfig, and the dock opens it as tekit's own app entry.
-Neither `DockActivity` nor `MainActivity` becomes a dock card, and the vendor engineering mode
+bootstrap starts it with the installer appConfig, and the dock opens it as tekit's console.
+`CompanionActivity` is the exported recovery entry in the Managed Profile. `DockActivity` never
+becomes a dock card, and the vendor engineering mode
 (`com.sprd.engineermode`) gets no card from a task or from the use history and no all-apps entry. A second ASSIST while the dock is
 resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
