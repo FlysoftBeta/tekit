@@ -2,7 +2,6 @@ package app.tekit
 
 import android.content.Context
 import android.os.Process
-import android.os.UserManager
 import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
 
@@ -14,17 +13,11 @@ import app.tekit.protocol.Endpoints
 internal object AppIdentity {
     fun currentUserId(): Int = Process.myUid() / 100_000
 
-    fun role(context: Context): AppRole? = try {
-        val users = context.getSystemService(UserManager::class.java)
-        when {
-            users?.isManagedProfile == true -> AppRole.COMPANION
-            currentUserId() == Endpoints.USER_ID -> AppRole.MAIN
-            else -> null
-        }
-    } catch (_: RuntimeException) {
-        null
-    } catch (_: LinkageError) {
-        null
+    @Suppress("UNUSED_PARAMETER")
+    fun role(context: Context): AppRole? {
+        val uid = Process.myUid()
+        if (uid % 100_000 < 10_000) return null
+        return if (currentUserId() == Endpoints.USER_ID) AppRole.MAIN else AppRole.COMPANION
     }
 
     fun isMain(context: Context): Boolean = role(context) == AppRole.MAIN
