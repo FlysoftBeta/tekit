@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.Surface
 import android.widget.Button
@@ -26,6 +28,7 @@ import io.tekit.face.EnrollmentPose
 import io.tekit.face.EnrollmentStep
 import io.tekit.face.FaceBackend
 import io.tekit.face.FaceEngine
+import io.tekit.face.FaceObservation
 import io.tekit.face.FacePurpose
 import io.tekit.face.FaceResult
 import io.tekit.face.FaceSettings
@@ -42,6 +45,10 @@ class FaceActivity : ComponentActivity() {
     private var backend = FaceBackend.CPU
     private var session: FaceEngine.Session? = null
     private var lastCapture = -1L
+    private var lastDiagnosticAt = -1L
+    private var lastDiagnosticState: String? = null
+    private val debugDiagnostics get() = applicationInfo.flags and
+        android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bindCamera() else report("Camera permission is required")
     }
@@ -112,12 +119,16 @@ class FaceActivity : ComponentActivity() {
                 ).also { engine = it }
                 session = activeEngine.start(purpose)
                 lastCapture = -1
+                lastDiagnosticAt = -1
+                lastDiagnosticState = null
+                if (debugDiagnostics) Log.i("TekitFaceDemo", "session=$purpose backend=$backend")
                 report(when (purpose) {
                     FacePurpose.ENROLLMENT -> "Look toward the camera for enrollment"
                     FacePurpose.UNLOCK -> "Look toward the camera to verify"
                     FacePurpose.THEFT_RISK -> "Checking for sustained close presence"
                 })
             } catch (failure: Exception) {
+                if (debugDiagnostics) Log.i("TekitFaceDemo", "startFailed=${failure.javaClass.simpleName}")
                 report(failure.message ?: "Unable to start face session")
             }
         }
@@ -195,7 +206,9 @@ class FaceActivity : ComponentActivity() {
             val active = session ?: return
             val timestamp = image.imageInfo.timestamp / 1_000_000
             if (timestamp <= lastCapture) return
+            val gap = if (lastCapture >= 0) timestamp - lastCapture else 0
             lastCapture = timestamp
+            val started = SystemClock.elapsedRealtime()
             val source = image.toBitmap()
             try {
                 val upright = if (image.imageInfo.rotationDegrees == 0) source else {
@@ -204,8 +217,13 @@ class FaceActivity : ComponentActivity() {
                 }
                 try {
                     val result = active.process(upright, timestamp)
-                    report(active.enrollmentProgress?.displayText() ?: result.displayText())
-                    if (result in setOf(FaceResult.OWNER, FaceResult.ENROLLED, FaceResult.RISK_CONFIRMED)) {
+                    val enrollment = active.enrollmentProgress
+                    val observation = active.observation
+                    report(enrollment?.displayText() ?: result.displayText(observation))
+                    logFrame(result, enrollment, observation, gap, started)
+                    if (result == FaceResult.OWNER || result == FaceResult.ENROLLED ||
+                        result == FaceResult.RISK_CONFIRMED || result == FaceResult.TIMED_OUT
+                    ) {
                         session = null
                         engine?.stop()
                     }
@@ -218,9 +236,31 @@ class FaceActivity : ComponentActivity() {
         } catch (failure: Exception) {
             session = null
             engine?.stop()
+            if (debugDiagnostics) Log.i("TekitFaceDemo", "frameFailed=${failure.javaClass.simpleName}")
             report(failure.message ?: "Face session failed")
         } finally {
             image.close()
+        }
+    }
+
+    private fun logFrame(
+        result: FaceResult,
+        enrollment: EnrollmentProgress?,
+        observation: FaceObservation,
+        gap: Long,
+        started: Long,
+    ) {
+        if (!debugDiagnostics) return
+        val now = SystemClock.elapsedRealtime()
+        val state = when {
+            enrollment != null -> "$result step=${enrollment.step} pose=${enrollment.pose} samples=${enrollment.accepted}"
+            result == FaceResult.OBSERVING -> "$result phase=$observation"
+            else -> result.toString()
+        }
+        if (state != lastDiagnosticState || now - lastDiagnosticAt >= 1000) {
+            Log.i("TekitFaceDemo", "state=$state frameGapMs=$gap processingMs=${now - started}")
+            lastDiagnosticAt = now
+            lastDiagnosticState = state
         }
     }
 
@@ -244,9 +284,15 @@ class FaceActivity : ComponentActivity() {
         return "Enrollment $accepted/$required · $hint$detail"
     }
 
-    private fun FaceResult.displayText() = when (this) {
+    private fun FaceResult.displayText(observation: FaceObservation) = when (this) {
         FaceResult.NO_CANDIDATE -> "Waiting for a face in range"
-        FaceResult.OBSERVING -> "Checking this face"
+        FaceResult.OBSERVING -> when (observation) {
+            FaceObservation.CONFIRMING_OWNER -> "Owner matched 1/2 · confirming"
+            FaceObservation.CHECKING_PROXIMITY -> "Checking sustained close presence"
+            FaceObservation.PROXIMITY_INTERRUPTED -> "Camera frames too far apart · restarting proximity check"
+            FaceObservation.CONFIRMING_NON_MATCH -> "Close face did not match · confirming"
+        }
+        FaceResult.TIMED_OUT -> "Unlock timed out · select Verify unlock to retry"
         FaceResult.AMBIGUOUS -> "More than one face qualifies"
         FaceResult.INSUFFICIENT_EVIDENCE -> "Could not verify from this frame"
         FaceResult.OWNER -> "Owner verified"

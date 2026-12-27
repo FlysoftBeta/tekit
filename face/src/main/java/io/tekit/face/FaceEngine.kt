@@ -75,15 +75,20 @@ class FaceEngine(
 
     inner class Session internal constructor(private val purpose: FacePurpose) {
         private val riskPolicy = TheftRiskPolicy(settings.proximity)
+        private val unlockPolicy = UnlockPolicy()
         private val enrollment = if (purpose == FacePurpose.ENROLLMENT) {
             EnrollmentSamples(settings.ownerThreshold, settings.enrollmentSideThreshold)
         } else {
             null
         }
-        private var previous: FaceDetection? = null
         private var lastFrame = -1L
-        private var consecutiveMatches = 0
+        private var consecutiveRiskGaps = 0
         private var terminal: FaceResult? = null
+
+        val observation: FaceObservation
+            get() = synchronized(this@FaceEngine) {
+                if (purpose == FacePurpose.THEFT_RISK) riskPolicy.observation else FaceObservation.CONFIRMING_OWNER
+            }
 
         val enrollmentProgress: EnrollmentProgress?
             get() = synchronized(this@FaceEngine) { enrollment?.progress }
@@ -100,8 +105,9 @@ class FaceEngine(
             check(session === this) { "Session is no longer active" }
             terminal?.let { return@synchronized it }
             require(timestampMillis >= 0 && timestampMillis > lastFrame)
-            if (purpose == FacePurpose.UNLOCK && lastFrame >= 0 && timestampMillis - lastFrame > 1000) {
-                resetTrack()
+            if (purpose == FacePurpose.UNLOCK && unlockPolicy.timedOut(timestampMillis)) {
+                terminal = FaceResult.TIMED_OUT
+                return@synchronized FaceResult.TIMED_OUT
             }
             lastFrame = timestampMillis
             val frame = RgbFrame(bitmap)
@@ -110,22 +116,22 @@ class FaceEngine(
                 val result = riskPolicy.evaluate(faces, frame.width, frame.height, timestampMillis, depthMeters) {
                     verify(frame, it)
                 }
+                consecutiveRiskGaps = if (result == FaceResult.OBSERVING &&
+                    riskPolicy.observation == FaceObservation.PROXIMITY_INTERRUPTED
+                ) consecutiveRiskGaps + 1 else 0
+                if (consecutiveRiskGaps == 2) models.fallBackForFrameGaps()
                 if (result == FaceResult.RISK_CONFIRMED) terminal = result
                 return@synchronized result
             }
             if (enrollment != null) return@synchronized enroll(enrollment, frame, faces, timestampMillis)
-            if (faces.size != 1) {
-                resetTrack()
-                return@synchronized if (faces.isEmpty()) FaceResult.NO_CANDIDATE else FaceResult.AMBIGUOUS
+            val frameResult = when (faces.size) {
+                0 -> FaceResult.NO_CANDIDATE
+                1 -> verify(frame, faces.single())
+                else -> FaceResult.AMBIGUOUS
             }
-            val face = faces.single()
-            if (previous?.box?.overlap(face.box)?.let { it >= 0.35f } != true) resetTrack()
-            previous = face
-
-            val result = verify(frame, face)
-            consecutiveMatches = if (result == FaceResult.OWNER) consecutiveMatches + 1 else 0
-            if (consecutiveMatches >= 2) terminal = FaceResult.OWNER
-            if (result == FaceResult.OWNER && terminal == null) FaceResult.OBSERVING else result
+            val result = unlockPolicy.evaluate(frameResult, timestampMillis)
+            if (result == FaceResult.OWNER) terminal = result
+            result
         }
 
         private fun verify(frame: RgbFrame, face: FaceDetection): FaceResult {
@@ -200,11 +206,6 @@ class FaceEngine(
 
         internal fun discardEnrollment() {
             enrollment?.discard()
-        }
-
-        private fun resetTrack() {
-            previous = null
-            consecutiveMatches = 0
         }
     }
 }

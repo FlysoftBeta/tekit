@@ -29,7 +29,29 @@ data class FaceDetection(val box: FaceBox, val landmarks: List<Point>, val confi
 
 enum class FaceResult {
     NO_CANDIDATE, OBSERVING, AMBIGUOUS, INSUFFICIENT_EVIDENCE,
-    OWNER, NON_MATCH, PRESENTATION_REJECTED, RISK_CONFIRMED, ENROLLING, ENROLLED,
+    OWNER, NON_MATCH, PRESENTATION_REJECTED, RISK_CONFIRMED, ENROLLING, ENROLLED, TIMED_OUT,
+}
+
+enum class FaceObservation { CONFIRMING_OWNER, CHECKING_PROXIMITY, PROXIMITY_INTERRUPTED, CONFIRMING_NON_MATCH }
+
+internal class UnlockPolicy {
+    private var startedAt: Long? = null
+    private var previousMatchAt: Long? = null
+
+    fun timedOut(time: Long): Boolean {
+        val start = startedAt ?: time.also { startedAt = it }
+        return time - start >= 12_000
+    }
+
+    fun evaluate(result: FaceResult, time: Long): FaceResult {
+        if (result != FaceResult.OWNER) {
+            previousMatchAt = null
+            return result
+        }
+        val previous = previousMatchAt
+        previousMatchAt = time
+        return if (previous != null && time - previous <= 3000) FaceResult.OWNER else FaceResult.OBSERVING
+    }
 }
 
 /** Eye span is a fraction of the shorter image edge for the configured camera and crop. */
@@ -57,6 +79,8 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
     private var frames = 0
     private var consecutiveNonMatches = 0
     private var locked = false
+    var observation = FaceObservation.CHECKING_PROXIMITY
+        private set
 
     fun evaluate(
         faces: List<FaceDetection>,
@@ -68,7 +92,9 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
     ): FaceResult {
         if (locked) return FaceResult.RISK_CONFIRMED
         require(time >= 0 && time > lastFrame) { "Frame timestamps must increase" }
-        if (lastFrame >= 0 && time - lastFrame > settings.maximumGapMillis) resetTrack()
+        val interrupted = lastFrame >= 0 && time - lastFrame > settings.maximumGapMillis
+        observation = if (interrupted) FaceObservation.PROXIMITY_INTERRUPTED else FaceObservation.CHECKING_PROXIMITY
+        if (interrupted) resetTrack()
         lastFrame = time
         val candidates = faces.filter { face ->
             val center = face.box
@@ -108,7 +134,11 @@ internal class TheftRiskPolicy(private val settings: ProximitySettings) {
             locked = true
             return FaceResult.RISK_CONFIRMED
         }
-        return if (result == FaceResult.NON_MATCH) FaceResult.OBSERVING else result
+        if (result == FaceResult.NON_MATCH) {
+            observation = FaceObservation.CONFIRMING_NON_MATCH
+            return FaceResult.OBSERVING
+        }
+        return result
     }
 
     private fun resetTrack() {

@@ -193,6 +193,8 @@ internal class FaceModels(directory: File, requestedBackend: FaceBackend) : Auto
     private fun OrtSession.Result.floats(name: String): FloatBuffer =
         (get(name).get() as OnnxTensor).floatBuffer
 
+    fun fallBackForFrameGaps() = sessions.forEach(OnnxFaceModel::fallBackForFrameGaps)
+
     override fun close() = closeSessions()
 
     private fun closeSessions() {

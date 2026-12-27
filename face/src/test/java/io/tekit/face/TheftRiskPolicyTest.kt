@@ -35,6 +35,7 @@ class TheftRiskPolicyTest {
         }
         assertEquals(FaceResult.OBSERVING,
             policy.evaluate(listOf(close, far), 1000, 1000, 1500, null, verify))
+        assertEquals(FaceObservation.CONFIRMING_NON_MATCH, policy.observation)
         assertEquals(FaceResult.RISK_CONFIRMED,
             policy.evaluate(listOf(close, far), 1000, 1000, 1750, null, verify))
         assertEquals(FaceResult.RISK_CONFIRMED,
@@ -54,6 +55,7 @@ class TheftRiskPolicyTest {
             policy.evaluate(listOf(other), 1000, 1000, 1750, null, ::unexpectedVerification))
         assertEquals(FaceResult.OBSERVING,
             policy.evaluate(listOf(other), 1000, 1000, 2750, null, ::unexpectedVerification))
+        assertEquals(FaceObservation.PROXIMITY_INTERRUPTED, policy.observation)
     }
 
     @Test

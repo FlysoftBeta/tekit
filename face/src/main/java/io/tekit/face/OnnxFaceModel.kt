@@ -23,7 +23,8 @@ internal class OnnxFaceModel(
         open(nnapi)
     } catch (failure: OrtException) {
         if (!nnapi) throw failure
-        useCpu(failure)
+        nnapi = false
+        logFailure(failure)
         open(false)
     }
 
@@ -32,17 +33,27 @@ internal class OnnxFaceModel(
             return loaded.session.run(inputs)
         } catch (failure: OrtException) {
             if (!nnapi) throw failure
-            val cpu = open(false)
-            val previous = loaded
-            loaded = cpu
-            useCpu(failure)
-            previous.close()
+            replaceWithCpu()
+            logFailure(failure)
             return loaded.session.run(inputs)
         }
     }
 
-    private fun useCpu(failure: OrtException) {
+    fun fallBackForFrameGaps() {
+        if (!nnapi) return
+        replaceWithCpu()
+        Log.i("TekitFace", "Using CPU for ${path.name} after repeated proximity frame gaps")
+    }
+
+    private fun replaceWithCpu() {
+        val cpu = open(false)
+        val previous = loaded
+        loaded = cpu
         nnapi = false
+        previous.close()
+    }
+
+    private fun logFailure(failure: OrtException) {
         Log.w("TekitFace", "NNAPI failed for ${path.name}; using ONNX Runtime CPU", failure)
     }
 
