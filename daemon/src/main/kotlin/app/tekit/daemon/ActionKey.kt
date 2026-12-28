@@ -7,7 +7,6 @@ import android.util.Log
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.HydrationState
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -140,19 +139,17 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
         if (!dispatching.compareAndSet(false, true)) return
         runtime.scope.launch {
             try {
-                if (closed ||
-                    runtime.lifecycle.state != DaemonState.SERVING ||
-                    runtime.hydration.state != HydrationState.HYDRATED
-                ) return@launch
-                when (gesture) {
-                    ActionKeyGesture.SHORT -> {
+                if (closed || runtime.lifecycle.state != DaemonState.SERVING) return@launch
+                when (gesture.actionIn(runtime.hydration.state) ?: return@launch) {
+                    ActionKeyAction.TOGGLE_DOCK -> {
                         if (!runtime.bridge.closeDockFromActionKey()) {
                             startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
                         }
                     }
-                    ActionKeyGesture.DEHYDRATE ->
+                    ActionKeyAction.DEHYDRATE ->
                         runtime.bridge.requestActionKey(Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE)
-                    ActionKeyGesture.TEARDOWN ->
+                    ActionKeyAction.HYDRATE -> runtime.hydration.requestHydrateFromActionKey()
+                    ActionKeyAction.TEARDOWN ->
                         runtime.bridge.requestActionKey(Endpoints.BRIDGE_METHOD_ACTION_KEY_TEARDOWN)
                 }
             } catch (failure: CancellationException) {

@@ -119,7 +119,7 @@ its hydration state while Main is still running. The daemon records the App role
 each session; Main-only capabilities and RPCs are gated from the Companion session. Provider
 access names the Android user explicitly and uses `getContentProviderExternal` as uid 1000.
 
-Recovery has two entry paths:
+Companion offers two recovery paths:
 
 - **Daemon present:** the Compose `CompanionActivity` reads `system.hydration`. It shows
   “tekit 正在运行” while Main is running, and offers “恢复 tekit” only in
@@ -131,6 +131,9 @@ Recovery has two entry paths:
   checks whether Main is hidden in user 0 and reports `DEHYDRATED` or `HYDRATED` accordingly; the
   Activity then shows the matching conditional action. The generated `--replace` flag makes this
   manual start take over an existing daemon instead of forwarding to it.
+
+While the daemon is serving in `DEHYDRATED`, holding the Action Key for at least 5 seconds and
+under 15 seconds and then releasing it also schedules hydration.
 
 `system.hydrateMain` is the only state-changing RPC allowed from Companion. The daemon restores
 its self registration, whitelist and visibility, then requests a Main bridge reattach. The provider

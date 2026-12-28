@@ -1,5 +1,6 @@
 package app.tekit.daemon
 
+import app.tekit.protocol.HydrationState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,15 +27,15 @@ class ActionKeyDispatcherTest {
         assertNull(dispatcher.onTimeout(15_851))
     }
 
-    @Test fun dehydrateFiresOnReleaseAtFiveSeconds() {
+    @Test fun hydrationToggleFiresOnReleaseAtFiveSeconds() {
         press(0, down = true)
         assertNull(dispatcher.onTimeout(5_000))
-        assertEquals(ActionKeyGesture.DEHYDRATE, press(5_000, down = false))
+        assertEquals(ActionKeyGesture.TOGGLE_HYDRATION, press(5_000, down = false))
         assertNull(press(5_001, down = false))
         assertNull(dispatcher.onTimeout(6_000))
     }
 
-    @Test fun teardownFiresOnReleaseAtFifteenSecondsWithoutDehydrate() {
+    @Test fun teardownFiresOnReleaseAtFifteenSeconds() {
         press(0, down = true)
         assertNull(dispatcher.onTimeout(5_000))
         assertNull(dispatcher.onTimeout(15_000))
@@ -43,12 +44,28 @@ class ActionKeyDispatcherTest {
         assertNull(dispatcher.onTimeout(16_000))
     }
 
-    @Test fun releaseBeforeTeardownThresholdDehydratesEvenWhenReceiptWasDelayed() {
+    @Test fun releaseBeforeTeardownThresholdTogglesHydrationEvenWhenReceiptWasDelayed() {
         press(0, down = true)
         assertEquals(
-            ActionKeyGesture.DEHYDRATE,
+            ActionKeyGesture.TOGGLE_HYDRATION,
             dispatcher.onEvent(ActionKeyEvent(14_999, 4, false), receivedAt = 15_010),
         )
+    }
+
+    @Test fun hydrationStateSelectsWhichActionEachGestureCanRun() {
+        val gestures = ActionKeyGesture.entries
+        assertEquals(
+            listOf(ActionKeyAction.TOGGLE_DOCK, ActionKeyAction.DEHYDRATE, ActionKeyAction.TEARDOWN),
+            gestures.map { it.actionIn(HydrationState.HYDRATED) },
+        )
+        assertEquals(
+            listOf(null, ActionKeyAction.HYDRATE, null),
+            gestures.map { it.actionIn(HydrationState.DEHYDRATED) },
+        )
+        for (gesture in gestures) {
+            assertNull(gesture.actionIn(HydrationState.HYDRATING))
+            assertNull(gesture.actionIn(HydrationState.DEHYDRATING))
+        }
     }
 
     @Test fun teardownRequiresFifteenSecondsOfUptime() {

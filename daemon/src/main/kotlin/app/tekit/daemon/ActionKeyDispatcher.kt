@@ -1,8 +1,23 @@
 package app.tekit.daemon
 
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.HydrationState
 
-internal enum class ActionKeyGesture { SHORT, DEHYDRATE, TEARDOWN }
+internal enum class ActionKeyGesture {
+    SHORT, TOGGLE_HYDRATION, TEARDOWN;
+
+    fun actionIn(state: HydrationState): ActionKeyAction? = when (state) {
+        HydrationState.HYDRATED -> when (this) {
+            SHORT -> ActionKeyAction.TOGGLE_DOCK
+            TOGGLE_HYDRATION -> ActionKeyAction.DEHYDRATE
+            TEARDOWN -> ActionKeyAction.TEARDOWN
+        }
+        HydrationState.DEHYDRATED -> ActionKeyAction.HYDRATE.takeIf { this == TOGGLE_HYDRATION }
+        HydrationState.HYDRATING, HydrationState.DEHYDRATING -> null
+    }
+}
+
+internal enum class ActionKeyAction { TOGGLE_DOCK, DEHYDRATE, HYDRATE, TEARDOWN }
 
 internal data class ActionKeyEvent(val timeMs: Long, val deviceId: Int?, val down: Boolean) {
     companion object {
@@ -60,8 +75,8 @@ internal class ActionKeyDispatcher {
         if (duration >= TEARDOWN_PRESS_MS) {
             return ActionKeyGesture.TEARDOWN.takeIf { elapsed >= TEARDOWN_PRESS_MS }
         }
-        if (duration >= DEHYDRATE_PRESS_MS) {
-            return ActionKeyGesture.DEHYDRATE.takeIf { elapsed >= DEHYDRATE_PRESS_MS }
+        if (duration >= TOGGLE_HYDRATION_PRESS_MS) {
+            return ActionKeyGesture.TOGGLE_HYDRATION.takeIf { elapsed >= TOGGLE_HYDRATION_PRESS_MS }
         }
         shortPressDeadline = receivedAt + MULTI_PRESS_MS + 1
         return null
@@ -83,7 +98,7 @@ internal class ActionKeyDispatcher {
     }
 
     private companion object {
-        const val DEHYDRATE_PRESS_MS = 5_000L
+        const val TOGGLE_HYDRATION_PRESS_MS = 5_000L
         const val TEARDOWN_PRESS_MS = 15_000L
         const val MULTI_PRESS_MS = 250L
     }

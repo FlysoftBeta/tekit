@@ -45,6 +45,13 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         scheduleHydrateLocked()
     }
 
+    fun requestHydrateFromActionKey() {
+        synchronized(guard) {
+            if (closed || runtime.lifecycle.state != DaemonState.SERVING || state != HydrationState.DEHYDRATED) return
+            scheduleHydrateLocked()
+        }
+    }
+
     /**
      * Schedules the same hydrate job from a handler that already holds the lifecycle's exclusive
      * gate. The job itself waits for that gate after this handler returns; the public request's
