@@ -4,9 +4,7 @@ import android.app.IActivityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
-import android.os.Process
 import android.os.ServiceManager
-import android.os.UserHandle
 import android.util.Log
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
@@ -215,9 +213,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         try {
             val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
                 ?: error("the activity manager is unavailable")
-            val mainUser = Process.myUserHandle()
             val mainRunning = am.runningAppProcesses.orEmpty().any {
-                it.processName == Endpoints.APP_PACKAGE && UserHandle.getUserHandleForUid(it.uid) == mainUser
+                isMainHydrationProcess(it.processName, it.uid)
             }
             if (mainRunning || closing() || state != HydrationState.HYDRATING || runtime.session != null) return
 
@@ -306,3 +303,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val MAIN_SETTINGS_ACTIVITY = "app.tekit.SettingsActivity"
     }
 }
+
+internal fun isMainHydrationProcess(processName: String, uid: Int): Boolean =
+    processName == Endpoints.APP_PACKAGE && uid >= 0 && uid / ANDROID_UID_USER_RANGE == Endpoints.USER_ID
+
+private const val ANDROID_UID_USER_RANGE = 100_000

@@ -388,11 +388,11 @@ keeps the daemon reported as hydrating and retries the normal handshake without 
 connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing handshake.
 
 When no daemon exists, `CompanionActivity` opens the engineering mode and the user runs its
-generated `DaemonMain hydrate --companion-user <id>` script as uid 1000. The new process waits for
-Companion's AppSession and classifies itself from Main's visibility in user 0. The Activity shows
-the hydration button only in `DEHYDRATED`; pressing it calls `system.hydrateMain`. Main attaches on
-its separate bridge and performs the normal hydration handshake. A repeated Companion request
-while `HYDRATING` is idempotent.
+generated `DaemonMain hydrate --companion-user <id>` script with system app ID 1000 in the
+Companion profile. The new process waits for Companion's AppSession and classifies itself from
+Main's visibility in user 0. The Activity shows the hydration button only in `DEHYDRATED`.
+Pressing it calls `system.hydrateMain`. Main attaches on its separate bridge and performs the
+normal hydration handshake. A repeated Companion request while `HYDRATING` is idempotent.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
 `mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),

@@ -117,7 +117,8 @@ Companion handshake uses the existing AppSession and bridge binders. The daemon 
 to user 0 and a second Companion bridge to the profile user, so Companion can see the daemon and
 its hydration state while Main is still running. The daemon records the App role and user ID in
 each session; Main-only capabilities and RPCs are gated from the Companion session. Provider
-access names the Android user explicitly and uses `getContentProviderExternal` as uid 1000.
+access names the Android user explicitly and uses `getContentProviderExternal` under system app ID
+1000.
 
 Companion offers two recovery paths:
 
@@ -127,10 +128,10 @@ Companion offers two recovery paths:
 - **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` in its
   external files directory, copies the command, and opens the vendor engineering mode. The user
   runs the displayed `/system/bin/sh <path>` command. The script starts
-  `DaemonMain hydrate --companion-user <id> --replace` as uid 1000. Once Companion attaches, the daemon
-  checks whether Main is hidden in user 0 and reports `DEHYDRATED` or `HYDRATED` accordingly; the
-  Activity then shows the matching conditional action. The generated `--replace` flag makes this
-  manual start take over an existing daemon instead of forwarding to it.
+  `DaemonMain hydrate --companion-user <id> --replace` with system app ID 1000 in Companion's
+  profile. Once Companion attaches, the daemon checks whether Main is hidden in user 0 and reports
+  `DEHYDRATED` or `HYDRATED` accordingly. The Activity then shows the matching action. The
+  `--replace` flag gives the new daemon ownership of the instance.
 
 Main's automatic activation and Companion's activation button use the daemon instance lock to
 confirm absence for three seconds. Companion waits for its bridge when the lock has a holder or
@@ -147,7 +148,7 @@ five seconds, the daemon starts Main's Settings activity in user 0 with `android
 Main's `ProductRuntime` restores managed packages and completes hydration. Companion keeps its
 read-only hydration view while Main is active.
 
-The uid-1000 daemon uses the package binder supplied by Companion, with target user 0 explicitly.
+The daemon uses the package binder supplied by Companion, with target user 0 explicitly.
 The installer's `install_whitelist` write is unchanged.
 
 ## Failure modes
