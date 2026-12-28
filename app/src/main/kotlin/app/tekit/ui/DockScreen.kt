@@ -103,6 +103,7 @@ import app.tekit.dock.TileLayout
 import app.tekit.dock.TileSize
 import app.tekit.dock.iconKey
 import app.tekit.focus.FocusDockFooter
+import app.tekit.focus.FocusDockHeight
 import app.tekit.focus.FocusStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -167,7 +168,7 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
         ) {
             // A narrow panel pads itself for the navigation bar.
             val inset = if (floating) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset + if (focusRecord.enabled) 56.dp else 0.dp
+            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset + if (focusRecord.enabled) FocusDockHeight else 0.dp
             val maxRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
                 .toInt().coerceIn(1, MAX_BLOCK_ROWS)
             val panelWidth = minOf(maxWidth, MAX_PANEL_WIDTH)
