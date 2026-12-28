@@ -243,9 +243,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         runtime.lifecycle.state == DaemonState.STOPPING || synchronized(guard) { closed }
 
     /**
-     * Restores tekit's own registration and visibility with the retained package binder. It never
-     * uses the default policy or starts Ensure. The bridge can wake Main once it is visible, and
-     * the App's hydration handshake can proceed when the exclusive gate is released.
+     * Restores tekit's registration and visibility, then reconciles the VPN gates while the
+     * exclusive hydration gate is held. The bridge reattaches Main after the gate is released.
      */
     private fun restoreTekit(): String? {
         val packages = runtime.hydrationPackages()
@@ -268,10 +267,12 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
                 packages.setApplicationHidden(Endpoints.APP_PACKAGE, false)
             }
-            runtime.markSelfRegistered()
         } catch (failure: Exception) {
             return "could not unhide tekit: ${failure.describe()}"
         }
+        runtime.ensureVpnAfterUnhide(packages)
+        Log.i(TAG, "completed the VPN ensure pass after Main became visible")
+        runtime.markSelfRegistered()
         return null
     }
 

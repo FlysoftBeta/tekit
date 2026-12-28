@@ -106,6 +106,7 @@ data class DevicePolicy(
     val usbDebugging: Boolean,
     val allowDocumentsUi: Boolean,
     val allowBluetooth: Boolean,
+    /** VPN capability flag for the policy wire format. Tekit maintains the VPN gates while active. */
     val vpnEnabled: Boolean,
     val alwaysRunApps: List<String>,
 )
@@ -120,10 +121,6 @@ enum class VpnRestoreStep {
 
 @Serializable
 data class VpnRestoreFailure(val step: VpnRestoreStep, val error: RpcError)
-
-/** The result of the one-shot `vpn.restore` op; the App stops the VPN only when it is empty. */
-@Serializable
-data class VpnRestoreResult(val failures: List<VpnRestoreFailure>)
 
 @Serializable
 data class PermissionSnapshot(

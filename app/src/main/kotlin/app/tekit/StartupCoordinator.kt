@@ -16,17 +16,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Brings the VPN up whenever the App process starts, after the first unlock, as long as the user
- * wants it.
+ * Brings the VPN up whenever the App process starts, after the first unlock.
  *
  * The App is the only component that can start the VPN: the VPN service lives in the App process,
  * and a reboot does not restart it. Every App main-process start arms this coordinator; it waits
  * for the unlock, then re-checks the prerequisites every [RETRY_MS] because the VPN consent and the
  * profile file change without a callback here.
  *
- * The user intent ([ProductRuntime.vpnWanted]) is authoritative: only the Network page's switch
- * clears it, and a system revocation does not. A transient start failure is retried with
- * exponential backoff while the intent stays on. A missing prerequisite is logged once per reason.
+ * Transient start failures are retried with exponential backoff.
  *
  * The daemon activation is a separate startup track: [ActivationController.start] arms it here, and
  * [ActivationController.autoActivate] checks its own conditions.
@@ -85,10 +82,6 @@ internal object StartupCoordinator {
         }
         if (runtime.state.notHydrated) {
             skip("tekit is suspended until hydration completes")
-            return
-        }
-        if (!runtime.vpnWanted) {
-            skip("the user stopped the VPN")
             return
         }
         val state = VpnController.state.value

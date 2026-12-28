@@ -25,7 +25,6 @@ import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
-import app.tekit.daemon.system.VpnRestoreHandlers
 import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
@@ -247,7 +246,6 @@ internal class DaemonRuntime {
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
-        VpnRestoreHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
         DehydrateHandlers(this).register(handlers)
         HydrationHandlers(this).register(handlers)
@@ -452,6 +450,11 @@ internal class DaemonRuntime {
 
     /** The package service kept for daemon-led hydration; null before the first App attach. */
     internal fun retainedPackages(): Packages? = retainedPackageManager?.let(::Packages)
+
+    internal fun ensureVpnAfterUnhide(packages: Packages) {
+        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        engine.ensureVpnAfterUnhide(packages)
+    }
 
     /**
      * Starts Ensure with the policy the App pushed during hydration. Only [HydrationState.HYDRATED]

@@ -16,7 +16,7 @@ class AppStateTest {
                 alwaysRunApps = emptyList(),
             )
 
-        assertEquals(expected, AppConfig().toDevicePolicy(vpnEnabled = true))
+        assertEquals(expected, AppConfig().toDevicePolicy())
     }
 
     @Test
@@ -54,10 +54,10 @@ class AppStateTest {
                 usbDebugging = true,
                 allowDocumentsUi = true,
                 allowBluetooth = true,
-                vpnEnabled = false,
+                vpnEnabled = true,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
-        assertEquals(expected, config.toDevicePolicy(vpnEnabled = false))
+        assertEquals(expected, config.toDevicePolicy())
     }
 }

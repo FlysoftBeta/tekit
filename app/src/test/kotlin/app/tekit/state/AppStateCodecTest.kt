@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,7 +37,6 @@ class AppStateCodecTest {
                                 bufferMegabytes = 16,
                             ),
                     ),
-                vpnWanted = false,
                 managedApps = listOf("com.example.managed"),
                 mdmScope = listOf("com.example.managed", "com.example.scope"),
                 installClaims = listOf(InstallClaim("com.example.claim", 12, 1234L)),
@@ -69,9 +69,9 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":4"))
+        assertTrue(text.contains("\"version\":5"))
         assertTrue(text.contains("\"notHydrated\":false"))
-        assertTrue(text.contains("\"vpnWanted\":true"))
+        assertFalse(text.contains("\"vpnWanted\""))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
         assertTrue(text.contains("\"phase\":\"IDLE\""))
@@ -117,11 +117,11 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(5)).toString()
+        val text = record().with("version", JsonPrimitive(6)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 4"))
+        assertTrue(error.message!!.contains("newer than the supported ${AppStateCodec.CURRENT_VERSION}"))
     }
 
     @Test
@@ -133,7 +133,6 @@ class AppStateCodecTest {
 
         assertEquals(
             AppState(
-                vpnWanted = false,
                 config = AppConfig(
                     usbDebugging = true,
                     logCollect = LogCollectConfig(

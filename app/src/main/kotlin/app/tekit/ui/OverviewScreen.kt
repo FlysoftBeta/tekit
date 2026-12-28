@@ -7,7 +7,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
@@ -19,10 +18,8 @@ import app.tekit.vpn.VpnState
 internal fun OverviewScreen(
     snapshot: ProductRuntime.Snapshot,
     issue: StatusIssue?,
-    vpnState: VpnState,
     activation: ActivationUi,
     onActivate: () -> Unit,
-    onStartVpn: () -> Unit,
     onRepair: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenStatus: () -> Unit,
@@ -30,11 +27,8 @@ internal fun OverviewScreen(
     PageContent {
         OverviewHero(
             issue = issue,
-            vpnEnabled = snapshot.state.vpnWanted,
-            vpnState = vpnState,
             activation = activation,
             onActivate = onActivate,
-            onStartVpn = onStartVpn,
             onRepair = onRepair,
             onOpenAccessibility = onOpenAccessibility,
         )
@@ -75,12 +69,11 @@ internal fun statusIssue(
     vpnState: VpnState,
     accessibilityConnected: Boolean,
 ): StatusIssue? {
-    val vpnEnabled = snapshot.state.vpnWanted
     return when {
         !snapshot.daemonConnected -> StatusIssue.Daemon
-        vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
+        vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
             StatusIssue.Vpn
-        snapshot.permissions?.allGranted(vpnEnabled) == false -> StatusIssue.Permissions
+        snapshot.permissions?.allGranted() == false -> StatusIssue.Permissions
         !accessibilityConnected -> StatusIssue.Accessibility
         else -> null
     }
@@ -89,26 +82,16 @@ internal fun statusIssue(
 @Composable
 private fun OverviewHero(
     issue: StatusIssue?,
-    vpnEnabled: Boolean,
-    vpnState: VpnState,
     activation: ActivationUi,
     onActivate: () -> Unit,
-    onStartVpn: () -> Unit,
     onRepair: () -> Unit,
     onOpenAccessibility: () -> Unit,
 ) {
-    val context = LocalContext.current
     when (issue) {
         null -> HeroCard(
             icon = TekitIcons.ShieldCheck,
             title = stringResource(R.string.overview_ok),
-            summary = stringResource(
-                if (vpnEnabled) {
-                    R.string.overview_ok_summary
-                } else {
-                    R.string.overview_ok_summary_vpn_off
-                },
-            ),
+            summary = stringResource(R.string.overview_ok_summary),
             tone = HeroTone.Good,
         )
         StatusIssue.Daemon -> HeroCard(
@@ -126,15 +109,9 @@ private fun OverviewHero(
         StatusIssue.Vpn -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_vpn),
-            summary = if (vpnState is VpnState.Failed) {
-                vpnStateLabel(context, vpnState)
-            } else {
-                stringResource(R.string.overview_vpn_summary)
-            },
+            summary = stringResource(R.string.overview_vpn_summary),
             tone = HeroTone.Problem,
-        ) {
-            HeroAction(R.string.network_start_vpn, TekitIcons.Play, onStartVpn)
-        }
+        )
         StatusIssue.Permissions -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_permissions),
@@ -186,5 +163,5 @@ internal fun StatusLink(issue: StatusIssue?, onClick: () -> Unit) {
     )
 }
 
-private fun PermissionSnapshot.allGranted(vpnEnabled: Boolean): Boolean =
-    accessibility && (!vpnEnabled || (vpnAppOp && alwaysOnVpn && lockdown))
+private fun PermissionSnapshot.allGranted(): Boolean =
+    accessibility && vpnAppOp && alwaysOnVpn && lockdown

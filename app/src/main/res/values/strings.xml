@@ -148,7 +148,6 @@
     <string name="network_controller">控制器</string>
     <string name="network_secret">密钥</string>
     <string name="network_kernel_title">内核</string>
-    <string name="network_start_vpn">启动 VPN</string>
     <string name="network_reload_kernel">重新加载内核</string>
     <string name="vpn_state_stopped">已停止</string>
     <string name="vpn_state_starting">启动中</string>
@@ -306,27 +305,8 @@
 
     <string name="vpn_title">VPN</string>
     <string name="vpn_state_failed_short">失败</string>
-    <string name="network_vpn_switch">本机 VPN</string>
-    <string name="network_vpn_summary">阻止管控 VPN；本机 VPN 未连接时阻止网络访问</string>
-    <string name="network_vpn_disabled_summary">已禁用，允许管控 VPN</string>
-    <string name="network_vpn_needs_daemon">Daemon 未连接，无法切换 VPN</string>
-    <string name="network_vpn_state">状态</string>
-    <string name="network_vpn_start">启动 VPN</string>
-    <string name="network_vpn_retry">重试</string>
-    <string name="vpn_state_disabled">已禁用</string>
-    <string name="vpn_state_disabling">正在禁用…</string>
-    <string name="vpn_disable_title">禁用本机 VPN</string>
-    <string name="vpn_disable_text">禁用后 tekit 不再接管本机 VPN，过滤与网络策略将失效，可能出现意外行为。</string>
-    <string name="vpn_disable_boot_required">需要有效的 Boot Network 连接才能继续。</string>
-    <string name="vpn_disable_daemon_pending">Daemon 未连接，无法关闭 VPN。</string>
-    <string name="boot_network_line">Boot Network：%1$s</string>
-    <string name="boot_network_connected">已连接</string>
-    <string name="boot_network_disconnected">未连接</string>
-    <string name="boot_network_uncertain">不确定</string>
-    <string name="boot_network_probing">正在探测…</string>
-    <string name="vpn_disable_confirm_countdown">确定（%1$d）</string>
-    <string name="vpn_disable_confirm">确定</string>
-    <string name="overview_ok_summary_vpn_off">Daemon 与系统权限均已就绪；VPN 已禁用</string>
+    <string name="vpn_start">启动 VPN</string>
+    <string name="vpn_retry">重试</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
     <string name="network_filter_title">过滤与策略</string>

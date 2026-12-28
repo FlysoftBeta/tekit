@@ -3,6 +3,7 @@ package app.tekit.daemon.ensure
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.AppOps
+import app.tekit.daemon.system.Packages
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
@@ -26,25 +27,25 @@ import kotlinx.coroutines.launch
  * policy is the App's, and after a daemon restart the App pushes it again while the default policy
  * covers the interval.
  *
- * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
- * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
- *
  * The engine is alive for the daemon instance, not for one App attachment. A pass without an
  * attached session still keeps the settings that do not need the package service, and the ensurers
  * that do need it skip until the App comes back.
  */
 internal class EnsureEngine(private val runtime: DaemonRuntime) {
-    private val ensurers: List<Ensurer> = listOf(
+    private val ensurers = vpnEnsurers { runtime.packages } + listOf(
         AccessibilityEnsurer(runtime.settings),
-        VpnAppOpEnsurer(runtime),
-        AlwaysOnVpnEnsurer(runtime.settings),
-        VpnIconEnsurer(runtime.settings),
         AssistantEnsurer(runtime.settings),
         UsbDebuggingEnsurer(runtime.helperPolicy, runtime.settings),
         BluetoothEnsurer(runtime.helperPolicy),
         DocumentsUiEnsurer(runtime),
-        VpnConsentEnsurer(runtime),
         PersistentAppsEnsurer(runtime.settings),
+    )
+
+    private fun vpnEnsurers(packageService: () -> Packages?): List<Ensurer> = listOf(
+        VpnAppOpEnsurer(runtime.appOps, packageService),
+        VpnConsentEnsurer(packageService),
+        VpnIconEnsurer(runtime.settings),
+        AlwaysOnVpnEnsurer(runtime.settings),
     )
 
     /** Held by every pass and by every snapshot, so a read never observes a half-applied pass. */
@@ -102,6 +103,13 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         synchronized(guard) { this.policy = policy }
         if (hydrated()) runPassLocked()
         readSnapshotLocked()
+    }
+
+    /** Reconciles the VPN gates during the exclusive hydration step, before Main attaches. */
+    fun ensureVpnAfterUnhide(packages: Packages) = passLock.withLock {
+        for (ensurer in vpnEnsurers { packages }) {
+            ensurer.apply(DEFAULT_POLICY)
+        }
     }
 
     /** Applies the current policy now; used by `system.repair`. */
@@ -179,7 +187,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
             usbDebugging = false,
             allowDocumentsUi = false,
             allowBluetooth = false,
-            vpnEnabled = false,
+            vpnEnabled = true,
             alwaysRunApps = emptyList(),
         )
 

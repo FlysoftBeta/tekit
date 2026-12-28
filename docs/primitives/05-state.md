@@ -4,11 +4,10 @@
 运行期由 `tekit-daemon` 的 Ensure 维持（触发、锁与默认策略见
 [architecture.md#ensure](../architecture.md#ensure)）；App 只拥有用户意图，不直接写系统设置。
 安装时 `tekit-adb` 写无障碍、安装白名单与 App 的 `activate_vpn`（[bootstrap.md](../bootstrap.md#device-helper)）。
-VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
-`DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭后的清理是 App 触发的 `vpn.restore`
-一次性 op，不进入 Ensure 循环。
-Ensure 只在 daemon 的 hydration 状态为 `HYDRATED` 时运行。`dehydrate` 释放这些系统关联但保留
-权限与 AppOps，daemon 进入 `DEHYDRATED`；`teardown` 复用同一组清理原语但保留自己的卸载流程。
+The VPN pass maintains the AppOps, consent dialog, status-bar icon and always-on VPN with
+lockdown. During hydration it runs synchronously after Main becomes visible. The full Ensure
+pass runs in `HYDRATED`. Dehydrate releases the system associations and retains AppOps.
+Teardown restores the VPN settings as part of its system cleanup.
 
 ## 5.1 状态与键
 
@@ -193,7 +192,6 @@ fun setAdbEnabled(enabled: Boolean) {
 - `tekit-daemon` 的 Ensure 每轮按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
   （无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的职责表见
   [architecture.md#ensure](../architecture.md#ensure)。
-- `vpn.restore` 是独立的一次性 op：只清 tekit 的条目，清 always-on 时先写 lockdown 再写 app，且
-  只在当前 always-on 仍是 `app.tekit` 时清；App 与 mdmservice 的 `activate_vpn` 恢复
-  `MODE_DEFAULT`，确认框恢复 `DEFAULT`。`teardown` 的 `SYSTEM` 步骤复用同一实现
-  （[architecture.md#teardown](../architecture.md#teardown)）。
+- The teardown `SYSTEM` step clears lockdown before clearing the always-on package when it
+  belongs to `app.tekit`. It restores the App and mdmservice VPN AppOps to `MODE_DEFAULT` and the
+  consent dialog to `DEFAULT`. See [Teardown](../architecture.md#teardown).

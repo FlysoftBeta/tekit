@@ -235,10 +235,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 OverviewScreen(
                     snapshot = snapshot,
                     issue = issue,
-                    vpnState = vpnState,
                     activation = activation,
                     onActivate = activate,
-                    onStartVpn = startVpn,
                     onRepair = ui::repairPermissions,
                     onOpenAccessibility = openAccessibilitySettings,
                     onOpenStatus = openStatus,
@@ -290,12 +288,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Destination.Network -> PageFrame(title = destination.label) {
                 NetworkScreen(
                     config = config,
-                    vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
-                    daemonConnected = snapshot.daemonConnected,
                     kernelReload = kernelReload,
-                    onEnableVpn = startVpn,
-                    onDisableVpn = ui::disableVpn,
                     onReload = ui::reloadVpn,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
@@ -347,7 +341,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     activation = activation,
                     onActivate = activate,
                     onOpenAccessibility = openAccessibilitySettings,
-                    onOpenNetwork = { navigator.select(Destination.Network) },
+                    onStartVpn = startVpn,
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = runtime::submitConfigChange,
                     onStopDaemon = packages::stopDaemon,

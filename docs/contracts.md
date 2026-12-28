@@ -266,7 +266,6 @@ and a failed post-install row correction keeps it.
 | `system.hydrateApps` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
 | `system.hydrateComplete` | `Unit` | `Unit` | — | yes |
 | `system.hydrateApply` | `HydrateAppsParams` | `HydrateAppsResult` | — | yes |
-| `vpn.restore` | `Unit` | `VpnRestoreResult` | — | yes |
 | `system.startActivity` | `StartActivityParams` | `Unit` | — | yes |
 | `system.reboot` | `Unit` | `Unit` | — | yes |
 | `system.stop` | `Unit` | `Unit` | — | yes |
@@ -361,8 +360,9 @@ attached independently of Main's bridge, so Companion sees the state both before
 dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
-hydrate can refresh MDM and unhide Main in user 0. The daemon requests a provider reattach to
-wake Main in the background. A newer App session replaces the retained binder.
+hydrate can refresh MDM and unhide Main in user 0. The daemon runs the VPN ensure pass
+synchronously after unhide, then requests a provider reattach to wake Main in the background.
+A newer App session replaces the retained binder.
 The App pushes its policy and restores its owned MDM rows from its own state and the installed
 packages. It then sends `system.hydrateApply` to that daemon. The daemon checks that all target
 rows exist before restoring package visibility and completes hydration under the same exclusive
@@ -411,7 +411,7 @@ rule for the startup cleanup.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
-`system.policy` is the idempotent desired state. The mutating one-shot methods are ops: `vpn.restore`,
+`system.policy` is the idempotent desired state. The mutating one-shot methods are ops:
 `teardown.execute`, install/update, display changes and stop/restart. The App sends an op with a
 live daemon session and keeps no local op queue. Without a daemon the App offers a partial manual
 uninstall through the system uninstaller. See [Teardown](architecture.md#teardown).
@@ -421,14 +421,10 @@ uninstall through the system uninstaller. See [Teardown](architecture.md#teardow
 and requests a Toast before executing the plan.
 
 `DevicePolicy` is `{usbDebugging, allowDocumentsUi, allowBluetooth, vpnEnabled, alwaysRunApps}`.
-`vpnEnabled` is the App's master intent; the daemon never changes it. While it is `false`, the
-three VPN ensurers return without writing. The one-shot cleanup is the separate `vpn.restore` op: it
-returns the failed items, and the App stops its VPN only when that list is empty.
-During `HYDRATING`, `system.policy` stores the policy for Ensure to apply at hydration completion.
-The method is accepted in `HYDRATED` and `HYDRATING`.
-`VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
-`CONFIRM_DIALOG` and `error` an `RpcError`. `PermissionSnapshot` is the four gates `accessibility`,
-`vpnAppOp`, `alwaysOnVpn` and `lockdown`.
+`vpnEnabled` is a compatibility field. The App sends `true`, and the daemon applies the VPN gates
+independently of the field. During `HYDRATING`, `system.policy` stores the App policy for Ensure
+to apply at hydration completion. The method is accepted in `HYDRATED` and `HYDRATING`.
+`PermissionSnapshot` is the four gates `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
 
 ## Installer appConfig
 
@@ -464,13 +460,12 @@ GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status
 ```
 
 `boot/rewriter` serves it on `listen.privatePort` (default `44752`); other paths on that listener
-are 404 and other methods 405. The device-side
-[`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/network/BootNetworkProbe.kt) trusts only the combined
-`iflytek.pem` certificate compiled into the build. An unreachable host is `Disconnected`; a
-different certificate, a non-200 answer or a body that does not match the three fields is
-`Uncertain`; only a matching body is `Connected`.
+are 404 and other methods 405.
+[`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/network/BootNetworkRelay.kt) uses the boot
+network when the TLS connection pinned to the compiled `iflytek.pem` certificate returns HTTP 200
+and the body matches the three fields.
 
-## State file: `app-state.json` version 4
+## State file: `app-state.json` version 5
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
@@ -482,7 +477,7 @@ The default record:
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -509,7 +504,6 @@ The default record:
     }
   },
   "notHydrated": false,
-  "vpnWanted": true,
   "managedApps": [],
   "mdmScope": [],
   "installClaims": [],
@@ -547,7 +541,6 @@ The default record:
 | `config.logCollect.windows` | `Map<String, {before: Int?, after: Int}>` | `{}` | Lines kept per trigger |
 | `config.logCollect.bufferMegabytes` | `Int` | `64` | Log buffer size |
 | `notHydrated` | `Boolean` | `false` | Main is suspended pending hydration or reconciliation by `ProductRuntime` |
-| `vpnWanted` | `Boolean` | `true` | VPN master intent |
 | `managedApps` | `List<String>` | `[]` | Managed packages |
 | `mdmScope` | `List<String>` | `[]` | Packages in the MDM scope |
 | `installClaims` | `List<{packageName: String, versionCode: Int, claimedAt: Long}>` | `[]` | Installs whose result is unknown |
@@ -569,9 +562,8 @@ The default record:
 - `logCollect.windows` maps a trigger (`BOOT`, `MANUAL`, `KEYWORD:<keyword>`, `PRESET:<preset>`) to the
   logcat lines kept before and after it; `before: null` is the whole system buffer and an absent
   trigger uses `{before: 1000, after: 500}`.
-- `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` is the only
-  value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
-  `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
+- `AppConfig.toDevicePolicy()` supplies `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, and
+  `alwaysRunApps` to the daemon. Telemetry, local policy, auto-activation, process lookup and log
   collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
 - `notHydrated` persists the App's suspension intent before it sends `system.dehydrate`. The App

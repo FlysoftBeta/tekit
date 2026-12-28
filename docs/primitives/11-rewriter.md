@@ -38,10 +38,10 @@ PEM 里只允许 `CERTIFICATE` 与 `PRIVATE KEY` 块：一条或多条证书组�
 - 主机侧 rewriter 用同一个 PEM：`cert` 的源码树默认路径与打包后路径见
   [boot/README.md](../../boot/README.md#rewriter-config)；HTTPS listener 的每个 SNI 都用这张默认
   证书，客户端仍会校验主机名，SAN 不覆盖的域名不能握手。
-- 设备 App 访问 boot host 的私有 listener 时用 `PinnedTls`：只信任 PEM 里的证书，空 PEM 或解析
-  不出证书时 `socketFactory` 返回 `null`；`BootNetworkProbe` 因此判 `Uncertain`，
-  `BootNetworkRelay.available()` 返回 `false`（判定见
-  [contracts.md#boot-network-status](../contracts.md#boot-network-status)）。
+- The App uses `PinnedTls` to trust the certificate in the compiled PEM when it contacts the
+  boot host's private listener. An empty or unreadable certificate makes
+  `BootNetworkRelay.available()` return `false`. See
+  [Boot network status](../contracts.md#boot-network-status).
 
 设备侧与主机侧共用一个 PEM，但运行位置完全不同：设备侧在 App 进程里终止 TLS 并按规则返回，
 主机侧在构建机/引导网络上做普通 HTTP(S) 代理。

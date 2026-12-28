@@ -11,12 +11,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AppState(
-    val version: Int = 4,
+    val version: Int = AppStateCodec.CURRENT_VERSION,
     val config: AppConfig = AppConfig(),
     /** The App is in the dehydrated suspension and only the hydration flow may run. */
     val notHydrated: Boolean = false,
-    /** The user wants the VPN enabled; only the Network page's master switch changes it. */
-    val vpnWanted: Boolean = true,
     val managedApps: List<String> = emptyList(),
     val mdmScope: List<String> = emptyList(),
     val installClaims: List<InstallClaim> = emptyList(),
@@ -54,15 +52,14 @@ data class AppConfig(
 ) {
     /**
      * The policy the daemon enforces. Telemetry, local policy, auto-activation, process lookup and
-     * log collection are App-side concerns and are deliberately absent from [DevicePolicy];
-     * [vpnEnabled] is the persisted switch owned by [AppState.vpnWanted].
+     * log collection are App-side concerns and stay in the App.
      */
-    fun toDevicePolicy(vpnEnabled: Boolean): DevicePolicy =
+    fun toDevicePolicy(): DevicePolicy =
         DevicePolicy(
             usbDebugging = usbDebugging,
             allowDocumentsUi = allowDocumentsUi,
             allowBluetooth = allowBluetooth,
-            vpnEnabled = vpnEnabled,
+            vpnEnabled = true,
             alwaysRunApps = alwaysRunApps,
         )
 }

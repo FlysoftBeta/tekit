@@ -268,16 +268,7 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    /**
-     * The user's VPN intent, changed only by the Network page's master switch. The startup watch
-     * reads it from its own thread; the persisted copy is [AppState.vpnWanted].
-     */
-    @Volatile
-    internal var vpnWanted: Boolean = true
-        private set
-
-    /** Serializes the policy writes that follow the switch, so the last user intent wins. */
-    private val vpnPolicyLock = Mutex()
+    private val devicePolicyLock = Mutex()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -387,7 +378,6 @@ class ProductRuntime(
                 loadError = "读取 app-state.json 失败：${failure.describe()}"
                 AppState()
             }
-            vpnWanted = loaded.vpnWanted
             unconfirmedDehydrate = if (loaded.notHydrated) UnconfirmedDehydrate(daemon = null) else null
             try {
                 synchronized(publishLock) {
@@ -522,8 +512,8 @@ class ProductRuntime(
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        vpnPolicyLock.withLock {
-            pushCurrentPolicy(next.config.toDevicePolicy(vpnEnabled = vpnWanted))
+        devicePolicyLock.withLock {
+            pushCurrentPolicy(next.config.toDevicePolicy())
         }
         applyLogConfig(next.config.logCollect)
         return next
@@ -720,124 +710,16 @@ class ProductRuntime(
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
-    /**
-     * Turns the VPN intent on, pushes the enabled policy and starts the service. The caller obtains
-     * the system consent dialog itself; the startup watch keeps the service up from here.
-     */
     fun startVpn() {
-        if (isBlockedForNormal()) {
-            reportError("tekit 已暂停，无法启动 VPN")
-            return
-        }
-        if (!DaemonRegistry.isConnected()) {
-            reportError("daemon 未连接，无法启动 VPN")
-            return
-        }
+        if (isBlockedForNormal() || !DaemonRegistry.isConnected()) return
         scope.launch {
-            if (isBlockedForNormal()) return@launch
-            vpnPolicyLock.withLock {
-                if (isBlockedForNormal()) return@withLock
-                if (!DaemonRegistry.isConnected()) {
-                    reportError("daemon 未连接，无法启动 VPN")
-                    return@withLock
-                }
-                try {
-                    daemonClient.call(
-                        Methods.SystemPolicy,
-                        snapshot.state.config.toDevicePolicy(vpnEnabled = true),
-                    )
-                    vpnWanted = true
-                    if (!persistVpnWantedNow(true)) {
-                        vpnWanted = false
-                        daemonClient.call(
-                            Methods.SystemPolicy,
-                            snapshot.state.config.toDevicePolicy(vpnEnabled = false),
-                        )
-                        return@withLock
-                    }
-                    refreshVpnConfig()
-                    VpnController.start(appContext)
-                } catch (failure: RpcException) {
-                    reportError("启动 VPN 失败：${failure.describe()}")
-                } catch (failure: RuntimeException) {
-                    reportError("启动 VPN 失败：${failure.describe()}")
-                }
+            if (isBlockedForNormal() || !DaemonRegistry.isConnected()) return@launch
+            try {
+                refreshVpnConfig()
+                VpnController.start(appContext)
+            } catch (failure: RuntimeException) {
+                reportError("启动 VPN 失败：${failure.describe()}")
             }
-        }
-    }
-
-    /**
-     * Turns the VPN intent off: push the off policy, run the one-shot `vpn.restore` op, and stop the
-     * service only when it reports no failed item. The op needs a live daemon; this method refuses
-     * without one, and a failed op restores the enabled policy so the switch stays on.
-     */
-    fun disableVpn() {
-        if (isBlockedForNormal()) {
-            reportError("tekit 已暂停，无法关闭 VPN")
-            return
-        }
-        if (!DaemonRegistry.isConnected()) {
-            reportError("daemon 未连接，无法关闭 VPN")
-            return
-        }
-        scope.launch {
-            if (isBlockedForNormal()) return@launch
-            vpnPolicyLock.withLock {
-                if (isBlockedForNormal()) return@withLock
-                if (!DaemonRegistry.isConnected()) {
-                    reportError("daemon 未连接，无法关闭 VPN")
-                    return@withLock
-                }
-                // Stop the startup watch from starting the service while the restore is running.
-                vpnWanted = false
-                try {
-                    daemonClient.call(
-                        Methods.SystemPolicy,
-                        snapshot.state.config.toDevicePolicy(vpnEnabled = false),
-                    )
-                    val result = daemonClient.call(Methods.VpnRestore, Unit)
-                    if (result.failures.isNotEmpty()) {
-                        restoreEnabledPolicy()
-                        val detail = result.failures.joinToString("；") {
-                            "${it.step}: ${it.error.message}"
-                        }
-                        reportError("禁用 VPN 未完成：$detail")
-                        return@withLock
-                    }
-                    if (!persistVpnWantedNow(false)) {
-                        restoreEnabledPolicy()
-                        return@withLock
-                    }
-                    stopVpnService()
-                } catch (failure: RpcException) {
-                    restoreEnabledPolicy()
-                    reportError("禁用 VPN 失败：${failure.describe()}")
-                }
-            }
-        }
-    }
-
-    /** Best-effort re-enable after a failed disable; the ensure pass re-asserts the gates. */
-    private suspend fun restoreEnabledPolicy() {
-        if (isBlockedForNormal()) return
-        vpnWanted = true
-        try {
-            daemonClient.call(
-                Methods.SystemPolicy,
-                snapshot.state.config.toDevicePolicy(vpnEnabled = true),
-            )
-        } catch (failure: RpcException) {
-            Log.w(TAG, "could not restore the enabled VPN policy: ${failure.describe()}")
-        }
-    }
-
-    /** Stops the service without changing the intent; used after the restore op succeeded. */
-    internal fun stopVpnService() {
-        if (isBlockedForNormal()) return
-        try {
-            VpnController.stop(appContext)
-        } catch (failure: RuntimeException) {
-            reportError("停止 VPN 失败：${failure.describe()}")
         }
     }
 
@@ -1578,7 +1460,7 @@ class ProductRuntime(
         try {
             daemonClient.call(
                 Methods.SystemPolicy,
-                state.config.toDevicePolicy(vpnEnabled = state.vpnWanted),
+                state.config.toDevicePolicy(),
                 expectedDaemon = daemon,
             )
         } catch (failure: RpcException) {
@@ -1806,11 +1688,11 @@ class ProductRuntime(
         if (!isCurrentAndNormal(daemon)) return
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
-        vpnPolicyLock.withLock {
+        devicePolicyLock.withLock {
             try {
                 daemonClient.call(
                     Methods.SystemPolicy,
-                    snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
+                    snapshot.state.config.toDevicePolicy(),
                 )
             } catch (error: RpcException) {
                 if (error.code != ErrorCode.UNKNOWN_METHOD) {
@@ -2062,8 +1944,8 @@ class ProductRuntime(
     private fun pushCurrentPolicySoon(config: AppConfig) {
         if (isBlockedForNormal()) return
         scope.launch {
-            vpnPolicyLock.withLock {
-                pushCurrentPolicy(config.toDevicePolicy(vpnEnabled = vpnWanted))
+            devicePolicyLock.withLock {
+                pushCurrentPolicy(config.toDevicePolicy())
             }
         }
     }
@@ -2179,24 +2061,11 @@ class ProductRuntime(
         }
     }
 
-    private suspend fun persistVpnWantedNow(wanted: Boolean): Boolean =
-        try {
-            persistState { state -> state.copy(vpnWanted = wanted) }
-            true
-        } catch (failure: RuntimeException) {
-            reportError("保存 VPN 状态失败：${failure.describe()}")
-            false
-        }
-
-    /**
-     * Reports a VPN that the system or another app revoked. The intent stays on: the startup watch
-     * keeps retrying while the ensurer maintains the VPN gates.
-     */
     private fun observeVpnStops() {
         scope.launch {
             var previous = VpnController.state.value
             VpnController.state.collect { state ->
-                if (vpnWanted && !isBlockedForNormal() && previous.wasLive() && state is VpnState.Stopped) {
+                if (!isBlockedForNormal() && previous.wasLive() && state is VpnState.Stopped) {
                     reportError("VPN 已被系统或其它应用断开；正在重试")
                 }
                 previous = state

@@ -83,7 +83,7 @@ and AIDL dispatch allow Companion only read-only system status plus `system.hydr
 ## State ownership and bring-up order
 
 The App is the sole owner of product configuration and state. `app-state.json` holds the user's
-configuration, VPN intent, managed and scoped packages, install claims, disguise assignments,
+configuration, managed and scoped packages, install claims, disguise assignments,
 display record, self-update phase and the `notHydrated` flag; the log buffer, mihomo profile and
 dock history are also App-owned.
 
@@ -249,8 +249,11 @@ from its own state and the installed packages during hydration.
 
 The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
 binder is available whether or not Main is still running. A hydrate request
-writes tekit's retained self row and whitelist, refreshes MDM, and unhides Main in user 0. The
-daemon requests a provider reattach, which can start the Main process in the background. On Android
+writes tekit's retained self row and whitelist, refreshes MDM, and unhides Main in user 0.
+Immediately after unhide, the daemon reconciles VPN AppOps, the consent dialog, the VPN icon,
+and always-on VPN with lockdown. It uses the hydration package binder and runs the VPN pass
+synchronously under the exclusive hydration gate. The daemon then requests a provider reattach,
+which can start the Main process in the background. On Android
 9, after five seconds without a Main process or session, it requests an explicit Settings activity
 start in user 0 through `IActivityManager.startActivityAsUser` with `android` attribution.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,
@@ -319,7 +322,7 @@ MDM-policy and VPN restore primitives with dehydrate; dehydrate has no uninstall
 
 ## App state and daemon statelessness
 
-`app-state.json` version 4 is the App-owned product state record
+`app-state.json` version 5 is the App-owned product state record
 ([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
@@ -372,7 +375,7 @@ records, and the density trial record support reconciliation after process death
 
 ### Background startup
 
-`TekitApplication.onCreate` loads the state off the main thread, adopts the persisted VPN intent,
+`TekitApplication.onCreate` loads the state off the main thread,
 registers the daemon listener, settles an interrupted update and opens log storage after the first
 unlock. When the record has `notHydrated = true`, the runtime starts the read-only hydration
 observer. Normal handshake, activation, VPN, Dock, install, and log collection are suspended. The
@@ -382,7 +385,7 @@ observer. Normal handshake, activation, VPN, Dock, install, and log collection a
 tracks on the first `ACTION_USER_UNLOCKED`; activation also needs the lock screen dismissed.
 
 [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) watches the VPN every
-5 s after unlock and starts it when the user wants it, consent is held and the profile is valid; a
+5 s after unlock and starts it when consent is held and the profile is valid; a
 failed start backs off up to 60 s. Only the Network page's master switch clears the intent; a system
 or another-app revocation is reported and the watch keeps retrying while the ensurer maintains the
 VPN gates.
@@ -581,7 +584,7 @@ system and MDM-policy steps use the same `SystemAssociationRestore`,
 [`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
 over all ensurers under one lock, immediately on `system.policy`/`system.repair` and every 10 s.
 Before the App's first policy it uses the default policy (`usbDebugging=false`,
-`allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=false`, `alwaysRunApps=[]`); the App is
+`allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=true`, `alwaysRunApps=[]`); the App is
 attached and pushes its desired state immediately. It runs only while the daemon is `HYDRATED`.
 During `HYDRATING`, `system.policy` records the App's policy for Ensure to apply at hydration
 completion. Ensure stays stopped while dehydrating and dehydrated.
@@ -590,21 +593,20 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | Ensurer | Write |
 | --- | --- |
 | Accessibility | add tekit's component, `accessibility_enabled=1` |
-| VpnAppOp | while `vpnEnabled`: App `activate_vpn=ALLOWED`, mdmservice `=IGNORED` |
-| AlwaysOnVpn | while `vpnEnabled`: `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
+| VpnAppOp | App `activate_vpn=ALLOWED`, mdmservice `=IGNORED` |
+| AlwaysOnVpn | `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
 | VpnIcon | add `vpn` to `icon_blacklist` (default `rotate,headset`) |
 | Assistant | `assistant=app.tekit/app.tekit.DockActivity` |
 | UsbDebugging | helper row `{3:1,19:1}` and `adb_enabled` read-back |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
-| VpnConsent | while `vpnEnabled`: disable `com.android.vpndialogs/.ConfirmDialog` |
+| VpnConsent | disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | add `alwaysRunApps` and `com.sprd.engineermode`; remove tekit and the entries this instance added |
 
-The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears tekit's
-always-on/lockdown, restores the App and mdmservice `activate_vpn` ops, and restores the VPN
-confirmation dialog through
-[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt). The ten-second loop
-never runs it; `system.permissions` stays the four gates.
+Dehydrate and teardown release tekit's VPN associations. Teardown's
+[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt) clears always-on
+VPN and lockdown, restores the App and mdmservice VPN AppOps, and restores the consent dialog.
+`system.permissions` reports accessibility, the VPN AppOp, always-on VPN and lockdown.
 
 ## MDM catalogue and application list
 
@@ -706,20 +708,11 @@ the rewriter port; and prepends one rule per rewriter host pattern, targeting `t
 A reload re-reads the profile and restarts the kernel with the same TUN fd, controller, secret and
 rewriter port, so the interface and dashboard endpoint survive.
 
-### VPN master switch and Boot Network
+### VPN startup and status
 
-`AppState.vpnWanted` is the only VPN intent. The Network page's master switch sets it and pushes
-`DevicePolicy.vpnEnabled`; while on, the daemon blocks the managed VPN, keeps tekit as always-on with
-lockdown and disables the VPN consent dialog. While off, those ensurers write nothing. The switch is
-an op-backed control: with no daemon session it is disabled and changes nothing. Turning it off
-pushes the off policy, runs the one-shot `vpn.restore` op, and stops the service only when the op
-reports no failed item; a failure pushes the enabled policy back and leaves the switch on.
-
-Turning the switch off opens a warning with a coloured Boot Network line and a 10 s confirmation
-countdown. [`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/network/BootNetworkProbe.kt) reads the boot
-host's private status over TLS with the rewriter certificate pinned, so it distinguishes a verified
-boot network, a clearly unreachable one and an uncertain answer. The confirm is enabled only for the
-verified state after the countdown and with a live daemon.
+The daemon maintains the VPN settings while tekit is active. Main starts the VPN when the
+profile and system permissions are ready. Runtime Status shows the connection state and
+permission gates, and offers a retry when the service is stopped or failed.
 
 ### Rewriter
 
@@ -786,9 +779,8 @@ Destinations:
   uninstall actions; its top-right action is `更新应用列表`, which fetches the OEM list, shows the
   insert/update/delete review and the blocklist, then applies the selected rows. Uninstalling a
   system app removes the package but keeps its catalogue row;
-- `Network`: the VPN master switch (disabled while no daemon session) with the disable warning and
-  Boot Network probe, dashboard, config editor, process lookup, kernel reload, telemetry blocking,
-  local policy, controller/secret while running;
+- `Network`: dashboard, config editor, process lookup, kernel reload, telemetry blocking,
+  local policy, controller and secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
   dialog. The App persists the preview record and supplies it as the display recovery plan. The
   daemon owns the preview timer, the WindowManager check and the recovery write. Closing an
@@ -802,7 +794,7 @@ Destinations:
 Routes:
 
 - `Status`: daemon activation (button, auto activation, accessibility service),
-  the VPN state leading to `Network`, the four permission gates and their repair, session
+  the VPN state and retry action, the four permission gates and their repair, session
   facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers

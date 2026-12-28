@@ -22,7 +22,6 @@ internal object MutatingMethods {
         Methods.SystemHydrateComplete.name,
         Methods.SystemHydrateApply.name,
         Methods.SystemHydrateMain.name,
-        Methods.VpnRestore.name,
         Methods.SystemRepair.name,
         Methods.SystemStartActivity.name,
         Methods.SystemReboot.name,

@@ -35,8 +35,6 @@ object Methods {
     val SystemHydrateApply =
         Method("system.hydrateApply", HydrateAppsParams.serializer(), HydrateAppsResult.serializer())
 
-    /** The one-shot undo of the VPN state after the App turns the desired VPN off. */
-    val VpnRestore = Method("vpn.restore", Unit.serializer(), VpnRestoreResult.serializer())
 
     val SystemStartActivity = Method("system.startActivity", StartActivityParams.serializer(), Unit.serializer())
     val SystemReboot = Method("system.reboot", Unit.serializer(), Unit.serializer())

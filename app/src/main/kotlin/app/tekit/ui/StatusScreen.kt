@@ -24,7 +24,7 @@ internal fun StatusScreen(
     activation: ActivationUi,
     onActivate: () -> Unit,
     onOpenAccessibility: () -> Unit,
-    onOpenNetwork: () -> Unit,
+    onStartVpn: () -> Unit,
     onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
@@ -34,17 +34,25 @@ internal fun StatusScreen(
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.vpn_title)) {
-                LinkItem(
+                SettingsItem(
                     title = stringResource(R.string.vpn_connection),
-                    summary = if (snapshot.state.vpnWanted) {
-                        null
-                    } else {
-                        stringResource(R.string.network_vpn_disabled_summary)
-                    },
                     icon = TekitIcons.Vpn,
-                    onClick = onOpenNetwork,
-                    value = { VpnStateValue(vpnState, snapshot.state.vpnWanted) },
+                    trailing = { VpnStateValue(vpnState) },
                 )
+                if (vpnState is VpnState.Stopped || vpnState is VpnState.Failed) {
+                    SettingsItem(
+                        title = stringResource(
+                            if (vpnState is VpnState.Failed) R.string.vpn_retry
+                            else R.string.vpn_start,
+                        ),
+                        summary = if (vpnState is VpnState.Failed) {
+                            vpnStateLabel(LocalContext.current, vpnState)
+                        } else null,
+                        icon = TekitIcons.Play,
+                        enabled = connected && !busy && !snapshot.state.notHydrated,
+                        onClick = onStartVpn,
+                    )
+                }
             }
             PermissionsSection(snapshot, onRepair)
             SessionSection(snapshot)
@@ -151,7 +159,6 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
 @Composable
 private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -> Unit) {
     val permissions = snapshot.permissions
-    val vpnEnabled = snapshot.state.vpnWanted
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),
@@ -162,19 +169,19 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
             title = stringResource(R.string.permission_vpn_appop),
             summary = stringResource(R.string.permission_vpn_appop_summary),
             icon = TekitIcons.Vpn,
-            trailing = { VpnPermissionValue(permissions?.vpnAppOp, vpnEnabled) },
+            trailing = { StatusValue(permissions?.vpnAppOp) },
         )
         SettingsItem(
             title = stringResource(R.string.permission_always_on),
             summary = stringResource(R.string.permission_always_on_summary),
             icon = TekitIcons.Network,
-            trailing = { VpnPermissionValue(permissions?.alwaysOnVpn, vpnEnabled) },
+            trailing = { StatusValue(permissions?.alwaysOnVpn) },
         )
         SettingsItem(
             title = stringResource(R.string.permission_lockdown),
             summary = stringResource(R.string.permission_lockdown_summary),
             icon = TekitIcons.Lock,
-            trailing = { VpnPermissionValue(permissions?.lockdown, vpnEnabled) },
+            trailing = { StatusValue(permissions?.lockdown) },
         )
         SettingsItem(
             title = stringResource(R.string.permissions_repair),
@@ -186,30 +193,8 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
 }
 
 @Composable
-private fun VpnPermissionValue(ok: Boolean?, vpnEnabled: Boolean) {
-    if (vpnEnabled) {
-        StatusValue(ok)
-    } else {
-        ValueText(stringResource(R.string.vpn_state_disabled))
-    }
-}
-
-@Composable
-private fun VpnStateValue(state: VpnState, vpnEnabled: Boolean) {
+private fun VpnStateValue(state: VpnState) {
     val context = LocalContext.current
-    if (!vpnEnabled) {
-        StatusValue(
-            ok = null,
-            unknownText = stringResource(
-                if (state is VpnState.Starting || state is VpnState.Running) {
-                    R.string.vpn_state_disabling
-                } else {
-                    R.string.vpn_state_disabled
-                },
-            ),
-        )
-        return
-    }
     StatusValue(
         ok = when (state) {
             is VpnState.Running -> true

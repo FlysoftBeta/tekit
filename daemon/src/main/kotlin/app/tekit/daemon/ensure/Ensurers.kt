@@ -8,6 +8,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.ListCodec
+import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
@@ -64,28 +65,26 @@ internal class AccessibilityEnsurer(private val settings: SettingsStore) : Guard
     }
 }
 
-/**
- * Keeps `android:activate_vpn` allowed for the App and ignored for the OEM mdmservice while
- * [DevicePolicy.vpnEnabled] is on, so the App can own the VPN and mdmservice cannot start one.
- * The op is keyed by UID, so the App's UID comes from the attached session and mdmservice's from
- * the package service.
- */
-internal class VpnAppOpEnsurer(private val runtime: DaemonRuntime) : GuardedEnsurer() {
+/** Allows the VPN for tekit and reserves it from the OEM mdmservice. */
+internal class VpnAppOpEnsurer(
+    private val appOps: AppOps,
+    private val packageService: () -> Packages?,
+) : GuardedEnsurer() {
     override val id = "vpn-app-op"
 
     override fun ensure(policy: DevicePolicy) {
-        if (!policy.vpnEnabled) return
-        val appUid = runtime.session?.appUid
-        if (appUid != null && !runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, appUid, Endpoints.APP_PACKAGE)) {
-            runtime.appOps.setMode(
+        val packages = packageService() ?: return
+        val appUid = packages.getPackageUid(Endpoints.APP_PACKAGE)
+        if (!appOps.checkOp(AppOps.ACTIVATE_VPN, appUid, Endpoints.APP_PACKAGE)) {
+            appOps.setMode(
                 AppOps.ACTIVATE_VPN,
                 appUid,
                 Endpoints.APP_PACKAGE,
                 AppOpsManager.MODE_ALLOWED,
             )
         }
-        val mdmserviceUid = mdmserviceUid() ?: return
-        runtime.appOps.setMode(
+        val mdmserviceUid = mdmserviceUid(packages) ?: return
+        appOps.setMode(
             AppOps.ACTIVATE_VPN,
             mdmserviceUid,
             Endpoints.MDM_SERVICE_PACKAGE,
@@ -94,8 +93,7 @@ internal class VpnAppOpEnsurer(private val runtime: DaemonRuntime) : GuardedEnsu
     }
 
     /** Null only while the OEM mdmservice is not installed. */
-    private fun mdmserviceUid(): Int? {
-        val packages = runtime.packages ?: return null
+    private fun mdmserviceUid(packages: Packages): Int? {
         return try {
             packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
         } catch (failure: RpcException) {
@@ -105,12 +103,11 @@ internal class VpnAppOpEnsurer(private val runtime: DaemonRuntime) : GuardedEnsu
     }
 }
 
-/** Keeps the App as the always-on VPN package with lockdown while the policy enables the VPN. */
+/** Keeps the App as the always-on VPN package with lockdown. */
 internal class AlwaysOnVpnEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "always-on-vpn"
 
     override fun ensure(policy: DevicePolicy) {
-        if (!policy.vpnEnabled) return
         if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
             settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, Endpoints.APP_PACKAGE)
         }
@@ -202,13 +199,12 @@ internal class DocumentsUiEnsurer(private val runtime: DaemonRuntime) : GuardedE
     }
 }
 
-/** Disables the system VPN consent dialog while [DevicePolicy.vpnEnabled] is on. */
-internal class VpnConsentEnsurer(private val runtime: DaemonRuntime) : GuardedEnsurer() {
+/** Disables the system VPN consent dialog. */
+internal class VpnConsentEnsurer(private val packageService: () -> Packages?) : GuardedEnsurer() {
     override val id = "vpn-consent"
 
     override fun ensure(policy: DevicePolicy) {
-        if (!policy.vpnEnabled) return
-        val packages = runtime.packages ?: return
+        val packages = packageService() ?: return
         try {
             if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED
