@@ -123,7 +123,13 @@ private inline fun runCatchingIcon(load: () -> ImageBitmap?): ImageBitmap? = try
 }
 
 @Composable
-internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions, onBack: () -> Unit) {
+internal fun AllAppsPanel(
+    apps: AppGrid?,
+    canPin: Boolean,
+    actions: DockActions,
+    focusControl: (@Composable () -> Unit)?,
+    onBack: () -> Unit,
+) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(apps, query) {
         val needle = query.trim().lowercase()
@@ -146,9 +152,11 @@ internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions,
             }
             Text(
                 stringResource(R.string.dock_all_apps),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+            focusControl?.invoke()
         }
         TextField(
             value = query,

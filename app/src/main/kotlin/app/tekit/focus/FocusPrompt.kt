@@ -12,14 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -27,11 +25,12 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,8 +49,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.tekit.R
@@ -104,8 +108,7 @@ internal fun focusDuration(millis: Long): String {
 }
 
 @Composable
-internal fun FocusDockFooter(record: FocusRecord, store: FocusStore) {
-    var showPrompt by rememberSaveable { mutableStateOf(false) }
+internal fun FocusDockControl(record: FocusRecord, store: FocusStore) {
     val now by produceState(SystemClock.elapsedRealtime(), record.lease) {
         while (true) {
             value = SystemClock.elapsedRealtime()
@@ -114,71 +117,77 @@ internal fun FocusDockFooter(record: FocusRecord, store: FocusStore) {
         }
     }
     val lease = record.active(now, store.boot)
-    Box(Modifier.fillMaxWidth().height(FocusDockHeight).padding(top = 6.dp, bottom = 8.dp)) {
-        if (lease == null) {
-            FilledTonalButton(onClick = { showPrompt = true }, modifier = Modifier.fillMaxSize()) {
-                Icon(TekitIcons.Timer, null, Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.focus_start_session))
-            }
-        } else {
-            val session = lease.session
-            val seconds = (lease.deadline - now + 999) / 1_000
-            val clock = stringResource(R.string.focus_clock, seconds / 60, seconds % 60)
-            val progress = ((lease.deadline - now).toFloat() / (session.plannedMinutes * MINUTE_MS)).coerceIn(0f, 1f)
-            Surface(
-                Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(session.intent.icon, null, Modifier.size(20.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                session.intent.label(),
-                                Modifier.weight(1f, fill = false),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                stringResource(R.string.focus_remaining, clock),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth().height(3.dp),
-                            color = session.intent.color,
-                            trackColor = MaterialTheme.colorScheme.outlineVariant,
-                            gapSize = 0.dp,
-                            drawStopIndicator = {},
-                        )
-                    }
-                    TextButton(onClick = { store.end() }) { Text(stringResource(R.string.focus_end_session)) }
-                }
+    var showDialog by rememberSaveable(lease?.deadline) { mutableStateOf(false) }
+    val left = (lease?.deadline ?: now) - now
+    val seconds = (left + 999) / 1_000
+    val clock = stringResource(R.string.focus_clock, seconds / 60, seconds % 60)
+    val remaining = stringResource(R.string.focus_remaining, clock)
+    val label = lease?.session?.intent?.label() ?: stringResource(R.string.focus_start_session)
+    IconButton(
+        onClick = { showDialog = true },
+        modifier = Modifier.semantics {
+            contentDescription = label
+            if (lease != null) stateDescription = remaining
+        },
+    ) {
+        val scheme = MaterialTheme.colorScheme
+        Box(
+            Modifier.size(42.dp)
+                .background(if (lease == null) scheme.secondaryContainer else scheme.surfaceContainerHigh, CircleShape)
+                .clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            if (lease == null) {
+                Icon(TekitIcons.Timer, null, Modifier.size(20.dp), tint = scheme.onSecondaryContainer)
+            } else {
+                val progress = (left.toFloat() / (lease.session.plannedMinutes * MINUTE_MS)).coerceIn(0f, 1f)
+                CircularProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxSize(),
+                    color = lease.session.intent.color,
+                    trackColor = scheme.outlineVariant,
+                    strokeWidth = 2.dp,
+                    gapSize = 0.dp,
+                )
+                Text(
+                    clock,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 0.sp,
+                    ),
+                    maxLines = 1,
+                )
             }
         }
     }
-    if (showPrompt) {
-        Dialog(
-            onDismissRequest = { showPrompt = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            FocusPrompt(null, record, { showPrompt = false }) { intent, minutes ->
-                if (store.start(intent, minutes)) showPrompt = false
+    if (showDialog) {
+        if (lease == null) {
+            Dialog(
+                onDismissRequest = { showDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                FocusPrompt(null, record, { showDialog = false }) { intent, minutes ->
+                    if (store.start(intent, minutes)) showDialog = false
+                }
             }
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDialog = false },
+                icon = { Icon(lease.session.intent.icon, null) },
+                title = { Text(label) },
+                text = { Text(remaining) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        store.end()
+                        showDialog = false
+                    }) { Text(stringResource(R.string.focus_end_session)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDialog = false }) { Text(stringResource(R.string.focus_back)) }
+                },
+            )
         }
     }
 }
-
-internal val FocusDockHeight = 64.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

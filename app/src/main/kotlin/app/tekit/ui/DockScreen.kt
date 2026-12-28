@@ -102,8 +102,7 @@ import app.tekit.dock.TileGrid
 import app.tekit.dock.TileLayout
 import app.tekit.dock.TileSize
 import app.tekit.dock.iconKey
-import app.tekit.focus.FocusDockFooter
-import app.tekit.focus.FocusDockHeight
+import app.tekit.focus.FocusDockControl
 import app.tekit.focus.FocusStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -119,6 +118,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusStore) {
     val focusRecord by focus.records.collectAsStateWithLifecycle()
+    val focusControl: (@Composable () -> Unit)? = if (focusRecord.enabled) {
+        { FocusDockControl(focusRecord, focus) }
+    } else null
     var visible by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -168,12 +170,16 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
         ) {
             // A narrow panel pads itself for the navigation bar.
             val inset = if (floating) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset + if (focusRecord.enabled) FocusDockHeight else 0.dp
+            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset
             val maxRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
                 .toInt().coerceIn(1, MAX_BLOCK_ROWS)
             val panelWidth = minOf(maxWidth, MAX_PANEL_WIDTH)
             val padding = if (floating) FLOATING_PADDING else NARROW_PADDING
-            val sideWidth = if (floating) 88.dp else 76.dp
+            val sideWidth = when {
+                focusControl != null -> 112.dp
+                floating -> 88.dp
+                else -> 76.dp
+            }
             val board = (state.tasks as? DockTasks.Ready)?.board
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
             val layout = remember(board, contentWidth, maxRows) {
@@ -211,6 +217,7 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                                     onBack = { expanded = false },
                                     canPin = state.canPin,
                                     actions = actions,
+                                    focusControl = focusControl,
                                 )
                             } else {
                                 RecentPanel(
@@ -218,12 +225,12 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                                     actions = actions,
                                     layout = layout,
                                     sideWidth = sideWidth,
+                                    focusControl = focusControl,
                                     onAllApps = { expanded = true },
                                 )
                             }
                         }
                     }
-                    if (focusRecord.enabled) FocusDockFooter(focusRecord, focus)
                 }
             }
         }
@@ -307,6 +314,7 @@ private fun RecentPanel(
     actions: DockActions,
     layout: DockLayout?,
     sideWidth: Dp,
+    focusControl: (@Composable () -> Unit)?,
     onAllApps: () -> Unit,
 ) {
     val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
@@ -337,17 +345,23 @@ private fun RecentPanel(
         Column(Modifier.width(sideWidth)) {
             // One row leaves no height for the icon preview.
             val preview = state.apps.takeIf { (layout?.grid?.rows ?: 1) > 1 }
-            AllAppsTile(preview, Modifier.weight(1f), onClick = onAllApps)
+            AllAppsTile(
+                preview,
+                Modifier.weight(1f),
+                compact = preview == null && focusControl != null,
+                onClick = onAllApps,
+            )
             Spacer(Modifier.height(4.dp))
-            TextButton(
-                onClick = actions::closeAll,
-                enabled = cards.any { it.state is DockCardState.Task },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(32.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp),
-            ) {
-                Text(stringResource(R.string.dock_close_all), style = MaterialTheme.typography.labelMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                focusControl?.invoke()
+                TextButton(
+                    onClick = actions::closeAll,
+                    enabled = cards.any { it.state is DockCardState.Task },
+                    modifier = Modifier.weight(1f).height(if (focusControl == null) 32.dp else 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                    Text(stringResource(R.string.dock_close_all), style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }
@@ -684,7 +698,7 @@ private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, on
 
 /** The right-hand tile: a preview of four app icons that opens the full app grid. */
 @Composable
-private fun AllAppsTile(apps: AppGrid?, modifier: Modifier, onClick: () -> Unit) {
+private fun AllAppsTile(apps: AppGrid?, modifier: Modifier, compact: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
@@ -710,11 +724,11 @@ private fun AllAppsTile(apps: AppGrid?, modifier: Modifier, onClick: () -> Unit)
                 Icon(
                     TekitIcons.Apps,
                     contentDescription = null,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(if (compact) 24.dp else 32.dp),
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 10.dp))
             Text(
                 stringResource(R.string.dock_all_apps),
                 style = MaterialTheme.typography.labelLarge,
