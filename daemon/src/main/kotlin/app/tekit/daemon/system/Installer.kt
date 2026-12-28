@@ -4,6 +4,7 @@ import android.content.IIntentReceiver
 import android.content.IIntentSender
 import android.content.Intent
 import android.content.IntentSender
+import android.content.pm.ApplicationInfo
 import android.content.pm.IPackageInstaller
 import android.content.pm.IPackageInstallerSession
 import android.content.pm.PackageInstaller
@@ -46,6 +47,7 @@ internal class Installer(
         fds: List<ParcelFileDescriptor>,
         metadata: InstallMetadata,
         timeoutMs: Long,
+        restoreVisibility: Boolean = false,
     ) {
         if (metadata.packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
@@ -92,7 +94,7 @@ internal class Installer(
             throw failure
         }
         receiver.awaitSuccess(metadata.packageName, timeoutMs)
-        confirmInstalled(metadata.packageName, metadata.versionCode)
+        confirmInstalled(metadata.packageName, metadata.versionCode, restoreVisibility)
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
@@ -127,7 +129,7 @@ internal class Installer(
     }
 
     /** commit's success only means queued; PackageManager must also report the target version. */
-    private fun confirmInstalled(packageName: String, targetVersion: Int) {
+    private fun confirmInstalled(packageName: String, targetVersion: Int, restoreVisibility: Boolean) {
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
         while (true) {
             val installed = try {
@@ -141,6 +143,9 @@ internal class Installer(
             if (installed >= targetVersion) {
                 return
             }
+            if (restoreVisibility && installed < 0) {
+                restoreInstalledVisibility(packageName, targetVersion)
+            }
             if (System.currentTimeMillis() >= deadline) {
                 throw RpcException(
                     ErrorCode.INTERNAL,
@@ -153,6 +158,16 @@ internal class Installer(
                 Thread.currentThread().interrupt()
                 throw RpcException(ErrorCode.TIMEOUT, "interrupted while confirming $packageName")
             }
+        }
+    }
+
+    /** Exposes a successfully installed APK that PackageManager keeps hidden after replacement. */
+    private fun restoreInstalledVisibility(packageName: String, targetVersion: Int) {
+        val info = packages.installedPackageInfo(packageName) ?: return
+        val app = info.applicationInfo ?: return
+        if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0 || info.longVersionCode < targetVersion) return
+        if (packages.isApplicationHidden(packageName)) {
+            packages.setApplicationHidden(packageName, false)
         }
     }
 

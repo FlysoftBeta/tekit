@@ -41,6 +41,7 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
             files,
             InstallMetadata(request.packageName, request.versionCode, request.size),
             request.timeoutMs,
+            restoreVisibility = true,
         )
         val installed = services.packages.getPackageInfo(request.packageName, 0)
         return MdmInstalled(
