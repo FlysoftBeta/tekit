@@ -6,6 +6,7 @@ import android.net.LocalSocketAddress
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import app.tekit.protocol.hasSystemAppId
 import java.io.DataOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -22,7 +23,7 @@ import kotlin.concurrent.thread
  * - a peer that only connects is probing whether the daemon runs and gets no reply;
  * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
  * - a single [HYDRATE_REQUEST] byte asks the daemon to run its hydrate entry;
- * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it;
+ * - a single [YIELD_REQUEST] byte asks it to yield; only callers with the system app ID may send it;
  *
  * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
  * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
@@ -74,11 +75,8 @@ class DaemonLock private constructor(
             Log.w(TAG, "could not read the uid of a lock connection: ${failure.describe()}", failure)
             return
         }
-        val app = appUid()
-        val mayAttach = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
-        val mayHydrate = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
-        val mayYield = uid == Endpoints.SYSTEM_UID
-        if (!mayAttach && !mayYield) {
+        val mayYield = hasSystemAppId(uid)
+        if (!mayYield && uid != appUid()) {
             Log.w(TAG, "ignoring a lock connection from uid $uid")
             return
         }
@@ -96,17 +94,13 @@ class DaemonLock private constructor(
         }
         when (request) {
             -1 -> Unit
-            ATTACH_REQUEST.toInt() -> if (mayAttach) {
+            ATTACH_REQUEST.toInt() -> {
                 Log.i(TAG, "the daemon was asked to attach to the App again")
                 invoke(onAttachRequested, "attach")
-            } else {
-                Log.w(TAG, "uid $uid may not ask the daemon to attach")
             }
-            HYDRATE_REQUEST.toInt() -> if (mayHydrate) {
+            HYDRATE_REQUEST.toInt() -> {
                 Log.i(TAG, "the daemon was asked to hydrate")
                 answerHydrate(peer)
-            } else {
-                Log.w(TAG, "uid $uid may not ask the daemon to hydrate")
             }
             YIELD_REQUEST.toInt() -> if (mayYield) {
                 Log.i(TAG, "the daemon was asked to yield")
@@ -154,7 +148,7 @@ class DaemonLock private constructor(
 
         /**
          * Binds the instance lock. [appUid] supplies the attached App's uid so its attach requests
-         * are accepted; until the first attach only uid 1000 may ask for one.
+         * are accepted; until the first attach only callers with the system app ID may ask for one.
          *
          * A failed bind is classified by probing: when the name still answers, another instance owns
          * it ([LockAcquisition.InUse]); when it does not, the bind failed for a real reason
@@ -214,7 +208,7 @@ class DaemonLock private constructor(
         /** Asks the running daemon to attach to the App again; false when it is not reachable. */
         fun requestAttach(): Boolean = request(ATTACH_REQUEST)
 
-        /** Asks the running daemon to yield; only uid 1000's request is acted on. */
+        /** Asks the running daemon to yield; the caller must have the system app ID. */
         fun requestYield(): Boolean = request(YIELD_REQUEST)
 
         /**

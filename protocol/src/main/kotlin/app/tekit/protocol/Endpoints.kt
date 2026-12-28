@@ -8,7 +8,8 @@ object Endpoints {
     const val PROTOCOL_VERSION = 1
     const val APP_PACKAGE = "app.tekit"
     const val USER_ID = 0
-    const val SYSTEM_UID = 1000
+    const val SYSTEM_APP_ID = 1000
+    const val SYSTEM_UID = SYSTEM_APP_ID
     const val SHELL_UID = 2000
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
@@ -82,3 +83,8 @@ object Endpoints {
     const val NETWORK_STATUS_ROLE = "boot"
     const val NETWORK_STATUS_VERSION = 1
 }
+
+/** Whether the UID belongs to Android's system app ID in any user. */
+fun hasSystemAppId(uid: Int): Boolean = uid % ANDROID_UID_USER_RANGE == Endpoints.SYSTEM_APP_ID
+
+private const val ANDROID_UID_USER_RANGE = 100_000

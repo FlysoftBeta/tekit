@@ -145,8 +145,8 @@ update package parsing and self-update recovery.
 
 The daemon reaches the App; the App never binds it. The App exports a ContentProvider with
 authority `app.tekit.bridge` ([`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt)).
-Only uid 1000 may call its `attach` method. The daemon opens the provider through
-`IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
+Only callers with Android app ID `1000` may call its `attach` method. The daemon opens the provider
+through `IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
 protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
 `usagestats` binders, plus the App APK metadata. The App keeps the daemon binder in
 [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
@@ -172,9 +172,9 @@ The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
     byte is a probe; `0x41` asks the daemon to attach to the App; `0x48` asks it to run its hydrate
     entry and is answered with one ack byte (`0x01` scheduled or pending, `0x02` already hydrated or
-    hydrating, `0x03` unavailable); `0x59` asks it to yield. Only uid 1000 may ask for a yield, and only uid 1000 or the
-attached App uid may send the other requests. The App only probes: a refused connect tells it that
-no daemon exists. `DaemonLock.acquire`
+    hydrating, `0x03` unavailable); `0x59` asks it to yield. Callers with Android app ID `1000` may
+send all requests. The attached App's full UID may send attach and hydrate. The App only probes:
+a refused connect tells it that no daemon exists. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
 

@@ -17,7 +17,8 @@ table:
 | `PROTOCOL_VERSION` | `1` | Bridge attach and every handshake |
 | `APP_PACKAGE` | `app.tekit` | App, self MDM row, self update |
 | `USER_ID` | `0` | Main's Android user; targeted provider calls use their explicit user id |
-| `SYSTEM_UID` | `1000` | Daemon UID and bridge caller check |
+| `SYSTEM_APP_ID` | `1000` | System caller check for the instance lock and bridge |
+| `SYSTEM_UID` | `1000` | System UID in user 0 |
 | `SHELL_UID` | `2000` | Bootstrap uid |
 | `BRIDGE_AUTHORITY` | `app.tekit.bridge` | App's exported ContentProvider |
 | `BRIDGE_METHOD_ATTACH` | `attach` | The provider's only method |
@@ -66,9 +67,8 @@ requests. A connection with no byte is a probe. `0x41` asks the daemon to attach
 `0x48` asks it to run its hydrate entry and is answered with one ack byte; `0x59` asks it to yield.
 
 The hydrate ack is `0x01` when a job is scheduled or pending, `0x02` when the daemon is already
-hydrated or hydrating, and `0x03` when it cannot accept the request. Only uid 1000 may ask for a
-yield; uid 1000 and the attached App uid may send the other requests. The lock never exposes a
-process-kill operation.
+hydrated or hydrating, and `0x03` when it cannot accept the request. Callers with Android app ID
+`1000` in any user may send all requests. The attached App's full UID may send attach and hydrate.
 
 ## Boot network passthrough
 
@@ -106,9 +106,9 @@ Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on
 | `pid` | `int` | Daemon pid, must be positive |
 | `uid` | `int` | Daemon uid, must equal `Binder.getCallingUid()` |
 
-[`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts only caller uid
-`1000` for `attach` and requires all four extras (`SecurityException` otherwise); a protocol
-mismatch or a non-positive pid is an `IllegalStateException`. It stores the daemon in
+[`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts callers with Android
+app ID `1000` in any user for `attach` and requires all four extras (`SecurityException` otherwise).
+A protocol mismatch or a non-positive pid is an `IllegalStateException`. It stores the daemon in
 `DaemonRegistry` and replies with:
 
 | Reply key | Type | Daemon | Meaning |
@@ -145,9 +145,10 @@ Both roles use the same AppSession and binders; `Main`-only RPCs and AIDL entrie
 and `system.hydrateMain`.
 
 In Main only, the provider accepts `call("actionKeyDehydrate", null, extras)` and
-`call("actionKeyTeardown", null, extras)` from uid 1000. The `daemon` extra must match the daemon
-binder currently in `DaemonRegistry`. The call returns an empty bundle after handing the request
-to `ProductRuntime`, which runs the requested operation asynchronously against the requesting peer.
+`call("actionKeyTeardown", null, extras)` from callers with app ID `1000`. The `daemon` extra must
+match the daemon binder currently in `DaemonRegistry`. The call returns an empty bundle after
+handing the request to `ProductRuntime`, which runs the operation asynchronously against the
+requesting peer.
 With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
 returns a boolean `dockClosed`: `true` when the App handles closing its resumed Dock,
 `false` when the daemon can open the Dock. The App handles the close decision on its main

@@ -16,6 +16,7 @@ import android.os.Looper
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.hasSystemAppId
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -25,10 +26,10 @@ import java.util.concurrent.TimeUnit
 /**
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
- * Only UID 1000 may call `attach`. The reply carries the package service binders and the current
- * App APK metadata; the daemon validates every key, so the key set is exactly the frozen bridge
- * contract and nothing else. Package facts are read through the public [PackageManager]; the two
- * hidden package binders are reached by reflection only.
+ * Only callers with the system app ID may call `attach`. The reply carries the package service
+ * binders and the current App APK metadata. The daemon validates the bridge contract's keys.
+ * Package facts come from the public [PackageManager], and reflection provides the two hidden
+ * package binders.
  */
 class BridgeProvider : ContentProvider() {
     /** One APK digest per process: the APK is over 100 MB with GeckoView, so hashing per attach stalls. */
@@ -78,8 +79,8 @@ class BridgeProvider : ContentProvider() {
             throw UnsupportedOperationException("unsupported bridge method: $method")
         }
         val callerUid = Binder.getCallingUid()
-        if (callerUid != Endpoints.SYSTEM_UID) {
-            throw SecurityException("the bridge attach requires UID ${Endpoints.SYSTEM_UID}")
+        if (!hasSystemAppId(callerUid)) {
+            throw SecurityException("the bridge attach requires app ID ${Endpoints.SYSTEM_APP_ID}")
         }
         val data = extras ?: throw SecurityException("the bridge attach has no extras")
         val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON)
@@ -108,8 +109,8 @@ class BridgeProvider : ContentProvider() {
     }
 
     private fun requireActionKeyDaemon(extras: Bundle?): IDaemonService {
-        if (Binder.getCallingUid() != Endpoints.SYSTEM_UID) {
-            throw SecurityException("Action Key requires UID ${Endpoints.SYSTEM_UID}")
+        if (!hasSystemAppId(Binder.getCallingUid())) {
+            throw SecurityException("Action Key requires app ID ${Endpoints.SYSTEM_APP_ID}")
         }
         val daemon = DaemonRegistry.daemon()
         if (daemon == null || extras?.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) != daemon.asBinder()) {
