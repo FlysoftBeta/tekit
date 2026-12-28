@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import app.tekit.client.DaemonAbsenceConfirmation
 import app.tekit.client.DaemonPresence
 import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
@@ -156,11 +157,10 @@ object ActivationController {
     }
 
     /**
-     * Whether no daemon exists for [ABSENT_CONFIRM_MS] on end. One look is not enough: the lock is
-     * free for a moment while one daemon hands over to another.
+     * Checks for sustained daemon absence before starting automatic activation.
      */
     private fun confirmAbsent(): Boolean {
-        val confirmedAt = SystemClock.elapsedRealtime() + ABSENT_CONFIRM_MS
+        val confirmation = DaemonAbsenceConfirmation()
         while (true) {
             if (DaemonRegistry.isConnected() || DaemonRegistry.isAttaching()) return false
             val presence = DaemonPresence.probe()
@@ -168,7 +168,7 @@ object ActivationController {
                 Log.i(TAG, "not activating: the daemon is $presence")
                 return false
             }
-            if (SystemClock.elapsedRealtime() >= confirmedAt) return true
+            if (confirmation.isConfirmed(presence, SystemClock.elapsedRealtime())) return true
             Thread.sleep(ATTACH_POLL_MS)
         }
     }
@@ -282,7 +282,6 @@ object ActivationController {
     private const val DAEMON_BOOT_ATTACH_TIMEOUT_MS = 2_000L
     private const val ATTACHING_TIMEOUT_MS = 60_000L
     private const val ATTACH_POLL_MS = 100L
-    private const val ABSENT_CONFIRM_MS = 3_000L
     private const val CONFIG_TIMEOUT_MS = 10_000L
     private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"

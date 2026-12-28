@@ -46,3 +46,21 @@ internal enum class DaemonPresence {
         }
     }
 }
+
+/** Confirms absence across observations so a gap during handoff does not trigger activation. */
+internal class DaemonAbsenceConfirmation {
+    private var absentSinceMs: Long? = null
+
+    fun isConfirmed(presence: DaemonPresence, nowMs: Long): Boolean {
+        if (presence != DaemonPresence.ABSENT) {
+            absentSinceMs = null
+            return false
+        }
+        val since = absentSinceMs ?: nowMs.also { absentSinceMs = it }
+        return nowMs - since >= ABSENCE_CONFIRM_MS
+    }
+
+    private companion object {
+        const val ABSENCE_CONFIRM_MS = 3_000L
+    }
+}

@@ -132,6 +132,11 @@ Companion offers two recovery paths:
   Activity then shows the matching conditional action. The generated `--replace` flag makes this
   manual start take over an existing daemon instead of forwarding to it.
 
+Main's automatic activation and Companion's activation button use the daemon instance lock to
+confirm absence for three seconds. Companion waits for its bridge when the lock has a holder or
+an attach call is in progress. Once a binder arrives, Companion polls `system.hydration` and
+retries temporary errors while the session is being published or replaced.
+
 While the daemon is serving in `DEHYDRATED`, holding the Action Key for at least 5 seconds and
 under 15 seconds and then releasing it also schedules hydration.
 

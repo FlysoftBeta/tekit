@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -23,30 +24,40 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.bridge.IDaemonService
+import app.tekit.client.DaemonAbsenceConfirmation
+import app.tekit.client.DaemonPresence
 import app.tekit.companion.CompanionCommand
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
-import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.ui.TekitTheme
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 private data class CompanionState(
-    val initialized: Boolean = false,
-    val daemonConnected: Boolean = false,
+    val presence: DaemonPresence? = null,
+    val attached: Boolean = false,
     val hydration: HydrationState? = null,
+    val statusError: String? = null,
     val busy: Boolean = false,
     val error: String? = null,
     val command: String? = null,
@@ -59,12 +70,8 @@ private data class CompanionState(
  */
 class CompanionActivity : ComponentActivity() {
     private val state = MutableStateFlow(CompanionState())
-    private var daemon: IDaemonService? = null
-    private var observation: Job? = null
-
-    private val listener = DaemonRegistry.Listener { daemon ->
-        runOnUiThread { onDaemonChanged(daemon) }
-    }
+    private val client = DaemonClient()
+    private var statusPeer: IDaemonService? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,99 +89,113 @@ class CompanionActivity : ComponentActivity() {
                 )
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { observeDaemon() }
+        }
     }
 
-    override fun onStart() {
-        super.onStart()
-        if (AppIdentity.isCompanion(this)) DaemonRegistry.addListener(listener)
-    }
-
-    override fun onStop() {
-        DaemonRegistry.removeListener(listener)
-        observation?.cancel()
-        observation = null
-        super.onStop()
-    }
-
-    private fun onDaemonChanged(daemon: IDaemonService?) {
-        if (!AppIdentity.isCompanion(this)) return
-        this.daemon = daemon
-        observation?.cancel()
-        observation = null
-        if (daemon == null) {
-            state.update {
-                it.copy(
-                    initialized = true,
-                    daemonConnected = false,
-                    hydration = null,
-                    busy = false,
-                )
+    private suspend fun observeDaemon() {
+        callbackFlow {
+            val listener = DaemonRegistry.Listener { trySend(Unit) }
+            DaemonRegistry.addListener(listener)
+            awaitClose { DaemonRegistry.removeListener(listener) }
+        }.map { DaemonRegistry.daemon() }
+            .distinctUntilChangedBy { it?.asBinder() }
+            .collectLatest { daemon ->
+                statusPeer = null
+                state.update {
+                    it.copy(
+                        presence = if (daemon == null) null else DaemonPresence.PRESENT,
+                        attached = daemon != null,
+                        hydration = null,
+                        statusError = null,
+                        busy = false,
+                        error = if (daemon == null) it.error else null,
+                        command = if (daemon == null) it.command else null,
+                    )
+                }
+                if (daemon == null) observePresence() else observeHydration(daemon)
             }
-            return
-        }
-        state.update {
-            it.copy(
-                initialized = true,
-                daemonConnected = true,
-                hydration = null,
-                error = null,
-                command = null,
-            )
-        }
-        observation = lifecycleScope.launch {
-            observeHydration(daemon)
+    }
+
+    private suspend fun observePresence() {
+        val absence = DaemonAbsenceConfirmation()
+        while (currentCoroutineContext().isActive) {
+            val probed = withContext(Dispatchers.IO) { DaemonPresence.probe() }
+            if (DaemonRegistry.isConnected()) return
+            val presence = if (DaemonRegistry.isAttaching()) DaemonPresence.PRESENT else probed
+            val absent = absence.isConfirmed(presence, SystemClock.elapsedRealtime())
+            state.update {
+                it.copy(presence = presence.takeUnless { it == DaemonPresence.ABSENT && !absent })
+            }
+            delay(STATUS_POLL_MS)
         }
     }
 
     private suspend fun observeHydration(daemon: IDaemonService) {
         val binder = daemon.asBinder()
-        while (lifecycleScope.isActive) {
+        var failedSince: Long? = null
+        while (currentCoroutineContext().isActive) {
             val status = try {
-                DaemonClient().call(Methods.SystemHydration, Unit, expectedDaemon = daemon)
-            } catch (failure: RpcException) {
-                if (failure.code == app.tekit.protocol.ErrorCode.DISCONNECTED ||
-                    failure.code == app.tekit.protocol.ErrorCode.PERMISSION_DENIED
-                ) {
-                    return
-                }
-                delay(1_000)
-                continue
-            } catch (_: RuntimeException) {
-                delay(1_000)
-                continue
-            }
-            withContext(Dispatchers.Main.immediate) {
-                if (this@CompanionActivity.daemon?.asBinder() != binder) return@withContext
+                client.call(Methods.SystemHydration, Unit, STATUS_TIMEOUT_MS, expectedDaemon = daemon)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (DaemonRegistry.daemon()?.asBinder() != binder) return
+                statusPeer = null
+                val now = SystemClock.elapsedRealtime()
+                val since = failedSince ?: now.also { failedSince = it }
                 state.update {
                     it.copy(
-                        daemonConnected = true,
-                        hydration = status.state,
-                        initialized = true,
+                        hydration = null,
+                        statusError = if (now - since >= STATUS_ERROR_GRACE_MS) failure.describe() else null,
                     )
                 }
+                delay(STATUS_POLL_MS)
+                continue
             }
-            delay(1_000)
+            if (DaemonRegistry.daemon()?.asBinder() != binder) return
+            failedSince = null
+            statusPeer = daemon
+            state.update { it.copy(hydration = status.state, statusError = null) }
+            delay(STATUS_POLL_MS)
         }
     }
 
     private fun requestHydrate() {
-        val daemon = daemon ?: return
+        val daemon = statusPeer ?: return
+        val binder = daemon.asBinder()
+        if (DaemonRegistry.daemon()?.asBinder() != binder) return
         if (state.value.busy || state.value.hydration != HydrationState.DEHYDRATED) return
         state.update { it.copy(busy = true, error = null) }
-        lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch {
             val error = try {
-                DaemonClient().call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
+                client.call(Methods.SystemHydrateMain, Unit, expectedDaemon = daemon)
                 null
-            } catch (failure: RpcException) {
-                "无法开始恢复：${failure.describe()}"
-            } catch (failure: RuntimeException) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
                 "无法开始恢复：${failure.describe()}"
             }
-            state.update { it.copy(busy = false, error = error) }
+            if (DaemonRegistry.daemon()?.asBinder() != binder) return@launch
+            state.update {
+                val hydration = it.hydration.takeUnless { current -> error == null && current == HydrationState.DEHYDRATED }
+                it.copy(busy = false, error = error, hydration = hydration)
+            }
         }
     }
 
     private fun openEngineeringMode() {
+        if (state.value.presence != DaemonPresence.ABSENT) return
+        lifecycleScope.launch {
+            val presence = withContext(Dispatchers.IO) { DaemonPresence.probe() }
+            if (presence == DaemonPresence.ABSENT && !DaemonRegistry.isConnected() && !DaemonRegistry.isAttaching()) {
+                launchEngineeringMode()
+            }
+        }
+    }
+
+    private fun launchEngineeringMode() {
         val directory = getExternalFilesDir(null)
         if (directory == null) {
             state.update { it.copy(error = "无法取得外部文件目录。") }
@@ -202,6 +223,12 @@ class CompanionActivity : ComponentActivity() {
             state.update { it.copy(error = "无法打开工程模式：${failure.describe()}") }
         }
     }
+
+    private companion object {
+        const val STATUS_POLL_MS = 1_000L
+        const val STATUS_TIMEOUT_MS = 3_000L
+        const val STATUS_ERROR_GRACE_MS = 3_000L
+    }
 }
 
 @Composable
@@ -218,17 +245,20 @@ private fun CompanionScreen(
         ) {
             Text("tekit Companion", style = MaterialTheme.typography.headlineMedium)
             val headline = when {
-                !state.initialized -> "正在查找 daemon…"
-                !state.daemonConnected -> "未检测到 daemon"
-                state.hydration == null -> "daemon 已连接，正在读取 tekit 状态…"
                 state.hydration == HydrationState.HYDRATED -> "tekit 正在运行"
                 state.hydration == HydrationState.DEHYDRATED -> "tekit 已暂停"
                 state.hydration == HydrationState.HYDRATING -> "正在恢复…"
-                else -> "正在暂停…"
+                state.hydration == HydrationState.DEHYDRATING -> "正在暂停…"
+                state.statusError != null -> "无法读取 tekit 状态，正在重试…"
+                state.attached -> "daemon 已连接，正在读取 tekit 状态…"
+                state.presence == DaemonPresence.PRESENT -> "daemon 正在运行，正在等待连接…"
+                state.presence == DaemonPresence.ABSENT -> "未检测到 daemon"
+                state.presence == DaemonPresence.UNKNOWN -> "无法确认 daemon 状态，正在重试…"
+                else -> "正在查找 daemon…"
             }
             Text(headline, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
-            if (state.daemonConnected && state.hydration == HydrationState.DEHYDRATED) {
+            if (state.hydration == HydrationState.DEHYDRATED) {
                 Button(
                     onClick = onHydrate,
                     enabled = !state.busy,
@@ -237,19 +267,19 @@ private fun CompanionScreen(
                     Text(if (state.busy) "正在恢复…" else "恢复 tekit")
                 }
             }
-            if (state.initialized && !state.daemonConnected) {
+            if (state.presence == DaemonPresence.ABSENT) {
                 Button(onClick = onEngineeringMode, modifier = Modifier.fillMaxWidth()) {
                     Text("打开工程模式激活")
                 }
             }
-            state.command?.let { command ->
+            state.command?.takeIf { state.presence == DaemonPresence.ABSENT }?.let { command ->
                 Text(
                     text = "已复制启动命令。请在工程模式的 Adb shell 中手动执行：\n$command",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            state.error?.let { error ->
+            (state.error ?: state.statusError)?.let { error ->
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
