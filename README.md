@@ -49,10 +49,13 @@ Debug APKs ship `x86_64`; release APKs ship `arm64-v8a`. The mihomo native libra
 
 ## Release
 
+With the version already committed on a clean `v2` branch, `node tools/release/release.js` builds,
+packages, pushes, and publishes the current release to GitHub and Gitee.
+
 `node tools/release/package.js` builds and signs `:app:assembleRelease` and writes the composite
 package `develop/release/out/tekit-<versionName>-<versionCode>.tar.zst` with its checksum file and
-Gitee volumes; it never uploads. The signing inputs, the package contents, the version files and the
-upload steps are in [docs/release.md](docs/release.md).
+Gitee volumes without uploading. The signing inputs, package contents, version files, publish
+options, and manual upload commands are in [docs/release.md](docs/release.md).
 
 ## Boot install
 

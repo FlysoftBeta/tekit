@@ -72,15 +72,45 @@ outer `SHA256SUMS` hashes the archive. The package carries exactly one `config.e
 
 The script never uploads and never reads credentials from the environment.
 
+## Build and publish
+
+With the version already committed on a clean `v2` branch, one command builds, packages, pushes
+and publishes:
+
+```powershell
+node tools/release/release.js
+```
+
+The command reads the App version from `app/build.gradle.kts`, runs `package.js`, verifies that the
+built version and packaged files match, pushes `v2` to `origin`, publishes the GitHub release, and
+then replaces the Gitee release. It verifies the uploaded asset names and sizes on both services.
+It does not change the version or create commits.
+
+The GitHub CLI (`gh auth login`) and Gitee CLI (`gitee auth login`) must be authenticated. The
+command uses their credential stores and reads no tokens from the repository or environment.
+
+- `--skip-build` reuses the existing release APK; `package.js` still verifies and packages it.
+- `--overwrite` uploads the current version's assets again, replacing the GitHub assets and
+  removing the Gitee release's attachments before uploading them.
+- `--dry-run` runs the build and reports the git and publication actions without pushing,
+  deleting, or uploading.
+
+A release that already has every expected asset is left unchanged. If its assets differ and
+`--overwrite` is absent, the command stops before changing either service. A real publish deletes
+every Gitee release whose tag is not the current `tekit-<versionName>`.
+
+The GitHub and Gitee sections below describe the assets and manual commands for each service.
+
 ## Version bump
 
 The App version lives only in `app/build.gradle.kts`. A version change is its own commit, separate from code changes:
 
 - `app/build.gradle.kts`: `versionCode` and `versionName`;
 
-Build again after the bump, then commit, then push to `origin v2` before creating a release.
+Commit the bump on `v2`; `node tools/release/release.js` builds that commit, pushes it to
+`origin v2`, and publishes it.
 
-The upload commands below read the version from the App's build file:
+The manual upload commands below read the version from the App's build file:
 
 ```powershell
 $gradle = Get-Content app/build.gradle.kts -Raw
