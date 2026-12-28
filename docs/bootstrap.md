@@ -137,8 +137,10 @@ under 15 seconds and then releasing it also schedules hydration.
 
 `system.hydrateMain` is the only state-changing RPC allowed from Companion. The daemon restores
 its self registration, whitelist and visibility, then requests a Main bridge reattach. The provider
-starts Main in the background as needed. Main's `ProductRuntime` restores managed packages and
-completes hydration. Companion keeps its read-only hydration view while Main is active.
+can start Main in the background. On Android 9, if Main still has no process or bridge session after
+five seconds, the daemon starts Main's Settings activity in user 0 with `android` attribution.
+Main's `ProductRuntime` restores managed packages and completes hydration. Companion keeps its
+read-only hydration view while Main is active.
 
 The uid-1000 daemon uses the package binder supplied by Companion, with target user 0 explicitly.
 The installer's `install_whitelist` write is unchanged.

@@ -11,10 +11,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * The system actions that have no service call the daemon can make itself: starting an activity and
- * rebooting.
+ * App-facing activity launch and reboot actions.
  *
- * A process without an ActivityManager ProcessRecord cannot start an activity itself, so
  * `system.startActivity` runs `/system/bin/am start -W` and maps its exit code and output.
  * `system.reboot` goes through the system Context's PowerManager, which
  * uid 1000 may call because it holds REBOOT. Both are App-facing; the server has authenticated the

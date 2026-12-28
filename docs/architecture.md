@@ -250,7 +250,9 @@ from its own state and the installed packages during hydration.
 The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
 binder is available whether or not Main is still running. A hydrate request
 writes tekit's retained self row and whitelist, refreshes MDM, and unhides Main in user 0. The
-daemon requests a provider reattach, which can start the Main process in the background.
+daemon requests a provider reattach, which can start the Main process in the background. On Android
+9, after five seconds without a Main process or session, it requests an explicit Settings activity
+start in user 0 through `IActivityManager.startActivityAsUser` with `android` attribution.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,
 restores its owned MDM rows and submits the package list to the same daemon in
 `system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package

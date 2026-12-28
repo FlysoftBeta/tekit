@@ -1,12 +1,21 @@
 package app.tekit.daemon
 
+import android.app.IActivityManager
+import android.content.ComponentName
+import android.content.Intent
+import android.os.Build
+import android.os.Process
+import android.os.ServiceManager
+import android.os.UserHandle
 import android.util.Log
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import java.lang.reflect.InvocationTargetException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -140,6 +149,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (closed || state != HydrationState.HYDRATING) return false
         if (runtime.lifecycle.state == DaemonState.STOPPING) return false
         state = HydrationState.HYDRATED
+        job?.cancel()
+        job = null
         true
     }
 
@@ -192,6 +203,42 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         }
         if (closing() || state != HydrationState.HYDRATING) return
         runtime.bridge.reattach()
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            delay(MAIN_BRIDGE_GRACE_MS)
+            startMainIfCold()
+        }
+    }
+
+    /** An explicit activity start can wake Main on Android 9 ROMs that block provider cold starts. */
+    private fun startMainIfCold() {
+        if (closing() || state != HydrationState.HYDRATING || runtime.session != null) return
+        try {
+            val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+                ?: error("the activity manager is unavailable")
+            val mainUser = Process.myUserHandle()
+            val mainRunning = am.runningAppProcesses.orEmpty().any {
+                it.processName == Endpoints.APP_PACKAGE && UserHandle.getUserHandleForUid(it.uid) == mainUser
+            }
+            if (mainRunning || closing() || state != HydrationState.HYDRATING || runtime.session != null) return
+
+            val start = IActivityManager::class.java.methods.single {
+                it.name == "startActivityAsUser" && it.parameterTypes.size == 11
+            }
+            val intent = Intent().setComponent(ComponentName(Endpoints.APP_PACKAGE, MAIN_SETTINGS_ACTIVITY))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // The daemon supplies system attribution and has no registered application thread.
+            val result = start.invoke(
+                am, null, "android", intent, null, null, null, 0, 0, null, null, Endpoints.USER_ID,
+            ) as Int
+            check(result >= 0) { "startActivityAsUser returned $result" }
+            Log.i(TAG, "requested Main activity start after the bridge grace period (result=$result)")
+        } catch (failure: Exception) {
+            val cause = (failure as? InvocationTargetException)?.targetException ?: failure
+            val message = "could not start Main after unhide: ${cause.describe()}"
+            lastError = message
+            runtime.recordError("hydrate: $message")
+            Log.w(TAG, message, cause)
+        }
     }
 
     /** True while the instance is stopping or this hydration owner is closed. */
@@ -255,5 +302,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-hydration"
         const val HYDRATE_OPERATION = "hydrate"
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
+        const val MAIN_BRIDGE_GRACE_MS = 5_000L
+        const val MAIN_SETTINGS_ACTIVITY = "app.tekit.SettingsActivity"
     }
 }
