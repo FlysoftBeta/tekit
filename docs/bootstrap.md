@@ -141,9 +141,11 @@ retries temporary errors while the session is being published or replaced.
 While the daemon is serving in `DEHYDRATED`, holding the Action Key for at least 5 seconds and
 under 15 seconds and then releasing it also schedules hydration.
 
-`system.hydrateMain` is the only state-changing RPC allowed from Companion. The daemon restores
-its self registration, whitelist and visibility, runs the VPN ensure pass synchronously, then
-requests a Main bridge reattach. The provider
+`system.hydrateMain` is the only state-changing RPC allowed from Companion. Before unhiding Main
+the daemon starts the Network Kill Loop, which sets the system private DNS hostname to `127.0.0.1`
+in hostname mode and kills mdmservice's uid, with a 100 ms delay between iterations. The daemon
+restores its self registration, whitelist and visibility, runs the VPN ensure pass synchronously,
+stops the loop, then requests a Main bridge reattach. The provider
 can start Main in the background. On Android 9, if Main still has no process or bridge session after
 five seconds, the daemon starts Main's Settings activity in user 0 with `android` attribution.
 Main's `ProductRuntime` restores managed packages and completes hydration. Companion keeps its

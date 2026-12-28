@@ -250,10 +250,14 @@ from its own state and the installed packages during hydration.
 The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
 binder is available whether or not Main is still running. A hydrate request
 writes tekit's retained self row and whitelist, refreshes MDM, and unhides Main in user 0.
+Before the unhide it starts the Network Kill Loop, which sets the system private DNS hostname to
+`127.0.0.1` in hostname mode and calls `IActivityManager.killUid` on mdmservice's uid, with a
+100 ms delay between iterations.
 Immediately after unhide, the daemon reconciles VPN AppOps, the consent dialog, the VPN icon,
 and always-on VPN with lockdown. It uses the hydration package binder and runs the VPN pass
-synchronously under the exclusive hydration gate. The daemon then requests a provider reattach,
-which can start the Main process in the background. On Android
+synchronously under the exclusive hydration gate. The Network Kill Loop is cancelled and joined
+after that pass returns, including when the unhide fails. The daemon then requests a provider
+reattach, which can start the Main process in the background. On Android
 9, after five seconds without a Main process or session, it requests an explicit Settings activity
 start in user 0 through `IActivityManager.startActivityAsUser` with `android` attribution.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
+import app.tekit.daemon.system.NetworkKillLoop
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
@@ -13,8 +14,11 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The single owner of the daemon's hydration state.
@@ -244,9 +248,10 @@ internal class Hydration(private val runtime: DaemonRuntime) {
 
     /**
      * Restores tekit's registration and visibility, then reconciles the VPN gates while the
-     * exclusive hydration gate is held. The bridge reattaches Main after the gate is released.
+     * exclusive hydration gate is held. [NetworkKillLoop] runs from just before the unhide until
+     * that VPN ensure pass returns; the bridge reattaches Main after the gate is released.
      */
-    private fun restoreTekit(): String? {
+    private suspend fun restoreTekit(): String? {
         val packages = runtime.hydrationPackages()
             ?: return "there is no retained package service binder to hydrate tekit"
         val selfRow = runtime.selfRow
@@ -263,15 +268,20 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (refreshFailure != null) {
             return refreshFailure
         }
+        val networkKill = NetworkKillLoop(runtime.settings, packages).start(runtime.scope)
         try {
-            if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
-                packages.setApplicationHidden(Endpoints.APP_PACKAGE, false)
+            try {
+                if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
+                    packages.setApplicationHidden(Endpoints.APP_PACKAGE, false)
+                }
+            } catch (failure: Exception) {
+                return "could not unhide tekit: ${failure.describe()}"
             }
-        } catch (failure: Exception) {
-            return "could not unhide tekit: ${failure.describe()}"
+            runtime.ensureVpnAfterUnhide(packages)
+            Log.i(TAG, "completed the VPN ensure pass after Main became visible")
+        } finally {
+            withContext(NonCancellable) { networkKill.cancelAndJoin() }
         }
-        runtime.ensureVpnAfterUnhide(packages)
-        Log.i(TAG, "completed the VPN ensure pass after Main became visible")
         runtime.markSelfRegistered()
         return null
     }
