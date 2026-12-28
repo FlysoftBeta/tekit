@@ -324,6 +324,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onDehydrate = runtime::dehydrate,
                     onOpenUninstall = { showUninstall = true },
+                    onUpdateConfig = runtime::submitConfigChange,
                 )
             }
         }

@@ -404,6 +404,8 @@
     <string name="maintenance_update_pick">安装更新包</string>
     <string name="maintenance_update_hint">选择整包 tar.zst 或第 1 个分卷</string>
     <string name="maintenance_disable">停用</string>
+    <string name="maintenance_action_key_uninstall">允许通过 Action Key 卸载</string>
+    <string name="maintenance_action_key_uninstall_summary">按住 Action Key 至少 15 秒后松开，卸载 tekit 和托管应用</string>
     <string name="maintenance_teardown">卸载 tekit</string>
     <string name="maintenance_teardown_warning">卸载 tekit 和托管应用，并恢复相关系统设置</string>
     <string name="uninstall_hint_connected">将执行以下全部步骤，不可撤销。</string>

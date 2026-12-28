@@ -57,10 +57,11 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     fun requestHydrateFromActionKey() {
-        synchronized(guard) {
+        val ack = synchronized(guard) {
             if (closed || runtime.lifecycle.state != DaemonState.SERVING || state != HydrationState.DEHYDRATED) return
             scheduleHydrateLocked()
         }
+        if (ack == HydrateAck.SCHEDULED) runtime.toast.show("复水")
     }
 
     /**

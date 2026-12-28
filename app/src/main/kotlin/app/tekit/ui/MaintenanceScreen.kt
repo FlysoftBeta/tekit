@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.state.AppConfig
 
 /** tekit itself: its services, diagnostics, updates, suspension and removal. */
 @Composable
@@ -20,6 +21,7 @@ internal fun MaintenanceScreen(
     onPickUpdate: () -> Unit,
     onDehydrate: () -> Unit,
     onOpenUninstall: () -> Unit,
+    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
@@ -43,6 +45,16 @@ internal fun MaintenanceScreen(
             }
             SettingsSection(stringResource(R.string.maintenance_disable)) {
                 PauseItem(snapshot, busy, activationRunning, onDehydrate)
+                SwitchItem(
+                    title = stringResource(R.string.maintenance_action_key_uninstall),
+                    summary = stringResource(R.string.maintenance_action_key_uninstall_summary),
+                    icon = TekitIcons.Power,
+                    checked = snapshot.state.config.allowActionKeyUninstall,
+                    enabled = !busy,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig { it.copy(allowActionKeyUninstall = checked) }
+                    },
+                )
                 LinkItem(
                     title = stringResource(R.string.maintenance_teardown),
                     summary = stringResource(R.string.maintenance_teardown_warning),

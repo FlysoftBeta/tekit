@@ -496,6 +496,7 @@ The default record:
     "allowBluetooth": false,
     "alwaysRunApps": [],
     "autoActivation": true,
+    "allowActionKeyUninstall": false,
     "findProcess": false,
     "logCollect": {
       "enabled": false,
@@ -536,6 +537,7 @@ The default record:
 | `config.allowBluetooth` | `Boolean` | `false` | `DevicePolicy` |
 | `config.alwaysRunApps` | `List<String>` | `[]` | `DevicePolicy` |
 | `config.autoActivation` | `Boolean` | `true` | App-side |
+| `config.allowActionKeyUninstall` | `Boolean` | `false` | Allows Action Key teardown |
 | `config.findProcess` | `Boolean` | `false` | App-side |
 | `config.logCollect.enabled` | `Boolean` | `false` | Log collection on |
 | `config.logCollect.bootTrigger` | `Boolean` | `false` | Boot trigger on |

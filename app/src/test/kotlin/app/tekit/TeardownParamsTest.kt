@@ -3,8 +3,12 @@ package app.tekit
 import app.tekit.maintenance.replyTimeoutMs
 import app.tekit.protocol.Methods
 import app.tekit.protocol.TeardownStep
+import app.tekit.state.AppConfig
 import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TeardownParamsTest {
@@ -33,6 +37,25 @@ class TeardownParamsTest {
         assertEquals(TeardownStep.entries, params.steps)
         assertEquals(emptyList<String>(), params.managedApps)
         assertEquals(emptyList<String>(), params.mdmPackages)
+    }
+
+    @Test
+    fun existingStateRequiresOptInToActionKeyTeardown() {
+        val state = AppStateCodec.decode("""{"version":${AppStateCodec.CURRENT_VERSION},"config":{}}""")
+
+        assertNull(TeardownRequest.actionKeyParams(state))
+        assertFalse(TeardownRequest.params(state).fromActionKey)
+    }
+
+    @Test
+    fun actionKeyOptInPersistsAndMarksTheTeardownRequest() {
+        val configured = AppState(config = AppConfig(allowActionKeyUninstall = true))
+        val state = AppStateCodec.decode(AppStateCodec.encode(configured))
+
+        assertEquals(
+            TeardownRequest.params(state).copy(fromActionKey = true),
+            TeardownRequest.actionKeyParams(state),
+        )
     }
 
     @Test

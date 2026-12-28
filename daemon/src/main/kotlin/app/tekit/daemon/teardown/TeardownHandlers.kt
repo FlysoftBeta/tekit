@@ -51,7 +51,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             if (runtime.hydration.state != HydrationState.HYDRATED) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "Action Key teardown requires HYDRATED")
             }
-            runtime.toast.show("正在卸载 tekit")
+            runtime.toast.show("移除")
         }
         val report = TeardownReport()
         var finished = false

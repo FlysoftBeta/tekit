@@ -295,13 +295,15 @@ if it changed the value and the property still reads `VERBOSE`.
 In `HYDRATED`, a press shorter than 5 seconds toggles the Dock after a 250 ms quiet window. The App
 closes a resumed Dock on its main thread. The daemon opens the Dock when the App has no resumed
 Dock. A second down in the window suppresses action for the press sequence. A hold of at least
-15 seconds in `HYDRATED` requests full teardown on release, including self-uninstall.
+15 seconds in `HYDRATED` requests full teardown on release when the App's Maintenance setting
+allows Action Key uninstall. The setting defaults to off.
 
 A hold of at least 5 seconds and under 15 seconds toggles hydration on release. In `HYDRATED`, it
 requests dehydrate. In `DEHYDRATED`, it schedules the same daemon-owned hydrate job as Companion.
 Gestures are ignored in `HYDRATING` and `DEHYDRATING`. The daemon asks the attached Main App to
-run dehydrate and teardown with the App-owned package plan. When the daemon starts either
-operation, it attempts to show “脱水” or “正在卸载 tekit” through its system Context.
+run dehydrate and teardown with the App-owned package plan. The daemon attempts to show “脱水”
+when dehydrate starts, “复水” when an Action Key hydrate is scheduled, and “移除” when an Action
+Key teardown starts.
 
 An ordinary hydrated App can attach to a daemon that is `HYDRATING` because its own daemon was lost.
 At the end of its normal handshake it reads `system.hydration`; when the daemon is `HYDRATING` it

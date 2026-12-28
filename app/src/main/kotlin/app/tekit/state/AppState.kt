@@ -47,6 +47,7 @@ data class AppConfig(
     val allowBluetooth: Boolean = false,
     val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
+    val allowActionKeyUninstall: Boolean = false,
     val findProcess: Boolean = false,
     val logCollect: LogCollectConfig = LogCollectConfig(),
 ) {

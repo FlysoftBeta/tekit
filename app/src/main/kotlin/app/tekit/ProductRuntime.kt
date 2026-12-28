@@ -1077,13 +1077,18 @@ class ProductRuntime(
      *
      * The daemon can remove tekit before the caller receives the result.
      */
-    internal suspend fun teardown(): TeardownExecution = teardown(expectedDaemon = null)
+    internal suspend fun teardown(): TeardownExecution = PackageOperations.withLock {
+        runTeardown(TeardownRequest.params(snapshot.state), expectedDaemon = null)
+    }
 
     internal fun teardownFromActionKey(daemon: IDaemonService) {
         scope.launch {
             initialStateLoaded.await()
             try {
-                teardown(expectedDaemon = daemon)
+                PackageOperations.withLock {
+                    val plan = TeardownRequest.actionKeyParams(snapshot.state) ?: return@withLock
+                    runTeardown(plan, expectedDaemon = daemon)
+                }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -1092,38 +1097,39 @@ class ProductRuntime(
         }
     }
 
-    private suspend fun teardown(expectedDaemon: IDaemonService?): TeardownExecution =
-        PackageOperations.withLock {
-            requireDaemon()
-            val daemon = DaemonRegistry.daemon()
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-            if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
-                throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
-            }
-            val plan = TeardownRequest.params(snapshot.state).copy(fromActionKey = expectedDaemon != null)
-            openLogs?.collector?.stop()
-            setTeardownMessage("正在卸载…")
-            try {
-                ActivationAttempts.mark(appContext)
-                val execution = executeTeardown(daemonClient, daemon, plan)
-                setTeardownMessage(teardownMessage(execution))
-                execution
-            } catch (failure: CancellationException) {
-                setTeardownMessage("卸载结果待确认")
-                throw failure
-            } catch (failure: RpcException) {
-                val prefix = if (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL) {
-                    "卸载结果待确认"
-                } else {
-                    "卸载失败"
-                }
-                setTeardownMessage("$prefix：${failure.describe()}")
-                throw failure
-            } catch (failure: Exception) {
-                setTeardownMessage("卸载失败：${failure.describe()}")
-                throw failure
-            }
+    private suspend fun runTeardown(
+        plan: TeardownParams,
+        expectedDaemon: IDaemonService?,
+    ): TeardownExecution {
+        requireDaemon()
+        val daemon = DaemonRegistry.daemon()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
+        if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
         }
+        openLogs?.collector?.stop()
+        setTeardownMessage("正在卸载…")
+        return try {
+            ActivationAttempts.mark(appContext)
+            val execution = executeTeardown(daemonClient, daemon, plan)
+            setTeardownMessage(teardownMessage(execution))
+            execution
+        } catch (failure: CancellationException) {
+            setTeardownMessage("卸载结果待确认")
+            throw failure
+        } catch (failure: RpcException) {
+            val prefix = if (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL) {
+                "卸载结果待确认"
+            } else {
+                "卸载失败"
+            }
+            setTeardownMessage("$prefix：${failure.describe()}")
+            throw failure
+        } catch (failure: Exception) {
+            setTeardownMessage("卸载失败：${failure.describe()}")
+            throw failure
+        }
+    }
 
     /**
      * Settles a density trial left by an earlier process, or by a daemon that died with one open.
@@ -2133,6 +2139,9 @@ internal fun lifecycleApps(state: AppState, pendingInstalls: Set<String>): List<
  * install is removed too; duplicates collapse because the daemon deletes one row per package.
  */
 internal object TeardownRequest {
+    fun actionKeyParams(state: AppState): TeardownParams? =
+        if (state.config.allowActionKeyUninstall) params(state).copy(fromActionKey = true) else null
+
     fun params(state: AppState): TeardownParams =
         TeardownParams(
             steps = TeardownStep.entries,
