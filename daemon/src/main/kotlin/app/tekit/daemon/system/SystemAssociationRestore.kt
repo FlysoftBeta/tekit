@@ -17,8 +17,10 @@ internal class SystemAssociationRestore(
     private val packages: Packages?,
 ) {
     fun removeAccessibility() {
-        val remaining = settings.removeAccessibilityComponent(Endpoints.ACCESSIBILITY_COMPONENT)
-        val services = remaining ?: settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES)
+        (listOf(Endpoints.ACCESSIBILITY_COMPONENT) + Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS).forEach { component ->
+            settings.removeAccessibilityComponent(component)
+        }
+        val services = settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES)
         if (ListCodec.values(services, ':').isEmpty() &&
             settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED) != "0"
         ) {

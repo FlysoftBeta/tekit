@@ -57,7 +57,7 @@ object ActivationController {
 
     fun message(): String? = lastMessage
 
-    fun isAccessibilityConnected(): Boolean = EngineerModeActivationService.isConnected()
+    fun isAccessibilityConnected(): Boolean = TekitAccessibilityService.isConnected()
 
     /** Whether one activation run is in progress; the status screen disables its button while so. */
     fun isRunning(): Boolean = inProgress
@@ -103,7 +103,7 @@ object ActivationController {
 
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
-        val service = EngineerModeActivationService.current() ?: return
+        val service = TekitAccessibilityService.current() ?: return
         if (hydrationBlocked(service)) return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
@@ -129,13 +129,13 @@ object ActivationController {
     }
 
     /** The conditions that can be read at once; they are checked before and after the probe. */
-    private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
+    private fun mayAutoActivate(service: TekitAccessibilityService): Boolean =
         !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service)
 
     /** Reads the setting, waiting for the asynchronous state load of a fresh process. */
-    private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
+    private fun autoActivationEnabled(service: TekitAccessibilityService): Boolean {
         val runtime = (service.application as TekitApplication).runtime
         val deadline = SystemClock.elapsedRealtime() + CONFIG_TIMEOUT_MS
         while (!runtime.configLoaded) {
@@ -150,7 +150,7 @@ object ActivationController {
     }
 
     /** Whether a loaded App is suspended; an unloaded state is handled after the config wait. */
-    private fun hydrationBlocked(service: EngineerModeActivationService): Boolean {
+    private fun hydrationBlocked(service: TekitAccessibilityService): Boolean {
         val runtime = (service.application as TekitApplication).runtime
         return runtime.configLoaded && runtime.state.notHydrated
     }
@@ -174,7 +174,7 @@ object ActivationController {
     }
 
     private fun startAutoActivation() {
-        val service = EngineerModeActivationService.current() ?: return
+        val service = TekitAccessibilityService.current() ?: return
         if (hydrationBlocked(service)) return
         if (!mayAutoActivate(service)) return
         Log.i(TAG, "starting the automatic activation")
@@ -202,7 +202,7 @@ object ActivationController {
      * a service that disconnects while the probe runs is not driven after its death.
      */
     private fun activateWithoutDaemon(activity: Activity) {
-        val service = EngineerModeActivationService.current()
+        val service = TekitAccessibilityService.current()
         if (service == null) {
             setMessage(MSG_NO_ACCESSIBILITY)
             if (!activity.isFinishing && !activity.isDestroyed) {

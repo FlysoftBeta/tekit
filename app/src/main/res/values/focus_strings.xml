@@ -4,10 +4,7 @@
     <string name="focus_enable">启用数字健康</string>
     <string name="focus_enable_summary">在「我的应用」选择需要提醒的应用。使用记录仅保存在这台设备上。</string>
     <string name="focus_app_setting">使用提醒</string>
-    <string name="focus_service_off">开启 Android 无障碍中的「Tekit 数字健康」，即可在打开所选应用时显示提醒并记录前台使用时间。</string>
-    <string name="focus_open_accessibility">打开无障碍设置</string>
-    <string name="focus_accessibility_title">Tekit 数字健康</string>
-    <string name="focus_accessibility_description">识别前台应用并显示使用意图提醒。只记录应用和使用时长，不读取屏幕内容。</string>
+    <string name="focus_service_off">数字健康未生效：无障碍服务未连接</string>
     <string name="focus_question">这次打算做什么？</string>
     <string name="focus_quick">临时使用</string>
     <string name="focus_study">学习</string>

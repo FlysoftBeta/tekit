@@ -5,7 +5,7 @@ tekit 有两条驱动路径：
 
 | 路径 | uid | 手段 | 何时用 |
 | --- | --- | --- | --- |
-| App | app uid | `AccessibilityService`（`EngineerModeActivationService`） | App 已装、无障碍已开，启动 `tekit-daemon` |
+| App | app uid | `AccessibilityService`（`TekitAccessibilityService`） | App 已装、无障碍已开（bootstrap 安装和 Ensure 自动开启），启动 `tekit-daemon` |
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
 
 `com.sprd.engineermode/.EngineerModeActivity` 的结构：
@@ -74,12 +74,15 @@ exec /system/bin/app_process /system/bin --nice-name=tekit-daemon \
 ## 6.2 遮罩
 
 全屏白遮罩挡住被驱动的界面；起 activity 放在遮罩首帧之后，用户看不到闪一下。
+`TekitAccessibilityService` 同时承载数字健康的前台观察；数字健康只处理窗口状态变化事件，
+窗口内容访问、手势注入和遮罩用于工程模式激活。
 
 ```xml
-<service android:name=".EngineerModeActivationService" android:exported="true"
+<service android:name=".TekitAccessibilityService" android:exported="true"
+    android:label="@string/accessibility_service_label"
     android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
     <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
-    <meta-data android:name="android.accessibilityservice" android:resource="@xml/engineer_mode_accessibility" />
+    <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service" />
 </service>
 ```
 
@@ -91,6 +94,7 @@ exec /system/bin/app_process /system/bin --nice-name=tekit-daemon \
     android:accessibilityFlags="flagReportViewIds"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
     android:notificationTimeout="100" />
 ```
 

@@ -1,8 +1,6 @@
 package app.tekit.focus
 
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,7 +26,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -53,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import app.tekit.R
+import app.tekit.TekitAccessibilityService
 import app.tekit.ui.TekitIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,9 +63,9 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
-    val context = LocalContext.current
     val record by store.records.collectAsStateWithLifecycle()
-    val connected by FocusAccessibilityService.connected.collectAsStateWithLifecycle()
+    val observedConnected by TekitAccessibilityService.connected.collectAsStateWithLifecycle()
+    val connected = observedConnected || TekitAccessibilityService.isConnected()
     var week by rememberSaveable { mutableStateOf(false) }
     var daysAgo by rememberSaveable { mutableIntStateOf(0) }
     var clear by rememberSaveable { mutableStateOf(false) }
@@ -102,10 +100,11 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
                         Switch(checked = record.enabled, onCheckedChange = store::setEnabled)
                     }
                     if (record.enabled && !connected) {
-                        QuietText(stringResource(R.string.focus_service_off))
-                        OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                            Text(stringResource(R.string.focus_open_accessibility))
-                        }
+                        Text(
+                            stringResource(R.string.focus_service_off),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
                 if (record.enabled || record.usage.isNotEmpty() || record.sessions.isNotEmpty()) {

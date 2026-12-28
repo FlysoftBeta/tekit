@@ -32,7 +32,10 @@ Ensure 只在 daemon 的 hydration 状态为 `HYDRATED` 时运行。`dehydrate` 
 ## 5.2 多值 Secure 设置
 
 无障碍是冒号分隔的列表，只能读-改-写，不能覆盖别人的条目。组件常量是
-`Endpoints.ACCESSIBILITY_COMPONENT`（`app.tekit/app.tekit.EngineerModeActivationService`）。
+`Endpoints.ACCESSIBILITY_COMPONENT`（`app.tekit/app.tekit.TekitAccessibilityService`）。
+bootstrap 安装和 Ensure 在补入当前组件时，还会按 `Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS`
+移除 `app.tekit/app.tekit.EngineerModeActivationService` 与
+`app.tekit/app.tekit.focus.FocusAccessibilityService` 两个已停用的条目，其他应用的条目不变。
 `SettingsStore` 的 helper 共用一把锁；`ListCodec` 对每个条目做 trim、丢掉空项，值不变时返回
 `null`，调用方不写：
 

@@ -301,6 +301,8 @@
     <string name="permission_lockdown">锁定模式</string>
     <string name="permission_lockdown_summary">VPN 未连接时阻止所有网络访问</string>
     <string name="accessibility_open_settings">打开无障碍设置</string>
+    <string name="accessibility_service_label">Tekit 无障碍服务</string>
+    <string name="accessibility_service_description">识别前台应用以记录使用时长并显示使用意图提醒；在需要时读取工程模式页面并操作该页面，以启动 tekit 后台服务。</string>
 
     <string name="vpn_title">VPN</string>
     <string name="vpn_state_failed_short">失败</string>

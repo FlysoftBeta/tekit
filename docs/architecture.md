@@ -18,7 +18,7 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | 1000 | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
@@ -386,7 +386,7 @@ or another-app revocation is reported and the watch keeps retrying while the ens
 VPN gates.
 
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
-[`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
+[`TekitAccessibilityService`](../app/src/main/kotlin/app/tekit/TekitAccessibilityService.kt)):
 
 1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed:
    the script goes to shared storage, which the direct-boot App cannot write before the first
@@ -859,12 +859,15 @@ session time by intent.
 
 One elapsed-time lease covers all selected apps. The Dock can start or end the lease. A checked
 app opened from the Dock asks for intent when the lease is inactive. Outside the Dock, a
-dedicated, user-enabled Android accessibility service observes activity window changes and
-shows the prompt over the selected app. The service uses window event metadata and has no
-window content access. Returning from the prompt outside the Dock opens Home. Expiry takes
-effect at the next app entry and lets the current activity continue. The service also records
-observed foreground intervals while the device is interactive. Android surfaces that do not
-report activity changes can affect the granularity of these intervals.
+single Android accessibility service, `TekitAccessibilityService`, observes activity window
+changes and shows the prompt over the selected app. Bootstrap enables its component at install
+and the daemon's `AccessibilityEnsurer` keeps it in the enabled list. Digital Wellbeing uses only
+window event metadata and subscribes according to its own opt-in; the same service's window
+content access, gesture injection and overlay belong to engineering-mode activation. Returning
+from the prompt outside the Dock opens Home. Expiry takes effect at the next app entry and lets
+the current activity continue. The service also records observed foreground intervals while the
+device is interactive. Android surfaces that do not report activity changes can affect the
+granularity of these intervals.
 
 The Chromium fork can report visible regular-tab time to the Main App through the local
 write-only site-usage provider. The dashboard intersects these intervals with measured Chromium

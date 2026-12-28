@@ -31,7 +31,8 @@ table:
 | `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `SettingsActivity` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
-| `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.EngineerModeActivationService` | Accessibility settings entry |
+| `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.TekitAccessibilityService` | Accessibility settings entry and activation component |
+| `RETIRED_ACCESSIBILITY_COMPONENTS` | `app.tekit/app.tekit.EngineerModeActivationService`, `app.tekit/app.tekit.focus.FocusAccessibilityService` | Accessibility list entries removed during install and by Ensure |
 | `MDM_SERVICE_PACKAGE` | `com.iflytek.mdmservice` | Catalogue and helper-policy provider owner |
 | `MDM_SERVICE_APP_INFO_AUTHORITY` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `APP_INFO` catalogue |
 | `MDM_SERVICE_HELPER_AUTHORITY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | USB/Bluetooth policy rows |

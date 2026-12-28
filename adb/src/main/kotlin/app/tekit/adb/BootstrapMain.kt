@@ -243,8 +243,9 @@ private object Bootstrap {
     private fun enableAccessibility() {
         val current = ShellSettings.getSecure(ENABLED_ACCESSIBILITY_SERVICES)
         val services = current.orEmpty().split(':').map(String::trim).filter(String::isNotEmpty)
-        if (Endpoints.ACCESSIBILITY_COMPONENT !in services) {
-            val merged = (services + Endpoints.ACCESSIBILITY_COMPONENT).joinToString(":")
+        val kept = services.filter { it !in Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS }
+        val merged = (kept + Endpoints.ACCESSIBILITY_COMPONENT).distinct().joinToString(":")
+        if (merged != current.orEmpty()) {
             ShellSettings.putSecure(ENABLED_ACCESSIBILITY_SERVICES, merged)
             Log.i(TAG, "enabled accessibility services: $merged")
         }

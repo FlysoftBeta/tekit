@@ -48,7 +48,15 @@ object Endpoints {
     const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"
-    const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.EngineerModeActivationService"
+    const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.TekitAccessibilityService"
+    /**
+     * Tekit accessibility names that install and Ensure remove while they add
+     * [ACCESSIBILITY_COMPONENT]. The App declares neither as a service.
+     */
+    val RETIRED_ACCESSIBILITY_COMPONENTS = listOf(
+        "app.tekit/app.tekit.EngineerModeActivationService",
+        "app.tekit/app.tekit.focus.FocusAccessibilityService",
+    )
     const val MDM_SERVICE_PACKAGE = "com.iflytek.mdmservice"
     const val MDM_SERVICE_APP_INFO_AUTHORITY = "com.iflytek.mdmservice.provider.AppInfoProvider"
     const val MDM_SERVICE_HELPER_AUTHORITY = "com.iflytek.mdmservice.provider.PolicyHelperProvider"

@@ -15,20 +15,24 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
-import app.tekit.AppIdentity
 import app.tekit.DockActivity
 import app.tekit.TekitApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
-class FocusAccessibilityService : AccessibilityService() {
-    private val app get() = application as TekitApplication
+/**
+ * Digital Wellbeing's foreground observation inside the shared accessibility service.
+ *
+ * The service owns the connection and forwards its lifecycle and window events here. This class
+ * owns the observed interval, its minute checkpoints, the prompt start and the event subscription.
+ */
+internal class FocusObserver(private val host: AccessibilityService) {
+    private val app get() = host.application as TekitApplication
     private val handler = Handler(Looper.getMainLooper())
     private var foreground: String? = null
     private var startWall = 0L
@@ -36,7 +40,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var receiving = false
     private val scope = CoroutineScope(Dispatchers.Main.immediate + Job())
     private val homePackages by lazy {
-        packageManager.queryIntentActivities(
+        host.packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.MATCH_DEFAULT_ONLY,
         ).mapTo(hashSetOf()) { it.activityInfo.packageName }
@@ -51,39 +55,38 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onServiceConnected() {
-        if (!AppIdentity.isMain(this)) return
-        connected.value = true
-        if (!receiving) {
-            ContextCompat.registerReceiver(
-                this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            receiving = true
-            scope.launch {
-                combine(app.focus.records, app.runtime.snapshotFlow) { record, snapshot ->
-                    record.enabled && snapshot.stateLoaded && !snapshot.state.notHydrated
-                }.distinctUntilChanged().collect { enabled ->
-                    if (!enabled) leaveForeground()
-                    serviceInfo = serviceInfo.apply {
-                        eventTypes = if (enabled) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
-                    }
+    /** Starts observing on the main thread after the service has connected for the main user. */
+    fun start() {
+        if (receiving) return
+        ContextCompat.registerReceiver(
+            host, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        receiving = true
+        scope.launch {
+            combine(app.focus.records, app.runtime.snapshotFlow) { record, snapshot ->
+                record.enabled && snapshot.stateLoaded && !snapshot.state.notHydrated
+            }.distinctUntilChanged().collect { enabled ->
+                if (!enabled) leaveForeground()
+                host.serviceInfo = host.serviceInfo.apply {
+                    eventTypes = if (enabled) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
                 }
             }
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+    /** Handles one event forwarded by the accessibility service. */
+    fun onEvent(event: AccessibilityEvent) {
         if (!receiving || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val snapshot = app.runtime.snapshot
         if (!app.focus.records.value.enabled || !snapshot.stateLoaded || snapshot.state.notHydrated) return
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
-            !getSystemService(PowerManager::class.java).isInteractive
+        if (host.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+            !host.getSystemService(PowerManager::class.java).isInteractive
         ) return
         val packageName = event.packageName?.toString() ?: return
         val className = event.className?.toString() ?: return
         if (!isActivity(packageName, className)) return
 
-        if (packageName == this.packageName) {
+        if (packageName == host.packageName) {
             flush()
             handler.removeCallbacks(checkpoint)
             // Keep the underlying package across the focus prompt and Dock.
@@ -109,14 +112,14 @@ class FocusAccessibilityService : AccessibilityService() {
             app.focus.active() == null
         ) {
             runCatching {
-                startActivity(FocusPromptActivity.intent(this, packageName))
+                host.startActivity(FocusPromptActivity.intent(host, packageName))
             }.onFailure { Log.w("TekitFocus", "Could not open the focus prompt", it) }
         }
     }
 
     private fun isActivity(packageName: String, className: String): Boolean = try {
         @Suppress("DEPRECATION")
-        packageManager.getActivityInfo(ComponentName(packageName, className), 0)
+        host.packageManager.getActivityInfo(ComponentName(packageName, className), 0)
         true
     } catch (_: PackageManager.NameNotFoundException) {
         false
@@ -139,20 +142,16 @@ class FocusAccessibilityService : AccessibilityService() {
         startElapsed = 0L
     }
 
-    override fun onInterrupt() = leaveForeground()
+    /** The system interrupted accessibility; stop the current foreground interval. */
+    fun interrupt() = leaveForeground()
 
-    override fun onDestroy() {
+    /** Stops observation and releases the receiver when the service is destroyed. */
+    fun destroy() {
         scope.cancel()
         leaveForeground()
         if (receiving) {
-            unregisterReceiver(screenOff)
-            connected.value = false
+            host.unregisterReceiver(screenOff)
             receiving = false
         }
-        super.onDestroy()
-    }
-
-    companion object {
-        internal val connected = MutableStateFlow(false)
     }
 }

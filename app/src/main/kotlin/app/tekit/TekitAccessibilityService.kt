@@ -1,6 +1,5 @@
 package app.tekit
 
-import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
@@ -25,6 +24,7 @@ import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
 import app.tekit.client.DaemonCommand
+import app.tekit.focus.FocusObserver
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.IOException
@@ -33,20 +33,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The App's half of the engineering-mode activation.
+ * The App's single accessibility service.
  *
- * It covers the screen with a white accessibility overlay, starts the vendor activity, and drives
+ * Digital Wellbeing observes foreground window changes through [FocusObserver] while its own
+ * setting is on. Away from that, the service is the App's half of the engineering-mode activation:
+ * it covers the screen with a white accessibility overlay, starts the vendor activity, and drives
  * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
  * the App's bridge provider, not the other way around, so a daemon attach while the script runs is
  * the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
  */
-class EngineerModeActivationService : AccessibilityService(), WindowSource {
+class TekitAccessibilityService : android.accessibilityservice.AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
     private val preparationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val focus = FocusObserver(this)
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -103,17 +107,22 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             return
         }
         instance = this
+        connected.value = true
         val info = serviceInfo
         if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
         }
+        focus.start()
         ActivationController.autoActivate()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null) focus.onEvent(event)
+    }
 
     override fun onInterrupt() {
+        focus.interrupt()
         if (running) {
             finishActivation("激活被系统中断")
         }
@@ -129,9 +138,13 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
         main.removeCallbacks(waitForExit)
         unregisterReceiver(userPresent)
+        focus.destroy()
         preparationScope.cancel()
         removeOverlay()
-        instance = null
+        if (instance === this) {
+            instance = null
+            connected.value = false
+        }
         super.onDestroy()
     }
 
@@ -191,7 +204,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             if (!running) {
                 return@launch
             }
-            automator = EngineerModeAutomator(this@EngineerModeActivationService, DaemonCommand.command())
+            automator = EngineerModeAutomator(this@TekitAccessibilityService, DaemonCommand.command())
             DaemonRegistry.addListener(daemonChanged)
             if (!showOverlay()) {
                 finishActivation("无法显示激活遮罩")
@@ -230,7 +243,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
                     GestureDescription.StrokeDescription(path, 0, TAP_DURATION_MS),
                 )
                 .build()
-            val callback = object : AccessibilityService.GestureResultCallback() {
+            val callback = object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     restoreOverlayTouch(generation)
                 }
@@ -443,11 +456,14 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     companion object {
         @Volatile
-        private var instance: EngineerModeActivationService? = null
+        private var instance: TekitAccessibilityService? = null
 
         fun isConnected(): Boolean = instance != null
 
-        fun current(): EngineerModeActivationService? = instance
+        fun current(): TekitAccessibilityService? = instance
+
+        /** Whether the service is connected for the main user; Digital Wellbeing observes this. */
+        internal val connected = MutableStateFlow(false)
 
         private const val TAG = "EngineerActivation"
         private const val POLL_MS = 400L

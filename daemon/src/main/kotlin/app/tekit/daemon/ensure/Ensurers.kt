@@ -45,7 +45,7 @@ internal object EnsureTargets {
 /**
  * Keeps the App's accessibility service enabled. Android drops the component from the list on a
  * force-stop, so the pass re-adds it and forces the feature flag on, even if only the flag was
- * reset. Other components in the list are preserved.
+ * reset. Stale Tekit accessibility names leave the list here; other components are preserved.
  */
 internal class AccessibilityEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "accessibility"
@@ -54,6 +54,9 @@ internal class AccessibilityEnsurer(private val settings: SettingsStore) : Guard
         val services = settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES)
         if (Endpoints.ACCESSIBILITY_COMPONENT !in ListCodec.values(services, ':')) {
             settings.addAccessibilityComponent(Endpoints.ACCESSIBILITY_COMPONENT)
+        }
+        Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS.forEach { component ->
+            settings.removeAccessibilityComponent(component)
         }
         if (settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED) != "1") {
             settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "1")
