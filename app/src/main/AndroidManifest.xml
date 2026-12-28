@@ -50,7 +50,17 @@
             android:exported="true"
             android:label="tekit Companion"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:scheme="content"
+                    android:host="app.tekit.documents"
+                    android:path="/document/open-companion"
+                    android:mimeType="application/vnd.tekit.open-companion" />
+            </intent-filter>
+        </activity>
 
         <!-- Opens package files from other apps; it installs only after the user confirms. -->
         <activity
@@ -196,6 +206,18 @@
             android:authorities="app.tekit.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".companion.CompanionDocumentsProvider"
+            android:authorities="app.tekit.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:process=":documents">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
     </application>
 
