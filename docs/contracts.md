@@ -363,8 +363,9 @@ The daemon keeps the package binder from the current App attachment, including C
 hydrate can refresh MDM and unhide Main in user 0. Before the unhide it starts the Network Kill
 Loop, which sets the system private DNS hostname to `127.0.0.1` in hostname mode and kills
 mdmservice's uid through `IActivityManager.killUid`, with a 100 ms delay between iterations. The
-daemon runs the VPN ensure pass synchronously after unhide, then cancels and joins the loop and
-requests a provider reattach to wake Main in the background.
+daemon runs the VPN ensure pass synchronously after unhide, then cancels and joins the loop,
+returns private DNS to `opportunistic` with no manual hostname, and requests a provider reattach
+to wake Main in the background.
 A newer App session replaces the retained binder.
 The App pushes its policy and restores its owned MDM rows from its own state and the installed
 packages. It then sends `system.hydrateApply` to that daemon. The daemon checks that all target

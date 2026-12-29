@@ -14,11 +14,8 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The single owner of the daemon's hydration state.
@@ -269,7 +266,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (refreshFailure != null) {
             return refreshFailure
         }
-        val networkKill = NetworkKillLoop(runtime.settings, packages).start(runtime.scope)
+        val networkKill = NetworkKillLoop(runtime.settings, packages)
+        val networkKillJob = networkKill.start(runtime.scope)
         try {
             try {
                 if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
@@ -281,7 +279,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             runtime.ensureVpnAfterUnhide(packages)
             Log.i(TAG, "completed the VPN ensure pass after Main became visible")
         } finally {
-            withContext(NonCancellable) { networkKill.cancelAndJoin() }
+            networkKill.stop(networkKillJob)
         }
         runtime.markSelfRegistered()
         return null

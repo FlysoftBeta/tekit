@@ -257,8 +257,9 @@ Before the unhide it starts the Network Kill Loop, which sets the system private
 Immediately after unhide, the daemon reconciles VPN AppOps, the consent dialog, the VPN icon,
 and always-on VPN with lockdown. It uses the hydration package binder and runs the VPN pass
 synchronously under the exclusive hydration gate. The Network Kill Loop is cancelled and joined
-after that pass returns, including when the unhide fails. The daemon then requests a provider
-reattach, which can start the Main process in the background. On Android
+after that pass returns, including when the unhide fails; private DNS then returns to the
+`opportunistic` mode with no manual hostname. The daemon then requests a provider reattach, which
+can start the Main process in the background. On Android
 9, after five seconds without a Main process or session, it requests an explicit Settings activity
 start in user 0 through `IActivityManager.startActivityAsUser` with `android` attribution.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,

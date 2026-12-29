@@ -1,6 +1,5 @@
 package app.tekit.daemon.system
 
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -12,9 +11,11 @@ class NetworkKillLoopTest {
     fun repeatsBothActionsUntilCancelledAndThenStops() = runBlocking {
         var dnsWrites = 0
         var kills = 0
+        var resets = 0
         val loop = NetworkKillLoop(
             setPrivateDns = { dnsWrites++ },
             killMdmService = { kills++ },
+            resetPrivateDns = { resets++ },
             intervalMs = 5,
             onFailure = { what, failure -> throw AssertionError("$what failed", failure) },
         )
@@ -26,11 +27,12 @@ class NetworkKillLoopTest {
         }
         assertTrue("the loop did not repeat both actions", dnsWrites >= 3 && kills >= 3)
 
-        job.cancelAndJoin()
+        loop.stop(job)
         val dnsWritesAtStop = dnsWrites
         val killsAtStop = kills
         delay(30)
 
+        assertEquals(1, resets)
         assertEquals(dnsWritesAtStop, dnsWrites)
         assertEquals(killsAtStop, kills)
     }
@@ -51,7 +53,7 @@ class NetworkKillLoopTest {
         while (kills < 3 && System.nanoTime() < deadline) {
             delay(5)
         }
-        job.cancelAndJoin()
+        loop.stop(job)
 
         assertTrue("the kill did not keep running", kills >= 3)
         assertTrue("the DNS failure was not reported", failures.any { "DNS" in it })
