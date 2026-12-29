@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 
-const { BIGDATA_OK, CSMP_OK, MDM_OK, mockBody } = require('../routes');
+const { BIGDATA_OK, CSMP_OK, MDM_OK, METRIC_REPORT_OK, mockBody } = require('../routes');
 const {
   CERT_PEM,
   REPO_ROOT,
@@ -157,6 +157,18 @@ test('the csmp log upload answers the csmp success body', async () => {
   assert.equal(response.status, 200);
   assert.equal(response.headers['content-type'], 'application/json;charset=utf-8');
   assert.deepEqual(JSON.parse(response.body), JSON.parse(CSMP_OK));
+});
+
+test('the device metric report answers the metric success body', async () => {
+  const response = await httpRequest(httpPort, {
+    method: 'POST',
+    requestPath: '/tablet/v2/device/metricReport',
+    host: 'api.changyan.com',
+    body: '{}',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['content-type'], 'application/json;charset=utf-8');
+  assert.equal(response.body.toString('utf8'), METRIC_REPORT_OK);
 });
 
 test('matching ignores host case and the query string', async () => {

@@ -196,6 +196,7 @@ route wins, and a route whose toggle is `false` does not match.
 | `api.changyan.com` | `/mdm/checkCodeV3` | Empty MDM success JSON | `checkCode` |
 | `api.changyan.com` | `/mdm/dev/insertViolationRecord` | Empty MDM success JSON | `insertViolationRecord` |
 | `api.changyan.com` | `/mdm/uploadViolationV4` | Empty MDM success JSON | `uploadViolation` |
+| `api.changyan.com` | `/tablet/v2/device/metricReport` | `{"code":200,"msg":"success","data":"{\"batchResult\":\"OK\",\"groups\":[]}"}` | `metricReport` |
 | `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | `403 Forbidden` | `queryApplication` |
 | `api.changyan.com` | `/mdm/loginWayV3` | Rewrite the origin answer to set `data.isMessageLogin=1` | `loginWay` |
 | `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | Embedded `mock/teamanage.json` | `teaManage` |

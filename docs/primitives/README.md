@@ -53,8 +53,8 @@ uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`�
   `sesearch`/`seinfo` 命令使用。它们是二进制策略文件，原样拷贝。
 - `rules/*.json`：rewriter 的本地策略覆盖与固定响应参考体。五个策略体（`teamanage`、`user`、`dev`、
   `wob`、`appsite`）与仓库 `mock/` 下的同名文件逐字节一致；`mdm-ok.json`、`dcp-ok.json`、
-  `csmp-ok.json` 是固定成功响应，设备侧在 `Rules.kt`、主机侧在 `routes.js` 中是常量，`mock/`
-  没有对应文件。
+  `csmp-ok.json`、`metric-report-ok.json` 是固定成功响应，设备侧在 `Rules.kt`、主机侧在
+  `routes.js` 中是常量，`mock/` 没有对应文件。
 - rewriter 证书**不在文档目录里**：`iflytek.pem` 是带私钥的运营/构建秘密，位于
   `develop/release/cert/iflytek.pem`，构建时嵌入 APK，并以 `cert/iflytek.pem` 随发布包分发。
 

@@ -24,6 +24,7 @@
 | 本地管理 | `/mdm/checkCodeV3` | 只在 `localAdmin` 窗口内；返回后关窗口 |
 | 本地管理 | `/mdm/sendMessageV3` | 只在 `localAdmin` 窗口内 |
 | 遥测 | `/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` | `blockTelemetry` |
+| 遥测 | `/tablet/v2/device/metricReport` | `blockTelemetry` |
 | 遥测 | `dcp.changyan.com/dcp-upload/upload` | `blockTelemetry` |
 | 遥测 | `csmp.changyan.cn/admin/v3/log/upload` | `blockTelemetry` |
 | 拒绝 | `/mdm/dev/queryApplicationByConditionV7` | 始终 403 |
@@ -55,7 +56,7 @@ host + 精确 path（忽略 query），第一条命中生效，toggle 为 `false
 `JSON.stringify` 写进 `boot/rewriter/mock.data.js`，改 `mock/` 后要重新生成（发布工具会运行这一步）。
 
 本目录的 `rules/*.json` 中，五个策略体是 `mock/` 同名文件的参考拷贝，逐字节一致；
-`mdm-ok.json`、`dcp-ok.json`、`csmp-ok.json` 是固定成功响应。
+`mdm-ok.json`、`dcp-ok.json`、`csmp-ok.json`、`metric-report-ok.json` 是固定成功响应。
 
 ## 8.3 固定响应
 
@@ -64,15 +65,17 @@ host + 精确 path（忽略 query），第一条命中生效，toggle 为 `false
 | 接口 | 文件 |
 | --- | --- |
 | `/mdm/checkCodeV3`、`/mdm/sendMessageV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` | [mdm-ok.json](./rules/mdm-ok.json) |
+| `/tablet/v2/device/metricReport` | [metric-report-ok.json](./rules/metric-report-ok.json) |
 | `dcp.changyan.com/dcp-upload/upload` | [dcp-ok.json](./rules/dcp-ok.json) |
 | `csmp.changyan.cn/admin/v3/log/upload` | [csmp-ok.json](./rules/csmp-ok.json) |
 
-三个 body 分别是
+四个 body 分别是
 `{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`、
-`{"code":200,"message":"","data":""}` 和
-`{"code":0,"message":"success","traceId":"TRACE_ID","data":""}`。设备侧固定响应都用
+`{"code":200,"message":"","data":""}`、
+`{"code":0,"message":"success","traceId":"TRACE_ID","data":""}` 和
+`{"code":200,"msg":"success","data":"{\"batchResult\":\"OK\",\"groups\":[]}"}`。设备侧固定响应都用
 `application/json;charset=utf-8`；主机侧的固定 MDM 成功体与 dcp 路由用
-`application/json; charset=utf-8`（`LEGACY_JSON_CONTENT_TYPE`），CSMP 路由用
+`application/json; charset=utf-8`（`LEGACY_JSON_CONTENT_TYPE`），CSMP 与 metricReport 路由用
 `application/json;charset=utf-8`。CSMP 的 `traceId` 固定为占位值 `TRACE_ID`。
 
 ## 8.4 隐藏应用改写

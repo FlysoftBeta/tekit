@@ -16,6 +16,7 @@ const LEGACY_JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 const MDM_OK = '{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}';
 const BIGDATA_OK = '{"code":200,"message":"","data":""}';
 const CSMP_OK = '{"code":0,"message":"success","traceId":"TRACE_ID","data":""}';
+const METRIC_REPORT_OK = '{"code":200,"msg":"success","data":"{\\"batchResult\\":\\"OK\\",\\"groups\\":[]}"}';
 
 const ROUTES = [
   // Legacy empty-success answers of the MDM client.
@@ -23,6 +24,7 @@ const ROUTES = [
   { toggle: 'checkCode', host: 'api.changyan.com', path: '/mdm/checkCodeV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
   { toggle: 'insertViolationRecord', host: 'api.changyan.com', path: '/mdm/dev/insertViolationRecord', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
   { toggle: 'uploadViolation', host: 'api.changyan.com', path: '/mdm/uploadViolationV4', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
+  { toggle: 'metricReport', host: 'api.changyan.com', path: '/tablet/v2/device/metricReport', action: 'mock', contentType: JSON_CONTENT_TYPE, body: METRIC_REPORT_OK },
   { toggle: 'queryApplication', host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'forbidden' },
 
   // Rewrites the origin answer to force message login.
@@ -92,6 +94,7 @@ module.exports = {
   JSON_CONTENT_TYPE,
   LEGACY_JSON_CONTENT_TYPE,
   MDM_OK,
+  METRIC_REPORT_OK,
   MOCK_TOGGLES,
   ROUTES,
   matchRoute,

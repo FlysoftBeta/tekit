@@ -11,6 +11,7 @@ const {
   JSON_CONTENT_TYPE,
   LEGACY_JSON_CONTENT_TYPE,
   MDM_OK,
+  METRIC_REPORT_OK,
   MOCK_TOGGLES,
   ROUTES,
   matchRoute,
@@ -31,6 +32,7 @@ const EXPECTED_ROUTES = [
   ['checkCode', 'api.changyan.com', '/mdm/checkCodeV3'],
   ['insertViolationRecord', 'api.changyan.com', '/mdm/dev/insertViolationRecord'],
   ['uploadViolation', 'api.changyan.com', '/mdm/uploadViolationV4'],
+  ['metricReport', 'api.changyan.com', '/tablet/v2/device/metricReport'],
   ['queryApplication', 'api.changyan.com', '/mdm/dev/queryApplicationByConditionV7'],
   ['loginWay', 'api.changyan.com', '/mdm/loginWayV3'],
   ['teaManage', 'api.changyan.com', '/mdm/teaManage/getTeaManageData'],
@@ -97,6 +99,15 @@ test('the inline bodies and content types are the boot protocol answers', () => 
   const csmp = matchRoute('csmp.changyan.cn', '/admin/v3/log/upload');
   assert.equal(csmp.body, CSMP_OK);
   assert.equal(csmp.contentType, JSON_CONTENT_TYPE);
+
+  const metric = matchRoute('api.changyan.com', '/tablet/v2/device/metricReport');
+  assert.equal(metric.body, METRIC_REPORT_OK);
+  assert.equal(metric.contentType, JSON_CONTENT_TYPE);
+  assert.equal(
+    METRIC_REPORT_OK,
+    '{"code":200,"msg":"success","data":"{\\"batchResult\\":\\"OK\\",\\"groups\\":[]}"}',
+  );
+  assert.deepEqual(JSON.parse(JSON.parse(METRIC_REPORT_OK).data), { batchResult: 'OK', groups: [] });
 
   const mocked = ROUTES.filter(route => route.mock !== undefined);
   assert.equal(mocked.length, 5);

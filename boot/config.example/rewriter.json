@@ -6,6 +6,7 @@
     "checkCode": true,
     "insertViolationRecord": true,
     "uploadViolation": true,
+    "metricReport": true,
     "queryApplication": true,
     "loginWay": true,
     "teaManage": true,

@@ -79,6 +79,7 @@ first matching route wins. A route whose toggle is `false` does not match.
 | `api.changyan.com` | `/mdm/checkCodeV3` | empty MDM success JSON | `checkCode` |
 | `api.changyan.com` | `/mdm/dev/insertViolationRecord` | empty MDM success JSON | `insertViolationRecord` |
 | `api.changyan.com` | `/mdm/uploadViolationV4` | empty MDM success JSON | `uploadViolation` |
+| `api.changyan.com` | `/tablet/v2/device/metricReport` | `{"code":200,"msg":"success","data":"{\"batchResult\":\"OK\",\"groups\":[]}"}` | `metricReport` |
 | `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | `403 Forbidden` | `queryApplication` |
 | `api.changyan.com` | `/mdm/loginWayV3` | Rewrite the origin answer to set `data.isMessageLogin=1` | `loginWay` |
 | `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | `mock/teamanage.json` | `teaManage` |
@@ -91,8 +92,8 @@ first matching route wins. A route whose toggle is `false` does not match.
 
 The empty MDM body is
 `{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`.
-The MDM and dcp inline answers use `application/json; charset=utf-8` (with a space); the csmp upload
-and the five embedded mocks answer `application/json;charset=utf-8`.
+The MDM and dcp inline answers use `application/json; charset=utf-8` (with a space); the csmp
+upload, the metric report and the five embedded mocks answer `application/json;charset=utf-8`.
 
 The `loginWay` route matches any method; only a POST answer with HTTP 200, an
 identity/gzip body of at most 4 MiB and a JSON object is changed. It sets

@@ -66,6 +66,10 @@ class RulesTest {
         for (path in listOf("/mdm/dev/insertViolationRecord", "/mdm/uploadViolationV4")) {
             assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_API, path))
         }
+        assertEquals(
+            RouteAction.Passthrough,
+            off.match(Rules.HOST_API, "/tablet/v2/device/metricReport"),
+        )
         assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_DCP, "/dcp-upload/upload"))
         assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_CSMP, "/admin/v3/log/upload"))
 
@@ -84,6 +88,13 @@ class RulesTest {
         assertEquals(
             """{"code":0,"message":"success","traceId":"TRACE_ID","data":""}""",
             csmp.body.toString(Charsets.UTF_8),
+        )
+        val metric = on.match(Rules.HOST_API, "/tablet/v2/device/metricReport") as RouteAction.Mock
+        assertEquals(200, metric.status)
+        assertEquals("application/json;charset=utf-8", metric.contentType)
+        assertEquals(
+            """{"code":200,"msg":"success","data":"{\"batchResult\":\"OK\",\"groups\":[]}"}""",
+            metric.body.toString(Charsets.UTF_8),
         )
     }
 
