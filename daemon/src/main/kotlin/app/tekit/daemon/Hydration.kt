@@ -69,7 +69,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             if (closed || runtime.lifecycle.state != DaemonState.SERVING || state != HydrationState.DEHYDRATED) return
             scheduleHydrateLocked()
         }
-        if (ack == HydrateAck.SCHEDULED) runtime.toast.show("澶嶆按")
+        if (ack == HydrateAck.SCHEDULED) runtime.toast.show("复水")
     }
 
     /**
@@ -217,8 +217,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (closing() || state != HydrationState.HYDRATING) return
         runtime.bridge.reattach()
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P && waitingForMain()) {
-            runtime.toast.show("请触摸屏幕")
-            val launchAccepted = retryMainLaunch(launchAlreadyAccepted = false)
+            val launchAccepted = retryMainLaunch(launchAlreadyAccepted = false, promptOnFirstFailure = true)
             if (waitingForMain() && openCompanionTouchPrompt()) {
                 retryMainLaunch(launchAccepted)
             }
@@ -227,8 +226,12 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     /** Offers one window for a user touch while Main is still cold. */
-    private suspend fun retryMainLaunch(launchAlreadyAccepted: Boolean): Boolean {
+    private suspend fun retryMainLaunch(
+        launchAlreadyAccepted: Boolean,
+        promptOnFirstFailure: Boolean = false,
+    ): Boolean {
         var launchAccepted = launchAlreadyAccepted
+        var firstAttempt = true
         withTimeoutOrNull(MAIN_LAUNCH_WINDOW_MS) {
             while (waitingForMain()) {
                 try {
@@ -245,7 +248,11 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                     }
                 } catch (failure: Exception) {
                     lastError = failure.describe()
+                    if (firstAttempt && promptOnFirstFailure && !launchAccepted && waitingForMain()) {
+                        runtime.toast.show("请触摸屏幕")
+                    }
                 }
+                firstAttempt = false
                 delay(MAIN_LAUNCH_RETRY_MS)
             }
         }
