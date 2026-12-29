@@ -260,12 +260,12 @@ synchronously under the exclusive hydration gate. The Network Kill Loop is cance
 after that pass returns, including when the unhide fails; private DNS then returns to the
 `opportunistic` mode with no manual hostname. The daemon then requests a provider reattach, which
 can start the Main process in the background. On Android 9, while Main is unattached, the daemon
-shows “请触摸屏幕” and retries starting Settings in user 0 within a ten-second window outside the
-exclusive hydration gate. If Main has never attached when the window expires, the daemon takes the
-exclusive gate and runs the dehydrate cleanup for Main. The managed packages are already
-dehydrated at this stage. After hiding Main and completing cleanup, the daemon reports
-`DEHYDRATED` and attempts to reopen Companion once in its profile. Companion shows the touch prompt
-and starts recovery when the recovery button is pressed.
+shows a “请触摸屏幕” toast and retries starting Settings in user 0 for five seconds. It then opens
+Companion in its profile with the touch prompt and retries for another five seconds. Both launch
+windows run outside the exclusive hydration gate. If opening Companion fails or Main has never
+attached by the end of the second window, the daemon takes the exclusive gate and runs the
+dehydrate cleanup for Main. The managed packages are already dehydrated at this stage. After
+hiding Main and completing cleanup, the daemon reports `DEHYDRATED` and Companion offers recovery.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,
 restores its owned MDM rows and submits the package list to the same daemon in
 `system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package

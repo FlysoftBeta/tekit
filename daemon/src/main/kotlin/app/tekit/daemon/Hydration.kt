@@ -217,16 +217,19 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (closing() || state != HydrationState.HYDRATING) return
         runtime.bridge.reattach()
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P && waitingForMain()) {
-            retryMainLaunch()
+            runtime.toast.show("请触摸屏幕")
+            val launchAccepted = retryMainLaunch(launchAlreadyAccepted = false)
+            if (waitingForMain() && openCompanionTouchPrompt()) {
+                retryMainLaunch(launchAccepted)
+            }
             if (waitingForMain()) rollbackLaunchTimeout()
         }
     }
 
-    /** Offers a short window for a user touch while Main is still cold. */
-    private suspend fun retryMainLaunch() {
-        runtime.toast.show("请触摸屏幕")
-        withTimeoutOrNull(MAIN_LAUNCH_TIMEOUT_MS) {
-            var launchAccepted = false
+    /** Offers one window for a user touch while Main is still cold. */
+    private suspend fun retryMainLaunch(launchAlreadyAccepted: Boolean): Boolean {
+        var launchAccepted = launchAlreadyAccepted
+        withTimeoutOrNull(MAIN_LAUNCH_WINDOW_MS) {
             while (waitingForMain()) {
                 try {
                     val am = activityManager()
@@ -246,6 +249,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                 delay(MAIN_LAUNCH_RETRY_MS)
             }
         }
+        return launchAccepted
     }
 
     private fun waitingForMain(): Boolean =
@@ -282,13 +286,20 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             runtime.scheduleShutdown()
             return
         }
-        if (closing() || state != HydrationState.DEHYDRATED) return
-        try {
+    }
+
+    private fun openCompanionTouchPrompt(): Boolean {
+        if (!waitingForMain()) return false
+        return try {
             val userId = runtime.companionSession?.userId ?: CompanionProfile.ownedUserId(runtime.system)
                 ?: error("the Companion profile is unavailable")
-            startActivityForUser(activityManager(), COMPANION_ACTIVITY, userId)
+            if (!waitingForMain()) return false
+            startActivityForUser(activityManager(), COMPANION_ACTIVITY, userId, showTouchPrompt = true)
+            true
         } catch (failure: Exception) {
             Log.w(TAG, "could not reopen Companion: ${failure.describe()}", failure)
+            lastError = "could not open Companion: ${failure.describe()}"
+            false
         }
     }
 
@@ -296,12 +307,18 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
             ?: error("the activity manager is unavailable")
 
-    private fun startActivityForUser(am: IActivityManager, activity: String, userId: Int) {
+    private fun startActivityForUser(
+        am: IActivityManager,
+        activity: String,
+        userId: Int,
+        showTouchPrompt: Boolean = false,
+    ) {
         val start = IActivityManager::class.java.methods.single {
             it.name == "startActivityAsUser" && it.parameterTypes.size == 11
         }
         val intent = Intent().setComponent(ComponentName(Endpoints.APP_PACKAGE, activity))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (showTouchPrompt) intent.putExtra(Endpoints.EXTRA_COMPANION_TOUCH_PROMPT, true)
         val result = try {
             start.invoke(am, null, "android", intent, null, null, null, 0, 0, null, null, userId) as Int
         } catch (failure: InvocationTargetException) {
@@ -383,7 +400,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-hydration"
         const val HYDRATE_OPERATION = "hydrate"
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
-        const val MAIN_LAUNCH_TIMEOUT_MS = 10_000L
+        const val MAIN_LAUNCH_WINDOW_MS = 5_000L
         const val MAIN_LAUNCH_RETRY_MS = 200L
         const val MAIN_SETTINGS_ACTIVITY = "app.tekit.SettingsActivity"
         const val COMPANION_ACTIVITY = "app.tekit.CompanionActivity"

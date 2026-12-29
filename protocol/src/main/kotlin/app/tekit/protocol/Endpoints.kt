@@ -45,6 +45,7 @@ object Endpoints {
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"
     const val COMPANION_PROFILE_NAME = "tekit companion"
+    const val EXTRA_COMPANION_TOUCH_PROMPT = "app.tekit.companion.TOUCH_PROMPT"
     const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"

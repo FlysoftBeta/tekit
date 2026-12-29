@@ -339,8 +339,9 @@ The independent AIDL entries (log streams and `openTaskSnapshot`) are served onl
 `system.hydrateApply`, `system.hydrateApps` and `system.hydrateComplete` require an attached App and
 `HYDRATING`. Completion requires that Main pushed a policy during hydration. A registration,
 refresh or unhide failure returns the daemon to `DEHYDRATED`. On Android 9, exhausting the launch
-attempts before Main attaches runs dehydrate cleanup for Main and returns to `DEHYDRATED` after
-successful cleanup. The daemon reports launch and cleanup errors in `system.status`.
+windows before Main attaches or failing to open Companion for the second window runs dehydrate
+cleanup for Main. The daemon returns to `DEHYDRATED` after successful cleanup and reports launch
+and cleanup errors in `system.status`.
 
 The daemon has no compiled version identity in its handshake. `--replace` on `DaemonMain` is the
 explicit instruction to take the instance lock from a live holder: the installer uses
