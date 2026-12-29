@@ -4,10 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -21,8 +24,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -237,6 +244,7 @@ private fun CompanionScreen(
     onHydrate: () -> Unit,
     onEngineeringMode: () -> Unit,
 ) {
+    val requestHydrate by rememberUpdatedState(onHydrate)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
@@ -262,10 +270,24 @@ private fun CompanionScreen(
                 Button(
                     onClick = onHydrate,
                     enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().pointerInput(state.busy) {
+                        if (state.busy) return@pointerInput
+                        awaitEachGesture {
+                            val press = awaitFirstDown(pass = PointerEventPass.Initial)
+                            if (press.type == PointerType.Touch) {
+                                press.consume()
+                                requestHydrate()
+                            }
+                        }
+                    },
                 ) {
                     Text(if (state.busy) "正在恢复…" else "恢复 tekit")
                 }
+            }
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P &&
+                (state.hydration == HydrationState.DEHYDRATED || state.hydration == HydrationState.HYDRATING)
+            ) {
+                Text("请触摸屏幕")
             }
             if (state.presence == DaemonPresence.ABSENT) {
                 Button(onClick = onEngineeringMode, modifier = Modifier.fillMaxWidth()) {

@@ -156,6 +156,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         return mainHidden
     }
 
+    /** Main has yet to attach, so the managed packages are already dehydrated. */
+    fun rollbackBeforeMainAttach(packages: Packages, report: LifecycleReport): Boolean =
+        cleanup(packages, emptyList(), report) && packages.isApplicationHidden(Endpoints.APP_PACKAGE)
+
     /**
      * Reads the catalogue before deleting the rows of the packages this run hid, then refreshes
      * once. Rows of packages that stayed visible, or that are not installed, remain in the provider.

@@ -339,8 +339,8 @@ The independent AIDL entries (log streams and `openTaskSnapshot`) are served onl
 `system.hydrateApply`, `system.hydrateApps` and `system.hydrateComplete` require an attached App and
 `HYDRATING`. Completion requires that Main pushed a policy during hydration. A registration,
 refresh or unhide failure returns the daemon to `DEHYDRATED`. On Android 9, exhausting the launch
-attempts without a Main session also returns it to `DEHYDRATED`. The daemon reports these errors
-in `system.status`.
+attempts before Main attaches runs dehydrate cleanup for Main and returns to `DEHYDRATED` after
+successful cleanup. The daemon reports launch and cleanup errors in `system.status`.
 
 The daemon has no compiled version identity in its handshake. `--replace` on `DaemonMain` is the
 explicit instruction to take the instance lock from a live holder: the installer uses
@@ -395,8 +395,7 @@ connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing hands
 When no daemon exists, `CompanionActivity` opens the engineering mode and the user runs its
 generated `DaemonMain hydrate --companion-user <id>` script with system app ID 1000 in the
 Companion profile. The new process waits for Companion's AppSession and classifies itself from
-Main's visibility in user 0. On Android 9, a pending recovery marker takes precedence and starts
-the daemon in `DEHYDRATED`. The Activity shows the hydration button only in `DEHYDRATED`.
+Main's visibility in user 0. The Activity shows the hydration button only in `DEHYDRATED`.
 Pressing it calls `system.hydrateMain`. Main attaches on its separate bridge and performs the
 normal hydration handshake. A repeated Companion request while `HYDRATING` is idempotent.
 

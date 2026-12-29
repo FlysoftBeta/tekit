@@ -285,7 +285,6 @@ internal class DaemonRuntime {
             else -> takeOver()
         }
         lock = acquired
-        hydration.restoreInterruptedAttempt()
         serveLock(acquired)
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
@@ -489,6 +488,7 @@ internal class DaemonRuntime {
         val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
+        hydration.onMainAttaching()
         this.session = session
         firstSession.complete()
         if (hydration.state == HydrationState.HYDRATED && session.role == AppRole.MAIN) {

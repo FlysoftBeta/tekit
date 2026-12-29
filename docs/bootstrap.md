@@ -130,9 +130,8 @@ Companion offers two recovery paths:
   runs the displayed `/system/bin/sh <path>` command. The script starts
   `DaemonMain hydrate --companion-user <id> --replace` with system app ID 1000 in Companion's
   profile. Once Companion attaches, the daemon checks whether Main is hidden in user 0 and reports
-  `DEHYDRATED` or `HYDRATED` accordingly. On Android 9 a pending recovery marker also makes the
-  daemon report `DEHYDRATED`, including when Main is visible. The Activity shows the matching
-  action. The `--replace` flag gives the new daemon ownership of the instance.
+  `DEHYDRATED` or `HYDRATED` accordingly. The Activity shows the matching action. The `--replace`
+  flag gives the new daemon ownership of the instance.
 
 Main's automatic activation and Companion's activation button use the daemon instance lock to
 confirm absence for three seconds. Companion waits for its bridge when the lock has a holder or
@@ -148,10 +147,10 @@ in hostname mode and kills mdmservice's uid, with a 100 ms delay between iterati
 restores its self registration, whitelist and visibility, runs the VPN ensure pass synchronously,
 stops the loop, returns private DNS to `opportunistic` with no manual hostname, then requests a
 Main bridge reattach. The provider
-can start Main in the background. On Android 9 the daemon can temporarily select a placeholder
-assistant and send one Assist keypress to wake Main when user 0 is in the foreground. If Main is still cold,
-it requests a Settings activity start in user 0. When Main fails to attach before the launch
-deadline, Companion offers recovery again.
+can start Main in the background. On Android 9 the daemon displays “请触摸屏幕” and retries starting
+Main's Settings activity in user 0 for up to ten seconds. If Main fails to attach, the daemon runs
+dehydrate cleanup and tries to reopen Companion once. After successful cleanup Companion offers
+recovery again and shows the touch prompt. If Companion stays in the background, open it manually.
 Main's `ProductRuntime` restores managed packages and completes hydration. Companion keeps its
 read-only hydration view while Main is active.
 

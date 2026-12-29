@@ -259,14 +259,13 @@ and always-on VPN with lockdown. It uses the hydration package binder and runs t
 synchronously under the exclusive hydration gate. The Network Kill Loop is cancelled and joined
 after that pass returns, including when the unhide fails; private DNS then returns to the
 `opportunistic` mode with no manual hostname. The daemon then requests a provider reattach, which
-can start the Main process in the background. On Android 9, after five seconds without a Main
-session, the daemon can temporarily select `HydrationAssistActivity` as user 0's assistant and
-dispatch one Assist keypress while user 0 is in the foreground. The activity finishes on creation,
-and the daemon requests another provider attach. If Main is still cold, the daemon requests a
-Settings activity start in user 0 through `IActivityManager.startActivityAsUser`. The bounded
-launch attempts run outside the exclusive hydration gate. Shutdown cancels the attempt. Cleanup
-clears the assistant setting when it points to the placeholder, and normal Ensure selects Dock
-after hydration completes.
+can start the Main process in the background. On Android 9, while Main is unattached, the daemon
+shows “请触摸屏幕” and retries starting Settings in user 0 within a ten-second window outside the
+exclusive hydration gate. If Main has never attached when the window expires, the daemon takes the
+exclusive gate and runs the dehydrate cleanup for Main. The managed packages are already
+dehydrated at this stage. After hiding Main and completing cleanup, the daemon reports
+`DEHYDRATED` and attempts to reopen Companion once in its profile. Companion shows the touch prompt
+and starts recovery when the recovery button is pressed.
 While the daemon is `HYDRATING`, `ProductRuntime` pushes the App's policy,
 restores its owned MDM rows and submits the package list to the same daemon in
 `system.hydrateApply`. During that exclusive call the daemon checks the catalogue, restores package
@@ -363,10 +362,8 @@ exception owned by [`Hydration`](../daemon/src/main/kotlin/app/tekit/daemon/Hydr
 of `DaemonState`, `HelloResult` or the App state. The daemon also retains the last package binder
 for a later daemon-led hydrate.
 
-The App's `app-state.json` and the installed packages supply the owned rows. On Android 9, before
-unhiding Main, the daemon sets the user-0 secure setting `tekit_hydration_pending` to `1`. Hydration
-completion clears it. A daemon that starts with the marker clears any temporary recovery assistant
-and reports `DEHYDRATED`, so Companion can request recovery even when Main is visible.
+The App's `app-state.json` and the installed packages supply the owned rows. Companion's cold
+daemon classifies its initial hydration state from Main's visibility in user 0.
 
 ## Startup and activation
 
