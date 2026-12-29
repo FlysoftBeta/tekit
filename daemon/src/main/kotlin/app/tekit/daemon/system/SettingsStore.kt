@@ -17,7 +17,13 @@ internal class SettingsStore(private val providers: ProviderClient) {
     fun secure(key: String): String? = read(SECURE_GET, key)
 
     fun putSecure(key: String, value: String?) {
-        write(SECURE_PUT, key, value)
+        synchronized(lock) { write(SECURE_PUT, key, value) }
+    }
+
+    fun clearSecureIfMatching(key: String, expected: String) {
+        synchronized(lock) {
+            if (secure(key) == expected) write(SECURE_PUT, key, null)
+        }
     }
 
     fun global(key: String): String? = read(GLOBAL_GET, key)

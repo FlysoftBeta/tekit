@@ -6,6 +6,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
+import android.view.KeyEvent
+import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.system.NetworkKillLoop
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
@@ -13,14 +15,21 @@ import app.tekit.protocol.HydrationState
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The single owner of the daemon's hydration state.
  *
- * The state is in memory only. A normal daemon starts `HYDRATED`; `system.dehydrate` moves it
+ * An interrupted Android 9 recovery starts `DEHYDRATED` so Companion can request another attempt.
+ * A normal daemon starts `HYDRATED`; `system.dehydrate` moves it
  * through `DEHYDRATING` to `DEHYDRATED`, and a hydrate request moves it to `HYDRATING`. The App's
  * `system.hydrateComplete` moves it back to `HYDRATED`. Requests are serialized by [guard] so only
  * one hydrate job runs; a request during dehydrate waits for cleanup to finish.
@@ -40,6 +49,26 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var job: Job? = null
     private var closed = false
     private var companionEntryPending = false
+    private var recoveryPending = false
+
+    /** Runs with the instance lock held, before either bridge can attach. */
+    fun restoreInterruptedAttempt() {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P) return
+        recoveryPending = try {
+            runtime.settings.secure(RECOVERY_PENDING_SETTING) == "1"
+        } catch (failure: Exception) {
+            val message = "could not read pending hydration: ${failure.describe()}"
+            state = HydrationState.DEHYDRATED
+            lastError = message
+            runtime.recordError("hydrate: $message")
+            Log.w(TAG, message, failure)
+            return
+        }
+        if (recoveryPending) {
+            state = HydrationState.DEHYDRATED
+            clearRecoveryAssistant()
+        }
+    }
 
     /** Records a request from the daemon instance lock and schedules work. */
     fun requestHydrate(): HydrateAck = synchronized(guard) {
@@ -148,6 +177,14 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     fun complete(): Boolean = synchronized(guard) {
         if (closed || state != HydrationState.HYDRATING) return false
         if (runtime.lifecycle.state == DaemonState.STOPPING) return false
+        if (recoveryPending) {
+            clearRecoveryAssistant()
+            runtime.settings.putSecure(RECOVERY_PENDING_SETTING, null)
+            check(runtime.settings.secure(RECOVERY_PENDING_SETTING) == null) {
+                "could not clear the pending hydration setting"
+            }
+            recoveryPending = false
+        }
         state = HydrationState.HYDRATED
         job?.cancel()
         job = null
@@ -164,7 +201,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             job = null
             current
         }
-        running?.cancel()
+        runBlocking { running?.cancelAndJoin() }
     }
 
     private fun startJobLocked() {
@@ -205,9 +242,84 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         runtime.bridge.reattach()
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
             delay(MAIN_BRIDGE_GRACE_MS)
+            if (!waitingForMain()) return
+            val assistantFailure = try {
+                tryRecoveryAssistant()
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = "could not start Main through Assist: ${failure.describe()}"
+                Log.w(TAG, message, failure)
+                message
+            }
+            if (!waitingForMain()) return
             startMainIfCold()
+            if (!awaitMain()) {
+                synchronized(guard) {
+                    if (waitingForMain()) {
+                        failed(assistantFailure ?: "Main did not attach after Assist and activity start")
+                    }
+                }
+            }
         }
     }
+
+    private suspend fun tryRecoveryAssistant() {
+        check(currentAndroidUser() == Endpoints.USER_ID) { "user 0 is not the foreground user" }
+        try {
+            synchronized(guard) {
+                if (!waitingForMain()) return
+                runtime.settings.putSecure(EnsureTargets.ASSISTANT, RECOVERY_ASSISTANT)
+                check(runtime.settings.secure(EnsureTargets.ASSISTANT) == RECOVERY_ASSISTANT) {
+                    "could not select the recovery assistant"
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (!waitingForMain()) return
+            val input = ProcessBuilder("/system/bin/input", "keyevent", KeyEvent.KEYCODE_ASSIST.toString())
+                .redirectErrorStream(true)
+                .start()
+            try {
+                check(withTimeoutOrNull(ASSIST_COMMAND_TIMEOUT_MS) {
+                    while (input.isAlive && waitingForMain()) delay(ASSIST_POLL_MS)
+                    !waitingForMain() || input.exitValue() == 0
+                } == true) { "Assist input failed or timed out" }
+            } finally {
+                input.destroy()
+            }
+            if (waitingForMain()) {
+                runtime.bridge.reattach()
+                awaitMain()
+            }
+        } finally {
+            synchronized(guard) { clearRecoveryAssistant() }
+        }
+    }
+
+    private fun currentAndroidUser(): Int {
+        val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+            ?: error("the activity manager is unavailable")
+        val user = IActivityManager::class.java.getMethod("getCurrentUser").invoke(am)
+            ?: error("the current Android user is unavailable")
+        return user.javaClass.getField("id").getInt(user)
+    }
+
+    private fun clearRecoveryAssistant() {
+        try {
+            runtime.settings.clearSecureIfMatching(EnsureTargets.ASSISTANT, RECOVERY_ASSISTANT)
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not clear the recovery assistant: ${failure.describe()}", failure)
+        }
+    }
+
+    private fun waitingForMain(): Boolean =
+        !closing() && state == HydrationState.HYDRATING && runtime.session == null
+
+    private suspend fun awaitMain(): Boolean = withTimeoutOrNull(MAIN_BRIDGE_GRACE_MS) {
+        while (waitingForMain()) delay(ASSIST_POLL_MS)
+        true
+    } == true
 
     /** An explicit activity start can wake Main on Android 9 ROMs that block provider cold starts. */
     private fun startMainIfCold() {
@@ -270,6 +382,13 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val networkKillJob = networkKill.start(runtime.scope)
         try {
             try {
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P && !recoveryPending) {
+                    runtime.settings.putSecure(RECOVERY_PENDING_SETTING, "1")
+                    check(runtime.settings.secure(RECOVERY_PENDING_SETTING) == "1") {
+                        "could not persist pending hydration"
+                    }
+                    recoveryPending = true
+                }
                 if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
                     packages.setApplicationHidden(Endpoints.APP_PACKAGE, false)
                 }
@@ -310,6 +429,10 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val HYDRATE_OPERATION = "hydrate"
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
         const val MAIN_BRIDGE_GRACE_MS = 5_000L
+        const val ASSIST_POLL_MS = 100L
+        const val ASSIST_COMMAND_TIMEOUT_MS = 2_000L
+        const val RECOVERY_PENDING_SETTING = "tekit_hydration_pending"
+        const val RECOVERY_ASSISTANT = "app.tekit/app.tekit.HydrationAssistActivity"
         const val MAIN_SETTINGS_ACTIVITY = "app.tekit.SettingsActivity"
     }
 }

@@ -285,6 +285,7 @@ internal class DaemonRuntime {
             else -> takeOver()
         }
         lock = acquired
+        hydration.restoreInterruptedAttempt()
         serveLock(acquired)
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
