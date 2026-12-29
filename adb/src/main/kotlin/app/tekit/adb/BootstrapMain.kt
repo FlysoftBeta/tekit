@@ -194,7 +194,7 @@ private object Bootstrap {
         InstallWhitelist.ensure()
         installApk(apkPath)
         grantStoragePermissions()
-        provisionCompanionProfile(systemContext)
+        ManagedProfileProvisioner.provision(shellContext)
         replaceDaemon(systemContext)
         allowVpnAppOp(shellContext)
         enableAccessibility()
@@ -227,16 +227,6 @@ private object Bootstrap {
     private fun replaceDaemon(systemContext: Context) {
         DaemonReplaceChannel.replace(systemContext)
         Log.i(TAG, "the new daemon replaced the previous instance")
-    }
-
-    /**
-     * Profile creation and installExistingPackageAsUser need uid 1000, so bootstrap hands them to an
-     * engineering-mode script after the Main APK is installed. Repeated runs adopt the named
-     * profile and repeat only the idempotent install.
-     */
-    private fun provisionCompanionProfile(systemContext: Context) {
-        ProfileProvisionChannel.provision(systemContext)
-        Log.i(TAG, "Companion profile provisioned and ${Endpoints.APP_PACKAGE} installed there")
     }
 
     /** Accessibility services are a colon-separated list; other entries are preserved. */

@@ -25,8 +25,7 @@ it.
   has no Main runtime.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
-- `tekit-adb` — uid 2000 `BootstrapMain` for the install, plus a uid-1000
-  `ProfileProvisionMain` launched through engineering mode.
+- `tekit-adb` — uid 2000 `BootstrapMain` for Main installation and Companion provisioning.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`;
   they run on the build machine, not on the device.
 

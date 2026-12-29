@@ -3,8 +3,8 @@
 First install of tekit without root: the host installer pushes the signed App APK and, when
 configured, the opaque installer `appConfig`, runs the shell-side `BootstrapMain` helper, and the
 helper writes tekit's self MDM row through the vendor engineering mode before installing the App.
-After the Main installation exists, a uid-1000 helper creates the Managed Profile and installs the
-already-installed APK there with `IPackageManager.installExistingPackageAsUser`.
+After the Main installation exists, `BootstrapMain` creates the Managed Profile and makes the
+installed APK available there with `IPackageManager.installExistingPackageAsUser`.
 
 There is no host or adb hydrate command. After dehydrate, Main is hidden in user 0 while its
 Companion remains visible in the Managed Profile. The user opens Companion; it connects to the
@@ -57,7 +57,7 @@ order:
    entries are preserved.
 5. Install the pushed APK for user 0 with a shell-owned PackageInstaller session and grant its
    storage permissions.
-6. Launch the Companion profile handoff below.
+6. Provision the Companion profile through the Android framework and Binder APIs.
 7. Run `DaemonMain boot --replace` as uid 1000 through engineering mode and wait until the previous
    daemon PID is gone and a replacement is running. This is the installer's explicit replace
    path; it never compares versions.
@@ -76,17 +76,17 @@ runtime. `COMPANION` is the installation in tekit's Managed Profile. Role is der
 Android user, not stored in preferences. Each Android component checks the role at entry; Main-only
 components do nothing in Companion and the Companion Activity does nothing in Main.
 
-Profile creation runs as uid 1000 through a second engineering-mode script that launches
-`app.tekit.adb.ProfileProvisionMain` from the installed APK. The shell uid cannot create users, so
-this handoff is required. The provisioner:
+The shell-owned provisioner uses `CREATE_USERS` to discover and create the profile:
 
-1. Lists user 0's installed system package facts and computes `disallowedPackages` with
+1. Reads the live user records and scopes them to user 0's profile IDs, including disabled profiles.
+   It adopts the single managed profile named `tekit companion` after an interrupted run. Multiple
+   matching profiles fail the bootstrap. If only a foreign managed profile exists, bootstrap fails.
+2. When creating a profile, lists user 0's installed system packages and computes
+   `disallowedPackages` with
    [`ManagedProfilePackagePolicy`](../adb/src/main/kotlin/app/tekit/adb/ManagedProfilePackagePolicy.kt).
    The retained allowlist contains the framework, package installer, settings, WebView, media,
    DocumentsUI, external storage, downloads, keychain and engineering mode.
-2. Looks for the one managed profile named `tekit companion`. It adopts that profile after an
-   interrupted run. Any other managed profile, or more than one owned profile, fails the bootstrap.
-3. Creates the profile when absent with
+3. Creates the profile with
    `UserManager.createProfileForUserEvenWhenDisallowed`: API 28–29 passes
    `(name, FLAG_MANAGED_PROFILE, 0, disallowedPackages)`; API 30+ passes the managed user type
    `android.os.usertype.profile.MANAGED` before the flags and parent user, matching the framework
@@ -156,11 +156,11 @@ The installer's `install_whitelist` write is unchanged.
 
 ## Failure modes
 
-- **Row or profile handoff does not run:** the bootstrap fails with the helper status and script
+- **The row script does not run:** the bootstrap fails with the helper status and script
   log tail. The engineering mode must be reachable and the device unlocked.
-- **Profile creation fails:** inspect `/sdcard/tekit/profile.log`. A different managed profile is
-  never adopted. An `installExistingPackageAsUser` or package-verification failure leaves the named
-  profile in place; rerunning bootstrap resumes from that state.
+- **Companion provisioning fails:** read the host installer's bootstrap error. An
+  `installExistingPackageAsUser` or package-verification failure leaves the named profile available
+  for the next bootstrap to adopt.
 - **Install session needs user action:** check `install_whitelist` and the session installer, then
   rerun the bootstrap. A row present with the package missing is the safe intermediate.
 - **Companion cannot find a warm daemon:** open the engineering mode and run the exact script path

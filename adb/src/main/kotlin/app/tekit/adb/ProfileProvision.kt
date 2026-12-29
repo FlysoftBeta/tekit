@@ -1,60 +1,31 @@
 package app.tekit.adb
 
+import android.app.IActivityManager
 import android.content.Context
 import android.content.pm.IPackageManager
-import android.content.pm.PackageManager
-import android.app.IActivityManager
 import android.os.Build
-import android.os.Looper
 import android.os.ServiceManager
 import android.os.UserManager
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
-import java.io.File
 import java.lang.reflect.InvocationTargetException
-import kotlin.system.exitProcess
-
-/** uid-1000 entrypoint launched by bootstrap's engineering-mode script. */
-object ProfileProvisionMain {
-    @JvmStatic
-    fun main(args: Array<String>) {
-        if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-        try {
-            val userId = ManagedProfileProvisioner.provision(ShellContext.systemContext())
-            Log.i(TAG, "Companion profile user $userId is ready")
-        } catch (failure: Throwable) {
-            Log.e(TAG, "profile provision failed: ${failure.describe()}", failure)
-            System.err.println("$TAG: profile provision failed: ${failure.describe()}")
-            exitProcess(1)
-        }
-        exitProcess(0)
-    }
-
-    private const val TAG = "tekit-profile"
-}
 
 /** Creates/adopts the one tekit managed profile and installs the existing APK into it. */
 internal object ManagedProfileProvisioner {
     private const val TAG = "tekit-adb"
 
-    fun provision(context: Context): Int {
+    fun provision(context: Context) {
         val users = context.getSystemService(UserManager::class.java)
             ?: throw BootstrapFailure("the user manager is unavailable")
         val managedFlag = managedProfileFlag()
-        val profiles = profiles(users)
-        val owned = profiles.filter {
-            stringField(it, "name") == Endpoints.COMPANION_PROFILE_NAME &&
-                intField(it, "flags") and managedFlag != 0
-        }
+        val profiles = profiles(users).filter { intField(it, "flags") and managedFlag != 0 }
+        val owned = profiles.filter { stringField(it, "name") == Endpoints.COMPANION_PROFILE_NAME }
         if (owned.size > 1) {
             throw BootstrapFailure("more than one tekit Companion profile exists")
         }
         val profile = owned.singleOrNull() ?: run {
-            val foreign = profiles.filter {
-                intField(it, "flags") and managedFlag != 0
-            }
-            if (foreign.isNotEmpty()) {
+            if (profiles.isNotEmpty()) {
                 throw BootstrapFailure(
                     "a different managed profile already exists; refusing to adopt or modify it",
                 )
@@ -72,13 +43,17 @@ internal object ManagedProfileProvisioner {
         installExisting(userId)
         startUser(userId)
         Log.i(TAG, "Companion profile user $userId is ready")
-        return userId
     }
 
     private fun profiles(users: UserManager): List<Any> = try {
-        val method = UserManager::class.java.getMethod("getProfiles", Int::class.javaPrimitiveType)
-        @Suppress("UNCHECKED_CAST")
-        method.invoke(users, Endpoints.USER_ID) as List<Any>
+        val framework = UserManager::class.java
+        val profileIds = framework
+            .getMethod("getProfileIdsWithDisabled", Int::class.javaPrimitiveType)
+            .invoke(users, Endpoints.USER_ID) as IntArray
+        // Android 9 redacts names from getProfiles for same-user callers without MANAGE_USERS.
+        val aliveUsers = framework.getMethod("getUsers", Boolean::class.javaPrimitiveType)
+            .invoke(users, true) as List<*>
+        aliveUsers.filterNotNull().filter { intField(it, "id") in profileIds }
     } catch (failure: ReflectiveOperationException) {
         throw BootstrapFailure("cannot read Android profiles: ${failure.cause?.describe() ?: failure.describe()}", failure)
     }
@@ -179,10 +154,13 @@ internal object ManagedProfileProvisioner {
                         "$userId with status $result",
                 )
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0L, userId)
             } else {
                 packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0, userId)
+            }
+            if (installed == null) {
+                throw BootstrapFailure("${Endpoints.APP_PACKAGE} is missing from Companion user $userId")
             }
         } catch (failure: BootstrapFailure) {
             throw failure
@@ -230,83 +208,3 @@ internal object ManagedProfileProvisioner {
 
 /** Android 11 added the managed user-type argument; older releases use the four-argument call. */
 internal fun profileCreationPrefersUserType(sdk: Int): Boolean = sdk >= 30
-
-/** Bootstrap's uid-1000 handoff through the vendor engineering-mode Adb shell page. */
-internal object ProfileProvisionChannel {
-    private const val SCRIPT = "profile.sh"
-    private const val STARTED = "profile.started"
-    private const val STATUS = "profile.status"
-    private const val LOG = "profile.log"
-    private const val COMMAND = "/system/bin/sh ${EngineeringModeRunner.DIR}/$SCRIPT"
-
-    fun provision(systemContext: Context) {
-        val info = try {
-            systemContext.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0)
-        } catch (failure: PackageManager.NameNotFoundException) {
-            throw BootstrapFailure("installed App metadata is unavailable: ${failure.describe()}", failure)
-        }
-        val sourceDir = info.applicationInfo?.sourceDir
-            ?: throw BootstrapFailure("the installed App has no sourceDir")
-        val quoted = "'${sourceDir.replace("'", "'\\''")}'"
-        val script = buildString {
-            appendLine("#!/system/bin/sh")
-            appendLine("exec >${path(LOG)} 2>&1")
-            appendLine("echo started > ${path(STARTED)}")
-            appendLine("CLASSPATH=$quoted")
-            appendLine("export CLASSPATH")
-            appendLine("/system/bin/app_process /system/bin --nice-name=tekit-profile app.tekit.adb.ProfileProvisionMain")
-            appendLine("rc=$?")
-            appendLine("echo \"rc=\$rc\" > ${path(STATUS)}")
-            appendLine("exit \$rc")
-        }
-        EngineeringModeRunner.open()
-        EngineeringModeRunner.submit(
-            command = COMMAND,
-            scriptPath = path(SCRIPT),
-            script = script,
-            stalePaths = listOf(path(STARTED), path(STATUS), path(LOG)),
-            awaitResult = { awaitResult() },
-            failureDetail = {
-                "\n${path(LOG)} tail:\n" + EngineeringModeRunner.logTail(path(LOG), 40)
-            },
-        )
-    }
-
-    private fun awaitResult() {
-        val started = File(path(STARTED))
-        val status = File(path(STATUS))
-        val deadline = System.currentTimeMillis() + EngineeringModeRunner.COMMAND_TIMEOUT_MS
-        while (true) {
-            if (status.isFile) {
-                val rc = Regex("""\brc=(-?\d+)""")
-                    .find(EngineeringModeRunner.readText(status))?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: throw BootstrapFailure("${path(STATUS)} does not contain rc=")
-                if (rc != 0) {
-                    throw BootstrapFailure(
-                        "profile provisioning finished with rc=$rc\n${path(LOG)} tail:\n" +
-                            EngineeringModeRunner.logTail(path(LOG), 40),
-                    )
-                }
-                return
-            }
-            if (System.currentTimeMillis() >= deadline) {
-                throw BootstrapFailure(
-                    if (started.isFile) {
-                        "profile provisioning did not finish within ${EngineeringModeRunner.COMMAND_TIMEOUT_MS} ms"
-                    } else {
-                        "the Adb shell page did not run \"$COMMAND\""
-                    } + "\n${path(LOG)} tail:\n" +
-                        EngineeringModeRunner.logTail(path(LOG), 40),
-                )
-            }
-            try {
-                Thread.sleep(200)
-            } catch (failure: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw BootstrapFailure("interrupted while waiting for profile provisioning", failure)
-            }
-        }
-    }
-
-    private fun path(name: String): String = "${EngineeringModeRunner.DIR}/$name"
-}

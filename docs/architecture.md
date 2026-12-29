@@ -21,7 +21,7 @@ document and [contracts.md](contracts.md).
 | Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | System app ID 1000 in the launching user | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
-| `tekit-adb` | `app_process`: `BootstrapMain` (uid 2000) and `ProfileProvisionMain` (uid 1000) | 2000 / 1000 | `boot/installer` over adb; profile entry through engineering mode | self `APP_INFO` row, Main install, Companion profile creation and hidden `installExistingPackageAsUser`, shell settings, installer appConfig |
+| `tekit-adb` | `app_process`: `BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row, Main install, Companion provisioning, shell settings, installer appConfig |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/release/package.js`)
 run on the build machine, not on the device. There is no host or adb hydrate entry.
@@ -64,14 +64,15 @@ daemon's own update/restart path are its starts.
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
 `/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, writes
 the install whitelist, installs the App with a shell-owned PackageInstaller session, grants its
-storage permissions, provisions the Companion profile, allows `android:activate_vpn`, enables the
-accessibility service and starts Main with the opaque installer appConfig extra. It never opens the
-OEM provider itself and never starts the daemon. See [bootstrap.md](bootstrap.md).
+storage permissions, and provisions the Companion profile. It requests daemon replacement through
+engineering mode, allows `android:activate_vpn`, enables the accessibility service and starts Main
+with the opaque installer appConfig extra. See [bootstrap.md](bootstrap.md).
 
-Profile provisioning runs as uid 1000 through a second bootstrap engineering-mode script. It
-creates or adopts the single profile named `tekit companion`, using the system-package allowlist
-to compute `createProfileForUserEvenWhenDisallowed`'s disallowed packages, then calls hidden
-`IPackageManager.installExistingPackageAsUser` for `app.tekit` and that user. The App declares no
+Profile provisioning runs in `BootstrapMain` as uid 2000. It creates or adopts the single profile
+named `tekit companion`, using the system-package allowlist to compute
+`createProfileForUserEvenWhenDisallowed`'s disallowed packages. It calls hidden
+`IPackageManager.installExistingPackageAsUser` for `app.tekit` and starts the profile in the
+background through `IActivityManager`. The App declares no
 `MAIN`/`LAUNCHER` entry in either user; `DockActivity`, `SettingsActivity`, `CompanionActivity` and
 `InstallActivity` are exported and started explicitly.
 
@@ -129,7 +130,7 @@ rewriter -> okhttp (api), protocol
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
 | [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
-| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, `ProfileProvisionMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
+| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, Companion provisioning, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
 | [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and response rewrites |
