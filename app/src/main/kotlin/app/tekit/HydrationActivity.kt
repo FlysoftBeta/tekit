@@ -10,9 +10,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Main's foreground anchor while hydration runs. It shows a gray overlay with alpha 10 and
- * finishes as soon as [ProductRuntime] clears the hydration block, so the process stays in the
- * foreground only for the duration of the recovery.
+ * Main's foreground anchor while hydration runs. It shows a 10% gray overlay and finishes as soon
+ * as [ProductRuntime] clears the hydration block, so the process stays in the foreground only for
+ * the duration of the recovery.
  */
 class HydrationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

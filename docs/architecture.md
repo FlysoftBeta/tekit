@@ -260,9 +260,9 @@ synchronously under the exclusive hydration gate. The Network Kill Loop is cance
 after that pass returns, including when the unhide fails; private DNS then returns to the
 `opportunistic` mode with no manual hostname. The daemon then requests a provider reattach, which
 can start the Main process in the background. On Android 9, while Main is unattached, the daemon
-retries starting `HydrationActivity` in user 0 for five seconds. The Activity is a full-screen gray
-overlay with alpha 10 that keeps Main in the foreground during hydration and finishes once
-`ProductRuntime` clears `notHydrated`. A failed first launch shows a “请触摸屏幕” toast. If Main is still unattached,
+retries starting `HydrationActivity` in user 0 for five seconds. The Activity is a full-screen 10%
+gray overlay that keeps Main in the foreground during hydration and finishes once `ProductRuntime`
+clears `notHydrated`. A failed first launch shows a “请触摸屏幕” toast. If Main is still unattached,
 the daemon opens Companion in its profile with the touch prompt and retries for another five
 seconds. Both launch windows run outside the exclusive
 hydration gate. If opening Companion fails or Main has never attached by the end of the second
