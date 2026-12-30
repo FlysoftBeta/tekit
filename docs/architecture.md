@@ -284,7 +284,7 @@ daemon survives, it runs a two-stage manual activation through the vendor engine
    directory, puts `/system/bin/sh <companion.sh>` on the clipboard and opens the engineering mode
    in its own managed profile. That process has uid 101000 and app ID 1000.
 2. Stage one broadcasts the stage token to [`CompanionStageReceiver`](../app/src/main/kotlin/app/tekit/companion/CompanionStageReceiver.kt)
-   (an explicit `app.tekit.companion.STAGE2` request, accepted only from an Android system app ID).
+   (an explicit `app.tekit.companion.STAGE2` request carrying the stage token Companion generated).
    Companion rewrites `activate.sh`, puts `/system/bin/sh <activate.sh>` on the clipboard and writes
    the token to `stage2.ready`. The clipboard is shared with related profiles, so the main user
    sees the same content unless a cross-profile clipboard restriction is set. Stage one waits for

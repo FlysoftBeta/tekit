@@ -230,11 +230,15 @@ class CompanionActivity : ComponentActivity() {
             return
         }
         val companionUserId = AppIdentity.currentUserId()
+        val token = UUID.randomUUID().toString().replace("-", "")
         val command = try {
             CompanionActivation.writeStageTwo(this, directory)
+            val tokenFile = File(directory, CompanionCommand.TOKEN_FILE_NAME)
+            tokenFile.writeText(token)
+            tokenFile.setReadable(true, false)
             val ready = File(directory, CompanionCommand.READY_FILE_NAME).absolutePath
             val script = File(directory, CompanionCommand.SCRIPT_NAME)
-            script.writeText(CompanionCommand.stageOne(companionUserId, ready, UUID.randomUUID().toString().replace("-", "")))
+            script.writeText(CompanionCommand.stageOne(companionUserId, ready, token))
             script.setReadable(true, false)
             CompanionCommand.command(script.absolutePath)
         } catch (failure: RuntimeException) {

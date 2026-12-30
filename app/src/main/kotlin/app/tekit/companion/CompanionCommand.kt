@@ -12,6 +12,7 @@ import app.tekit.protocol.Endpoints
 internal object CompanionCommand {
     const val SCRIPT_NAME = "companion.sh"
     const val ACTIVATION_SCRIPT_NAME = "activate.sh"
+    const val TOKEN_FILE_NAME = "stage.token"
     const val READY_FILE_NAME = "stage2.ready"
 
     fun stageOne(companionUserId: Int, readyPath: String, token: String): String {

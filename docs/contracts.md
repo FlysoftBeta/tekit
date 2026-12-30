@@ -655,8 +655,8 @@ flag from installer, self-update/restart, and Companion's manual script. App `ve
 ## Companion activation request
 
 The stage-two request is the explicit broadcast `app.tekit.companion.STAGE2` to
-`app.tekit/.companion.CompanionStageReceiver`. Only a caller with Android app ID 1000 (a system
-app in any user) is accepted, and only in Companion's managed-profile process. Extras:
+`app.tekit/.companion.CompanionStageReceiver`. Companion's managed-profile process handles it and
+accepts only the stage token Companion wrote to `stage.token` for this activation. Extras:
 
 | Extra | Type | Meaning |
 | --- | --- | --- |
