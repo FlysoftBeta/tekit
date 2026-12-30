@@ -147,9 +147,11 @@ in hostname mode and kills mdmservice's uid, with a 100 ms delay between iterati
 restores its self registration, whitelist and visibility, runs the VPN ensure pass synchronously,
 stops the loop, returns private DNS to `opportunistic` with no manual hostname, then requests a
 Main bridge reattach. The provider
-can start Main in the background. On Android 9 the daemon retries starting Main's Settings activity
-in user 0 for five seconds and shows a “请触摸屏幕” toast if the first launch fails. If Main is still
-unattached, the daemon opens Companion with the same prompt and retries for five more seconds.
+can start Main in the background. On Android 9 the daemon retries starting Main's
+`HydrationActivity` in user 0 for five seconds. That Activity shows a full-screen gray overlay
+with alpha 10 to keep Main in the foreground until hydration completes, then finishes. A failed first launch shows
+a “请触摸屏幕” toast. If Main is still unattached, the daemon opens Companion with the same prompt
+and retries for five more seconds.
 If Companion cannot open or Main fails to attach in the second window, the daemon runs dehydrate
 cleanup. Companion offers
 recovery again when cleanup succeeds.

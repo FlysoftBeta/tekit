@@ -241,7 +241,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
                     }
                     if (!mainRunning) {
                         if (!waitingForMain()) return@withTimeoutOrNull
-                        startActivityForUser(am, MAIN_SETTINGS_ACTIVITY, Endpoints.USER_ID)
+                        startActivityForUser(am, MAIN_HYDRATION_ACTIVITY, Endpoints.USER_ID)
                         launchAccepted = true
                         lastError = null
                         runtime.bridge.reattach()
@@ -409,7 +409,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val HYDRATE_EXCLUSIVE_TIMEOUT_MS = 10_000L
         const val MAIN_LAUNCH_WINDOW_MS = 5_000L
         const val MAIN_LAUNCH_RETRY_MS = 200L
-        const val MAIN_SETTINGS_ACTIVITY = "app.tekit.SettingsActivity"
+        const val MAIN_HYDRATION_ACTIVITY = "app.tekit.HydrationActivity"
         const val COMPANION_ACTIVITY = "app.tekit.CompanionActivity"
     }
 }

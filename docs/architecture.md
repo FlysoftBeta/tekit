@@ -18,7 +18,7 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `HydrationActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | System app ID 1000 in the launching user | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row, Main install, Companion provisioning, shell settings, installer appConfig |
@@ -73,8 +73,8 @@ named `tekit companion`, using the system-package allowlist to compute
 `createProfileForUserEvenWhenDisallowed`'s disallowed packages. It calls hidden
 `IPackageManager.installExistingPackageAsUser` for `app.tekit` and starts the profile in the
 background through `IActivityManager`. The App declares no
-`MAIN`/`LAUNCHER` entry in either user; `DockActivity`, `SettingsActivity`, `CompanionActivity` and
-`InstallActivity` are exported and started explicitly.
+`MAIN`/`LAUNCHER` entry in either user; `DockActivity`, `SettingsActivity`, `HydrationActivity`,
+`CompanionActivity` and `InstallActivity` are exported and started explicitly.
 
 The single APK has two App roles derived from the Android user. Main-only components return
 without starting runtime work in Companion; `CompanionActivity` returns in Main. The bridge keeps
@@ -260,9 +260,11 @@ synchronously under the exclusive hydration gate. The Network Kill Loop is cance
 after that pass returns, including when the unhide fails; private DNS then returns to the
 `opportunistic` mode with no manual hostname. The daemon then requests a provider reattach, which
 can start the Main process in the background. On Android 9, while Main is unattached, the daemon
-retries starting Settings in user 0 for five seconds. A failed first launch shows a “请触摸屏幕”
-toast. If Main is still unattached, the daemon opens Companion in its profile with the touch
-prompt and retries for another five seconds. Both launch windows run outside the exclusive
+retries starting `HydrationActivity` in user 0 for five seconds. The Activity is a full-screen gray
+overlay with alpha 10 that keeps Main in the foreground during hydration and finishes once
+`ProductRuntime` clears `notHydrated`. A failed first launch shows a “请触摸屏幕” toast. If Main is still unattached,
+the daemon opens Companion in its profile with the touch prompt and retries for another five
+seconds. Both launch windows run outside the exclusive
 hydration gate. If opening Companion fails or Main has never attached by the end of the second
 window, the daemon takes the exclusive gate and runs the
 dehydrate cleanup for Main. The managed packages are already dehydrated at this stage. After
