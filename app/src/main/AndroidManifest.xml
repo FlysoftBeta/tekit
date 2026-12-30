@@ -198,6 +198,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".companion.CompanionStageReceiver"
+            android:exported="true" />
+
         <provider
             android:name=".BridgeProvider"
             android:authorities="app.tekit.bridge"

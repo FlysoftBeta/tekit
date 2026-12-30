@@ -1,7 +1,5 @@
 package app.tekit
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
@@ -31,6 +29,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.bridge.IDaemonService
 import app.tekit.client.DaemonAbsenceConfirmation
 import app.tekit.client.DaemonPresence
+import app.tekit.companion.CompanionActivation
 import app.tekit.companion.CompanionCommand
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
@@ -38,6 +37,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.describe
 import app.tekit.ui.TekitTheme
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -94,6 +94,11 @@ class CompanionActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { observeDaemon() }
         }
+        lifecycleScope.launch {
+            CompanionActivation.copiedCommand.collect { command ->
+                state.update { it.copy(command = command) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,6 +122,7 @@ class CompanionActivity : ComponentActivity() {
             .distinctUntilChangedBy { it?.asBinder() }
             .collectLatest { daemon ->
                 statusPeer = null
+                if (daemon != null) CompanionActivation.copiedCommand.value = null
                 state.update {
                     it.copy(
                         presence = if (daemon == null) null else DaemonPresence.PRESENT,
@@ -125,7 +131,6 @@ class CompanionActivity : ComponentActivity() {
                         statusError = null,
                         busy = false,
                         error = if (daemon == null) it.error else null,
-                        command = if (daemon == null) it.command else null,
                     )
                 }
                 if (daemon == null) observePresence() else observeHydration(daemon)
@@ -224,17 +229,19 @@ class CompanionActivity : ComponentActivity() {
             state.update { it.copy(error = "无法取得外部文件目录。") }
             return
         }
-        val file = File(directory, CompanionCommand.SCRIPT_NAME)
+        val companionUserId = AppIdentity.currentUserId()
         val command = try {
-            file.writeText(CompanionCommand.script(applicationInfo.sourceDir, AppIdentity.currentUserId()))
-            file.setReadable(true, false)
-            CompanionCommand.command(file.absolutePath)
+            CompanionActivation.writeStageTwo(this, directory)
+            val ready = File(directory, CompanionCommand.READY_FILE_NAME).absolutePath
+            val script = File(directory, CompanionCommand.SCRIPT_NAME)
+            script.writeText(CompanionCommand.stageOne(companionUserId, ready, UUID.randomUUID().toString().replace("-", "")))
+            script.setReadable(true, false)
+            CompanionCommand.command(script.absolutePath)
         } catch (failure: RuntimeException) {
             state.update { it.copy(error = "无法生成恢复脚本：${failure.describe()}") }
             return
         }
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText("tekit Companion", command))
+        CompanionActivation.copyCommand(this, command)
         state.update { it.copy(command = command, error = null) }
         try {
             startActivity(
@@ -300,7 +307,8 @@ private fun CompanionScreen(
             }
             state.command?.takeIf { state.presence == DaemonPresence.ABSENT }?.let { command ->
                 Text(
-                    text = "已复制启动命令。请在工程模式的 Adb shell 中手动执行：\n$command",
+                    text = "已复制激活命令。请在工程模式的 Adb shell 中手动执行：\n$command\n" +
+                        "执行后会复制下一阶段命令并打开主用户的工程模式，在那里再次粘贴并执行即可。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

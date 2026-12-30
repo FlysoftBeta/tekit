@@ -8,6 +8,15 @@ tekit 有两条驱动路径：
 | App | app uid | `AccessibilityService`（`TekitAccessibilityService`） | App 已装、无障碍已开（bootstrap 安装和 Ensure 自动开启），启动 `tekit-daemon` |
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
 
+`com.sprd.engineermode` 是 `sharedUserId=system` 的应用，uid 随 Android 用户变化：main user
+内是 1000，managed profile 内是 101000（app ID 仍是 1000）。只有 main user 的工程模式页面提交的
+脚本以 uid 1000 运行；在 managed profile 的同一页面里运行脚本，进程身份是 101000。
+
+Android 剪贴板按用户存储，但同一个 profile group 内的用户会同步内容：managed profile 里的 App
+调用 `setPrimaryClip` 后，main user 的前台应用能粘贴相同内容。源用户上的
+`DISALLOW_CROSS_PROFILE_COPY_PASTE` 或目标用户上的 `DISALLOW_SHARE_INTO_MANAGED_PROFILE` 会阻止
+这次同步。
+
 `com.sprd.engineermode/.EngineerModeActivity` 的结构：
 
 - tab：`HorizontalScrollView(id/tab_layout)` 下若干 `class=android.support.v7.app.ActionBar$Tab`，
@@ -45,7 +54,8 @@ tekit 有两条驱动路径：
 /system/bin/sh /sdcard/tekit/<script>.sh
 ```
 
-脚本以页面进程的 uid（1000）运行。`if`、变量赋值、重定向、`grep` 都放在脚本里：
+脚本以页面进程的 uid 运行（main user 内是 1000，managed profile 内是 101000）。
+`if`、变量赋值、重定向、`grep` 都放在脚本里：
 
 ```sh
 #!/system/bin/sh

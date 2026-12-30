@@ -29,6 +29,9 @@ table:
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
 | `COMPANION_PROFILE_NAME` | `tekit companion` | Stable name marker for the single Companion profile |
 | `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `SettingsActivity` |
+| `COMPANION_STAGE2_ACTION` | `app.tekit.companion.STAGE2` | Action of Companion's stage-two activation request ([Companion activation request](#companion-activation-request)) |
+| `COMPANION_STAGE2_RECEIVER` | `app.tekit/.companion.CompanionStageReceiver` | Explicit receiver component of that request |
+| `EXTRA_COMPANION_STAGE2_TOKEN` | `app.tekit.companion.STAGE2_TOKEN` | Stage token echoed through `stage2.ready` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
 | `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.TekitAccessibilityService` | Accessibility settings entry and activation component |
@@ -393,12 +396,17 @@ does not call `system.hydrateApps`; packages were not hidden on this path. If th
 keeps the daemon reported as hydrating and retries the normal handshake without publishing the full
 connected state. A daemon that answers `UNKNOWN_METHOD` keeps the existing handshake.
 
-When no daemon exists, `CompanionActivity` opens the engineering mode and the user runs its
-generated `DaemonMain hydrate --companion-user <id>` script with system app ID 1000 in the
-Companion profile. The new process waits for Companion's AppSession and classifies itself from
-Main's visibility in user 0. The Activity shows the hydration button only in `DEHYDRATED`.
-Pressing it calls `system.hydrateMain`. Main attaches on its separate bridge and performs the
-normal hydration handshake. A repeated Companion request while `HYDRATING` is idempotent.
+When no daemon exists, Companion opens the engineering mode in its managed profile. The user runs
+the stage-one `/system/bin/sh <companion.sh>` command in that page; its process has uid 101000 and
+app ID 1000. Stage one sends the [activation request](#companion-activation-request) and waits for
+Companion's `stage2.ready` marker, then starts the engineering mode in the main user. Companion
+writes the stage-two command to the shared clipboard in response. The user runs
+`/system/bin/sh <activate.sh>` in the main-user engineering mode; that process has uid 1000 and
+starts `DaemonMain hydrate --companion-user <id> --replace`. The new process waits for Companion's
+AppSession and classifies itself from Main's visibility in user 0. The Activity shows the hydration
+button only in `DEHYDRATED`. Pressing it calls `system.hydrateMain`. Main attaches on its separate
+bridge and performs the normal hydration handshake. A repeated Companion request while `HYDRATING`
+is idempotent.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
 `mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),
@@ -643,3 +651,17 @@ The daemon has no separate version code or name. `Endpoints.PROTOCOL_VERSION` is
 compatibility identifier for both peers; replacement is driven only by the explicit `--replace`
 flag from installer, self-update/restart, and Companion's manual script. App `versionCode` and
 `versionName` live only in `app/build.gradle.kts` and remain update metadata.
+
+## Companion activation request
+
+The stage-two request is the explicit broadcast `app.tekit.companion.STAGE2` to
+`app.tekit/.companion.CompanionStageReceiver`. Only a caller with Android app ID 1000 (a system
+app in any user) is accepted, and only in Companion's managed-profile process. Extras:
+
+| Extra | Type | Meaning |
+| --- | --- | --- |
+| `app.tekit.companion.STAGE2_TOKEN` | `String` | Non-blank word without whitespace; Companion writes it to `stage2.ready` after copying the stage-two command |
+
+The receiver rewrites `activate.sh` in Companion's external files directory, sets the primary clip
+to `/system/bin/sh <activate.sh>` and then writes the token into `stage2.ready`. The stage-one
+script polls that file for its own token before opening the main-user engineering mode.

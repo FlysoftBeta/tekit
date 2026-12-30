@@ -125,13 +125,18 @@ Companion offers two recovery paths:
 - **Daemon present:** the Compose `CompanionActivity` reads `system.hydration`. It shows
   “tekit 正在运行” while Main is running, and offers “恢复 tekit” only in
   `DEHYDRATED`; pressing it sends `system.hydrateMain`.
-- **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` in its
-  external files directory, copies the command, and opens the vendor engineering mode. The user
-  runs the displayed `/system/bin/sh <path>` command. The script starts
-  `DaemonMain hydrate --companion-user <id> --replace` with system app ID 1000 in Companion's
-  profile. Once Companion attaches, the daemon checks whether Main is hidden in user 0 and reports
-  `DEHYDRATED` or `HYDRATED` accordingly. The Activity shows the matching action. The `--replace`
-  flag gives the new daemon ownership of the instance.
+- **Cold daemon:** if no daemon is attached, `CompanionActivity` writes `companion.sh` and
+  `activate.sh` in its external files directory, copies the first `/system/bin/sh <path>` command,
+  and opens the vendor engineering mode in its own managed profile. The user runs that command;
+  the managed engineering-mode process has uid 101000 and app ID 1000. Stage one broadcasts the
+  stage token to Companion. Companion rewrites `activate.sh`, copies the second command to the
+  clipboard (shared with the main user through related-profile clipboard sharing) and writes the
+  `stage2.ready` marker with the token. Stage one waits for that marker and then opens the
+  engineering mode in the main user. The user pastes and runs the second command there; that
+  process has uid 1000 and starts `DaemonMain hydrate --companion-user <id> --replace`. Once
+  Companion attaches, the daemon checks whether Main is hidden in user 0 and reports `DEHYDRATED`
+  or `HYDRATED` accordingly. The Activity shows the matching action. The `--replace` flag gives
+  the new daemon ownership of the instance.
 
 Main's automatic activation and Companion's activation button use the daemon instance lock to
 confirm absence for three seconds. Companion waits for its bridge when the lock has a holder or

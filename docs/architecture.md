@@ -20,7 +20,7 @@ document and [contracts.md](contracts.md).
 | --- | --- | --- | --- | --- |
 | Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `HydrationActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | System app ID 1000 in the launching user | Main's accessibility activation, installer, Companion's manual script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon\|hydrate --companion-user <id>] [--replace]` | System app ID 1000 in the main user | Main's accessibility activation, installer, Companion's stage-two engineering-mode script, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row, Main install, Companion provisioning, shell settings, installer appConfig |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/release/package.js`)
@@ -31,8 +31,8 @@ class selects the entrypoint. `DaemonMain` accepts `boot`, `daemon` or
 `hydrate --companion-user <id>`, with an explicit `--replace` flag; all build the same runtime, and
 a missing mode argument means `daemon`. The App's activation command sends `boot`
 ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt)); the update/restart path
-spawns `daemon --replace`; the installer starts `boot --replace`; Companion's generated
-engineering-mode script submits `hydrate --companion-user <id> --replace`. Without `--replace`, a
+spawns `daemon --replace`; the installer starts `boot --replace`; Companion's stage-two script
+submits `hydrate --companion-user <id> --replace` from the main user's engineering mode. Without `--replace`, a
 boot/daemon start only asks the holder to attach again, and a hydrate start forwards its request.
 With `--replace`, the new process takes the instance even when a holder from any build exists.
 
@@ -278,12 +278,23 @@ suspension after completion is confirmed. The two-step `system.hydrateApps` and
 
 Companion's only state-changing RPC is `system.hydrateMain`, which schedules the daemon's hydrate job.
 `CompanionActivity` reads `system.hydration` to show that action only in `DEHYDRATED`. When no
-daemon survives, it opens the engineering mode and the user manually runs its generated
-`DaemonMain hydrate --companion-user <id> --replace` script. That process waits for the Companion AppSession
-and classifies the state from Main's visibility; no helper unhides tekit or starts the daemon
-automatically. A repeated request while `HYDRATING` is idempotent.
+daemon survives, it runs a two-stage manual activation through the vendor engineering mode:
 
-The installer starts the new daemon with `boot --replace`, and Companion's engineering-mode script
+1. Companion writes `companion.sh` (stage one) and `activate.sh` (stage two) in its external files
+   directory, puts `/system/bin/sh <companion.sh>` on the clipboard and opens the engineering mode
+   in its own managed profile. That process has uid 101000 and app ID 1000.
+2. Stage one broadcasts the stage token to [`CompanionStageReceiver`](../app/src/main/kotlin/app/tekit/companion/CompanionStageReceiver.kt)
+   (an explicit `app.tekit.companion.STAGE2` request, accepted only from an Android system app ID).
+   Companion rewrites `activate.sh`, puts `/system/bin/sh <activate.sh>` on the clipboard and writes
+   the token to `stage2.ready`. The clipboard is shared with related profiles, so the main user
+   sees the same content unless a cross-profile clipboard restriction is set. Stage one waits for
+   the marker, then starts `com.sprd.engineermode/.EngineerModeActivity` in the main user.
+3. The user pastes the second command into that main-user engineering mode. Its process has uid
+   1000 and runs `DaemonMain hydrate --companion-user <id> --replace`. That process waits for the
+   Companion AppSession and classifies the state from Main's visibility; no helper unhides tekit or
+   starts the daemon automatically. A repeated request while `HYDRATING` is idempotent.
+
+The installer starts the new daemon with `boot --replace`, and Companion's second-stage script
 uses `hydrate ... --replace`. Both paths explicitly displace a stale daemon so its replacement
 exposes the independent Companion bridge; no version comparison is part of the decision.
 
