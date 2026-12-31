@@ -29,9 +29,6 @@ internal class MainRecovery(private val runtime: DaemonRuntime) {
     private var monitor: Job? = null
 
     fun start() {
-        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P ||
-            Build.MODEL != "CB-C8-STU" || Build.HARDWARE != "ud710_21c10"
-        ) return
         monitor = runtime.scope.launch {
             while (isActive) {
                 try {
@@ -63,7 +60,7 @@ internal class MainRecovery(private val runtime: DaemonRuntime) {
         }
     }
 
-    @Suppress("DEPRECATION") // This monitor runs under the system UID on Android 9.
+    @Suppress("DEPRECATION") // The daemon queries services under the system UID.
     private fun serviceIsForeground(uid: Int): Boolean {
         val services = checkNotNull(activities.getRunningServices(Int.MAX_VALUE)) {
             "ActivityManager returned no service list"
@@ -85,11 +82,17 @@ internal class MainRecovery(private val runtime: DaemonRuntime) {
         val manager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
             ?: error("the activity manager is unavailable")
         val intent = Intent().setComponent(component).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+        val hasCallingFeatureId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val parameterCount = if (hasCallingFeatureId) 7 else 6
         val start = IActivityManager::class.java.methods.single {
-            it.name == "startService" && it.parameterTypes.size == 6
+            it.name == "startService" && it.parameterTypes.size == parameterCount
         }
         val started = try {
-            start.invoke(manager, null, intent, null, true, "android", Endpoints.USER_ID)
+            if (hasCallingFeatureId) {
+                start.invoke(manager, null, intent, null, true, "android", null, Endpoints.USER_ID)
+            } else {
+                start.invoke(manager, null, intent, null, true, "android", Endpoints.USER_ID)
+            }
         } catch (failure: InvocationTargetException) {
             throw failure.targetException
         }

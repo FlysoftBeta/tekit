@@ -486,9 +486,9 @@ notification that opens Settings. The boot receiver requests it on `BOOT_COMPLET
 service after reclaiming the process. A new `TekitApplication` loads durable App state and
 initializes a new `ProductRuntime`.
 
-On the Android 9 CB-C8-STU, the daemon checks Main's `RuntimeService` every five seconds while Main
-is visible in `APP_READY` or `HYDRATED` and dehydrate is idle. It requests a foreground start when
-the service is missing or has not entered the foreground. On Android 9, `ProductRuntime` also
+The daemon checks Main's `RuntimeService` every five seconds while Main is visible in `APP_READY`
+or `HYDRATED` and dehydrate is idle. It requests a foreground start when the service is missing or
+has not entered the foreground. On Android 9, `ProductRuntime` also
 ensures the service after a background attach or hydration completion. The service accepts repeated
 start requests and creates its foreground notification on the first successful start.
 
