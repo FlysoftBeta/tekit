@@ -19,8 +19,8 @@ import app.tekit.protocol.WireJson
 import app.tekit.protocol.decodeParams
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -234,13 +234,21 @@ internal class DaemonServer(
             files.forEach(::closeFd)
             return
         }
-        scope.launch {
+        val started = if (files.isEmpty()) null else AtomicBoolean()
+        val job = scope.launch {
+            started?.set(true)
             val frame = try {
                 dispatch(callerUid, method, paramsJson, files, requiresFile)
             } finally {
                 files.forEach(::closeFd)
             }
             reply(callback, frame)
+        }
+        if (started != null) {
+            job.invokeOnCompletion {
+                // A cancelled launch can complete without entering the handler's finally block.
+                if (!started.get()) files.forEach(::closeFd)
+            }
         }
     }
 
@@ -374,7 +382,7 @@ internal class DaemonServer(
     private fun closeFd(fd: ParcelFileDescriptor) {
         try {
             fd.close()
-        } catch (failure: IOException) {
+        } catch (failure: Exception) {
             Log.w(TAG, "could not close a call descriptor: ${failure.describe()}", failure)
         }
     }
