@@ -170,7 +170,9 @@ through `IActivityManager.getContentProviderExternal`, sends its `IDaemonService
 protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
 `usagestats` binders, plus the App APK metadata. The App keeps the daemon binder in
 [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
-and falls back to a superseded attachment while a handoff is in progress. The daemon publishes the
+and falls back to a superseded attachment while a handoff is in progress. The registry publishes
+attachment and death notifications in state-change order. A death observed during registration
+rejects the candidate attachment. The daemon publishes the
 session only in `DaemonRuntime`: `onAppAttached` builds the package and installer wrappers and sets
 the session, `onAppDetached` withdraws it, and `DaemonServer` serves calls only while it exists. The
 package binder from the last attachment is retained after detach for a daemon-led hydrate; it is

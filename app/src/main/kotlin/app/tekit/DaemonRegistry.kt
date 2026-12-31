@@ -7,15 +7,14 @@ import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The one place that holds the daemon binder pushed by [BridgeProvider] and watches its death.
  *
  * The App never binds the daemon; the daemon connects to the App through the exported provider.
- * Every consumer (the runtime, the activation service) only observes this registry, so an attach
- * and its death are delivered exactly once and in order.
+ * Changes and listener notifications are queued under the same lock. One dispatcher delivers
+ * notifications in publication order, with listener code running outside the lock.
  */
 object DaemonRegistry {
     fun interface Listener {
@@ -26,21 +25,29 @@ object DaemonRegistry {
         val daemon: IDaemonService,
         val binder: IBinder,
     ) : IBinder.DeathRecipient {
+        var dead = false
+
         override fun binderDied() {
-            val cleared = synchronized(lock) {
+            val dispatch = synchronized(lock) {
+                dead = true
                 if (current === this) {
-                    current = superseded.lastOrNull()?.also(superseded::remove)
-                    true
+                    current = superseded.removeLastOrNull()
+                    enqueueNotificationLocked()
                 } else {
                     superseded.remove(this)
                     false
                 }
             }
-            if (cleared) {
-                notifyListeners(daemon())
-            }
+            if (dispatch) dispatchNotifications()
         }
     }
+
+    private class Subscription(val listener: Listener)
+
+    private class Notification(
+        val daemon: IDaemonService?,
+        val subscriptions: List<Subscription>,
+    )
 
     private val lock = Any()
 
@@ -56,7 +63,9 @@ object DaemonRegistry {
 
     private val attachesInFlight = AtomicInteger()
 
-    private val listeners = CopyOnWriteArraySet<Listener>()
+    private val listeners = LinkedHashMap<Listener, Subscription>()
+    private val notifications = ArrayDeque<Notification>()
+    private var dispatching = false
 
     /** The attached daemon, or null while no daemon holds the App's bridge. */
     fun daemon(): IDaemonService? = current?.daemon
@@ -90,22 +99,34 @@ object DaemonRegistry {
         } catch (failure: RemoteException) {
             throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
         }
-        val stale = synchronized(lock) {
+        val publication = synchronized(lock) {
+            if (next.dead) return@synchronized null
             current?.let(superseded::add)
             current = next
-            superseded.filter { it.binder === binder }.also(superseded::removeAll)
+            val stale = superseded.filter { it.binder === binder }
+            superseded.removeAll(stale)
+            stale to enqueueNotificationLocked()
         }
+        if (publication == null) {
+            unlink(next)
+            throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching")
+        }
+        val (stale, dispatch) = publication
         stale.forEach(::unlink)
-        notifyListeners(daemon)
+        if (dispatch) dispatchNotifications()
     }
 
     fun addListener(listener: Listener) {
-        listeners.add(listener)
-        listener.onDaemonChanged(daemon())
+        val dispatch = synchronized(lock) {
+            val subscription = Subscription(listener)
+            listeners[listener] = subscription
+            enqueueNotificationLocked(listOf(subscription))
+        }
+        if (dispatch) dispatchNotifications()
     }
 
     fun removeListener(listener: Listener) {
-        listeners.remove(listener)
+        synchronized(lock) { listeners.remove(listener) }
     }
 
     private fun unlink(attachment: Attachment) {
@@ -116,12 +137,30 @@ object DaemonRegistry {
         }
     }
 
-    private fun notifyListeners(daemon: IDaemonService?) {
-        listeners.forEach { listener ->
-            try {
-                listener.onDaemonChanged(daemon)
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "a daemon registry listener failed: ${failure.describe()}")
+    private fun enqueueNotificationLocked(subscriptions: List<Subscription> = listeners.values.toList()): Boolean {
+        if (subscriptions.isEmpty()) return false
+        notifications.addLast(Notification(current?.daemon, subscriptions))
+        if (dispatching) return false
+        dispatching = true
+        return true
+    }
+
+    private fun dispatchNotifications() {
+        while (true) {
+            val notification = synchronized(lock) {
+                notifications.removeFirstOrNull() ?: run {
+                    dispatching = false
+                    return
+                }
+            }
+            for (subscription in notification.subscriptions) {
+                val listener = subscription.listener
+                if (synchronized(lock) { listeners[listener] !== subscription }) continue
+                try {
+                    listener.onDaemonChanged(notification.daemon)
+                } catch (failure: RuntimeException) {
+                    Log.w(TAG, "a daemon registry listener failed: ${failure.describe()}")
+                }
             }
         }
     }
