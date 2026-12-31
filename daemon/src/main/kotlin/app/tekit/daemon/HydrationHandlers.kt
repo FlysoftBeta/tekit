@@ -46,7 +46,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun applyHydration(plan: HydrateAppsParams): HydrateAppsResult {
-        val session = requireAttached()
+        val session = runtime.requireMainSession()
         requireAppReady(Methods.SystemHydrateApply.name)
         requirePolicy()
         val targets = managedPackages(plan)
@@ -57,7 +57,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun hydrateApps(params: HydrateAppsParams): HydrateAppsResult {
-        val session = requireAttached()
+        val session = runtime.requireMainSession()
         requireAppReady(Methods.SystemHydrateApps.name)
         return managedRestore(session).restore(managedPackages(params))
     }
@@ -85,7 +85,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun hydrateComplete() {
-        requireAttached()
+        runtime.requireMainSession()
         requireAppReady(Methods.SystemHydrateComplete.name)
         requirePolicy()
         if (!runtime.hydration.complete()) {
@@ -97,9 +97,6 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         runtime.resumeEnsureAfterHydration()
         Log.i(TAG, "hydration completed with the App's policy")
     }
-
-    private fun requireAttached(): AppSession =
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
 
     private fun requireCurrentSession(session: AppSession) {
         if (runtime.session !== session) {

@@ -49,7 +49,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
 
     private fun teardown(params: TeardownParams, awaitSelfRemoval: Boolean): TeardownResult {
         val plan = TeardownPlan.of(params.steps)
-        val session = requireAttached()
+        val session = runtime.requireMainSession()
         if (params.fromActionKey) {
             if (runtime.hydration.state != HydrationState.HYDRATED) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "Action Key teardown requires HYDRATED")
@@ -314,10 +314,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             )
         }
     }
-
-    /** Stops the run from touching a detached App's package services. */
-    private fun requireAttached(): AppSession =
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
 
     /** Uninstalls the managed Apps; a package that is already absent makes the step converge. */
     private fun uninstallApps(params: TeardownParams, report: TeardownReport) {

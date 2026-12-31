@@ -430,8 +430,8 @@ internal class DaemonRuntime {
         selfRegistered = false
     }
 
-    /** The package service kept for daemon-led hydration; null before the first App attach. */
-    internal fun retainedPackages(): Packages? = retainedPackageManager?.let(::Packages)
+    fun requireMainSession(): AppSession =
+        session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
 
     internal fun ensureVpnAfterUnhide(packages: Packages) {
         val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }

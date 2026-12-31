@@ -31,9 +31,7 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
                 "app.tekit is removed by self-update or teardown, not by mdm.uninstall",
             )
         }
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
+        runtime.requireMainSession()
         val installer = runtime.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
         uninstallPackage(runtime, installer, packageName)

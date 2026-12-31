@@ -10,9 +10,7 @@ import app.tekit.protocol.RpcException
 
 internal class InstallWorkflow(private val runtime: DaemonRuntime) {
     init {
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
+        runtime.requireMainSession()
     }
 
     private val installer = runtime.installer

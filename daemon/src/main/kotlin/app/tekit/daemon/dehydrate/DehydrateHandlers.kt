@@ -33,7 +33,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun dehydrate(params: DehydrateParams): DehydrateResult {
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        runtime.requireMainSession()
         val packages = runtime.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         val targets = lifecyclePackages(params.apps)

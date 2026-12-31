@@ -85,7 +85,7 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
 
     /** Only an attached App may drive the catalogue sync. */
     private fun attachedServices(): Services {
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        runtime.requireMainSession()
         return Services(
             catalog = runtime.mdmCatalog,
             context = runtime.system,

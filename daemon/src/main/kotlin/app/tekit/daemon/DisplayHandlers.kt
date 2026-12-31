@@ -23,15 +23,15 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
         on(Methods.DisplayBaseline) { params -> baseline(params) }
         on(Methods.DisplayTry) { params -> trial(params) }
         on(Methods.DisplayConfirm) {
-            requireAttached()
+            runtime.requireMainSession()
             runtime.display.confirm()
         }
         on(Methods.DisplayCancel) {
-            requireAttached()
+            runtime.requireMainSession()
             runtime.display.cancel()
         }
         on(Methods.DisplayRecover) { plan ->
-            requireAttached()
+            runtime.requireMainSession()
             runtime.display.recover(plan)
         }
     }
@@ -42,7 +42,7 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
      * later call measures the device again.
      */
     private fun baseline(params: DisplayBaselineParams): DisplayBaseline {
-        requireAttached()
+        runtime.requireMainSession()
         runtime.displayBaseline?.let { return DisplayBaseline(it) }
         if (!params.measure) {
             throw RpcException(ErrorCode.NOT_FOUND, "the display baseline has not been measured")
@@ -54,15 +54,8 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
 
     /** Starts a trial and returns the density the ten-second timer restores if it is not confirmed. */
     private fun trial(params: DisplayDensityParams): DisplayTrial {
-        requireAttached()
+        runtime.requireMainSession()
         requirePositiveDensity(params.density)
         return DisplayTrial(runtime.display.tryDensity(params.density))
-    }
-
-    /** The display service does not need the App, but this API is App-facing. */
-    private fun requireAttached() {
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
     }
 }
