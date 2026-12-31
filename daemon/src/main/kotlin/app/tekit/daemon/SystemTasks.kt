@@ -87,25 +87,46 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
      */
     fun openSnapshot(taskId: Int): ParcelFileDescriptor {
         val bitmap = snapshotBitmap(taskId)
-        val pipe = ParcelFileDescriptor.createPipe()
-        val read = pipe[0]
-        val write = pipe[1]
-        Thread({
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(write).use { output ->
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
-                        Log.w(TAG, "could not encode the snapshot of task $taskId")
-                    }
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}")
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}", failure)
-            } finally {
-                bitmap.recycle()
+        val pipe = try {
+            ParcelFileDescriptor.createPipe()
+        } catch (failure: Throwable) {
+            bitmap.recycle()
+            if (failure is IOException) {
+                throw RpcException(
+                    ErrorCode.IO_ERROR,
+                    "could not open a pipe for task $taskId: ${failure.describe()}",
+                    failure,
+                )
             }
-        }, "tekit-snapshot").start()
+            throw failure
+        }
+        val (read, write) = pipe
+        try {
+            Thread({ writeSnapshot(taskId, bitmap, write) }, "tekit-snapshot").start()
+        } catch (failure: Throwable) {
+            for (end in pipe) {
+                runCatching { end.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            }
+            bitmap.recycle()
+            throw failure
+        }
         return read
+    }
+
+    private fun writeSnapshot(taskId: Int, bitmap: Bitmap, write: ParcelFileDescriptor) {
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(write).use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                    Log.w(TAG, "could not encode the snapshot of task $taskId")
+                }
+            }
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}")
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}", failure)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun snapshotBitmap(taskId: Int): Bitmap {

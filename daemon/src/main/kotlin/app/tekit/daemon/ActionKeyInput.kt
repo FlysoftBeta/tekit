@@ -57,9 +57,12 @@ internal class ActionKeyInput {
                 }
             }
         } finally {
-            onStopped()
-            for (device in devices) {
-                runCatching { Os.close(device.fd) }
+            try {
+                onStopped()
+            } finally {
+                for (device in devices) {
+                    runCatching { Os.close(device.fd) }
+                }
             }
         }
     }

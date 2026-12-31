@@ -50,10 +50,11 @@ internal class LogStreams {
         val name = command.first().substringAfterLast('/')
         val process = try {
             ProcessBuilder(command).redirectErrorStream(true).start()
-        } catch (failure: IOException) {
+        } catch (failure: Exception) {
             Log.w(TAG, "could not run $name", failure)
             closeQuietly(sink)
-            deliver(callback, failureFrame(ErrorCode.INTERNAL, "could not run $name: ${failure.describe()}"))
+            val code = if (failure is SecurityException) ErrorCode.PERMISSION_DENIED else ErrorCode.INTERNAL
+            deliver(callback, failureFrame(code, "could not run $name: ${failure.describe()}"))
             return
         }
         var error: RpcError? = null
