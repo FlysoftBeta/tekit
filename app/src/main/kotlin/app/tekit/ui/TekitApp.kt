@@ -158,6 +158,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
     // target ROM. The target is cleared when the dialog closes or a file is picked.
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
 
+    val vpnPermissionDenied = stringResource(R.string.vpn_permission_denied)
+    val vpnConsentUnavailable = stringResource(R.string.vpn_consent_unavailable)
+    val accessibilitySettingsUnavailable = stringResource(R.string.accessibility_settings_unavailable)
     val vpnConsent = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -165,7 +168,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             runtime.startVpn()
         } else {
             scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.vpn_permission_denied))
+                snackbarHostState.showSnackbar(vpnPermissionDenied)
             }
         }
     }
@@ -180,7 +183,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     vpnConsent.launch(consent)
                 } catch (failure: ActivityNotFoundException) {
                     scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(R.string.vpn_consent_unavailable))
+                        snackbarHostState.showSnackbar(vpnConsentUnavailable)
                     }
                 }
             }
@@ -191,9 +194,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         } catch (failure: ActivityNotFoundException) {
             scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(R.string.accessibility_settings_unavailable),
-                )
+                snackbarHostState.showSnackbar(accessibilitySettingsUnavailable)
             }
         }
     }

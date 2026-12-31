@@ -107,7 +107,6 @@ internal fun LogsScreen(
     loadView: suspend (LogFilter) -> LogView,
     lines: () -> LogLines,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var filter by remember { mutableStateOf(savedFilter) }
@@ -127,6 +126,7 @@ internal fun LogsScreen(
         ),
     ) { mutableStateOf(null) }
     val revision by rememberUpdatedState(logs.revision)
+    val readFailed by rememberUpdatedState(stringResource(R.string.log_read_failed))
     LaunchedEffect(filter) {
         // The rows change with the filter, so the line on top is found again by its place in the log.
         var keep = topAnchor()
@@ -143,7 +143,7 @@ internal fun LogsScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error = failure.message ?: context.getString(R.string.log_read_failed)
+                error = failure.message ?: readFailed
             }
         }
     }

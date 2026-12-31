@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.tekit.R
 import app.tekit.protocol.describe
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -232,6 +233,7 @@ private object DashboardRuntime {
      * changed while the App runs would not reach the page. The `devPixelsPerPx` pref overrides that
      * scale and Gecko re-lays out open pages when it changes.
      */
+    @androidx.annotation.OptIn(markerClass = [ExperimentalGeckoViewApi::class])
     fun applyDensity(density: Float) {
         GeckoPreferenceController.setGeckoPref(
             DEV_PIXELS_PER_PX,
