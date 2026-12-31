@@ -79,7 +79,7 @@ internal class DaemonRuntime {
     var installer: Installer? = null
         private set
 
-    /** Created on the first App attach; it outlives the attachment and is stopped on exit. */
+    /** Created on demand for Main attachment or hydration and stopped on exit. */
     @Volatile
     var ensureEngine: EnsureEngine? = null
         private set
@@ -433,9 +433,11 @@ internal class DaemonRuntime {
     fun requireMainSession(): AppSession =
         session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
 
+    private fun getOrCreateEnsureEngine(): EnsureEngine =
+        ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+
     internal fun ensureVpnAfterUnhide(packages: Packages) {
-        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
-        engine.ensureVpnAfterUnhide(packages)
+        getOrCreateEnsureEngine().ensureVpnAfterUnhide(packages)
     }
 
     /**
@@ -445,7 +447,7 @@ internal class DaemonRuntime {
     internal fun resumeEnsureAfterHydration() {
         val current = session ?: return
         if (hydration.state != HydrationState.HYDRATED) return
-        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        val engine = getOrCreateEnsureEngine()
         if (engine.currentPolicy() == null) {
             recordError("hydrateComplete: the App did not push a policy during hydration")
             return
@@ -467,7 +469,7 @@ internal class DaemonRuntime {
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager)
         retainedPackageManager = session.packageManager
-        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        val engine = getOrCreateEnsureEngine()
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
         val wasHydrated = hydration.state == HydrationState.HYDRATED

@@ -62,21 +62,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     @Volatile
     private var stopped = false
 
-    /**
-     * Starts the loop and runs the default policy at once, then every ten seconds. A second call is
-     * a no-op, so an App reattach keeps the loop it already has.
-     */
-    fun start(scope: CoroutineScope) {
-        synchronized(guard) {
-            if (job != null || stopped) return
-            job = launchLoop(scope)
-        }
-    }
-
-    /**
-     * Revives the loop after [stop]. A teardown that failed after stopping the engine uses this so
-     * the daemon keeps serving with the App's policy applied.
-     */
+    /** Starts the loop if needed, including after [stop], with the current or default policy. */
     fun restart(scope: CoroutineScope) {
         synchronized(guard) {
             if (job != null) return
@@ -101,8 +87,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
     fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
         synchronized(guard) { this.policy = policy }
-        if (hydrated()) runPassLocked()
-        readSnapshotLocked()
+        reconcileAndReadSnapshotLocked()
     }
 
     /** Reconciles the VPN gates during the exclusive hydration step, before Main attaches. */
@@ -113,9 +98,11 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     /** Applies the current policy now; used by `system.repair`. */
-    fun repair(): PermissionSnapshot = passLock.withLock {
+    fun repair(): PermissionSnapshot = passLock.withLock { reconcileAndReadSnapshotLocked() }
+
+    private fun reconcileAndReadSnapshotLocked(): PermissionSnapshot {
         if (hydrated()) runPassLocked()
-        readSnapshotLocked()
+        return readSnapshotLocked()
     }
 
     /** Reads the snapshot without writing. */
