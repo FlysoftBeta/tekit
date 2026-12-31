@@ -30,8 +30,6 @@ import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DehydrateParams
 import app.tekit.protocol.DevicePolicy
-import app.tekit.protocol.DisplayBaselineParams
-import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HydrateAppsParams
@@ -58,7 +56,6 @@ import app.tekit.runtime.vpnConfigForState
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
-import app.tekit.state.DisplayTrialState
 import app.tekit.state.InstallerAppConfig
 import app.tekit.update.SelfUpdate
 import app.tekit.update.SelfUpdateOperations
@@ -117,17 +114,12 @@ class ProductRuntime(
         val lastUpdateMessage: String? = null,
         val lastTeardownMessage: String? = null,
         val lastAppListMessage: String? = null,
-        /** A density a recovery pass settled on, so the UI can follow a daemon restart. */
-        val displayRecovery: DisplayRecovery? = null,
         /** Whether the persisted state has been loaded and published. */
         val stateLoaded: Boolean = false,
         /** The daemon's read-only hydration state observed while the App reports itself not hydrated. */
         val hydration: HydrationStatus? = null,
         val hydrationError: String? = null,
     )
-
-    /** One recovered density; [settledAt] tells repeated recoveries of the same dpi apart. */
-    data class DisplayRecovery(val density: Int, val settledAt: Long)
 
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
@@ -240,18 +232,6 @@ class ProductRuntime(
     /** Serializes the store write and its publication, so a snapshot never lags the state file. */
     private val stateLock = Any()
 
-    /** Arbitrates a trial start against recovery; recovery holds it while it runs. */
-    private val displayTrialLock = Mutex()
-
-    /**
-     * True while the UI owns the trial record of this process.
-     *
-     * Recovery must not settle a record the UI has just written: the dialog and the persisted
-     * record belong to the same live trial until it is confirmed, cancelled or its daemon dies.
-     */
-    @Volatile
-    private var displayTrialLive = false
-
     /** Conflated wake-up for the hydration observer's read-only poll. */
     private val hydrationWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -352,7 +332,7 @@ class ProductRuntime(
             } else {
                 recoverUpdate()
                 // A trial from an earlier process is settled on start or on the first daemon attach.
-                recoverDisplayTrial()
+                displayOperations.recoverAttached()
                 logs.resume()
             }
         }
@@ -486,7 +466,14 @@ class ProductRuntime(
      * Runs one daemon method. A missing daemon or a daemon without that method becomes
      * [NEEDS_DAEMON], so the UI shows one readable message instead of an error code.
      */
-    suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R {
+    suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R =
+        daemonCall(method, params, expectedDaemon = null)
+
+    internal suspend fun <P, R> daemonCall(
+        method: Method<P, R>,
+        params: P,
+        expectedDaemon: IDaemonService?,
+    ): R {
         if (isBlockedForNormal()) {
             throw RpcException(ErrorCode.UNAVAILABLE, "tekit 已暂停")
         }
@@ -494,7 +481,7 @@ class ProductRuntime(
             throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
         }
         try {
-            return daemonClient.call(method, params)
+            return daemonClient.call(method, params, expectedDaemon = expectedDaemon)
         } catch (failure: RpcException) {
             if (failure.code == ErrorCode.UNKNOWN_METHOD || failure.code == ErrorCode.UNAVAILABLE) {
                 throw RpcException(failure.code, NEEDS_DAEMON, failure)
@@ -530,115 +517,6 @@ class ProductRuntime(
                 statusText = STATUS_DISCONNECTED,
             )
         }
-    }
-
-    /**
-     * Reads the panel baseline density through `display.baseline(measure = true)`.
-     *
-     * Returns null when the daemon is missing, predates the method or reports an invalid density;
-     * the reason is published as [Snapshot.lastError], with [NEEDS_DAEMON] for the unavailable
-     * cases.
-     */
-    suspend fun displayBaseline(): Int? {
-        if (!DaemonRegistry.isConnected()) {
-            reportError(NEEDS_DAEMON)
-            return null
-        }
-        val density = try {
-            daemonCall(Methods.DisplayBaseline, DisplayBaselineParams(measure = true)).density
-        } catch (failure: RpcException) {
-            reportError("读取显示基准失败：${failure.describe()}")
-            return null
-        }
-        if (density <= 0) {
-            reportError("daemon 返回的显示基准无效：$density")
-            return null
-        }
-        return density
-    }
-
-    /** Applies a temporary density and returns the density the daemon will restore. */
-    suspend fun displayTry(density: Int): Int {
-        val trial = try {
-            daemonCall(Methods.DisplayTry, DisplayDensityParams(density))
-        } catch (failure: RpcException) {
-            reportError("调整显示密度失败：${failure.describe()}")
-            throw failure
-        }
-        return trial.previousDensity
-    }
-
-    /** Keeps the density of the open trial. */
-    suspend fun displayConfirm() {
-        try {
-            daemonCall(Methods.DisplayConfirm, Unit)
-        } catch (failure: RpcException) {
-            reportError("确认显示密度失败：${failure.describe()}")
-            throw failure
-        }
-    }
-
-    /** Restores the density from before the open trial. */
-    suspend fun displayCancel() {
-        try {
-            daemonCall(Methods.DisplayCancel, Unit)
-        } catch (failure: RpcException) {
-            reportError("取消显示密度调整失败：${failure.describe()}")
-            throw failure
-        }
-    }
-
-    /**
-     * Persists an opened trial before the daemon is asked to apply it. Blocking I/O.
-     *
-     * The record is written first so a daemon call whose reply is lost, or a process death right
-     * after the call, still has a recovery point. The write and the live-trial marker
-     * are serialized with the recovery pass, so recovery cannot settle a trial that is being
-     * opened.
-     */
-    suspend fun beginDisplayTrial(
-        baseDensity: Int,
-        targetDensity: Int,
-        startedAt: Long,
-    ): DisplayTrialState =
-        displayTrialLock.withLock {
-            displayTrialLive = true
-            try {
-                val persisted = persistState { state ->
-                    state.copy(
-                        display = state.display.trialStarted(baseDensity, targetDensity, startedAt),
-                    )
-                }
-                checkNotNull(persisted.display.trial)
-            } catch (failure: RuntimeException) {
-                displayTrialLive = false
-                throw failure
-            }
-        }
-
-    /** Persists the confirmed density and gives the trial record back to recovery. Blocking I/O. */
-    suspend fun confirmDisplayTrial(targetDensity: Int) {
-        try {
-            persistState { state ->
-                state.copy(display = state.display.trialConfirmed(targetDensity))
-            }
-        } finally {
-            displayTrialLive = false
-        }
-    }
-
-    /** Persists a cleared trial record and gives it back to recovery. Blocking I/O. */
-    suspend fun clearDisplayTrial() {
-        try {
-            persistState { state -> state.copy(display = state.display.trialCleared()) }
-        } finally {
-            displayTrialLive = false
-        }
-    }
-
-    /** Stops letting recovery skip the record without changing it; it stays for the next attach. */
-    fun releaseDisplayTrial() {
-        displayTrialLive = false
     }
 
     /**
@@ -952,61 +830,6 @@ class ProductRuntime(
             throw failure
         }
     }
-
-    /**
-     * Settles a density trial left by an earlier process, or by a daemon that died with one open.
-     *
-     * Runs after the state load and in every handshake with a matching daemon. With no daemon the
-     * record stays for the next attach. A live trial owned by this process's UI is left alone. The
-     * record is cleared only after every daemon call succeeded, so a failure keeps it for the next
-     * attach instead of retrying in a loop here.
-     */
-    private fun recoverDisplayTrial() {
-        if (isBlockedForNormal()) return
-        scope.launch {
-            val daemon = DaemonRegistry.daemon() ?: return@launch
-            val failure = recoverDisplayTrial(daemon)
-            if (failure != null) reportError(failure)
-        }
-    }
-
-    /**
-     * One recovery pass for [daemon]; returns the message to report, or null on success or no-op.
-     *
-     * The App supplies the persisted plan. The daemon compares it with the current display and
-     * settles recovery under the trial lock. Keep the record until that call succeeds.
-     */
-    private suspend fun recoverDisplayTrial(
-        daemon: IDaemonService?,
-    ): String? =
-        displayTrialLock.withLock {
-            val display = snapshot.state.display
-            if (isBlockedForNormal()) return@withLock null
-            if (displayTrialLive) return@withLock null
-            if (daemon == null || !isCurrent(daemon)) return@withLock null
-            val plan = display.recoveryPlan() ?: return@withLock null
-            val result = try {
-                daemonClient.call(Methods.DisplayRecover, plan, expectedDaemon = daemon)
-            } catch (failure: RpcException) {
-                Log.w(TAG, "display.recover failed: ${failure.describe()}", failure)
-                return@withLock "恢复显示密度失败：${failure.describe()}"
-            }
-            if (!isCurrent(daemon)) return@withLock null
-            try {
-                persistState { state -> state.copy(display = state.display.trialCleared()) }
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "could not persist the recovered display density: ${failure.describe()}", failure)
-                return@withLock "保存显示密度状态失败：${failure.describe()}"
-            }
-            publish {
-                it.copy(displayRecovery = DisplayRecovery(result.density, System.nanoTime()))
-            }
-            Log.i(
-                TAG,
-                "settled display recovery at ${result.density} dpi, restored=${result.restored}",
-            )
-            null
-        }
 
     /**
      * Settles an update record left open by a previous process.
@@ -1380,7 +1203,7 @@ class ProductRuntime(
     private fun hydrateResume() {
         hydrationJob = null
         recoverUpdate()
-        recoverDisplayTrial()
+        displayOperations.recoverAttached()
         logs.resume()
         refresh()
     }
@@ -1406,6 +1229,7 @@ class ProductRuntime(
         failures.joinToString("；") { "${it.step}: ${it.error.message}" }
 
     private fun onDaemonChanged(daemon: IDaemonService?) {
+        displayOperations.onDaemonChanged()
         if (isBlockedForNormal()) {
             onBlockedDaemonChanged(daemon)
             return
@@ -1413,8 +1237,6 @@ class ProductRuntime(
         normalHydrationRetryJob?.cancel()
         normalHydrationRetryJob = null
         logs.onDaemonChanged(daemon != null)
-        // A dead daemon can no longer own a trial; recovery settles its record on the next attach.
-        if (daemon == null) displayTrialLive = false
         handshakeJob?.cancel()
         handshakeJob = null
         if (daemon == null) {
@@ -1446,7 +1268,6 @@ class ProductRuntime(
      * hydration observation armed; no handshake, policy or normal session state is published.
      */
     private fun onBlockedDaemonChanged(daemon: IDaemonService?) {
-        if (daemon == null) displayTrialLive = false
         handshakeJob?.cancel()
         handshakeJob = null
         if (daemon == null && snapshot.hydration != null) {
@@ -1554,7 +1375,7 @@ class ProductRuntime(
             scheduleNormalHydrationRetry(daemon)
             return
         }
-        val recoveryFailure = recoverDisplayTrial(daemon)
+        val recoveryFailure = displayOperations.recover(daemon)
         currentCoroutineContext().ensureActive()
         if (!isCurrentAndNormal(daemon)) return
         publish(currentDaemon = daemon) {
@@ -1760,7 +1581,7 @@ class ProductRuntime(
     private fun isCurrent(daemon: IDaemonService): Boolean =
         DaemonRegistry.daemon()?.asBinder() === daemon.asBinder()
 
-    private fun isCurrentAndNormal(daemon: IDaemonService): Boolean =
+    internal fun isCurrentAndNormal(daemon: IDaemonService): Boolean =
         !isBlockedForNormal() && isCurrent(daemon)
 
     private fun requireDaemon() {
@@ -1811,7 +1632,7 @@ class ProductRuntime(
             else -> "卸载已完成"
         }
 
-    private fun reportError(message: String) {
+    internal fun reportError(message: String) {
         publish { it.copy(lastError = message) }
     }
 

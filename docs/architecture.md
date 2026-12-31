@@ -445,9 +445,12 @@ rename` under a store lock; the runtime publishes an immutable `Snapshot` after 
 The record carries `notHydrated`. The schema is in
 [contracts.md](contracts.md#state-file-app-statejson-version-5); the upgrade map is in the codec.
 The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
-device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
-trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
-only keeps the live ten-second timer.
+device-protected `files/mihomo/`, and the dock history in credential-encrypted storage.
+[`DisplayOperations`](../app/src/main/kotlin/app/tekit/runtime/DisplayOperations.kt) owns the App's
+density trial and persists it under `display` before sending the requested density. Confirm and
+cancel use the daemon that opened the trial. Startup and daemon attach reconcile an orphaned
+record, and opening another trial requires a settled record. The daemon owns the live ten-second
+rollback timer.
 
 The daemon persists no state file. It keeps in-memory state: the attached
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
