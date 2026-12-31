@@ -361,9 +361,9 @@ exclusive gate. Exhausting them leaves Main visible in `APP_READY`. Main continu
 operation when its process returns and attaches.
 
 On the Android 9 CB-C8-STU, the daemon supervises Main package stops during `APP_READY` and
-`HYDRATED`. It correlates fresh UID-bearing records from SPRD LMK or the OEM launcher's automatic
-cleanup with the matching system-server stop for Main in user 0. For a visible, stopped Main it
-requests a foreground start of Main's `RuntimeService` and wakes the bridge.
+`HYDRATED`. A fresh system ActivityManager force-stop record for Main in user 0 triggers recovery.
+For a visible, stopped Main the daemon requests a foreground start of Main's `RuntimeService` and
+wakes the bridge.
 If Main is still absent after the service start window, the daemon opens Main's hydration activity
 automatically. Dehydrate and teardown retain exclusive ownership of their transitions. After a
 background attach or hydration completion on Android 9, Main also ensures `RuntimeService`.
