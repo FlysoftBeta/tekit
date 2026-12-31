@@ -396,8 +396,9 @@ confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display tri
 revoking permission or AppOps grants; hides the listed packages and then Main's `app.tekit` in
 user 0 only; removes the helper policy rows of the listed packages and refreshes mdmservice;
 deletes their `APP_INFO` catalogue rows, Main's own self row included, and refreshes mdmservice.
-The install whitelist is left unchanged. A package whose hide fails keeps its row, and rows of
-packages that stayed visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
+The install whitelist follows the hidden set: the entries of the hidden packages, Main included,
+are removed. A package whose hide fails keeps its row and its whitelist entry, and rows of packages
+that stayed visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
 independently of Main's bridge, so Companion sees the state both before and after dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
@@ -417,7 +418,8 @@ VPN ensure.
 
 The App's observer (`ProductRuntime.observeHydration`) treats `APP_READY` as the hydration
 request: it pushes its policy, restores its owned MDM rows from its own state and the installed
-packages, and sends `system.hydrateApply` to that daemon. The daemon checks that all target rows
+packages (an owned-row write also adds its packages to the install whitelist), and sends
+`system.hydrateApply` to that daemon. The daemon checks that all target rows
 exist before restoring package visibility and completes hydration under the same exclusive lease
 when the plan has no failures. Ensure resumes with the App's policy. When the daemon rejects
 `system.hydrateApply` with `UNKNOWN_METHOD`, or with the `UNAVAILABLE` message of its `HYDRATING`
@@ -458,9 +460,10 @@ declares its `notHydrated` in the attach reply. See
 [Companion activation command](#companion-activation-command).
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite`, `mdm.ownedWrite` and
-`mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path),
-`mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
-whose row already exists with the same version, and `mdm.uninstall` uninstalls only the package. A
+`mdm.rowDelete` change only `APP_INFO` (`mdm.ownedWrite` is the App's already-disguised owner path
+and also adds the written packages to the install whitelist), `mdm.apps` reads it with the
+installed versions, `mdm.install` installs only a package whose row already exists with the same
+version, and `mdm.uninstall` uninstalls the package and removes its install-whitelist entry. A
 system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
 `mdm.rowDelete`. `mdm.appListPlan` only reads the catalogue and computes the plan;
 `mdm.appListApply` writes and deletes only the selected rows. Neither installs nor uninstalls a

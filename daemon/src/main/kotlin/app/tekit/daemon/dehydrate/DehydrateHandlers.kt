@@ -5,6 +5,7 @@ import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LifecycleReport
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.lifecyclePackages
 import app.tekit.daemon.system.Packages
@@ -115,7 +116,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             runtime.display.cancel()
         }
 
-        val policyCleanup = MdmPolicyCleanup(runtime.settings, runtime.helperPolicy)
+        val policyCleanup = MdmPolicyCleanup(runtime.helperPolicy)
         val mdmInstalled = try {
             MdmPolicyCleanup.mdmServiceInstalled(packages)
         } catch (failure: Exception) {
@@ -142,10 +143,11 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 report.record("mdm_policy", "remove tekit's MDM policy $device", failure)
             }
         }
-        // The install whitelist is not part of dehydrate: its entries stay for every package.
-        // tekit stays installed and visible as Companion in its managed profile; its catalogue
-        // row is removed below with every other hidden package's row and rebuilt from the APK
-        // metadata on hydration.
+        // The install whitelist follows the hidden set, Main included. A package whose hide failed
+        // keeps its entry, like its catalogue row.
+        attempt(report, "install_whitelist", "remove the hidden packages from the install whitelist") {
+            InstallWhitelist.remove(runtime.settings, hidden)
+        }
         if (mdmInstalled) {
             attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
                 runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)

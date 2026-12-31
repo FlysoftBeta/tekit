@@ -6,6 +6,9 @@ import app.tekit.daemon.AppSession
 import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.install.uninstallPackage
+import app.tekit.daemon.lifecyclePackages
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
@@ -196,8 +199,8 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
 
     /**
-     * Removes the self row/whitelist the successful run selected. False when any part failed; the
-     * caller then re-asserts both so tekit stays registered while it is still installed.
+     * Removes the self row the successful run selected. False when any part failed; the caller then
+     * re-asserts the registration so tekit stays registered while it is still installed.
      */
     private fun removeSelfRow(removal: TeardownSelfRemoval, report: TeardownReport): Boolean {
         var removed = true
@@ -211,15 +214,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 report,
             ) {
                 runtime.mdmCatalog.delete(Endpoints.APP_PACKAGE)
-            } && removed
-        }
-        if (removal.whitelist) {
-            removed = attemptStep(
-                TeardownStep.MDM_POLICY,
-                "remove ${Endpoints.APP_PACKAGE} from the install whitelist",
-                report,
-            ) {
-                runtime.settings.removeInstallWhitelist(listOf(Endpoints.APP_PACKAGE))
             } && removed
         }
         if (mdmInstalled) {
@@ -247,7 +241,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             runtime.mdmCatalog.upsert(row)
         }
         attemptStep(TeardownStep.MDM_POLICY, "restore tekit's install whitelist entry", report) {
-            runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
         }
     }
 
@@ -308,7 +302,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             val row = runtime.selfRow
                 ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
             runtime.mdmCatalog.upsert(row)
-            runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
             Log.i(TAG, "kept tekit registered because the self-uninstall failed")
         } catch (failure: Exception) {
             Log.e(
@@ -326,7 +320,8 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
 
     /** Uninstalls the managed Apps; a package that is already absent makes the step converge. */
     private fun uninstallApps(params: TeardownParams, report: TeardownReport) {
-        val targets = TeardownPackages.uninstallable(params.managedApps)
+        // Main is removed by the last step, never by the managed-app uninstall.
+        val targets = lifecyclePackages(params.managedApps).filter { it != Endpoints.APP_PACKAGE }
         if (targets.isEmpty()) {
             return
         }
@@ -341,7 +336,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         for (packageName in targets) {
             // An absent package is reported as success by the installer, as plan §7.11 step 1 wants.
             attempt(TeardownStep.UNINSTALL_APPS, "uninstall $packageName", report) {
-                installer.uninstall(packageName)
+                uninstallPackage(runtime, installer, packageName)
             }
         }
     }
@@ -354,7 +349,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         if (!mdmServiceInstalled(TeardownStep.MDM_ROWS, report)) {
             return
         }
-        val targets = TeardownPackages.clean(params.managedApps + params.mdmPackages)
+        val targets = lifecyclePackages(params.managedApps + params.mdmPackages)
         for (packageName in targets) {
             attempt(TeardownStep.MDM_ROWS, "delete the MDM row of $packageName", report) {
                 runtime.mdmCatalog.delete(packageName)
@@ -363,11 +358,11 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Removes tekit's helper-policy rows, the managed packages' install whitelist entries and
-     * refreshes MDM. tekit's own whitelist entry is deferred to [finish].
+     * Removes tekit's helper-policy rows, the install-whitelist entries of every teardown package
+     * (Main included) and refreshes MDM.
      */
     private fun restoreMdmPolicy(params: TeardownParams, report: TeardownReport) {
-        val cleanup = MdmPolicyCleanup(runtime.settings, runtime.helperPolicy)
+        val cleanup = MdmPolicyCleanup(runtime.helperPolicy)
         val mdmInstalled = mdmServiceInstalled(TeardownStep.MDM_POLICY, report)
         if (mdmInstalled) {
             cleanup.removeHelperPolicies { device, failure ->
@@ -378,16 +373,15 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 )
             }
         }
-        val whitelist = TeardownPackages.clean(params.managedApps)
-            .filter { it != Endpoints.APP_PACKAGE }
-        if (whitelist.isNotEmpty()) {
-            attempt(
-                TeardownStep.MDM_POLICY,
-                "remove the managed apps from the install whitelist",
-                report,
-            ) {
-                cleanup.removeInstallWhitelist(whitelist)
-            }
+        val whitelist = lifecyclePackages(
+            params.managedApps + params.mdmPackages + Endpoints.APP_PACKAGE,
+        )
+        attempt(
+            TeardownStep.MDM_POLICY,
+            "remove the teardown packages from the install whitelist",
+            report,
+        ) {
+            InstallWhitelist.remove(runtime.settings, whitelist)
         }
         if (mdmInstalled) {
             attempt(TeardownStep.MDM_POLICY, "refresh the MDM catalogue", report) {
@@ -417,7 +411,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             associations.restoreDocumentsUi()
         }
         val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
-        val apps = TeardownPackages.clean(
+        val apps = lifecyclePackages(
             listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + params.managedApps + alwaysRun,
         )
         attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {

@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
@@ -61,7 +62,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                     "matching row first",
             )
         }
-        services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+        InstallWhitelist.add(services.settings, Endpoints.APP_PACKAGE)
         services.catalog.sendRefreshBroadcast(services.system)
         services.installer.installFromFds(
             files,

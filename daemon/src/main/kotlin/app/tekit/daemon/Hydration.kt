@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.SelfRow
 import app.tekit.daemon.system.NetworkKillLoop
 import app.tekit.protocol.DaemonState
@@ -362,7 +363,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             runtime.mdmCatalog.upsert(selfRow)
             runtime.selfRow = selfRow
             runtime.markSelfRegistered()
-            runtime.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
         } catch (failure: Exception) {
             return "could not restore tekit: ${failure.describe()}"
         }

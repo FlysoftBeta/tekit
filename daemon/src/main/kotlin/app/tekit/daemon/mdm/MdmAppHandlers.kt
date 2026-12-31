@@ -78,9 +78,8 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
                 runtime.markSelfRegistered()
             }
         }
-        if (params.whitelist) {
-            runtime.settings.addInstallWhitelist(params.rows.map { it.packageName })
-        }
+        // An owned row means the package is one tekit manages: keep its install-whitelist entry.
+        InstallWhitelist.add(runtime.settings, params.rows.map { it.packageName })
         if (params.refresh) {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         }

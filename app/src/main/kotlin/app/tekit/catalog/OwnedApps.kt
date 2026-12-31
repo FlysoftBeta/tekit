@@ -56,7 +56,7 @@ internal object OwnedApps {
             rewriteAll = rewriteAll,
             expectedDaemon = expectedDaemon,
         )
-        writeSelfLocked(runtime, self, whitelist = true, refresh = true, expectedDaemon = expectedDaemon)
+        writeSelfLocked(runtime, self, refresh = true, expectedDaemon = expectedDaemon)
     }
 
     /** Repeats only the mapping repair; used after a catalogue sync removed target rows. */
@@ -73,7 +73,7 @@ internal object OwnedApps {
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "no disguise for $packageName")
         val row = MdmDisguise.apply(baseRow, assignment.name, assignment.iconUrl)
         // The package may already have a valid assignment; installing still needs this new row.
-        writeOwned(runtime, listOf(row), whitelist = false, refresh = false)
+        writeOwned(runtime, listOf(row), refresh = false)
         return@withLock row
     }
 
@@ -110,7 +110,7 @@ internal object OwnedApps {
     suspend fun restoreSelf(runtime: ProductRuntime) {
         lock.withLock {
             val base = selfBaseRow(runtime)
-            writeSelfLocked(runtime, base, whitelist = false, refresh = false)
+            writeSelfLocked(runtime, base, refresh = false)
         }
     }
 
@@ -213,7 +213,7 @@ internal object OwnedApps {
             val assignment = plan.assignments.getValue(owner)
             MdmDisguise.apply(bases.getValue(owner), assignment.name, assignment.iconUrl)
         }
-        writeOwned(runtime, rows, whitelist = false, refresh = refresh, expectedDaemon = expectedDaemon)
+        writeOwned(runtime, rows, refresh = refresh, expectedDaemon = expectedDaemon)
         runtime.persistState { state ->
             state.copy(
                 mdmDisguisePending = state.mdmDisguisePending.filterNot { it in ordered },
@@ -258,14 +258,13 @@ internal object OwnedApps {
     private suspend fun writeSelfLocked(
         runtime: ProductRuntime,
         base: MdmRow,
-        whitelist: Boolean,
         refresh: Boolean,
         expectedDaemon: IDaemonService? = null,
     ) {
         val assignment = runtime.state.mdmDisguises[SELF]
             ?: MdmDisguiseAssignment("", base.name, base.iconUrl)
         val row = MdmDisguise.apply(base, assignment.name, assignment.iconUrl)
-        writeOwned(runtime, listOf(row), whitelist, refresh, expectedDaemon)
+        writeOwned(runtime, listOf(row), refresh, expectedDaemon)
     }
 
     private suspend fun writeOwnerRowLocked(runtime: ProductRuntime, baseRow: MdmRow): MdmRow {
@@ -275,14 +274,13 @@ internal object OwnedApps {
                 "no disguise for ${baseRow.packageName}",
             )
         val row = MdmDisguise.apply(baseRow, assignment.name, assignment.iconUrl)
-        writeOwned(runtime, listOf(row), whitelist = false, refresh = false)
+        writeOwned(runtime, listOf(row), refresh = false)
         return row
     }
 
     private suspend fun writeOwned(
         runtime: ProductRuntime,
         rows: List<MdmRow>,
-        whitelist: Boolean,
         refresh: Boolean,
         expectedDaemon: IDaemonService? = null,
     ) {
@@ -291,7 +289,7 @@ internal object OwnedApps {
         }
         runtime.daemonClient.call(
             Methods.MdmOwnedWrite,
-            OwnedRowWriteParams(rows = rows, whitelist = whitelist, refresh = refresh),
+            OwnedRowWriteParams(rows = rows, refresh = refresh),
             expectedDaemon = expectedDaemon,
         )
     }

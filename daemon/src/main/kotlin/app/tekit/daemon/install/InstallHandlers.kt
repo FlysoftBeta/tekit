@@ -4,6 +4,7 @@ import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
@@ -35,7 +36,7 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val request = InstallRequest.validate(params, files.size)
         InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
-        runtime.settings.addInstallWhitelist(request.packageName)
+        InstallWhitelist.add(runtime.settings, request.packageName)
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         services.installer.installFromFds(
             files,

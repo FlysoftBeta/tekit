@@ -29,27 +29,17 @@ internal data class TeardownPlan(val steps: List<TeardownStep>) {
     }
 }
 
-/** Package-list normalization shared by the steps; a blank string never names a package. */
-internal object TeardownPackages {
-    fun clean(packages: Collection<String>): List<String> =
-        packages.map(String::trim).filter(String::isNotEmpty).distinct()
-
-    /** The managed packages eligible for uninstall; tekit removes itself only in the last step. */
-    fun uninstallable(managedApps: Collection<String>): List<String> =
-        clean(managedApps).filter { it != Endpoints.APP_PACKAGE }
-}
-
 /**
- * The self-removal work a teardown may do, and the reason it is a separate decision: tekit's own
- * `APP_INFO` row and install whitelist entry are removed only by a run that removes tekit itself
- * and only after every executed step succeeded. An installed App without its row is silently
- * uninstalled by mdmservice, so a partial run must keep it registered.
+ * The self removal a successful teardown may perform: tekit's own `APP_INFO` row is removed only
+ * by a run that removes tekit itself and only after every executed step succeeded. An installed
+ * App without its row is silently uninstalled by mdmservice, so a partial run must keep it
+ * registered. The install whitelist is managed with the other packages' entries in the
+ * `mdm_policy` step.
  *
- * [row] and [whitelist] follow the steps the App selected; [uninstallApp] is tekit's own removal.
+ * [row] follows the steps the App selected; [uninstallApp] is tekit's own removal.
  */
 internal data class TeardownSelfRemoval(
     val row: Boolean,
-    val whitelist: Boolean,
     val uninstallApp: Boolean,
 ) {
     companion object {
@@ -60,7 +50,6 @@ internal data class TeardownSelfRemoval(
             }
             return TeardownSelfRemoval(
                 row = TeardownStep.MDM_ROWS in plan.steps,
-                whitelist = TeardownStep.MDM_POLICY in plan.steps,
                 uninstallApp = true,
             )
         }

@@ -1,6 +1,5 @@
 package app.tekit.daemon.teardown
 
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownStep
@@ -75,22 +74,6 @@ class TeardownPlanTest {
     }
 
     @Test
-    fun uninstallablePackagesAreTrimmedDeduplicatedAndNeverSelf() {
-        val packages = TeardownPackages.uninstallable(
-            listOf(
-                "",
-                "   ",
-                " com.example.one ",
-                Endpoints.APP_PACKAGE,
-                "com.example.one",
-                "com.example.two",
-            ),
-        )
-
-        assertEquals(listOf("com.example.one", "com.example.two"), packages)
-    }
-
-    @Test
     fun aFailedRunNeverRemovesTekitItself() {
         val plan = TeardownPlan.of(TeardownStep.entries)
 
@@ -98,7 +81,7 @@ class TeardownPlanTest {
     }
 
     @Test
-    fun aRunWithoutSelfUninstallKeepsTheRowAndWhitelist() {
+    fun aRunWithoutSelfUninstallKeepsTheRow() {
         val plan = TeardownPlan.of(
             listOf(TeardownStep.MDM_ROWS, TeardownStep.MDM_POLICY, TeardownStep.SYSTEM),
         )
@@ -107,19 +90,19 @@ class TeardownPlanTest {
     }
 
     @Test
-    fun aSuccessfulFullRunRemovesTheRowWhitelistAndTheApp() {
+    fun aSuccessfulFullRunRemovesTheRowAndTheApp() {
         val removal = TeardownSelfRemoval.of(TeardownPlan.of(TeardownStep.entries), succeeded = true)
 
-        assertEquals(TeardownSelfRemoval(row = true, whitelist = true, uninstallApp = true), removal)
+        assertEquals(TeardownSelfRemoval(row = true, uninstallApp = true), removal)
     }
 
     @Test
-    fun selfUninstallWithoutTheMdmStepsLeavesTheRowAndWhitelistAlone() {
+    fun selfUninstallWithoutTheMdmStepsLeavesTheRowAlone() {
         val removal = TeardownSelfRemoval.of(
             TeardownPlan.of(listOf(TeardownStep.SYSTEM, TeardownStep.UNINSTALL_SELF)),
             succeeded = true,
         )
 
-        assertEquals(TeardownSelfRemoval(row = false, whitelist = false, uninstallApp = true), removal)
+        assertEquals(TeardownSelfRemoval(row = false, uninstallApp = true), removal)
     }
 }

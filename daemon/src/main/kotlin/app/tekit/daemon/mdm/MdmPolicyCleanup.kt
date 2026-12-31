@@ -2,17 +2,15 @@ package app.tekit.daemon.mdm
 
 import android.util.Log
 import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 
 /**
- * The MDM policy state teardown and dehydrate release: tekit's helper-policy rows and the install
- * whitelist. The catalogue rows and the service refresh stay with their callers.
+ * The helper-policy rows teardown and dehydrate release. The install whitelist, catalogue rows and
+ * the service refresh stay with the lifecycle operation that owns that package set.
  */
 internal class MdmPolicyCleanup(
-    private val settings: SettingsStore,
     private val helperPolicy: HelperPolicyStore,
 ) {
     /**
@@ -26,14 +24,6 @@ internal class MdmPolicyCleanup(
             } catch (failure: Exception) {
                 onFailure(device, failure)
             }
-        }
-    }
-
-    /** Removes the packages from the install whitelist with one settings write. */
-    fun removeInstallWhitelist(packages: Collection<String>) {
-        val targets = packages.map(String::trim).filter(String::isNotEmpty).distinct()
-        if (targets.isNotEmpty()) {
-            settings.removeInstallWhitelist(targets)
         }
     }
 

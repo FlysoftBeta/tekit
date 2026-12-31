@@ -296,7 +296,8 @@ observing the daemon's hydration state. The daemon pauses Ensure, resets the App
    persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
 2. Hides every requested package, then Main's `app.tekit`, in user 0 only. The same package in the
    Companion user is not hidden. A package whose hide fails keeps its catalogue row.
-3. Removes the helper rows of the requested packages. The install whitelist is left unchanged.
+3. Removes the helper rows of the requested packages and the install-whitelist entries of the
+   packages this run hid, Main included. A package whose hide failed keeps its row and its entry.
 4. Deletes the `APP_INFO` rows of the requested packages it hid, Main's own self row included, and
    refreshes mdmservice.
 
@@ -606,8 +607,8 @@ OBB failure reports an installed package with incomplete data. A definite failur
 install drops the claim and keeps `mdmScope`. An uncertain result or an invalid install reply keeps
 the claim for reconcile.
 
-`mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
-mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/install/ManagedApps.kt) calls them in
+`mdm.uninstall` removes the package and its install-whitelist entry; `mdm.rowDelete` deletes the
+catalogue row and refreshes mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/install/ManagedApps.kt) calls them in
 that order and clears `managedApps`, `mdmScope` and `installClaims` only after both succeed. An
 already absent package is success. `app.tekit` is rejected by both: self removal belongs to self
 update and teardown.
@@ -660,15 +661,15 @@ not a handshake version decision.
 
 1. `uninstall_apps`: uninstall `managedApps`; an absent package counts as success.
 2. `mdm_rows`: delete catalogue rows of `managedApps + mdmPackages`.
-3. `mdm_policy`: remove tekit's USB/Bluetooth helper rows and the managed whitelist entries, then
-   refresh the catalogue.
+3. `mdm_policy`: remove tekit's USB/Bluetooth helper rows and the install-whitelist entries of the
+   teardown packages (`managedApps`, `mdmPackages` and `app.tekit`), then refresh the catalogue.
 4. `system`: remove tekit's accessibility component, clear always-on VPN/lockdown only when still
    tekit's, remove the VPN icon, clear tekit's assistant, restore DocumentsUI and the VPN confirm
    dialog, remove tekit, the engineering mode and the always-run entries from the persistent-app list, restore the VPN AppOps, and
    cancel an open density trial.
 5. `uninstall_self`: when this step is selected and every executed step succeeded, resolve the one
    named managed Companion profile, remove it through uid 1000's user manager, then remove tekit's
-   row and whitelist and wait for the Main self-uninstall. A profile lookup failure, other cleanup
+   row and wait for the Main self-uninstall. A profile lookup failure, other cleanup
    failure or failed profile removal keeps tekit registered and Main installed. A failed uninstall
    reply is checked against PackageManager before the daemon reports the result.
 
@@ -736,9 +737,10 @@ package joins the owner set, rows that used it as their target are rewritten fir
 only the affected owners.
 
 The daemon exposes the catalogue methods: `mdm.rowWrite` upserts one raw row, `mdm.ownedWrite`
-stores the App's already-disguised owned rows, `mdm.rowDelete` deletes every row of one package and
-refreshes mdmservice, and `mdm.apps` returns the store view (one row per package plus the installed
-version). None of them installs or uninstalls a package.
+stores the App's already-disguised owned rows and adds their packages to the install whitelist,
+`mdm.rowDelete` deletes every row of one package and refreshes mdmservice, and `mdm.apps` returns
+the store view (one row per package plus the installed version). None of them installs or
+uninstalls a package.
 
 MDM ignores hidden packages, so dehydrate deletes only the catalogue rows of the packages it hid;
 a hidden package stays installed, and a package that remained visible keeps its row. The App

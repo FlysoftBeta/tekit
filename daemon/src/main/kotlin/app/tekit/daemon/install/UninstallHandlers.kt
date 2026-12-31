@@ -1,6 +1,8 @@
 package app.tekit.daemon.install
 
 import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.mdm.InstallWhitelist
+import app.tekit.daemon.system.Installer
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -34,7 +36,16 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         }
         val installer = runtime.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        // An already-absent package is success, so a retried or duplicated call converges.
-        installer.uninstall(packageName)
+        uninstallPackage(runtime, installer, packageName)
     }
+}
+
+/**
+ * Removes an installed package and its install-whitelist entry. `mdm.uninstall` and teardown share
+ * it, so a removed package never keeps its entry. An already-absent package is success for the
+ * installer and still loses the entry.
+ */
+internal fun uninstallPackage(runtime: DaemonRuntime, installer: Installer, packageName: String) {
+    installer.uninstall(packageName)
+    InstallWhitelist.remove(runtime.settings, packageName)
 }
