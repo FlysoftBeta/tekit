@@ -16,7 +16,7 @@ internal class MainMemoryStop(private val listenStartedAtMs: Long) {
         val timestamp = (seconds.toLongOrNull() ?: return null) * 1_000 + fraction.take(3).toInt()
         if (timestamp < listenStartedAtMs) return null
 
-        if (uid == "0" && tag in LMK_TAGS) {
+        if ((uid == "0" || uid == "root") && tag in LMK_TAGS) {
             val victim = KILL.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
             kill = Kill(timestamp, victim)
             return null
@@ -25,7 +25,7 @@ internal class MainMemoryStop(private val listenStartedAtMs: Long) {
             cleanup = LauncherCleanup(timestamp, uid.toIntOrNull() ?: return null, pid)
             return null
         }
-        if (uid != "1000" || tag != "ActivityManager") return null
+        if ((uid != "1000" && uid != "system") || tag != "ActivityManager") return null
         val stop = STOP.matchEntire(text) ?: return null
         val (appUid, reason) = stop.destructured
         val packageUid = appUid.toIntOrNull() ?: return null
@@ -45,7 +45,7 @@ internal class MainMemoryStop(private val listenStartedAtMs: Long) {
     private companion object {
         const val PAIR_WINDOW_MS = 100L
         val LMK_TAGS = setOf("lowmemorykiller", "lmkd")
-        val ENTRY = Regex("""\s*(\d+)\.(\d{3,6})\s+(\d+)\s+(\d+)\s+\d+\s+[A-Z]\s+(\S+)\s*:\s*(.*)""")
+        val ENTRY = Regex("""\s*(\d+)\.(\d{3,6})\s+(\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+(\S+)\s*:\s*(.*)""")
         val KILL = Regex("""^Kill 'app\.tekit' \(\d+\), uid (\d+), oom_adj -?\d+\b""")
         val CLEANUP = Regex("""auto clean apk pkg=\s*app\.tekit""")
         val STOP = Regex("""Force stopping app\.tekit appid=(\d+) user=0: (.+)""")

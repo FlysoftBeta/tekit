@@ -14,6 +14,17 @@ class MainMemoryStopTest {
     }
 
     @Test
+    fun acceptsNamedUidsInTheC8LogcatFormat() {
+        val events = MainMemoryStop(1_000)
+        assertNull(events.accept(kill("1.010").replace(" 0 3451", "  root  3451")))
+        assertEquals(MainMemoryStop.Cause.LMK, events.accept(stop("1.014", caller = 3573))?.cause)
+
+        events.accept(kill("1.020").replace(" 0 3451", "  root  3451"))
+        val system = stop("1.024", caller = 3573).replace(" 1000 3573", "  system  3573")
+        assertEquals(MainMemoryStop.Cause.LMK, events.accept(system)?.cause)
+    }
+
+    @Test
     fun identifiesLauncherAutoCleanupWithItsCallerUid() {
         val events = MainMemoryStop(1_000)
         events.accept("1.011000 10060 4034 13606 D Iflytek_lzchen3: auto clean apk pkg= app.tekit")
