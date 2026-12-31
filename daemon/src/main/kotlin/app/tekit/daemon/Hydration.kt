@@ -82,9 +82,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             if (notHydrated) {
                 phase = Phase.APP_READY
             } else {
-                phase = Phase.HYDRATED
-                job?.cancel()
-                job = null
+                enterHydratedLocked()
             }
         }
     }
@@ -96,16 +94,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     fun onCompanionAttached(mainHidden: Boolean) {
         synchronized(guard) {
             if (closed || mainDeclared || dehydrating || job?.isActive == true) return
-            if (mainHidden) {
-                phase = Phase.NOT_HYDRATED
-                if (pendingHydrate) {
-                    pendingHydrate = false
-                    startJobLocked()
-                }
-            } else {
-                phase = Phase.APP_READY
-                pendingHydrate = false
-            }
+            settleMainVisibilityLocked(mainHidden)
         }
     }
 
@@ -179,21 +168,29 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         synchronized(guard) {
             if (closed) return
             dehydrating = false
-            phase = if (mainHidden) Phase.NOT_HYDRATED else Phase.APP_READY
-            val pending = pendingHydrate
-            pendingHydrate = false
-            if (pending && mainHidden) startJobLocked()
+            settleMainVisibilityLocked(mainHidden)
         }
+    }
+
+    private fun settleMainVisibilityLocked(mainHidden: Boolean) {
+        phase = if (mainHidden) Phase.NOT_HYDRATED else Phase.APP_READY
+        val pending = pendingHydrate
+        pendingHydrate = false
+        if (pending && mainHidden) startJobLocked()
     }
 
     /** Transitions `APP_READY` to `HYDRATED` after the App pushed its policy. */
     fun complete(): Boolean = synchronized(guard) {
         if (closed || phase != Phase.APP_READY || dehydrating) return false
         if (runtime.lifecycle.state == DaemonState.STOPPING) return false
+        enterHydratedLocked()
+        true
+    }
+
+    private fun enterHydratedLocked() {
         phase = Phase.HYDRATED
         job?.cancel()
         job = null
-        true
     }
 
     /** The instance is stopping: no conversion may start and no job may change the state. */
