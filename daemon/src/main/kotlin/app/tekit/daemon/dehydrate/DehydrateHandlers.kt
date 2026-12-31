@@ -142,8 +142,9 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 report.record("mdm_policy", "remove tekit's MDM policy $device", failure)
             }
         }
-        // tekit stays installed and visible as Companion in its managed profile. Keep its global
-        // self row and whitelist so a fresh daemon can restore Main without reconstructing them.
+        // tekit stays installed and visible as Companion in its managed profile. Its install-
+        // whitelist entry stays; its catalogue row is removed below with every other hidden
+        // package's row and rebuilt from the APK metadata on hydration.
         val whitelist = lifecyclePackages(targets)
         attempt(report, "install_whitelist", "remove the apps from the install whitelist") {
             policyCleanup.removeInstallWhitelist(whitelist)
@@ -158,9 +159,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Reads the catalogue before deleting the rows of the packages this run hid, then refreshes
-     * once. Rows of packages that stayed visible, or that are not installed, remain in the provider.
-     * The App rebuilds its owned rows from its own state and the installed packages.
+     * Deletes the rows of the packages this run hid (Main's self row included), then refreshes the
+     * catalogue. Rows of packages that stayed visible, or that are not installed, remain in the
+     * provider. Hydration rebuilds the self row from the APK metadata before unhiding Main; the
+     * App rebuilds its owned rows from its own state and the installed packages.
      */
     private fun deleteCatalogue(hidden: Set<String>, report: LifecycleReport) {
         val rows = try {
@@ -173,6 +175,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         for (packageName in selected.map { it.packageName }.distinct()) {
             try {
                 runtime.mdmCatalog.delete(packageName)
+                if (packageName == Endpoints.APP_PACKAGE) {
+                    runtime.selfRow = null
+                    runtime.markSelfUnregistered()
+                }
             } catch (failure: Exception) {
                 report.record("mdm_rows", "delete the MDM row of $packageName", failure)
             }
@@ -223,12 +229,11 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
 }
 
 /**
- * The catalogue rows dehydrate may delete: only rows of packages the run left hidden. Every other
- * row belongs to a package that stayed visible or is not installed and keeps it.
+ * The catalogue rows dehydrate may delete: only rows of packages the run left hidden, Main's own
+ * row included. Every other row belongs to a package that stayed visible or is not installed and
+ * keeps it.
  */
 internal fun catalogueRowsToDelete(rows: List<MdmRow>, hidden: Set<String>): List<MdmRow> =
     rows.filter { row ->
-        row.packageName.isNotBlank() &&
-            row.packageName != Endpoints.APP_PACKAGE &&
-            row.packageName in hidden
+        row.packageName.isNotBlank() && row.packageName in hidden
     }

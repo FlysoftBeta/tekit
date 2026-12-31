@@ -395,16 +395,18 @@ releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
 revoking permission or AppOps grants; hides the listed packages and then Main's `app.tekit` in
 user 0 only; removes the helper policy rows and install-whitelist entries of the listed packages
-and refreshes mdmservice; deletes their `APP_INFO` catalogue rows and refreshes mdmservice.
-`app.tekit`'s self row and whitelist entry remain for the visible Companion and for cold recovery.
-A package whose hide fails keeps its row, and rows of packages that stayed visible remain in the
-provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
+and refreshes mdmservice; deletes their `APP_INFO` catalogue rows, Main's own self row included,
+and refreshes mdmservice. `app.tekit`'s install-whitelist entry remains for the visible Companion
+and for cold recovery. A package whose hide fails keeps its row, and rows of packages that stayed
+visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
 independently of Main's bridge, so Companion sees the state both before and after dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
 hydrate request can refresh MDM and unhide Main in user 0. A request accepted in `NOT_HYDRATED`
-runs one exclusive conversion job (`Hydration.runHydrate` / `restoreTekit`): upserts tekit's
-retained self row, adds its install-whitelist entry, refreshes MDM, starts the Network Kill Loop
+runs one exclusive conversion job (`Hydration.runHydrate` / `restoreTekit`): creates tekit's self
+MDM row from the installed APK metadata (the bootstrap row values; an attached App session supplies
+the version, signer, md5 and size, otherwise the installed package and APK are read), adds its
+install-whitelist entry, refreshes MDM, starts the Network Kill Loop
 (the system private DNS hostname `127.0.0.1` in hostname mode and
 `IActivityManager.killUid` on mdmservice's uid, with a 100 ms delay between iterations), unhides
 Main, runs the VPN ensure pass synchronously, stops the loop and returns private DNS to

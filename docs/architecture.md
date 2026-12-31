@@ -297,8 +297,9 @@ observing the daemon's hydration state. The daemon pauses Ensure, resets the App
 2. Hides every requested package, then Main's `app.tekit`, in user 0 only. The same package in the
    Companion user is not hidden. A package whose hide fails keeps its catalogue row.
 3. Removes the helper rows and install-whitelist entries of the requested packages. `app.tekit`'s
-   self row and whitelist entry remain.
-4. Deletes the `APP_INFO` rows of the requested packages it hid and refreshes mdmservice.
+   install-whitelist entry remains.
+4. Deletes the `APP_INFO` rows of the requested packages it hid, Main's own self row included, and
+   refreshes mdmservice.
 
 `finishDehydrate(mainHidden)` ends cleanup in `NOT_HYDRATED` when Main was hidden and otherwise in
 `APP_READY`. A hydrate request that arrives during dehydrate is kept pending and, if Main ends
@@ -322,7 +323,9 @@ role: in `NOT_HYDRATED` it schedules the conversion, in `APP_READY` it is an ide
 in `HYDRATED` it is `UNAVAILABLE`. `Hydration.runHydrate` holds the exclusive gate and calls
 `restoreTekit`:
 
-1. Upserts tekit's retained self MDM row, adds its install-whitelist entry and refreshes MDM.
+1. Creates tekit's self MDM row from the installed APK metadata (the bootstrap's self row values:
+   fixed app id, name, type and rating; the APK's version, signer, md5 and size), adds its
+   install-whitelist entry and refreshes MDM.
 2. Starts the Network Kill Loop, which sets the system private DNS hostname to `127.0.0.1` in
    hostname mode and calls `IActivityManager.killUid` on mdmservice's uid, with a 100 ms delay
    between iterations.
