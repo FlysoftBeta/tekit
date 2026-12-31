@@ -21,23 +21,19 @@ class HydrationGateTest {
     }
 
     @Test
-    fun hydratingAcceptsOnlyTheRecoveryHandshake() {
-        assertTrue(HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.HYDRATING))
-        assertTrue(HydrationGate.allows(Methods.MdmOwnedWrite.name, HydrationState.HYDRATING))
-        assertTrue(
-            HydrationGate.allows(Methods.SystemHydrateApps.name, HydrationState.HYDRATING),
-        )
-        assertTrue(
-            HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.HYDRATING),
-        )
-        assertTrue(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.HYDRATING))
-        assertFalse(HydrationGate.allows(Methods.SystemDehydrate.name, HydrationState.HYDRATING))
-        assertFalse(HydrationGate.allows(Methods.MdmRowWrite.name, HydrationState.HYDRATING))
-        assertTrue(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.HYDRATING))
+    fun appReadyAcceptsOnlyTheRecoveryHandshake() {
+        assertTrue(HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.MdmOwnedWrite.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.SystemHydrateApps.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.APP_READY))
+        assertFalse(HydrationGate.allows(Methods.SystemDehydrate.name, HydrationState.APP_READY))
+        assertFalse(HydrationGate.allows(Methods.MdmRowWrite.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.APP_READY))
     }
 
     @Test
-    fun dehydratedKeepsOnlyStatusStopAndDehydrateRetry() {
+    fun notHydratedKeepsOnlyStatusStopDehydrateAndHydrateMain() {
         val allowed =
             listOf(
                 Methods.SystemHello.name,
@@ -48,23 +44,21 @@ class HydrationGateTest {
                 Methods.SystemHydrateMain.name,
             )
         for (method in allowed) {
-            assertTrue(method, HydrationGate.allows(method, HydrationState.DEHYDRATED))
+            assertTrue(method, HydrationGate.allows(method, HydrationState.NOT_HYDRATED))
         }
+        assertFalse(HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.NOT_HYDRATED))
+        assertFalse(HydrationGate.allows(Methods.SystemHydrateApps.name, HydrationState.NOT_HYDRATED))
         assertFalse(
-            HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.DEHYDRATED),
+            HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.NOT_HYDRATED),
         )
-        assertFalse(
-            HydrationGate.allows(Methods.SystemDehydrate.name, HydrationState.DEHYDRATING),
-        )
-        assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.DEHYDRATED))
-        assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.DEHYDRATING))
-        assertFalse(HydrationGate.allows(Methods.SystemHydrateMain.name, HydrationState.DEHYDRATING))
+        assertFalse(HydrationGate.allows(Methods.SystemHydrateApply.name, HydrationState.NOT_HYDRATED))
+        assertFalse(HydrationGate.allows(Methods.MdmOwnedWrite.name, HydrationState.NOT_HYDRATED))
     }
 
     @Test
     fun independentStreamsServeOnlyWhileHydrated() {
         assertTrue(HydrationGate.allowsAidl(HydrationState.HYDRATED))
-        assertFalse(HydrationGate.allowsAidl(HydrationState.HYDRATING))
-        assertFalse(HydrationGate.allowsAidl(HydrationState.DEHYDRATED))
+        assertFalse(HydrationGate.allowsAidl(HydrationState.APP_READY))
+        assertFalse(HydrationGate.allowsAidl(HydrationState.NOT_HYDRATED))
     }
 }

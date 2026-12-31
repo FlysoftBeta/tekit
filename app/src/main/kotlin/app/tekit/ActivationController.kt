@@ -19,10 +19,10 @@ import kotlin.concurrent.thread
  * Entry point for starting tekit-daemon from the UI.
  *
  * The interactive path ([activate]) waits briefly for a running daemon to attach and otherwise lets
- * the accessibility service drive the engineering-mode script; it opens the accessibility settings
+ * the accessibility service run the engineering-mode command; it opens the accessibility settings
  * when the service is missing.
  *
- * The automatic path ([autoActivate]) has one rule wherever it is called from. It runs the script
+ * The automatic path ([autoActivate]) has one rule wherever it is called from. It runs the command
  * when the setting is on, the accessibility service is connected, the lock screen is dismissed, no
  * daemon exists and [ActivationAttempts] has no mark. Every activation and a deliberate stop set the
  * mark, so a failed or stopped daemon is not started again before the next boot or update. It is
@@ -67,9 +67,8 @@ object ActivationController {
      * Starts activation for a user action. A missing accessibility service opens the system
      * settings.
      *
-     * Activation writes `/sdcard/tekit/daemon.sh`, which the direct-boot App cannot do before the
-     * first unlock, and drives the screen, which the lock screen covers; a request on a locked
-     * device is refused with a message.
+     * Activation drives the screen, which the lock screen covers; a request on a locked device is
+     * refused with a message.
      */
     fun activate(activity: Activity) {
         val runtime = (activity.application as? TekitApplication)?.runtime
@@ -287,5 +286,5 @@ object ActivationController {
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
     private const val MSG_LOCKED = "解锁后才能激活"
-    private const val MSG_NOT_HYDRATED = "tekit 已暂停，等待 hydrate 恢复"
+    private const val MSG_NOT_HYDRATED = "tekit 已暂停，请先恢复 tekit"
 }

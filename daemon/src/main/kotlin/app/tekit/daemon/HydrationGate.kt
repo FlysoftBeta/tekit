@@ -6,10 +6,10 @@ import app.tekit.protocol.Methods
 /**
  * Which RPC methods each hydration state accepts.
  *
- * `HYDRATED` accepts the normal surface. While `HYDRATING` only the App's hydration handshake
- * (policy, permissions, MDM catalogue/owned rows, task and display cleanup) and the hydrate
- * completion methods are accepted. `DEHYDRATED` and `DEHYDRATING` accept only the status methods,
- * `system.stop` and (while `DEHYDRATED`) a dehydrate retry.
+ * `HYDRATED` accepts the normal surface. In `APP_READY` only the App's hydration handshake
+ * (policy, permissions, MDM catalogue/owned rows, task and display cleanup), the hydration
+ * completion methods and `system.hydrateMain` are accepted. `NOT_HYDRATED` accepts only the status
+ * methods, `system.stop`, `system.dehydrate` and `system.hydrateMain`.
  */
 internal object HydrationGate {
     private val alwaysAllowed = setOf(
@@ -19,7 +19,7 @@ internal object HydrationGate {
         Methods.SystemStop.name,
     )
 
-    private val hydratingHandshake = setOf(
+    private val appReadyHandshake = setOf(
         Methods.SystemPolicy.name,
         Methods.SystemPermissions.name,
         Methods.MdmApps.name,
@@ -30,23 +30,22 @@ internal object HydrationGate {
         Methods.TasksRemove.name,
     )
 
-    private val hydratingOnly = setOf(
+    private val hydrateOnly = setOf(
         Methods.SystemHydrateApps.name,
         Methods.SystemHydrateComplete.name,
         Methods.SystemHydrateApply.name,
     )
 
-    private val dehydrateRetry = setOf(Methods.SystemDehydrate.name)
+    private val dehydrateRequest = setOf(Methods.SystemDehydrate.name)
     private val companionHydrate = setOf(Methods.SystemHydrateMain.name)
 
     fun allows(method: String, state: HydrationState): Boolean = when (state) {
-        HydrationState.HYDRATED -> method !in hydratingOnly && method !in companionHydrate
-        HydrationState.HYDRATING ->
-            method in alwaysAllowed || method in hydratingHandshake || method in hydratingOnly ||
+        HydrationState.HYDRATED -> method !in hydrateOnly && method !in companionHydrate
+        HydrationState.APP_READY ->
+            method in alwaysAllowed || method in appReadyHandshake || method in hydrateOnly ||
                 method in companionHydrate
-        HydrationState.DEHYDRATING -> method in alwaysAllowed
-        HydrationState.DEHYDRATED ->
-            method in alwaysAllowed || method in dehydrateRetry || method in companionHydrate
+        HydrationState.NOT_HYDRATED ->
+            method in alwaysAllowed || method in dehydrateRequest || method in companionHydrate
     }
 
     /** Whether the independent AIDL entries (log streams, task snapshots) may serve. */

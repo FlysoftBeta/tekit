@@ -1,6 +1,8 @@
 package app.tekit
 
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -29,15 +31,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.bridge.IDaemonService
 import app.tekit.client.DaemonAbsenceConfirmation
 import app.tekit.client.DaemonPresence
-import app.tekit.companion.CompanionActivation
 import app.tekit.companion.CompanionCommand
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
 import app.tekit.protocol.describe
 import app.tekit.ui.TekitTheme
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -94,11 +93,6 @@ class CompanionActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { observeDaemon() }
         }
-        lifecycleScope.launch {
-            CompanionActivation.copiedCommand.collect { command ->
-                state.update { it.copy(command = command) }
-            }
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -122,7 +116,6 @@ class CompanionActivity : ComponentActivity() {
             .distinctUntilChangedBy { it?.asBinder() }
             .collectLatest { daemon ->
                 statusPeer = null
-                if (daemon != null) CompanionActivation.copiedCommand.value = null
                 state.update {
                     it.copy(
                         presence = if (daemon == null) null else DaemonPresence.PRESENT,
@@ -131,6 +124,7 @@ class CompanionActivity : ComponentActivity() {
                         statusError = null,
                         busy = false,
                         error = if (daemon == null) it.error else null,
+                        command = if (daemon == null) it.command else null,
                     )
                 }
                 if (daemon == null) observePresence() else observeHydration(daemon)
@@ -176,13 +170,13 @@ class CompanionActivity : ComponentActivity() {
             if (DaemonRegistry.daemon()?.asBinder() != binder) return
             failedSince = null
             statusPeer = daemon
-            if (status.state != HydrationState.HYDRATING) {
+            if (status.state != HydrationState.APP_READY) {
                 intent.removeExtra(Endpoints.EXTRA_COMPANION_TOUCH_PROMPT)
             }
             state.update {
                 it.copy(
                     hydration = status.state,
-                    showTouchPrompt = it.showTouchPrompt && status.state == HydrationState.HYDRATING,
+                    showTouchPrompt = it.showTouchPrompt && status.state == HydrationState.APP_READY,
                     statusError = null,
                 )
             }
@@ -194,7 +188,7 @@ class CompanionActivity : ComponentActivity() {
         val daemon = statusPeer ?: return
         val binder = daemon.asBinder()
         if (DaemonRegistry.daemon()?.asBinder() != binder) return
-        if (state.value.busy || state.value.hydration != HydrationState.DEHYDRATED) return
+        if (state.value.busy || state.value.hydration != HydrationState.NOT_HYDRATED) return
         state.update { it.copy(busy = true, error = null) }
         lifecycleScope.launch {
             val error = try {
@@ -207,7 +201,7 @@ class CompanionActivity : ComponentActivity() {
             }
             if (DaemonRegistry.daemon()?.asBinder() != binder) return@launch
             state.update {
-                val hydration = it.hydration.takeUnless { current -> error == null && current == HydrationState.DEHYDRATED }
+                val hydration = it.hydration.takeUnless { current -> error == null && current == HydrationState.NOT_HYDRATED }
                 it.copy(busy = false, error = error, hydration = hydration)
             }
         }
@@ -224,28 +218,14 @@ class CompanionActivity : ComponentActivity() {
     }
 
     private fun launchEngineeringMode() {
-        val directory = getExternalFilesDir(null)
-        if (directory == null) {
-            state.update { it.copy(error = "无法取得外部文件目录。") }
-            return
-        }
-        val companionUserId = AppIdentity.currentUserId()
-        val token = UUID.randomUUID().toString().replace("-", "")
         val command = try {
-            CompanionActivation.writeStageTwo(this, directory)
-            val tokenFile = File(directory, CompanionCommand.TOKEN_FILE_NAME)
-            tokenFile.writeText(token)
-            tokenFile.setReadable(true, false)
-            val ready = File(directory, CompanionCommand.READY_FILE_NAME).absolutePath
-            val script = File(directory, CompanionCommand.SCRIPT_NAME)
-            script.writeText(CompanionCommand.stageOne(companionUserId, ready, token))
-            script.setReadable(true, false)
-            CompanionCommand.command(script.absolutePath)
+            CompanionCommand.command(applicationInfo.sourceDir)
         } catch (failure: RuntimeException) {
-            state.update { it.copy(error = "无法生成恢复脚本：${failure.describe()}") }
+            state.update { it.copy(error = "无法生成恢复命令：${failure.describe()}") }
             return
         }
-        CompanionActivation.copyCommand(this, command)
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, command))
         state.update { it.copy(command = command, error = null) }
         try {
             startActivity(
@@ -262,6 +242,7 @@ class CompanionActivity : ComponentActivity() {
         const val STATUS_POLL_MS = 1_000L
         const val STATUS_TIMEOUT_MS = 3_000L
         const val STATUS_ERROR_GRACE_MS = 3_000L
+        const val CLIP_LABEL = "tekit Companion"
     }
 }
 
@@ -280,9 +261,8 @@ private fun CompanionScreen(
             Text("tekit Companion", style = MaterialTheme.typography.headlineMedium)
             val headline = when {
                 state.hydration == HydrationState.HYDRATED -> "tekit 正在运行"
-                state.hydration == HydrationState.DEHYDRATED -> "tekit 已暂停"
-                state.hydration == HydrationState.HYDRATING -> "正在恢复…"
-                state.hydration == HydrationState.DEHYDRATING -> "正在暂停…"
+                state.hydration == HydrationState.NOT_HYDRATED -> "tekit 已暂停"
+                state.hydration == HydrationState.APP_READY -> "正在恢复…"
                 state.statusError != null -> "无法读取 tekit 状态，正在重试…"
                 state.attached -> "daemon 已连接，正在读取 tekit 状态…"
                 state.presence == DaemonPresence.PRESENT -> "daemon 正在运行，正在等待连接…"
@@ -292,7 +272,7 @@ private fun CompanionScreen(
             }
             Text(headline, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
-            if (state.hydration == HydrationState.DEHYDRATED) {
+            if (state.hydration == HydrationState.NOT_HYDRATED) {
                 Button(
                     onClick = onHydrate,
                     enabled = !state.busy,
@@ -301,7 +281,7 @@ private fun CompanionScreen(
                     Text(if (state.busy) "正在恢复…" else "恢复 tekit")
                 }
             }
-            if (state.showTouchPrompt && state.hydration == HydrationState.HYDRATING) {
+            if (state.showTouchPrompt && state.hydration == HydrationState.APP_READY) {
                 Text("请触摸屏幕")
             }
             if (state.presence == DaemonPresence.ABSENT) {
@@ -311,8 +291,8 @@ private fun CompanionScreen(
             }
             state.command?.takeIf { state.presence == DaemonPresence.ABSENT }?.let { command ->
                 Text(
-                    text = "已复制激活命令。请在工程模式的 Adb shell 中手动执行：\n$command\n" +
-                        "执行后会复制下一阶段命令并打开主用户的工程模式，在那里再次粘贴并执行即可。",
+                    text = "已复制激活命令。请在工程模式的 Adb shell 中粘贴并执行：\n$command\n" +
+                        "执行后会打开主用户的工程模式，请在那里的 Adb shell 中再次粘贴并执行同一条命令。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

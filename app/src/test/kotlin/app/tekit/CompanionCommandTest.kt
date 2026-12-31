@@ -1,57 +1,31 @@
-package app.tekit
+﻿package app.tekit
 
+import app.tekit.client.DaemonCommand
 import app.tekit.companion.CompanionCommand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CompanionCommandTest {
-    private val directory = "/storage/emulated/10/Android/data/app.tekit/files"
+    private val sourceDir = "/data/app/~~abc==/app.tekit-xyz==/base.apk"
 
     @Test
-    fun stageOneAsksCompanionForStageTwoThenOpensMainUsersEngineeringMode() {
-        val script = CompanionCommand.stageOne(10, "$directory/stage2.ready", "token123")
+    fun buildsOneCommandThatReplacesTheDaemonAndJumpsToTheMainUser() {
+        val command = CompanionCommand.command(sourceDir)
 
-        assertTrue(script.startsWith("#!/system/bin/sh\n"))
-        assertTrue(
-            script.contains(
-                "am broadcast --include-stopped-packages --user 10 " +
-                    "-n app.tekit/.companion.CompanionStageReceiver " +
-                    "-a app.tekit.companion.STAGE2 " +
-                    "--es app.tekit.companion.STAGE2_TOKEN token123",
-            ),
+        assertEquals(
+            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+                "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode",
+            command,
         )
-        assertTrue(script.contains("cat '$directory/stage2.ready' 2>/dev/null"))
-        assertTrue(script.contains("= \"token123\""))
-        assertTrue(script.indexOf("am broadcast") < script.indexOf("am start"))
-        assertTrue(
-            script.contains(
-                "am start --user 0 -n com.sprd.engineermode/com.sprd.engineermode.EngineerModeActivity",
-            ),
-        )
-        assertFalse(script.contains("DaemonMain"))
-    }
-
-    @Test
-    fun stageTwoStartsTheDaemonFromMainUsersEngineeringModeForTheCompanionUser() {
-        val script = CompanionCommand.stageTwo("/data/app/app.tekit/base.apk", 10)
-
-        assertTrue(script.startsWith("#!/system/bin/sh\n"))
-        assertTrue(script.contains("CLASSPATH='/data/app/app.tekit/base.apk'"))
-        assertTrue(script.contains("DaemonMain hydrate --companion-user 10 --replace"))
+        assertEquals(DaemonCommand.companion(sourceDir), command)
+        assertFalse(command.contains("/system/bin/sh"))
+        assertFalse(command.contains("hydrate"))
+        assertFalse(command.contains("companion-user"))
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun stageOneRejectsATokenThatIsNotAWord() {
-        CompanionCommand.stageOne(10, "$directory/stage2.ready", "two words")
-    }
-
-    @Test
-    fun commandPassesTheScriptPathToTheShell() {
-        assertEquals(
-            "/system/bin/sh $directory/companion.sh",
-            CompanionCommand.command("$directory/companion.sh"),
-        )
+    fun rejectsASourceDirectoryThatContainsWhitespace() {
+        CompanionCommand.command("/data/app/a b/base.apk")
     }
 }

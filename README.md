@@ -72,10 +72,12 @@ and failure report in [boot/README.md](boot/README.md).
 
 ## Companion recovery
 
-There is no host or adb hydrate entry and no launcher activity. A dehydrated tekit is recovered from
-the exported Companion Activity inside its Managed Profile. Companion connects to a running daemon, or opens the engineering mode
-for the user to run its generated script, and triggers the same daemon-owned hydrate job as the
-Action Key. The flow is in [docs/bootstrap.md](docs/bootstrap.md#companion-recovery).
+There is no host or adb hydrate entry and no launcher activity. A tekit with Main hidden is
+recovered from the exported Companion Activity inside its Managed Profile. Companion connects to a
+running daemon, or opens the engineering mode for the user to paste its generated `app_process`
+command in the managed profile and again in the main user, and triggers the same daemon-owned
+hydrate conversion as the Action Key. The flow is in
+[docs/bootstrap.md](docs/bootstrap.md#companion-recovery).
 
 ## Versions
 

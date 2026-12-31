@@ -59,13 +59,18 @@ data class DaemonStatus(
     val lastError: String?,
 )
 
-/** The daemon's reversible lifecycle state; independent of [DaemonState]. */
+/**
+ * The daemon's hydration state; independent of [DaemonState].
+ *
+ * `HYDRATED` is what the App declares in its attach reply. `APP_READY` means the App is visible
+ * but has not confirmed hydration yet: it declares itself not hydrated, or the App cannot be
+ * reached yet. `NOT_HYDRATED` means Main is hidden.
+ */
 @Serializable
 enum class HydrationState {
     HYDRATED,
-    HYDRATING,
-    DEHYDRATED,
-    DEHYDRATING,
+    APP_READY,
+    NOT_HYDRATED,
 }
 
 /** The App's own role: one APK installed as Main or in its managed Companion profile. */

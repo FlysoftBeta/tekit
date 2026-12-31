@@ -14,7 +14,8 @@ import app.tekit.protocol.AppRole
  * [usageStatsManager] are the system services the daemon may use: its vendor domain cannot look
  * them up, so the App passes the binders through the bridge reply. [appUid] is likewise the reply
  * value, not a package-name lookup. [sourceDir] is the installed APK and [processSourceDir] the one the
- * App process was started from, or null when its build does not report it.
+ * App process was started from, or null when its build does not report it. [notHydrated] is Main's
+ * persisted hydration declaration from its attach reply; Companion always reports false.
  */
 internal data class AppSession(
     val role: AppRole,
@@ -33,4 +34,5 @@ internal data class AppSession(
     val windowManager: IWindowManager,
     val activityTaskManager: IActivityTaskManager?,
     val usageStatsManager: IUsageStatsManager,
+    val notHydrated: Boolean,
 )

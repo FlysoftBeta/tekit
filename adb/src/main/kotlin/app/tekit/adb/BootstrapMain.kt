@@ -209,9 +209,9 @@ private object Bootstrap {
     }
 
     /**
-     * The App writes `/sdcard/tekit/daemon.sh` as its own uid, and the fresh install leaves the
+     * The App writes `/sdcard/tekit/logbuffer` as its own uid, and the fresh install leaves the
      * storage permissions ungranted. A refused grant fails the bootstrap: without it the App cannot
-     * write the daemon command.
+     * write its log buffer.
      */
     private fun grantStoragePermissions() {
         ShellPermissions.grantStorage()

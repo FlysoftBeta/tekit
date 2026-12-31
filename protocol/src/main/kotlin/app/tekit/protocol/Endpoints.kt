@@ -41,15 +41,13 @@ object Endpoints {
     const val BRIDGE_REPLY_ROLE = "role"
     const val BRIDGE_REPLY_USER_ID = "userId"
     const val BRIDGE_REPLY_DOCK_CLOSED = "dockClosed"
+    /** Main's attach reply: the App's persisted `notHydrated`. The App is the hydration holder. */
+    const val BRIDGE_REPLY_NOT_HYDRATED = "notHydrated"
     const val INSTANCE_LOCK_NAME = "app.tekit.daemon"
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"
     const val COMPANION_PROFILE_NAME = "tekit companion"
     const val EXTRA_COMPANION_TOUCH_PROMPT = "app.tekit.companion.TOUCH_PROMPT"
-    /** Companion activation stage two: the managed engineering mode asks Companion for the next command. */
-    const val COMPANION_STAGE2_ACTION = "app.tekit.companion.STAGE2"
-    const val COMPANION_STAGE2_RECEIVER = "app.tekit/.companion.CompanionStageReceiver"
-    const val EXTRA_COMPANION_STAGE2_TOKEN = "app.tekit.companion.STAGE2_TOKEN"
     const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"

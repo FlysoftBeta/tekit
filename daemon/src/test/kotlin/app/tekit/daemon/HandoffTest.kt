@@ -65,16 +65,9 @@ class HandoffTest {
     }
 
     @Test
-    fun explicitReplaceAlwaysTakesOver() {
-        for (mode in StartMode.entries) {
-            assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(mode, replace = true))
-        }
-    }
-
-    @Test
-    fun withoutReplaceAnActivationOnlyReattachesAndHydrateForwards() {
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, replace = false))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.DAEMON, replace = false))
-        assertEquals(HeldLockAction.HYDRATE_HOLDER, heldLockAction(StartMode.HYDRATE, replace = false))
+    fun explicitReplaceAlwaysTakesOverAndWithoutItTheHolderStays() {
+        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(replace = true))
+        assertEquals(HeldLockAction.REATTACH, heldLockAction(replace = false))
+        assertEquals(2, HeldLockAction.entries.size)
     }
 }

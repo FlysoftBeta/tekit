@@ -12,8 +12,8 @@ internal enum class ActionKeyGesture {
             TOGGLE_HYDRATION -> ActionKeyAction.DEHYDRATE
             TEARDOWN -> ActionKeyAction.TEARDOWN
         }
-        HydrationState.DEHYDRATED -> ActionKeyAction.HYDRATE.takeIf { this == TOGGLE_HYDRATION }
-        HydrationState.HYDRATING, HydrationState.DEHYDRATING -> null
+        HydrationState.NOT_HYDRATED -> ActionKeyAction.HYDRATE.takeIf { this == TOGGLE_HYDRATION }
+        HydrationState.APP_READY -> null
     }
 }
 

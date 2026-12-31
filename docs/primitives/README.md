@@ -11,13 +11,13 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 
 | primitive 里的角色 | tekit 实现 |
 | --- | --- |
-| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot` / `daemon`） |
+| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（选项 `--replace`、`--jump-engineermode`） |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
 | App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
-正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
-`sprd_engineermode_app` 域），不属于 tekit。
+正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（`sprd_engineermode_app`
+域，uid 随用户为 1000 或 101000），不属于 tekit。
 
 provider 的 calling package / attribution 随调用者变化：
 
@@ -27,8 +27,9 @@ provider 的 calling package / attribution 随调用者变化：
 
 设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
 uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
-`row-check.log` 和 `row.status`；App 写 `daemon.sh`（并持有 `logbuffer`）。`/data/local/tmp`
-只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
+`row-check.log` 和 `row.status`；App 持有 `logbuffer`。daemon 的启动命令由页面把
+`app_process` 命令行按 argv 直接提交，不写脚本文件。`/data/local/tmp` 只放 bootstrap 推送的 APK
+和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
 

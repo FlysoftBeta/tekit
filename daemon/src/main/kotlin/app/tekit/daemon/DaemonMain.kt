@@ -1,19 +1,27 @@
 package app.tekit.daemon
 
+import android.app.IActivityManager
+import android.content.ComponentName
+import android.content.Intent
 import android.os.Looper
+import android.os.Process
+import android.os.ServiceManager
 import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import java.lang.reflect.InvocationTargetException
 import kotlin.system.exitProcess
 
 /**
- * The `app_process` entrypoint. `boot` is App activation or the installer replacement, `daemon` is
- * the self-update/restart replacement, and `hydrate --companion-user <id>` is Companion's manual
- * recovery entry. `--replace` alone makes a new process take the instance from a live holder; the
- * other starts reattach or forward hydrate. The class name is wire-visible because the App's
- * activation command starts `app.tekit.daemon.DaemonMain`.
+ * The `app_process` entrypoint. Every start probes the hydration state; there is no startup mode.
+ * `--replace` makes a new process in user 0 take the instance from a live holder.
+ *
+ * The process runs as the system uid (app id 1000) in user 0. In another user, with
+ * `--jump-engineermode`, it opens the engineering mode in user 0 and exits; the jump never takes
+ * the instance lock or creates a runtime. Any other uid is refused. The class name is wire-visible
+ * because the App's activation command starts `app.tekit.daemon.DaemonMain`.
  */
 object DaemonMain {
     @JvmStatic
@@ -22,6 +30,21 @@ object DaemonMain {
         val entry = parseEntry(args)
         if (entry == null) {
             exitProcess(1)
+        }
+        when (launchDecision(Process.myUid(), entry.jumpEngineerMode)) {
+            LaunchDecision.RUN -> Unit
+            LaunchDecision.JUMP -> {
+                if (!jumpToEngineerMode()) exitProcess(1)
+                exitProcess(0)
+            }
+            LaunchDecision.REFUSE -> {
+                Log.e(
+                    TAG,
+                    "tekit-daemon must run as uid 1000 in user ${Endpoints.USER_ID}; " +
+                        "uid ${Process.myUid()} is refused",
+                )
+                exitProcess(1)
+            }
         }
         try {
             Os.setsid()
@@ -34,7 +57,7 @@ object DaemonMain {
         setProcessName(Endpoints.DAEMON_NICE_NAME)
         val runtime = DaemonRuntime()
         try {
-            if (!runtime.start(entry.mode, entry.companionUserId, entry.replace)) {
+            if (!runtime.start(entry.replace)) {
                 exitProcess(0)
             }
         } catch (failure: Throwable) {
@@ -45,47 +68,61 @@ object DaemonMain {
     }
 
     private data class Entry(
-        val mode: StartMode,
-        val companionUserId: Int? = null,
         val replace: Boolean = false,
+        val jumpEngineerMode: Boolean = false,
     )
 
     private fun parseEntry(args: Array<String>): Entry? {
-        val mode = when (val entrypoint = args.firstOrNull()) {
-            null, "daemon" -> StartMode.DAEMON
-            "boot" -> StartMode.BOOT
-            "hydrate" -> StartMode.HYDRATE
-            else -> {
-                Log.e(TAG, "unknown tekit-daemon entrypoint: $entrypoint")
-                return null
-            }
-        }
-        var companionUserId: Int? = null
         var replace = false
-        var index = 1
-        while (index < args.size) {
-            when (val option = args[index]) {
+        var jumpEngineerMode = false
+        for (option in args) {
+            when (option) {
                 "--replace" -> replace = true
-                "--companion-user" -> {
-                    companionUserId = args.getOrNull(index + 1)?.toIntOrNull()?.takeIf { it > 0 }
-                    if (companionUserId == null) {
-                        Log.e(TAG, "$option requires a positive user id")
-                        return null
-                    }
-                    index += 1
-                }
+                "--jump-engineermode" -> jumpEngineerMode = true
                 else -> {
                     Log.e(TAG, "unknown tekit-daemon option: $option")
                     return null
                 }
             }
-            index += 1
         }
-        if (mode == StartMode.HYDRATE && companionUserId == null) {
-            Log.e(TAG, "hydrate requires --companion-user <id>")
-            return null
+        return Entry(replace, jumpEngineerMode)
+    }
+
+    private fun jumpToEngineerMode(): Boolean = try {
+        val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+            ?: error("the activity manager is unavailable")
+        val start = IActivityManager::class.java.methods.single {
+            it.name == "startActivityAsUser" && it.parameterTypes.size == 11
         }
-        return Entry(mode, companionUserId.takeIf { mode == StartMode.HYDRATE }, replace)
+        val intent = Intent()
+            .setComponent(ComponentName(Endpoints.ENGINEER_MODE_PACKAGE, Endpoints.ENGINEER_MODE_ACTIVITY))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val result = try {
+            start.invoke(
+                am,
+                null,
+                "android",
+                intent,
+                null,
+                null,
+                null,
+                0,
+                0,
+                null,
+                null,
+                Endpoints.USER_ID,
+            ) as Int
+        } catch (failure: InvocationTargetException) {
+            throw failure.targetException
+        }
+        if (result < 0) {
+            error("startActivityAsUser returned $result for ${Endpoints.ENGINEER_MODE_ACTIVITY}")
+        }
+        Log.i(TAG, "opened ${Endpoints.ENGINEER_MODE_ACTIVITY} in user ${Endpoints.USER_ID}")
+        true
+    } catch (failure: Throwable) {
+        Log.e(TAG, "could not open the engineering mode: ${failure.describe()}", failure)
+        false
     }
 
     private fun setProcessName(name: String) {
@@ -102,3 +139,24 @@ object DaemonMain {
 
     private const val TAG = "tekit-daemon"
 }
+
+/** What a starting `DaemonMain` does for the uid it runs as. */
+internal enum class LaunchDecision {
+    /** System uid in user 0: take or attach to the daemon instance. */
+    RUN,
+
+    /** System uid in another user with `--jump-engineermode`: open engineering mode in user 0. */
+    JUMP,
+
+    /** Any other uid: refuse to run. */
+    REFUSE,
+}
+
+internal fun launchDecision(uid: Int, jumpEngineerMode: Boolean): LaunchDecision {
+    if (uid < 0 || uid % UID_PER_USER_RANGE != SYSTEM_APP_ID) return LaunchDecision.REFUSE
+    if (uid / UID_PER_USER_RANGE == Endpoints.USER_ID) return LaunchDecision.RUN
+    return if (jumpEngineerMode) LaunchDecision.JUMP else LaunchDecision.REFUSE
+}
+
+private const val UID_PER_USER_RANGE = 100_000
+private const val SYSTEM_APP_ID = 1000

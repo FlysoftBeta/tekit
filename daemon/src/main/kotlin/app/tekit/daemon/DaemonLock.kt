@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
  *
  * - a peer that only connects is probing whether the daemon runs and gets no reply;
  * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
- * - a single [HYDRATE_REQUEST] byte asks the daemon to run its hydrate entry;
+ * - a single [HYDRATE_REQUEST] byte asks the daemon to start a hydrate conversion;
  * - a single [YIELD_REQUEST] byte asks it to yield; only callers with the system app ID may send it;
  *
  * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
@@ -268,10 +268,10 @@ internal sealed interface LockAcquisition {
 
 /** The holder's one-byte answer to a hydrate request. */
 internal enum class HydrateAck(val code: Int) {
-    /** A hydrate job is scheduled or pending. */
+    /** A hydrate conversion is scheduled. */
     SCHEDULED(0x01),
 
-    /** The daemon is already hydrated or already hydrating. */
+    /** The daemon is already hydrated, ready, or converting. */
     ALREADY(0x02),
 
     /** The daemon cannot accept the request (stopping or no callback). */

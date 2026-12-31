@@ -134,7 +134,7 @@ class ProductRuntime(
         val displayRecovery: DisplayRecovery? = null,
         /** Whether the persisted state has been loaded and published. */
         val stateLoaded: Boolean = false,
-        /** The daemon's read-only hydration state while the App is in the dehydration flow. */
+        /** The daemon's read-only hydration state observed while the App reports itself not hydrated. */
         val hydration: HydrationStatus? = null,
         val hydrationError: String? = null,
     )
@@ -168,8 +168,8 @@ class ProductRuntime(
     /** The hello/status pair of one handshake. */
     private data class HandshakeReply(val hello: HelloResult, val status: DaemonStatus)
 
-    /** An unresolved request, with no peer identity when the intent was read from disk. */
-    private class UnconfirmedDehydrate(val daemon: IDaemonService?)
+    /** A dehydrate request sent to [daemon] whose receipt is unknown. */
+    private class UnconfirmedDehydrate(val daemon: IDaemonService)
 
     /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
@@ -259,8 +259,8 @@ class ProductRuntime(
     private var hydrateCompletionPeer: IDaemonService? = null
 
     /**
-     * Allows a stable HYDRATED observation to settle a suspension intent whose dehydrate receipt
-     * is unknown after a failed call or an App restart.
+     * The dehydrate request whose receipt is unknown after a failed call. A stable HYDRATED
+     * observation from the same daemon settles it.
      */
     @Volatile
     private var unconfirmedDehydrate: UnconfirmedDehydrate? = null
@@ -378,7 +378,6 @@ class ProductRuntime(
                 loadError = "读取 app-state.json 失败：${failure.describe()}"
                 AppState()
             }
-            unconfirmedDehydrate = if (loaded.notHydrated) UnconfirmedDehydrate(daemon = null) else null
             try {
                 synchronized(publishLock) {
                     snapshot = Snapshot(
@@ -412,6 +411,25 @@ class ProductRuntime(
                 waitForLogStorage()
             }
         }
+    }
+
+    /**
+     * Blocks up to [timeoutMs] for the first state load to finish and returns whether it did.
+     *
+     * The persisted state loads asynchronously, so a reader that must act on a persisted field
+     * (the Main bridge's attach reply carries `notHydrated`) waits through this instead of reading
+     * the empty default snapshot. Returns immediately once [stateLoaded] is true.
+     */
+    fun awaitStateLoaded(timeoutMs: Long): Boolean {
+        if (stateLoaded) return true
+        if (timeoutMs <= 0L) return false
+        try {
+            runBlocking { withTimeoutOrNull(timeoutMs) { initialStateLoaded.await() } }
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        return stateLoaded
     }
 
     /**
@@ -1277,20 +1295,16 @@ class ProductRuntime(
                     reportError("有进行中的操作，无法暂停 tekit")
                     return@launch
                 }
-                // The suspension needs a daemon that knows the hydration lifecycle. Check that
-                // before persisting the flag, because an older daemon would leave the App blocked
-                // with no RPC that can end the state.
+                // `system.dehydrate` is only accepted while the daemon reports HYDRATED. Check
+                // that before persisting the flag, because a daemon that cannot dehydrate would
+                // leave the App blocked with no RPC that can end the state.
                 val daemon = expectedDaemon ?: DaemonRegistry.daemon()
                 if (daemon == null) {
                     reportError("daemon 当前无法开始暂停，请稍后重试")
                     return@launch
                 }
                 val capability = readHydrationStatus(daemon)
-                if (capability == null ||
-                    capability.state == HydrationState.HYDRATING ||
-                    capability.state == HydrationState.DEHYDRATING ||
-                    (expectedDaemon != null && capability.state != HydrationState.HYDRATED)
-                ) {
+                if (capability?.state != HydrationState.HYDRATED) {
                     reportError("daemon 当前无法开始暂停，请稍后重试")
                     return@launch
                 }
@@ -1418,7 +1432,7 @@ class ProductRuntime(
                 publish { it.copy(hydration = status) }
             }
             when (status.state) {
-                HydrationState.HYDRATING -> {
+                HydrationState.APP_READY -> {
                     hydratedSince = null
                     if (recoverHydration(daemon)) return
                     awaitHydrationWake(HYDRATION_RETRY_MS)
@@ -1429,7 +1443,7 @@ class ProductRuntime(
                         hydratedSince = null
                         if (clearNotHydratedAndResume(daemon)) return
                     } else if (unresolved != null &&
-                        (unresolved.daemon == null || unresolved.daemon.asBinder() == daemon.asBinder())
+                        unresolved.daemon.asBinder() == daemon.asBinder()
                     ) {
                         // A queued request can leave the daemon HYDRATED until it takes the gate.
                         val now = SystemClock.elapsedRealtime()
@@ -1440,10 +1454,10 @@ class ProductRuntime(
                     }
                     awaitHydrationWake(HYDRATION_POLL_MS)
                 }
-                HydrationState.DEHYDRATED, HydrationState.DEHYDRATING -> {
+                HydrationState.NOT_HYDRATED -> {
                     hydratedSince = null
                     hydrateCompletionPeer = null
-                    if (status.state == HydrationState.DEHYDRATED) unconfirmedDehydrate = null
+                    unconfirmedDehydrate = null
                     awaitHydrationWake(HYDRATION_POLL_MS)
                 }
             }
@@ -1775,10 +1789,10 @@ class ProductRuntime(
     }
 
     /**
-     * The ordinary App can attach to a daemon that Companion recovery started in `HYDRATING`. Its normal
-     * handshake calls are allowed in that state, so the App finishes the transition here without
-     * `hydrateApps`: its packages were never hidden by this path. Returns a message when the daemon
-     * is not safely usable, so the caller keeps the UI out of the fully connected state and retries.
+     * The App's attach reply already carries its hydration declaration, so the normal handshake
+     * only waits for the daemon to reflect it. Returns a retriable message while the daemon
+     * reports APP_READY, and "tekit 已暂停" while it reports NOT_HYDRATED, so the caller keeps
+     * the UI out of the fully connected state and retries. Null means the daemon is HYDRATED.
      */
     private suspend fun ensureHydrationComplete(daemon: IDaemonService): String? {
         if (!isCurrentAndNormal(daemon)) return null
@@ -1792,19 +1806,8 @@ class ProductRuntime(
         }
         return when (hydration.state) {
             HydrationState.HYDRATED -> null
-            HydrationState.HYDRATING -> {
-                if (!isCurrentAndNormal(daemon)) return null
-                try {
-                    daemonClient.call(Methods.SystemHydrateComplete, Unit)
-                    null
-                } catch (failure: RpcException) {
-                    "恢复 tekit 失败：${failure.describe()}"
-                } catch (failure: RuntimeException) {
-                    "恢复 tekit 失败：${failure.describe()}"
-                }
-            }
-            HydrationState.DEHYDRATING -> "tekit 正在暂停"
-            HydrationState.DEHYDRATED -> "tekit 已暂停"
+            HydrationState.APP_READY -> "等待 daemon 完成复水"
+            HydrationState.NOT_HYDRATED -> "tekit 已暂停"
         }
     }
 
@@ -2112,7 +2115,7 @@ class ProductRuntime(
 private fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
 
-/** Daemons with the two-step handshake reject unknown methods at their HYDRATING gate. */
+/** A daemon that rejects `system.hydrateApply` at its hydration gate accepts the two-step handshake. */
 internal fun RpcException.canUseLegacyHydrateHandshake(): Boolean =
     code == ErrorCode.UNKNOWN_METHOD ||
         (code == ErrorCode.UNAVAILABLE &&

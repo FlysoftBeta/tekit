@@ -60,11 +60,10 @@ class ActionKeyDispatcherTest {
         )
         assertEquals(
             listOf(null, ActionKeyAction.HYDRATE, null),
-            gestures.map { it.actionIn(HydrationState.DEHYDRATED) },
+            gestures.map { it.actionIn(HydrationState.NOT_HYDRATED) },
         )
         for (gesture in gestures) {
-            assertNull(gesture.actionIn(HydrationState.HYDRATING))
-            assertNull(gesture.actionIn(HydrationState.DEHYDRATING))
+            assertNull(gesture.actionIn(HydrationState.APP_READY))
         }
     }
 

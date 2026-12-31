@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
-import app.tekit.daemon.dehydrate.DehydrateHandlers
 import app.tekit.daemon.system.NetworkKillLoop
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
@@ -14,6 +13,8 @@ import app.tekit.protocol.HydrationState
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -24,32 +25,86 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * The single owner of the daemon's hydration state.
  *
- * A normal daemon starts `HYDRATED`; `system.dehydrate` moves it
- * through `DEHYDRATING` to `DEHYDRATED`, and a hydrate request moves it to `HYDRATING`. The App's
- * `system.hydrateComplete` moves it back to `HYDRATED`. Requests are serialized by [guard] so only
- * one hydrate job runs; a request during dehydrate waits for cleanup to finish.
+ * Main's attach reply decides: `notHydrated=false` is `HYDRATED`, `notHydrated=true` is
+ * `APP_READY`. Before Main attaches, Companion's probe of Main's visibility decides:
+ * hidden is `NOT_HYDRATED`, visible is `APP_READY`. Until either answer arrives the daemon is
+ * probing internally; it reports `APP_READY` provisionally and both answers may replace it. Main's
+ * declaration wins over Companion probes once it has arrived.
+ *
+ * A hydrate request converts `NOT_HYDRATED` to `APP_READY`: under the exclusive gate it restores
+ * tekit's registration, unhides Main and reconciles the VPN gates, then publishes `APP_READY` and
+ * asks the bridge to attach Main again. The App's `system.hydrateComplete` (or `system.hydrateApply`)
+ * moves `APP_READY` to `HYDRATED`. `system.dehydrate` starts from `HYDRATED`: its cleanup runs
+ * with the state at `APP_READY`, and finishes in `NOT_HYDRATED` when Main was hidden, otherwise
+ * `APP_READY`.
  */
 internal class Hydration(private val runtime: DaemonRuntime) {
     private val guard = Any()
 
+    private enum class Phase {
+        PROBING,
+        HYDRATED,
+        APP_READY,
+        NOT_HYDRATED,
+    }
+
     @Volatile
-    var state: HydrationState = HydrationState.HYDRATED
-        private set
+    private var phase = Phase.PROBING
+
+    /** The state other components see; an unresolved probe is reported as `APP_READY`. */
+    val state: HydrationState
+        get() = when (val current = phase) {
+            Phase.HYDRATED -> HydrationState.HYDRATED
+            Phase.NOT_HYDRATED -> HydrationState.NOT_HYDRATED
+            Phase.PROBING, Phase.APP_READY -> HydrationState.APP_READY
+        }
 
     @Volatile
     var lastError: String? = null
         private set
 
+    private var mainDeclared = false
     private var pendingHydrate = false
+    private var dehydrating = false
     private var job: Job? = null
     private var closed = false
-    private var companionEntryPending = false
-    @Volatile
-    private var mainAttachedDuringHydration = false
 
-    /** Records the attachment before Main can write its owned rows through the bridge. */
-    fun onMainAttaching() = synchronized(guard) {
-        if (state == HydrationState.HYDRATING) mainAttachedDuringHydration = true
+    /** Applies Main's attach reply; the App holds the authoritative hydration state. */
+    fun onMainAttached(notHydrated: Boolean) {
+        synchronized(guard) {
+            if (closed) return
+            mainDeclared = true
+            // Dehydrate cleanup owns the state until finishDehydrate reports Main's visibility.
+            if (dehydrating) return
+            pendingHydrate = false
+            if (notHydrated) {
+                phase = Phase.APP_READY
+            } else {
+                phase = Phase.HYDRATED
+                job?.cancel()
+                job = null
+            }
+        }
+    }
+
+    /**
+     * Applies Companion's probe of Main's visibility. Main's declaration wins once it has arrived,
+     * and a running conversion owns the transition until it finishes.
+     */
+    fun onCompanionAttached(mainHidden: Boolean) {
+        synchronized(guard) {
+            if (closed || mainDeclared || dehydrating || job?.isActive == true) return
+            if (mainHidden) {
+                phase = Phase.NOT_HYDRATED
+                if (pendingHydrate) {
+                    pendingHydrate = false
+                    startJobLocked()
+                }
+            } else {
+                phase = Phase.APP_READY
+                pendingHydrate = false
+            }
+        }
     }
 
     /** Records a request from the daemon instance lock and schedules work. */
@@ -66,100 +121,74 @@ internal class Hydration(private val runtime: DaemonRuntime) {
 
     fun requestHydrateFromActionKey() {
         val ack = synchronized(guard) {
-            if (closed || runtime.lifecycle.state != DaemonState.SERVING || state != HydrationState.DEHYDRATED) return
+            if (closed || runtime.lifecycle.state != DaemonState.SERVING ||
+                phase != Phase.NOT_HYDRATED
+            ) {
+                return
+            }
             scheduleHydrateLocked()
         }
         if (ack == HydrateAck.SCHEDULED) runtime.toast.show("复水")
     }
 
     /**
-     * Schedules the same hydrate job from a handler that already holds the lifecycle's exclusive
-     * gate. The job itself waits for that gate after this handler returns; the public request's
-     * `SERVING` precondition must not be applied to the already-exclusive caller.
+     * Schedules hydration from a handler that already holds the lifecycle's exclusive gate. The
+     * job itself waits for that gate after this handler returns; the public request's `SERVING`
+     * precondition must not be applied to the already-exclusive caller.
      */
-    fun requestHydrateFromExclusive(onlyDehydrated: Boolean = true): HydrateAck = synchronized(guard) {
-        if (closed || (onlyDehydrated && state != HydrationState.DEHYDRATED)) {
-            return HydrateAck.UNAVAILABLE
-        }
+    fun requestHydrateFromExclusive(): HydrateAck = synchronized(guard) {
+        if (closed) return HydrateAck.UNAVAILABLE
         scheduleHydrateLocked()
     }
 
-    private fun scheduleHydrateLocked(): HydrateAck =
-        when (state) {
-            HydrationState.HYDRATED -> HydrateAck.ALREADY
-            HydrationState.HYDRATING -> {
-                if (runtime.session == null && job?.isActive != true) {
-                    // Retry registration and visibility if Main has yet to attach.
-                    startJobLocked()
-                    HydrateAck.SCHEDULED
-                } else {
-                    HydrateAck.ALREADY
-                }
-            }
-            HydrationState.DEHYDRATING -> {
-                pendingHydrate = true
-                HydrateAck.SCHEDULED
-            }
-            HydrationState.DEHYDRATED -> {
-                state = HydrationState.HYDRATING
+    private fun scheduleHydrateLocked(): HydrateAck = when (phase) {
+        Phase.HYDRATED -> HydrateAck.ALREADY
+        Phase.NOT_HYDRATED ->
+            if (job?.isActive == true) {
+                HydrateAck.ALREADY
+            } else {
                 startJobLocked()
                 HydrateAck.SCHEDULED
             }
+        Phase.PROBING -> {
+            // The probe has not decided whether a conversion is needed; keep the request until it does.
+            pendingHydrate = true
+            HydrateAck.ALREADY
         }
-
-    /** A manual `DaemonMain hydrate` process waits for Companion to supply its AppSession. */
-    fun awaitCompanionHydration() {
-        synchronized(guard) {
-            if (closed) return
-            companionEntryPending = true
-        }
-    }
-
-    /** A cold daemon classifies the actual Main visibility when Companion first attaches. */
-    fun reconcileCompanionEntry(mainHidden: Boolean?) {
-        synchronized(guard) {
-            if (closed || !companionEntryPending) return
-            companionEntryPending = false
-            if (state == HydrationState.HYDRATED) {
-                state = if (mainHidden == false) HydrationState.HYDRATED else HydrationState.DEHYDRATED
-            }
+        Phase.APP_READY -> {
+            if (dehydrating) pendingHydrate = true
+            HydrateAck.ALREADY
         }
     }
 
-    /** Returns false when dehydrate is not allowed from the current state. */
-    fun beginDehydrate(onlyHydrated: Boolean = false): Boolean = synchronized(guard) {
+    /** Returns false unless the daemon is HYDRATED and no hydrate conversion is running. */
+    fun beginDehydrate(): Boolean = synchronized(guard) {
         if (closed || runtime.lifecycle.state == DaemonState.STOPPING) {
             return false
         }
-        if (onlyHydrated && state != HydrationState.HYDRATED) return false
-        when (state) {
-            HydrationState.HYDRATED, HydrationState.DEHYDRATED -> {
-                state = HydrationState.DEHYDRATING
-                true
-            }
-            HydrationState.HYDRATING, HydrationState.DEHYDRATING -> false
-        }
+        if (phase != Phase.HYDRATED || job?.isActive == true) return false
+        dehydrating = true
+        phase = Phase.APP_READY
+        true
     }
 
-    /** Always ends in `DEHYDRATED`; a hydrate requested during cleanup starts next. */
-    fun finishDehydrate() {
+    /** Ends dehydrate cleanup in the state that matches Main's visibility. */
+    fun finishDehydrate(mainHidden: Boolean) {
         synchronized(guard) {
             if (closed) return
-            if (pendingHydrate) {
-                pendingHydrate = false
-                state = HydrationState.HYDRATING
-                startJobLocked()
-            } else {
-                state = HydrationState.DEHYDRATED
-            }
+            dehydrating = false
+            phase = if (mainHidden) Phase.NOT_HYDRATED else Phase.APP_READY
+            val pending = pendingHydrate
+            pendingHydrate = false
+            if (pending && mainHidden) startJobLocked()
         }
     }
 
-    /** Transitions `HYDRATING` to `HYDRATED` after the App pushed its policy. */
+    /** Transitions `APP_READY` to `HYDRATED` after the App pushed its policy. */
     fun complete(): Boolean = synchronized(guard) {
-        if (closed || state != HydrationState.HYDRATING) return false
+        if (closed || phase != Phase.APP_READY || dehydrating) return false
         if (runtime.lifecycle.state == DaemonState.STOPPING) return false
-        state = HydrationState.HYDRATED
+        phase = Phase.HYDRATED
         job?.cancel()
         job = null
         true
@@ -170,7 +199,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val running = synchronized(guard) {
             closed = true
             pendingHydrate = false
-            companionEntryPending = false
             val current = job
             job = null
             current
@@ -181,47 +209,58 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private fun startJobLocked() {
         if (job?.isActive == true) return
         lastError = null
-        mainAttachedDuringHydration = runtime.session != null
-        job = runtime.scope.launch { runHydrate() }
+        val launched = runtime.scope.launch(start = CoroutineStart.LAZY) { runHydrate() }
+        job = launched
+        launched.invokeOnCompletion {
+            synchronized(guard) { if (job === launched) job = null }
+        }
+        launched.start()
     }
 
     private suspend fun runHydrate() {
         val gate = try {
             runtime.lifecycle.exclusive(HYDRATE_OPERATION, HYDRATE_EXCLUSIVE_TIMEOUT_MS)
         } catch (failure: RpcException) {
-            failed("could not start hydrate: ${failure.describe()}")
+            recordFailure("could not start hydrate: ${failure.describe()}")
             return
         }
-        var aborted = false
-        val restoreFailure = try {
+        var failure: String? = null
+        var ready = false
+        try {
             // The App may have completed hydration while this job waited for the gate, and a stop
             // may own the instance now.
-            if (closing() || state != HydrationState.HYDRATING) {
-                aborted = true
-                null
+            if (closing() || phase != Phase.NOT_HYDRATED) return
+            failure = if (runtime.hydrationPackages() == null) {
+                "there is no retained package service binder to hydrate tekit"
             } else {
-                val hasBinder = runtime.hydrationPackages() != null
-                when {
-                    hasBinder -> restoreTekit()
-                    else -> "there is no retained package service binder to hydrate tekit"
+                restoreTekit()
+            }
+            if (failure == null) {
+                synchronized(guard) {
+                    if (!closed) {
+                        if (phase == Phase.NOT_HYDRATED) phase = Phase.APP_READY
+                        ready = phase == Phase.APP_READY
+                    }
                 }
             }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            failure = "could not hydrate tekit: ${error.describe()}"
         } finally {
             gate.close()
         }
-        if (aborted) return
+        val restoreFailure = failure
         if (restoreFailure != null) {
-            failed(restoreFailure)
+            recordFailure(restoreFailure)
             return
         }
-        if (closing() || state != HydrationState.HYDRATING) return
+        if (!ready || closing()) return
         runtime.bridge.reattach()
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P && waitingForMain()) {
             val launchAccepted = retryMainLaunch(launchAlreadyAccepted = false, promptOnFirstFailure = true)
             if (waitingForMain() && openCompanionTouchPrompt()) {
                 retryMainLaunch(launchAccepted)
             }
-            if (waitingForMain()) rollbackLaunchTimeout()
         }
     }
 
@@ -260,40 +299,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     private fun waitingForMain(): Boolean =
-        !closing() && state == HydrationState.HYDRATING &&
-            !mainAttachedDuringHydration && runtime.session == null
-
-    private fun rollbackLaunchTimeout() {
-        try {
-            val gate = runtime.lifecycle.exclusive("hydrate rollback", HYDRATE_EXCLUSIVE_TIMEOUT_MS)
-            try {
-                synchronized(guard) {
-                    if (!waitingForMain()) return
-                    state = HydrationState.DEHYDRATING
-                }
-                val launchError = lastError
-                recordFailure("Main did not attach within the launch window" +
-                    if (launchError == null) "" else ": $launchError")
-                val packages = runtime.hydrationPackages() ?: error("the package service is unavailable")
-                val report = LifecycleReport()
-                val mainHidden = DehydrateHandlers(runtime).rollbackBeforeMainAttach(packages, report)
-                check(mainHidden && report.succeeded) {
-                    report.failures.joinToString { it.error.message }.ifBlank { "Main is not hidden" }
-                }
-                synchronized(guard) {
-                    job = null
-                    finishDehydrate()
-                }
-            } finally {
-                gate.close()
-            }
-        } catch (failure: Exception) {
-            if (closing()) return
-            recordFailure("could not roll back hydration: ${failure.describe()}")
-            runtime.scheduleShutdown()
-            return
-        }
-    }
+        !closing() && phase == Phase.APP_READY && runtime.session == null
 
     private fun openCompanionTouchPrompt(): Boolean {
         if (!waitingForMain()) return false
@@ -390,17 +396,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         lastError = message
         runtime.recordError("hydrate: $message")
         Log.e(TAG, message)
-    }
-
-    private fun failed(message: String) {
-        recordFailure(message)
-        synchronized(guard) {
-            if (!closed && state == HydrationState.HYDRATING) {
-                state = HydrationState.DEHYDRATED
-                // Let a retry start a new job while this one is unwinding.
-                job = null
-            }
-        }
     }
 
     private companion object {

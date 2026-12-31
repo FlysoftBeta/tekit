@@ -27,15 +27,7 @@ import app.tekit.client.DaemonCommand
 import app.tekit.focus.FocusObserver
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
-import java.io.IOException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The App's single accessibility service.
@@ -44,18 +36,16 @@ import kotlinx.coroutines.withContext
  * setting is on. Away from that, the service is the App's half of the engineering-mode activation:
  * it covers the screen with a white accessibility overlay, starts the vendor activity, and drives
  * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
- * the App's bridge provider, not the other way around, so a daemon attach while the script runs is
+ * the App's bridge provider, not the other way around, so a daemon attach while the command runs is
  * the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
  */
 class TekitAccessibilityService : android.accessibilityservice.AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
-    private val preparationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val focus = FocusObserver(this)
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var automator: EngineerModeAutomator? = null
-    private var preparation: Job? = null
     private var running = false
     private var finishing = false
     private var deadline = 0L
@@ -139,7 +129,6 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         main.removeCallbacks(waitForExit)
         unregisterReceiver(userPresent)
         focus.destroy()
-        preparationScope.cancel()
         removeOverlay()
         if (instance === this) {
             instance = null
@@ -155,7 +144,7 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         }
         val runtime = (application as TekitApplication).runtime
         if (!runtime.configLoaded || runtime.state.notHydrated) {
-            ActivationController.finished("tekit 已暂停，等待 hydrate 恢复")
+            ActivationController.finished("tekit 已暂停，请先恢复 tekit")
             return
         }
         if (!UnlockState.isScreenUnlocked(this)) {
@@ -168,8 +157,8 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
             ActivationController.finished("找不到 App APK 路径")
             return
         }
-        val script = try {
-            DaemonCommand.script(sourceDir)
+        val command = try {
+            DaemonCommand.main(sourceDir)
         } catch (failure: RuntimeException) {
             ActivationController.finished("无法构造激活命令：${failure.describe()}")
             return
@@ -179,36 +168,10 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         tapCount = 0
         deadline = SystemClock.uptimeMillis() + ACTIVATION_TIMEOUT_MS
         ActivationController.started()
-        preparation = preparationScope.launch {
-            val writeFailure = withContext(Dispatchers.IO) {
-                try {
-                    writeActivationScript(script)
-                    null
-                } catch (failure: IOException) {
-                    failure
-                } catch (failure: SecurityException) {
-                    failure
-                }
-            }
-            if (writeFailure != null) {
-                Log.w(
-                    TAG,
-                    "could not write ${DaemonCommand.SCRIPT_PATH}: ${writeFailure.describe()}",
-                    writeFailure,
-                )
-                finishActivation(
-                    "无法写入激活脚本 ${DaemonCommand.SCRIPT_PATH}：${writeFailure.describe()}",
-                )
-                return@launch
-            }
-            if (!running) {
-                return@launch
-            }
-            automator = EngineerModeAutomator(this@TekitAccessibilityService, DaemonCommand.command())
-            DaemonRegistry.addListener(daemonChanged)
-            if (!showOverlay()) {
-                finishActivation("无法显示激活遮罩")
-            }
+        automator = EngineerModeAutomator(this@TekitAccessibilityService, command)
+        DaemonRegistry.addListener(daemonChanged)
+        if (!showOverlay()) {
+            finishActivation("无法显示激活遮罩")
         }
     }
 
@@ -321,15 +284,15 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
             finishActivation("激活超时（${ACTIVATION_TIMEOUT_MS / 1000} 秒）")
             return
         }
-        val script = automator
-        if (script == null) {
+        val automation = automator
+        if (automation == null) {
             finishActivation("激活状态丢失")
             return
         }
         val step = try {
-            script.tick()
+            automation.tick()
         } catch (failure: RuntimeException) {
-            finishActivation("激活脚本失败：${failure.describe()}")
+            finishActivation("工程模式自动化失败：${failure.describe()}")
             return
         }
         when (step) {
@@ -337,7 +300,7 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
                 main.removeCallbacks(poll)
                 main.postDelayed(finishOnDone, DONE_DELAY_MS)
             }
-            Step.FAILED -> finishActivation("工程模式自动化失败：${script.failure ?: "未知原因"}")
+            Step.FAILED -> finishActivation("工程模式自动化失败：${automation.failure ?: "未知原因"}")
             else -> main.postDelayed(poll, POLL_MS)
         }
     }
@@ -350,7 +313,7 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
     }
 
     /**
-     * Stops the script and reports [message]. The overlay is removed only after the vendor page has
+     * Stops the automation and reports [message]. The overlay is removed only after the vendor page has
      * left the foreground, so Home has time to take effect; [waitForExit] false is the manual
      * escape, where the user asked to get out at once.
      */
@@ -364,14 +327,12 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         main.removeCallbacks(poll)
         main.removeCallbacks(finishOnDone)
         main.removeCallbacks(this.waitForExit)
-        preparation?.cancel()
-        preparation = null
         DaemonRegistry.removeListener(daemonChanged)
-        val script = automator
+        val automation = automator
         automator = null
-        // Leave the vendor page only when it is still in front; a failed script may already have
+        // Leave the vendor page only when it is still in front; failed automation may already have
         // returned the user to the app, and pressing Home then would be an unrelated jump.
-        if (engineeringPageInForeground() && (script == null || script.step != Step.DONE)) {
+        if (engineeringPageInForeground() && (automation == null || automation.step != Step.DONE)) {
             pressHome()
         }
         ActivationController.finished(message)

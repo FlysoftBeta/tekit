@@ -9,8 +9,12 @@ tekit 有两条驱动路径：
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
 
 `com.sprd.engineermode` 是 `sharedUserId=system` 的应用，uid 随 Android 用户变化：main user
-内是 1000，managed profile 内是 101000（app ID 仍是 1000）。只有 main user 的工程模式页面提交的
-脚本以 uid 1000 运行；在 managed profile 的同一页面里运行脚本，进程身份是 101000。
+内是 1000，managed profile 内是 101000（app ID 仍是 1000）。页面提交的命令以页面进程的 uid 运行：
+只有 main user 的页面进程是 uid 1000，managed profile 里是 101000。tekit-daemon 的 uid 校验区分
+app ID 1000 与 Android user：user 0 的 uid 1000 正常运行；其它 user 的 app-ID-1000 进程带
+`--jump-engineermode` 时调用 `IActivityManager.startActivityAsUser` 打开 user 0 的
+`com.sprd.engineermode/.EngineerModeActivity` 后退出，不取实例锁、不建 bridge、不改状态；不带该
+flag 的进程或其它 uid 一律拒绝并退出 1。
 
 Android 剪贴板按用户存储，但同一个 profile group 内的用户会同步内容：managed profile 里的 App
 调用 `setPrimaryClip` 后，main user 的前台应用能粘贴相同内容。源用户上的
@@ -48,13 +52,13 @@ Android 剪贴板按用户存储，但同一个 profile group 内的用户会同
 - 页面可能在上一条命令运行时把 `start_btn1` 显示成 `END`；`END` 只表示按钮状态，不是完成回执；
   点击它只让页面重新接受命令，不会向上一条命令发送信号，也不会终止上一条命令的进程；
 
-所以页面只提交一个绝对可执行文件加一个参数：
+页面只提交一个绝对可执行文件加它的参数。需要在脚本里做变量、重定向、`grep` 等 shell 逻辑时
+（bootstrap 的 self row 注册），提交：
 
 ```text
-/system/bin/sh /sdcard/tekit/<script>.sh
+/system/bin/sh /sdcard/tekit/row.sh
 ```
 
-脚本以页面进程的 uid 运行（main user 内是 1000，managed profile 内是 101000）。
 `if`、变量赋值、重定向、`grep` 都放在脚本里：
 
 ```sh
@@ -68,18 +72,22 @@ if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present
 echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
-App 侧的 `daemon.sh` 由 App 自己写，页面只负责执行：
+启动 daemon 不需要 shell，直接把 `app_process` 命令行按 argv 提交。页面不做引号或变量处理，
+每个 token 都是字面值，`-Djava.class.path=<apk>` 中的 APK 路径不能含空白：
 
-```sh
-#!/system/bin/sh
-CLASSPATH='/data/app/.../base.apk'
-export CLASSPATH
-exec /system/bin/app_process /system/bin --nice-name=tekit-daemon \
-  app.tekit.daemon.DaemonMain boot
+```text
+/system/bin/app_process -Djava.class.path=/data/app/.../base.apk /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain
 ```
 
-`/sdcard/tekit` 是 uid 1000 页面与 uid 2000 bootstrap / App 都能读写的唯一位置；不要把脚本放到
-`/data/local/tmp`，工程模式进程读不到那里。
+末尾可带 `--replace`、`--jump-engineermode`。Main 自动激活不带选项；Companion 的激活命令是
+`... DaemonMain --replace --jump-engineermode`；安装器的 daemon 替换是
+`... DaemonMain --replace`。进程的 uid 决定它的动作：user 0 的 uid 1000 运行 daemon；managed
+profile 的 uid 101000 带 `--jump-engineermode` 时只打开 user 0 的工程模式并退出 0，失败时记日志
+并退出 1。
+
+`/sdcard/tekit` 是 uid 1000 页面与 uid 2000 bootstrap / App 都能读写的唯一位置：bootstrap 的
+`row.sh` 和它的日志、标记，以及 App 的 `logbuffer` 都在这里。daemon 的启动命令由页面 argv 直接
+执行，不写脚本文件。不要把脚本放到 `/data/local/tmp`，工程模式进程读不到那里。
 
 ## 6.2 遮罩
 
@@ -133,13 +141,13 @@ view.post { service.startActivity(intent) }                  // 首帧之后再�
 遮罩只做视觉遮挡。App 侧要注入 tap 时先给遮罩加 `FLAG_NOT_TOUCHABLE`，手势完成/超时后恢复，
 否则 tap 会被遮罩自己吃掉。
 
-遮罩的撤除时机由前台 activity 决定：脚本结束、daemon attach、失败或超时后，如果前台仍是
+遮罩的撤除时机由前台 activity 决定：自动化结束、daemon attach、失败或超时后，如果前台仍是
 `com.sprd.engineermode`，先按一次 Home，再每 250ms 读 `rootInActiveWindow` 的包名；只有它不再是
 工程模式包时才 `removeView`，避免 Home 生效前露出工程模式页面。5 秒内仍未退出就再按一次 Home 并
 撤掉遮罩（best effort）。连点 10 次仍是立即逃生，不等待。
 
-解锁前不启动激活：脚本写到 `/sdcard/tekit/daemon.sh`，direct-boot 的 App 在首次解锁前写不了这个
-路径；脚本还要操作屏幕，所以锁屏也必须已划开。`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
+解锁前不启动激活：激活要操作屏幕，锁屏会挡住工程模式页面，所以锁屏必须已划开。
+`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
 设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
 `ActivationController` 的交互路径直接拒绝并提示，自动路径在 `ACTION_USER_PRESENT` 时再判断一次。这个广播由 SystemUI 发出，
 Android 13 以前用 `RECEIVER_NOT_EXPORTED` 注册会收不到，要用 `RECEIVER_EXPORTED`（它是受保护广播，其他应用发不了）。
@@ -156,6 +164,8 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
 - 页面从不被当成结果来源：不回读 `start_btn1` 文案判断成功，不解析 `Command result:`。
 - bootstrap 的完成信号是脚本自己写的 `/sdcard/tekit/row.status`：内容必须含 `rc=0` 和
   `present=yes`；`row.started` 缺失表示页面根本没执行脚本。
+- 安装器 daemon 替换的完成信号是 daemon 进程 PID 集合变化：旧 PID 都不在且出现新的 daemon
+  PID，40 秒超时。
 - App 激活的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
   `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。
 - 如果进入输入页时 `start_btn1` 显示 `END`，点一次只让页面重新接受命令；它不会结束上一条命令，

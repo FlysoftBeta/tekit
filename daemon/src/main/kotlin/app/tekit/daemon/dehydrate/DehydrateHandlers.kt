@@ -22,8 +22,9 @@ import app.tekit.protocol.describe
 /**
  * `system.dehydrate`: a reversible suspension that releases tekit's system associations, hides the
  * App's packages and tekit, and deletes the catalogue rows of the packages it hid without touching
- * permission or AppOps grants. The daemon stays alive in `DEHYDRATED`; it never shuts down,
- * uninstalls itself or restarts Ensure.
+ * permission or AppOps grants. It is accepted only from `HYDRATED`. Cleanup runs with the state at
+ * `APP_READY` and ends in `NOT_HYDRATED` when Main is hidden, otherwise `APP_READY`. The daemon
+ * stays alive; it never shuts down, uninstalls itself or restarts Ensure.
  */
 internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -48,7 +49,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 "dehydrate requires one verified Companion profile",
             )
         }
-        if (!runtime.hydration.beginDehydrate(onlyHydrated = params.fromActionKey)) {
+        if (!runtime.hydration.beginDehydrate()) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "the daemon cannot dehydrate from ${runtime.hydration.state}",
@@ -60,10 +61,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             if (params.fromActionKey) runtime.toast.show("脱水")
             mainHidden = cleanup(packages, targets, report)
         } finally {
-            runtime.hydration.finishDehydrate()
+            runtime.hydration.finishDehydrate(mainHidden)
         }
         if (!mainHidden) {
-            Log.w(TAG, "Main stays visible because its hide failed; Companion may still trigger retry")
+            Log.w(TAG, "Main stays visible because its hide failed; hydration stays APP_READY")
         }
         Log.i(TAG, "dehydrate finished in ${runtime.hydration.state} with ${report.failures.size} failures")
         return DehydrateResult(report.failures)
@@ -155,10 +156,6 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
         return mainHidden
     }
-
-    /** Main has yet to attach, so the managed packages are already dehydrated. */
-    fun rollbackBeforeMainAttach(packages: Packages, report: LifecycleReport): Boolean =
-        cleanup(packages, emptyList(), report) && packages.isApplicationHidden(Endpoints.APP_PACKAGE)
 
     /**
      * Reads the catalogue before deleting the rows of the packages this run hid, then refreshes

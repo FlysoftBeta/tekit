@@ -73,18 +73,11 @@ internal enum class HeldLockAction {
 
     /** Leave the holder in place and ask it to attach to the App again. */
     REATTACH,
-
-    /** Ask the holder to run the hydrate entry and leave it in charge. */
-    HYDRATE_HOLDER,
 }
 
 /**
  * The explicit `--replace` flag is the only way to take the instance from a live holder. Without
- * it, a boot/daemon start reattaches to the holder and a hydrate start forwards its request.
+ * it the new process leaves the holder in charge and asks it to attach to the App again.
  */
-internal fun heldLockAction(mode: StartMode, replace: Boolean): HeldLockAction =
-    when {
-        replace -> HeldLockAction.TAKE_OVER
-        mode == StartMode.HYDRATE -> HeldLockAction.HYDRATE_HOLDER
-        else -> HeldLockAction.REATTACH
-    }
+internal fun heldLockAction(replace: Boolean): HeldLockAction =
+    if (replace) HeldLockAction.TAKE_OVER else HeldLockAction.REATTACH

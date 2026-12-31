@@ -12,12 +12,13 @@ import java.io.File
 import java.io.IOException
 
 /**
- * The one engineering-mode command path shared by bootstrap and hydrate.
+ * The one engineering-mode command path shared by row registration and daemon replacement.
  *
- * The vendor page is only a launcher: the caller writes an absolute script under [DIR] and submits
- * `/system/bin/sh <script>`. Each run opens the page, connects `UiAutomation` once on the main
- * thread, drives [EngineerModeAutomator] until the command has been submitted, waits for the
- * caller's file markers, and disconnects the automation on every path.
+ * The vendor page is only a launcher. Row registration writes an absolute script under [DIR] and
+ * submits `/system/bin/sh <script>`; daemon replacement submits an `app_process` command directly.
+ * Each run opens the page, connects `UiAutomation` once on the main thread, drives
+ * [EngineerModeAutomator] until the command has been submitted, waits for the caller's result, and
+ * disconnects the automation on every path.
  */
 internal object EngineeringModeRunner {
     const val DIR = "/sdcard/tekit"
@@ -64,6 +65,19 @@ internal object EngineeringModeRunner {
     ) {
         prepareDirectory(stalePaths)
         writeScript(scriptPath, script)
+        driveAndAwait(command, awaitResult, failureDetail)
+    }
+
+    /** Submits [command] directly, without a script file, then runs [awaitResult]. */
+    fun submit(command: String, awaitResult: () -> Unit) {
+        driveAndAwait(command, awaitResult) { "" }
+    }
+
+    private fun driveAndAwait(
+        command: String,
+        awaitResult: () -> Unit,
+        failureDetail: () -> String,
+    ) {
         val source = try {
             UiAutomationSource.connect()
         } catch (failure: IllegalStateException) {

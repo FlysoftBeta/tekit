@@ -354,6 +354,8 @@ internal class AppBridge(
                 "bridge reply role $role user $userId does not match target user $targetUserId",
             )
         }
+        val notHydrated = role == AppRole.MAIN &&
+            reply.getBoolean(Endpoints.BRIDGE_REPLY_NOT_HYDRATED, false)
         AppSession(
             role = role,
             userId = userId,
@@ -371,6 +373,7 @@ internal class AppBridge(
             windowManager = windowManager,
             activityTaskManager = activityTaskManager,
             usageStatsManager = usageStatsManager,
+            notHydrated = notHydrated,
         )
     } catch (failure: RuntimeException) {
         throw RpcException(

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
@@ -165,6 +166,7 @@ class BridgeProvider : ContentProvider() {
         val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
         val appInfo = appContext.applicationInfo
         val info = selfPackageInfo(appContext)
+        val role = AppIdentity.role(appContext)
         val sourceDir = info.applicationInfo?.sourceDir
             ?: throw IllegalStateException("the App has no source directory")
         val source = File(sourceDir)
@@ -197,12 +199,58 @@ class BridgeProvider : ContentProvider() {
             putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
             putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)
             putLong(Endpoints.BRIDGE_REPLY_SIZE, digest.size)
-            putString(Endpoints.BRIDGE_REPLY_ROLE, AppIdentity.role(appContext)?.name)
+            putString(Endpoints.BRIDGE_REPLY_ROLE, role?.name)
             putInt(Endpoints.BRIDGE_REPLY_USER_ID, AppIdentity.currentUserId())
             putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
             putLong(Endpoints.BRIDGE_REPLY_SESSION, SESSION_ID)
+            if (role == AppRole.MAIN) {
+                putBoolean(Endpoints.BRIDGE_REPLY_NOT_HYDRATED, mainNotHydrated())
+            }
         }
     }
+
+    /**
+     * The Main process's persisted `notHydrated` declaration for the attach reply. The product
+     * state loads asynchronously, so this waits up to [ATTACH_STATE_WAIT_MS] for it; a timeout
+     * fails the attach, which the daemon retries, instead of reporting the empty default state.
+     */
+    private fun mainNotHydrated(): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + ATTACH_STATE_WAIT_MS
+        while (true) {
+            val runtime = mainRuntime()
+            if (runtime != null) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining > 0 && runtime.awaitStateLoaded(remaining)) {
+                    return runtime.snapshot.state.notHydrated
+                }
+                throw MainStateNotLoadedException()
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) throw MainStateNotLoadedException()
+            try {
+                Thread.sleep(ATTACH_RUNTIME_POLL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw MainStateNotLoadedException()
+            }
+        }
+    }
+
+    /** The Main product runtime, or null while `TekitApplication.onCreate` has not published it. */
+    private fun mainRuntime(): ProductRuntime? {
+        val app = context?.applicationContext as? TekitApplication ?: return null
+        return try {
+            app.runtime
+        } catch (_: UninitializedPropertyAccessException) {
+            null
+        }
+    }
+
+    /**
+     * The Main state did not load in time. A plain runtime failure leaves the daemon's attach
+     * loop retrying; it is not the `IllegalStateException` that marks a replaced APK process.
+     */
+    private class MainStateNotLoadedException :
+        RuntimeException("the App state has not loaded; retry the attach")
 
     /**
      * The APK's size and MD5, computed once per process and source path. Every install puts the
@@ -319,6 +367,9 @@ class BridgeProvider : ContentProvider() {
         const val WINDOW_SERVICE = "window"
         const val ACTIVITY_TASK_SERVICE = "activity_task"
         const val USAGE_STATS_SERVICE = "usagestats"
+        /** How long an attach reply waits for Main's asynchronously loaded product state. */
+        const val ATTACH_STATE_WAIT_MS = 5_000L
+        const val ATTACH_RUNTIME_POLL_MS = 20L
         val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
 
         fun md5Hex(file: File): String {

@@ -13,7 +13,7 @@ import java.lang.reflect.Method
 /**
  * Runtime permission grants for the shell bootstrap.
  *
- * The App runs as its own uid and writes `/sdcard/tekit/daemon.sh`, so both storage permissions
+ * The App runs as its own uid and writes `/sdcard/tekit/logbuffer`, so both storage permissions
  * are granted to it right after the install. The grant goes through the package service: the shell
  * uid (2000) holds `GRANT_RUNTIME_PERMISSIONS`, and `grantRuntimePermission` is what a `pm grant`
  * would call, without a `pm` process.

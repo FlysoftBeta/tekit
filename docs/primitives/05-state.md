@@ -5,8 +5,8 @@
 [architecture.md#ensure](../architecture.md#ensure)）；App 只拥有用户意图，不直接写系统设置。
 安装时 `tekit-adb` 写无障碍、安装白名单与 App 的 `activate_vpn`（[bootstrap.md](../bootstrap.md#device-helper)）。
 The VPN pass maintains the AppOps, consent dialog, status-bar icon and always-on VPN with
-lockdown. During hydration it runs synchronously after Main becomes visible. The full Ensure
-pass runs in `HYDRATED`. Dehydrate releases the system associations and retains AppOps.
+lockdown. During the hydrate conversion it runs synchronously after Main becomes visible. The
+full Ensure pass runs in `HYDRATED`. Dehydrate releases the system associations and retains AppOps.
 Teardown restores the VPN settings as part of its system cleanup.
 
 ## 5.1 状态与键
@@ -188,7 +188,7 @@ fun setAdbEnabled(enabled: Boolean) {
 
 - App 只持久化用户意图，通过 `system.policy` 把 `DevicePolicy` 推给 daemon；App 本身不改这些系统
   开关，并持久化 `notHydrated` 表示暂停状态。字段与状态文件见
-  [contracts.md](../contracts.md#state-file-app-statejson-version-4)。
+  [contracts.md](../contracts.md#state-file-app-statejson-version-5)。
 - `tekit-daemon` 的 Ensure 每轮按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
   （无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的职责表见
   [architecture.md#ensure](../architecture.md#ensure)。
