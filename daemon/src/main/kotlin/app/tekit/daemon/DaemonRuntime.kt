@@ -310,11 +310,7 @@ internal class DaemonRuntime {
      * it. The gate's close cannot move a stopping instance back to serving.
      */
     fun scheduleShutdown() {
-        lifecycle.beginStopping()
-        scope.launch {
-            delay(REPLY_GRACE_MS)
-            shutdown()
-        }
+        scheduleStopAfterReply(::shutdown)
     }
 
     /**
@@ -338,10 +334,14 @@ internal class DaemonRuntime {
      * start on this one during the grace.
      */
     fun scheduleExitAfterReply() {
+        scheduleStopAfterReply { lifecycle.stop() }
+    }
+
+    private fun scheduleStopAfterReply(stop: () -> Unit) {
         lifecycle.beginStopping()
         scope.launch {
             delay(REPLY_GRACE_MS)
-            lifecycle.stop()
+            stop()
         }
     }
 
