@@ -30,8 +30,6 @@ public interface IPackageManager extends IInterface {
 
     boolean getApplicationHiddenSettingAsUser(String packageName, int userId) throws RemoteException;
 
-    void setPackageStoppedState(String packageName, boolean stopped, int userId) throws RemoteException;
-
     int installExistingPackageAsUser(String packageName, int userId, int installFlags,
             int installReason) throws RemoteException;
 
