@@ -5,10 +5,29 @@ import app.tekit.protocol.DisplayRecoveryResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DisplayDensityRecoveryTest {
+    @Test
+    fun fallsBackToTheCurrentDensityWhenTheInitialDensityIsUnavailable() {
+        var density = 440
+        DisplayDensity(
+            readInitialDensity = { throw RpcException(ErrorCode.UNAVAILABLE, "initial density unavailable") },
+            readCurrentDensity = { density },
+            writeDensity = { value, clearOverride ->
+                assertFalse(clearOverride)
+                density = value
+            },
+        ).use { display ->
+            assertEquals(440, display.baseline())
+            assertEquals(440, display.tryDensity(480))
+            assertEquals(480, density)
+        }
+        assertEquals(440, density)
+    }
+
     @Test
     fun restoresTheLiveTrialsPreviousDensityInsteadOfTheFallback() {
         val device = Device(density = 440)

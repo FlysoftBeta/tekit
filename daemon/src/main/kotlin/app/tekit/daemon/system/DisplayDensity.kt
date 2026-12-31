@@ -62,16 +62,7 @@ internal class DisplayDensity(
     fun baseline(): Int {
         synchronized(lock) {
             checkOpen()
-            val initial = try {
-                readInitialDensity()
-            } catch (failure: RpcException) {
-                // Some OEM window managers do not expose the initial density; use the base one.
-                null
-            }
-            if (initial != null && initial > 0) {
-                return initial
-            }
-            return currentDensity()
+            return initialDensity() ?: currentDensity()
         }
     }
 
@@ -160,8 +151,7 @@ internal class DisplayDensity(
             closed = true
             val open = trial
             if (open != null) {
-                open.timer?.cancel(false)
-                trial = null
+                finishTrial(open)
                 try {
                     apply(open.restore)
                 } catch (error: RpcException) {
@@ -204,12 +194,14 @@ internal class DisplayDensity(
 
     /** The device's own density is expressed as no override. */
     private fun apply(density: Int) {
-        val initial = try {
-            readInitialDensity()
-        } catch (failure: RpcException) {
-            0
-        }
-        writeDensity(density, initial > 0 && density == initial)
+        writeDensity(density, density == initialDensity())
+    }
+
+    /** Some OEM window managers do not expose a usable initial density. */
+    private fun initialDensity(): Int? = try {
+        readInitialDensity().takeIf { it > 0 }
+    } catch (failure: RpcException) {
+        null
     }
 
     private fun checkOpen() {
