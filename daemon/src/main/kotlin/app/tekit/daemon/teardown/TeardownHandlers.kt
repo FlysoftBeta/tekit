@@ -5,7 +5,6 @@ import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
-import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.install.uninstallPackage
 import app.tekit.daemon.lifecyclePackages
 import app.tekit.daemon.mdm.InstallWhitelist
@@ -393,26 +392,12 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * shared [VpnRestore], which reports every failed item on its own.
      */
     private fun restoreSystem(params: TeardownParams, report: TeardownReport) {
-        val associations = SystemAssociationRestore(runtime.settings, runtime.packages)
-        attempt(TeardownStep.SYSTEM, "remove tekit's accessibility service", report) {
-            associations.removeAccessibility()
-        }
-        restoreVpn(report)
-        attempt(TeardownStep.SYSTEM, "remove the VPN icon from the blacklist", report) {
-            associations.removeVpnIcon()
-        }
-        attempt(TeardownStep.SYSTEM, "clear tekit's assistant", report) {
-            associations.clearAssistant()
-        }
-        attempt(TeardownStep.SYSTEM, "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}", report) {
-            associations.restoreDocumentsUi()
-        }
-        val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
-        val apps = lifecyclePackages(
-            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + params.managedApps + alwaysRun,
-        )
-        attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {
-            associations.removePersistentApps(apps)
+        SystemAssociationRestore(runtime.settings, runtime.packages).restore(
+            managedApps = params.managedApps,
+            alwaysRunApps = { runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty() },
+            restoreVpn = { restoreVpn(report) },
+        ) { _, description, action ->
+            attempt(TeardownStep.SYSTEM, description, report, action)
         }
         attempt(TeardownStep.SYSTEM, "revert the display density trial", report) {
             runtime.display.cancel()

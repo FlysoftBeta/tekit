@@ -4,7 +4,6 @@ import android.util.Log
 import app.tekit.daemon.CompanionProfile
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LifecycleReport
-import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.lifecyclePackages
@@ -86,31 +85,19 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
 
         val associations = SystemAssociationRestore(runtime.settings, packages)
-        attempt(report, "accessibility", "remove tekit's accessibility service") {
-            associations.removeAccessibility()
-        }
-        attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
-            associations.clearAlwaysOnVpn()
-        }
-        attempt(report, "vpn_confirm", "restore the VPN confirmation dialog") {
-            associations.restoreVpnConfirmDialog()
-        }
-        attempt(report, "vpn_icon", "remove the VPN icon from the blacklist") {
-            associations.removeVpnIcon()
-        }
-        attempt(report, "assistant", "clear tekit's assistant") {
-            associations.clearAssistant()
-        }
-        attempt(report, "documents_ui", "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}") {
-            associations.restoreDocumentsUi()
-        }
-        val persistent = lifecyclePackages(
-            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) +
-                targets +
-                oldPolicy?.alwaysRunApps.orEmpty(),
-        )
-        attempt(report, "persistent_apps", "remove tekit's persistent-app entries") {
-            associations.removePersistentApps(persistent)
+        associations.restore(
+            managedApps = targets,
+            alwaysRunApps = { oldPolicy?.alwaysRunApps.orEmpty() },
+            restoreVpn = {
+                attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
+                    associations.clearAlwaysOnVpn()
+                }
+                attempt(report, "vpn_confirm", "restore the VPN confirmation dialog") {
+                    associations.restoreVpnConfirmDialog()
+                }
+            },
+        ) { step, description, action ->
+            attempt(report, step, description, action)
         }
         attempt(report, "display", "revert the display density trial") {
             runtime.display.cancel()

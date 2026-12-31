@@ -3,6 +3,7 @@ package app.tekit.daemon.system
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.lifecyclePackages
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -16,7 +17,29 @@ internal class SystemAssociationRestore(
     private val settings: SettingsStore,
     private val packages: Packages?,
 ) {
-    fun removeAccessibility() {
+    /** Restores the associations shared by dehydrate and teardown in lifecycle order. */
+    fun restore(
+        managedApps: Collection<String>,
+        alwaysRunApps: () -> Collection<String>,
+        restoreVpn: () -> Unit,
+        attempt: (step: String, description: String, action: () -> Unit) -> Unit,
+    ) {
+        attempt("accessibility", "remove tekit's accessibility service", ::removeAccessibility)
+        restoreVpn()
+        attempt("vpn_icon", "remove the VPN icon from the blacklist") {
+            settings.removeIconBlacklist(EnsureTargets.VPN_ICON)
+        }
+        attempt("assistant", "clear tekit's assistant", ::clearAssistant)
+        attempt("documents_ui", "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}", ::restoreDocumentsUi)
+        val persistentApps = lifecyclePackages(
+            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + managedApps + alwaysRunApps(),
+        )
+        attempt("persistent_apps", "remove tekit's persistent-app entries") {
+            settings.removePersistentApps(persistentApps)
+        }
+    }
+
+    private fun removeAccessibility() {
         (listOf(Endpoints.ACCESSIBILITY_COMPONENT) + Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS).forEach { component ->
             settings.removeAccessibilityComponent(component)
         }
@@ -56,17 +79,13 @@ internal class SystemAssociationRestore(
         }
     }
 
-    fun removeVpnIcon() {
-        settings.removeIconBlacklist(EnsureTargets.VPN_ICON)
-    }
-
-    fun clearAssistant() {
+    private fun clearAssistant() {
         if (isTekitAssistant(settings.secure(EnsureTargets.ASSISTANT))) {
             settings.putSecure(EnsureTargets.ASSISTANT, null)
         }
     }
 
-    fun restoreDocumentsUi() {
+    private fun restoreDocumentsUi() {
         val manager = packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         try {
@@ -81,10 +100,6 @@ internal class SystemAssociationRestore(
         } catch (failure: IllegalArgumentException) {
             // The package is not installed; there is no enabled state to restore.
         }
-    }
-
-    fun removePersistentApps(apps: Collection<String>) {
-        settings.removePersistentApps(apps)
     }
 
     private fun isTekitAssistant(value: String?): Boolean {
