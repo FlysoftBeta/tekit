@@ -1,15 +1,11 @@
 package app.tekit.daemon.install
 
-import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
-import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
-import app.tekit.daemon.system.Installer
-import app.tekit.daemon.system.Packages
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
@@ -33,41 +29,21 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun install(params: MdmInstallParams, files: List<ParcelFileDescriptor>): MdmInstalled {
-        val services = attachedServices()
+        val workflow = InstallWorkflow(runtime)
         val request = InstallRequest.validate(params, files.size)
         InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
-        InstallWhitelist.add(runtime.settings, request.packageName)
-        runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
-        services.installer.installFromFds(
+        val installed = workflow.install(
             files,
             InstallMetadata(request.packageName, request.versionCode, request.size),
             request.timeoutMs,
             restoreVisibility = true,
         )
-        val installed = services.packages.getPackageInfo(request.packageName, 0)
         return MdmInstalled(
             packageName = request.packageName,
             versionCode = installed.longVersionCode.toInt(),
             versionName = installed.installedVersionName(),
         )
     }
-
-    /** Both services exist only after an App session; without one the bridge cannot be up. */
-    private fun attachedServices(): Services {
-        if (runtime.session == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        }
-        val installer = runtime.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        val packages = runtime.packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-        return Services(installer, packages)
-    }
-
-    private fun PackageInfo.installedVersionName(): String =
-        versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
-
-    private class Services(val installer: Installer, val packages: Packages)
 }
 
 /**

@@ -1,17 +1,12 @@
 package app.tekit.daemon.update
 
-import android.content.Context
-import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
-import app.tekit.daemon.mdm.InstallWhitelist
-import app.tekit.daemon.mdm.MdmCatalog
+import app.tekit.daemon.install.InstallWorkflow
+import app.tekit.daemon.install.installedVersionName
 import app.tekit.daemon.system.InstallMetadata
-import app.tekit.daemon.system.Installer
-import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
@@ -41,7 +36,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
-        val services = attachedServices()
+        val workflow = InstallWorkflow(runtime)
         val request = UpdateRequest.validate(params, files.size)
         if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE)) {
             throw RpcException(
@@ -49,7 +44,8 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 "tekit 仍是系统常驻进程，请重启设备后再更新",
             )
         }
-        val current = services.catalog.queryByPackage(Endpoints.APP_PACKAGE)
+        val catalog = runtime.mdmCatalog
+        val current = catalog.queryByPackage(Endpoints.APP_PACKAGE)
             ?: throw RpcException(
                 ErrorCode.BAD_REQUEST,
                 "the catalogue has no row for ${Endpoints.APP_PACKAGE}; write it first",
@@ -62,20 +58,18 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                     "matching row first",
             )
         }
-        InstallWhitelist.add(services.settings, Endpoints.APP_PACKAGE)
-        services.catalog.sendRefreshBroadcast(services.system)
-        services.installer.installFromFds(
+        val installed = workflow.install(
             files,
             InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode, request.size),
             request.timeoutMs,
+            restoreVisibility = false,
         )
-        val installed = services.packages.getPackageInfo(Endpoints.APP_PACKAGE)
         val actual = current.copy(
             versionCode = installed.longVersionCode.toInt(),
             versionName = installed.installedVersionName(),
         )
         if (actual != current) {
-            services.catalog.upsert(actual)
+            catalog.upsert(actual)
         }
         // Hydration and teardown restore this cached row; it must describe the installed build.
         runtime.selfRow = actual
@@ -94,33 +88,6 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         )
         return UpdateStatus(phase = UpdatePhase.INSTALLED, targetVersionCode = request.versionCode)
     }
-
-    /** All services are captured once, so replacing the App mid-install cannot null them. */
-    private fun attachedServices(): Services {
-        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        val installer = runtime.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        val packages = runtime.packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-        return Services(
-            installer = installer,
-            packages = packages,
-            catalog = runtime.mdmCatalog,
-            settings = runtime.settings,
-            system = runtime.system,
-        )
-    }
-
-    private fun PackageInfo.installedVersionName(): String =
-        versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
-
-    private class Services(
-        val installer: Installer,
-        val packages: Packages,
-        val catalog: MdmCatalog,
-        val settings: SettingsStore,
-        val system: Context,
-    )
 
     private companion object {
         const val TAG = "tekit-daemon-update"
