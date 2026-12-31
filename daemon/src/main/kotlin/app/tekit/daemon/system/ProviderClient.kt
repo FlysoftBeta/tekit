@@ -292,9 +292,9 @@ internal class ProviderClient {
      * it creates the process record from the OEM list.
      */
     fun isPersistent(packageName: String, uid: Int? = null): Boolean = mapped("read the process of $packageName") {
-        // The field is public but hidden, so the SDK stubs do not have it.
-        val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags")
-        packageProcesses(activityManager(), packageName, uid).any { flags.getInt(it) and FLAG_PERSISTENT != 0 }
+        persistentUids(activityManager(), packageName) {
+            it / PER_USER_RANGE == Endpoints.USER_ID && (uid == null || it == uid)
+        }.isNotEmpty()
     }
 
     /**
@@ -305,46 +305,68 @@ internal class ProviderClient {
      */
     fun dropProcessRecords(packageName: String, uid: Int? = null): Boolean = mapped("drop the processes of $packageName") {
         val activityManager = activityManager()
-        val process = packageProcesses(activityManager, packageName, uid).firstOrNull() ?: return@mapped false
-        activityManager.killUid(
-            process.uid % PER_USER_RANGE,
-            process.uid / PER_USER_RANGE,
-            "tekit: replaced APK",
-        )
+        val process = packageProcesses(activityManager, packageName) {
+            it / PER_USER_RANGE == Endpoints.USER_ID && (uid == null || it == uid)
+        }.firstOrNull() ?: return@mapped false
+        killUid(activityManager, process.uid, "tekit: replaced APK")
         true
     }
 
-    /** Rebuilds a persistent process while its installed APK is still available. */
-    fun ensureOrdinaryProcess(packageName: String, packages: Packages) {
-        val uid = packages.installedPackageInfo(packageName)?.applicationInfo?.uid ?: return
-        if (!isPersistent(packageName, uid)) return
-        if (uid < FIRST_APPLICATION_UID || packages.packagesForUid(uid) != setOf(packageName)) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "$packageName has a persistent process with a shared or system UID")
-        }
-        dropProcessRecords(packageName, uid)
-        val deadline = SystemClock.elapsedRealtime() + PROCESS_REBUILD_MS
-        while (isPersistent(packageName, uid)) {
-            if (SystemClock.elapsedRealtime() >= deadline) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "$packageName is still persistent after restarting its process")
+    /** Rebuilds persistent processes while their installed APK is still available. */
+    fun ensureOrdinaryProcess(packageName: String, packages: Packages, allUsers: Boolean = false) =
+        mapped("reset persistent processes of $packageName") {
+            val uid = packages.installedPackageInfo(packageName)?.applicationInfo?.uid ?: return@mapped
+            val appId = uid % PER_USER_RANGE
+            val activityManager = activityManager()
+            val matchesUid: (Int) -> Boolean = { candidate ->
+                candidate == uid || (allUsers && candidate % PER_USER_RANGE == appId)
             }
-            SystemClock.sleep(PROCESS_POLL_MS)
+            val persistent = persistentUids(activityManager, packageName, matchesUid)
+            if (persistent.isEmpty()) return@mapped
+            if (appId < FIRST_APPLICATION_UID || persistent.any { packages.packagesForUid(it) != setOf(packageName) }) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "$packageName has a persistent process with a shared or system UID")
+            }
+            persistent.forEach { killUid(activityManager, it, "tekit: reset persistent process") }
+            val deadline = SystemClock.elapsedRealtime() + PROCESS_REBUILD_MS
+            while (persistentUids(activityManager, packageName, matchesUid).isNotEmpty()) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "$packageName is still persistent after restarting its processes")
+                }
+                SystemClock.sleep(PROCESS_POLL_MS)
+            }
         }
+
+    private fun killUid(activityManager: IActivityManager, uid: Int, reason: String) {
+        activityManager.killUid(uid % PER_USER_RANGE, uid / PER_USER_RANGE, reason)
+    }
+
+    private fun persistentUids(
+        activityManager: IActivityManager,
+        packageName: String,
+        matchesUid: (Int) -> Boolean,
+    ): Set<Int> {
+        // The field is public but hidden, so the SDK stubs do not have it.
+        val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags")
+        return packageProcesses(activityManager, packageName, matchesUid)
+            .filter { flags.getInt(it) and FLAG_PERSISTENT != 0 }
+            .map { it.uid }
+            .toSet()
     }
 
     private fun mainProcess(
         activityManager: IActivityManager,
         packageName: String,
     ): ActivityManager.RunningAppProcessInfo? =
-        packageProcesses(activityManager, packageName, null).firstOrNull { it.processName == packageName }
+        packageProcesses(activityManager, packageName) { it / PER_USER_RANGE == Endpoints.USER_ID }
+            .firstOrNull { it.processName == packageName }
 
     private fun packageProcesses(
         activityManager: IActivityManager,
         packageName: String,
-        uid: Int?,
+        matchesUid: (Int) -> Boolean,
     ): Sequence<ActivityManager.RunningAppProcessInfo> =
         activityManager.runningAppProcesses.orEmpty().asSequence().filter {
-            it.uid / PER_USER_RANGE == Endpoints.USER_ID && (uid == null || it.uid == uid) &&
-                (it.processName == packageName || it.pkgList?.contains(packageName) == true)
+            matchesUid(it.uid) && (it.processName == packageName || it.pkgList?.contains(packageName) == true)
         }
 
     private fun activityManager(): IActivityManager =

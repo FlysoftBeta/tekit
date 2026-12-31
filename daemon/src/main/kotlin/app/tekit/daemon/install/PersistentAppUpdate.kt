@@ -15,7 +15,7 @@ internal class PersistentAppUpdate(
         val protection = settings.suspendPersistentApp(packageName)
         try {
             settings.confirmPersistentAppUnlisted(packageName, allowReload = protection.wasListed)
-            providers.ensureOrdinaryProcess(packageName, packages)
+            providers.ensureOrdinaryProcess(packageName, packages, allUsers = true)
             return protection
         } catch (failure: Throwable) {
             try {

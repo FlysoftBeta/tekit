@@ -639,9 +639,10 @@ If a newly created install session cannot be opened or wrapped, the daemon aband
 failure during abandonment is attached to the original error.
 
 After staging the APKs, both install paths temporarily remove the target from
-`persistent_app_white_list`. The daemon checks that the entry is gone, then calls `killUid` if
-the old process is persistent and its UID belongs solely to the target app. It confirms that
-the process is ordinary or gone before committing. Policy reconciliation skips the target until
+`persistent_app_white_list`. The installed APK is shared across users, so the daemon checks for
+persistent processes of the target package in each user, including Companion during self-update.
+It calls `killUid` for each affected UID that belongs solely to the target app and confirms that
+the processes are ordinary or gone before committing. Policy reconciliation skips the target until
 the session settles. The daemon restores the previous entry on success or failure after the
 session finishes or is abandoned. Android applies the restored entry when it creates a process
 record for the updated app.
