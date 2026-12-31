@@ -174,11 +174,7 @@ internal class AppBridge(
             active
         }
         running?.cancel()
-        val attachment = current
-        current = null
-        if (attachment != null) {
-            unlink(attachment)
-        }
+        releaseCurrentAttachment()
     }
 
     private enum class End {
@@ -232,11 +228,15 @@ internal class AppBridge(
                 }
             }
         } finally {
-            val attachment = current
-            current = null
-            if (attachment != null) {
-                unlink(attachment)
-            }
+            releaseCurrentAttachment()
+        }
+    }
+
+    private fun releaseCurrentAttachment() {
+        val attachment = current
+        current = null
+        if (attachment != null) {
+            unlink(attachment)
         }
     }
 
