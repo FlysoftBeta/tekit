@@ -2,6 +2,7 @@ package app.tekit
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.bridge.IDaemonService
@@ -713,7 +714,10 @@ class ProductRuntime(
     @Synchronized
     private fun startHydrationObserver() {
         if (!stateLoaded || !snapshot.state.notHydrated) return
-        if (hydrationJob?.isActive == true) return
+        if (hydrationJob?.isActive == true) {
+            hydrationWake.trySend(Unit)
+            return
+        }
         hydrationJob = scope.launch { observeHydration() }
     }
 
@@ -892,6 +896,7 @@ class ProductRuntime(
     /** Re-arms the ordinary startup tracks after a controlled clear of the blocked state. */
     private fun hydrateResume() {
         hydrationJob = null
+        ensureRuntimeAfterBackgroundAttach()
         selfUpdates.recover()
         displayOperations.recoverAttached()
         logs.resume()
@@ -945,7 +950,18 @@ class ProductRuntime(
                 statusText = STATUS_CONNECTING,
             )
         }
+        ensureRuntimeAfterBackgroundAttach()
         selfUpdates.recover()
+    }
+
+    /** Android 9 can restore Main's foreground service after a provider-only process start. */
+    private fun ensureRuntimeAfterBackgroundAttach() {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P) return
+        scope.launch(Dispatchers.Main.immediate) {
+            if (!isBlockedForNormal() && DaemonRegistry.isConnected()) {
+                RuntimeService.ensureStarted(appContext)
+            }
+        }
     }
 
     /**

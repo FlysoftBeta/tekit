@@ -284,9 +284,10 @@ methods (`system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `m
 `system.hydrateMain`. The independent AIDL entries (log streams and `openTaskSnapshot`) serve only
 in `HYDRATED`.
 
-While the App is not hydrated, its hydration observer (`ProductRuntime.observeHydration`) runs the
-recovery. On `APP_READY` it pushes `system.policy`, restores its owned MDM rows from its own state
-and the installed packages, and sends `system.hydrateApply` with the package plan. During that
+While the App is not hydrated, its hydration observer (`ProductRuntime.observeHydration`) owns
+the rest of recovery. Main starts the observer on process startup and wakes it when the daemon
+attaches. On `APP_READY` the observer pushes `system.policy`, restores the App's MDM rows using
+its saved state and the installed packages, and sends `system.hydrateApply` with the package plan. During that
 exclusive call the daemon checks that every target has a catalogue row before restoring package
 visibility, and completes hydration and resumes Ensure when all items succeed. The two-step
 `system.hydrateApps` then `system.hydrateComplete` contract serves peers without
@@ -356,8 +357,15 @@ successful conversion and while Main is still unattached, the daemon retries sta
 that keeps Main in the foreground until `ProductRuntime` clears `notHydrated`. A failed first launch
 shows a “请触摸屏幕” toast. If Main is still unattached, the daemon opens Companion in its profile
 with the touch prompt and retries for another five seconds. Both launch windows run outside the
-exclusive gate. Exhausting them leaves the state `APP_READY`; it does not hide Main again, and the
-next request or App attach continues from there.
+exclusive gate. Exhausting them leaves Main visible in `APP_READY`. Main continues the pending
+operation when its process returns and attaches.
+
+On the Android 9 CB-C8-STU, the daemon supervises Main package stops during `APP_READY` and
+`HYDRATED`. It correlates fresh UID-bearing records from SPRD LMK or the OEM launcher's automatic
+cleanup with the matching system-server stop for Main in user 0. For a visible, stopped Main it
+clears the OEM stop and wakes the bridge. Dehydrate and teardown retain exclusive ownership of
+their transitions. After a background attach or hydration completion on Android 9, Main starts
+its own foreground `RuntimeService`.
 
 The App owns the `notHydrated` holder in `app-state.json`. While it is true, Main Activities finish
 without displaying product content and `ProductRuntime` runs the read-only hydration observer.

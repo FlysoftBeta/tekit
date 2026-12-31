@@ -193,6 +193,11 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         job = null
     }
 
+    /** A ready or operational Main may reconnect while its package remains visible. */
+    fun allowsMainRecovery(): Boolean = synchronized(guard) {
+        !closed && !dehydrating && (phase == Phase.APP_READY || phase == Phase.HYDRATED)
+    }
+
     /** The instance is stopping: no conversion may start and no job may change the state. */
     fun close() {
         val running = synchronized(guard) {

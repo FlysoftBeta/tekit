@@ -260,6 +260,8 @@ internal class DaemonRuntime {
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         val actionKey = ActionKey(this)
+        val sprdMainRecovery = SprdMainRecovery(this)
+        lifecycle.onExit("SPRD Main recovery") { sprdMainRecovery.close() }
         lifecycle.onExit("Action Key") { actionKey.close() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion bridge") { companionBridge?.stop() }
@@ -281,6 +283,7 @@ internal class DaemonRuntime {
         bridge.start()
         companionBridge?.start()
         actionKey.start()
+        sprdMainRecovery.start()
         Log.i(
             TAG,
             "tekit-daemon (replace=$replace) is serving as uid ${Process.myUid()}",

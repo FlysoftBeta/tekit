@@ -69,7 +69,7 @@ class RuntimeService : Service() {
         private const val NOTIFICATION_ID = 0x544B5254
         private var foreground = false
 
-        /** Called on the main thread from a visible Activity or a permitted system broadcast. */
+        /** Starts the service on the main thread when Android permits a foreground launch. */
         fun ensureStarted(context: Context) {
             if (foreground) return
             try {

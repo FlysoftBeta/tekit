@@ -58,6 +58,13 @@ internal class Packages(private val manager: IPackageManager) {
 
     fun versionCode(packageName: String): Int = getPackageInfo(packageName).longVersionCode.toInt()
 
+    /** Clears Main's stopped state after the SPRD memory-stop owner validates the event. */
+    fun clearMainMemoryStop() {
+        binderCall("clear Tekit's memory stop") {
+            manager.setPackageStoppedState(Endpoints.APP_PACKAGE, false, Endpoints.USER_ID)
+        }
+    }
+
     /**
      * Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED.
      *
