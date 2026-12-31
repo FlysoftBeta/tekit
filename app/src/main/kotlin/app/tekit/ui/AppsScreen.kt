@@ -51,6 +51,7 @@ internal fun AppsScreen(
     systemError: String?,
     systemBusy: Set<String>,
     appListUpdate: AppListUpdateState,
+    managedPackageMessage: String?,
     busy: Boolean,
     onSelectTab: (AppsTab) -> Unit,
     onReloadSystemApps: () -> Unit,
@@ -67,6 +68,7 @@ internal fun AppsScreen(
             when (tab) {
                 AppsTab.MINE -> MineApps(
                     snapshot = snapshot,
+                    managedPackageMessage = managedPackageMessage,
                     busy = busy,
                     onUninstall = onUninstall,
                     onUpdateConfig = onUpdateConfig,
@@ -119,6 +121,7 @@ private fun AppsTabRow(tab: AppsTab, onSelect: (AppsTab) -> Unit) {
 @Composable
 private fun MineApps(
     snapshot: ProductRuntime.Snapshot,
+    managedPackageMessage: String?,
     busy: Boolean,
     onUninstall: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
@@ -129,7 +132,7 @@ private fun MineApps(
     val focus = (context.applicationContext as TekitApplication).focus
     val focusRecord by focus.records.collectAsStateWithLifecycle()
     val alwaysRun = snapshot.state.config.alwaysRunApps
-    val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
+    val factsByPackage = rememberInstalledAppFacts(packages, managedPackageMessage)
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
     PageContent {
         DaemonNotice(snapshot.daemonConnected, onOpenStatus)
@@ -165,7 +168,7 @@ private fun MineApps(
                 modifier = Modifier.padding(horizontal = Spacing.XSmall),
             )
         }
-        snapshot.lastInstallMessage?.let { message ->
+        managedPackageMessage?.let { message ->
             SelectionContainer {
                 Hint(
                     text = stringResource(R.string.apps_last_install, message),

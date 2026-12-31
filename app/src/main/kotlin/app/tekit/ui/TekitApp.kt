@@ -98,6 +98,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
     }
     val selfUpdate by runtime.selfUpdates.state.collectAsStateWithLifecycle()
     val updateMessage by runtime.selfUpdates.message.collectAsStateWithLifecycle()
+    val managedPackageMessage by runtime.installOperations.message.collectAsStateWithLifecycle()
     val operationBusy = maintenance.busy || displayState.busy || selfUpdate.isRunning
     val pageBusy = operationBusy || manualUninstall.active
     val finishedUpdate = selfUpdate as? SelfUpdateOperation.Finished
@@ -266,6 +267,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             ) {
                 AppsScreen(
                     snapshot = snapshot,
+                    managedPackageMessage = managedPackageMessage,
                     tab = ui.appsTab,
                     systemApps = ui.systemApps,
                     systemLoading = ui.systemLoading,

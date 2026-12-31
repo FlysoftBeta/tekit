@@ -490,6 +490,12 @@ records, and the density trial record support reconciliation after process death
 the update request, volume prompt, status message, and settlement deadline. Recovery reads and
 settles the durable update record under the same package lock as installation and suspension.
 
+[`InstallOperations`](../app/src/main/kotlin/app/tekit/install/InstallOperations.kt) owns managed
+package requests and results. [`PackageMaintenance`](../app/src/main/kotlin/app/tekit/maintenance/PackageMaintenance.kt)
+owns catalogue review and executes teardown from both the console and the Action Key. The
+handshake calls [`CatalogueReconciliation`](../app/src/main/kotlin/app/tekit/catalog/CatalogueReconciliation.kt)
+to settle claims and reconcile the attached daemon's catalogue under the package lock.
+
 ### Background startup
 
 `TekitApplication.onCreate` loads the state off the main thread,

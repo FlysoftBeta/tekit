@@ -8,6 +8,20 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownParams
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
+import app.tekit.state.AppState
+
+/** Builds the teardown plan from the managed package set and full catalogue scope. */
+internal object TeardownRequest {
+    fun actionKeyParams(state: AppState): TeardownParams? =
+        if (state.config.allowActionKeyUninstall) params(state).copy(fromActionKey = true) else null
+
+    fun params(state: AppState): TeardownParams =
+        TeardownParams(
+            steps = TeardownStep.entries,
+            managedApps = state.managedApps,
+            mdmPackages = (state.mdmScope + state.managedApps).distinct(),
+        )
+}
 
 internal data class TeardownExecution(
     val result: TeardownResult,

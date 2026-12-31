@@ -77,13 +77,48 @@ internal class InstallOperations(
     private val scope: CoroutineScope,
 ) {
     private val sessions = mutableMapOf<Uri, InstallSession>()
+    private val mutableMessage = MutableStateFlow<String?>(null)
+    val message = mutableMessage.asStateFlow()
 
     fun attach(uri: Uri): InstallSession {
         val session = sessions.getOrPut(uri) {
-            InstallSession(context, runtime, scope) { sessions.remove(uri) }
+            InstallSession(context, runtime, scope, ::installPrepared) { sessions.remove(uri) }
         }
         session.attach(uri)
         return session
+    }
+
+    private suspend fun installPrepared(files: PreparedInstall, selected: Set<String>) {
+        runtime.requireDaemon()
+        mutableMessage.value = "正在安装 ${files.base.label}…"
+        try {
+            val row = ManagedApps.install(runtime, files, selected)
+            mutableMessage.value = "已安装 ${row.name}（${row.packageName}）"
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            val detail = installFailureText(failure)
+            mutableMessage.value = if (failure is InstallPackageException && failure.message != null) {
+                detail
+            } else {
+                "安装失败：$detail"
+            }
+            throw failure
+        }
+    }
+
+    suspend fun uninstall(packageName: String) {
+        runtime.requireDaemon()
+        mutableMessage.value = "正在卸载 $packageName…"
+        try {
+            ManagedApps.uninstall(runtime, packageName)
+            mutableMessage.value = "已卸载 $packageName"
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            mutableMessage.value = "卸载失败：${failure.describe()}"
+            throw failure
+        }
     }
 }
 
@@ -92,6 +127,7 @@ internal class InstallSession(
     private val context: Context,
     private val runtime: ProductRuntime,
     private val scope: CoroutineScope,
+    private val installPrepared: suspend (PreparedInstall, Set<String>) -> Unit,
     private val forget: () -> Unit,
 ) {
     private val packageManager = context.packageManager
@@ -174,7 +210,7 @@ internal class InstallSession(
         mutableState.value = InstallUiState.Installing(facts)
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.installPackage(files, splits) }
+                withContext(Dispatchers.IO) { installPrepared(files, splits) }
                 deleteFiles(files)
                 prepared = null
                 mutableState.value = InstallUiState.Done(

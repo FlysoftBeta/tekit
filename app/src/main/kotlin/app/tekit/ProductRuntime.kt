@@ -2,31 +2,20 @@ package app.tekit
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.bridge.IDaemonService
-import app.tekit.catalog.AppListSync
+import app.tekit.catalog.CatalogueReconciliation
 import app.tekit.catalog.OwnedApps
 import app.tekit.client.DaemonSession
 import app.tekit.client.isAttachRace
-import app.tekit.install.ClaimedPackage
-import app.tekit.install.InstallClaimSettlement
 import app.tekit.install.InstallOperations
-import app.tekit.install.InstallPackageException
-import app.tekit.install.ManagedApps
 import app.tekit.install.PackageOperations
 import app.tekit.install.PendingInstalls
-import app.tekit.install.PreparedInstall
 import app.tekit.logs.LogFilter
 import app.tekit.logs.LogRuntime
 import app.tekit.maintenance.ManualUninstall
 import app.tekit.maintenance.PackageMaintenance
-import app.tekit.maintenance.TeardownExecution
-import app.tekit.maintenance.executeTeardown
-import app.tekit.protocol.AppListChangeKey
-import app.tekit.protocol.AppListPlan
-import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DehydrateParams
 import app.tekit.protocol.DevicePolicy
@@ -37,16 +26,12 @@ import app.tekit.protocol.HydrateAppsResult
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.HydrationStatus
 import app.tekit.protocol.IflyLoginState
-import app.tekit.protocol.MdmReconcileParams
-import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.TaskParams
-import app.tekit.protocol.TeardownParams
-import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
 import app.tekit.runtime.ConfigOperations
@@ -91,9 +76,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
  * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
  * never calls `system.policy` without a live daemon session.
- *
- * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
- * result are published as [Snapshot.lastInstallMessage].
  */
 class ProductRuntime(
     private val store: AppStateStore,
@@ -107,9 +89,6 @@ class ProductRuntime(
         val permissions: PermissionSnapshot?,
         val statusText: String,
         val lastError: String?,
-        val lastInstallMessage: String? = null,
-        val lastTeardownMessage: String? = null,
-        val lastAppListMessage: String? = null,
         /** Whether the persisted state has been loaded and published. */
         val stateLoaded: Boolean = false,
         /** The daemon's read-only hydration state observed while the App reports itself not hydrated. */
@@ -126,7 +105,6 @@ class ProductRuntime(
 
     /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
-    private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operationScope = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
     internal val installOperations by lazy {
@@ -264,9 +242,6 @@ class ProductRuntime(
     val daemonConnected: Boolean get() = snapshot.daemonConnected
     val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
     val lastError: String? get() = snapshot.lastError
-    val lastInstallMessage: String? get() = snapshot.lastInstallMessage
-    val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
-    val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     /** The VPN snapshot most recently published to [VpnStateSource]. */
     val vpnConfig: StateFlow<VpnConfig?> = mutableVpnConfig.asStateFlow()
@@ -350,6 +325,8 @@ class ProductRuntime(
         }
         return stateLoaded
     }
+
+    internal suspend fun awaitInitialState() = initialStateLoaded.await()
 
     /**
      * Applies the installer's opaque appConfig to a fresh install.
@@ -618,179 +595,10 @@ class ProductRuntime(
         daemonCall(Methods.SystemStartActivity, StartActivityParams(component))
     }
 
-    /**
-     * Fetches the OEM application list, uploads its gzip payload for `mdm.appListPlan` and returns
-     * the changes it would make. Nothing is written; the outcome is published as
-     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
-     */
-    suspend fun appListPlan(): AppListPlan =
-        try {
-            val plan = appListSync.plan(this)
-            publish {
-                it.copy(
-                    lastError = null,
-                    lastAppListMessage = "应用列表：${plan.synced} 条，待变更 ${plan.entries.size} 项",
-                )
-            }
-            plan
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            failAppList("读取应用列表失败", failure)
-            throw failure
-        } catch (failure: Exception) {
-            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
-            failAppList("读取应用列表失败", error)
-            throw error
-        }
-
-    /**
-     * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
-     * with the keep set of the current state. The result is published as
-     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
-     */
-    suspend fun appListApply(
-        plan: AppListPlan,
-        selected: List<AppListChangeKey>,
-    ): AppListSyncResult =
-        try {
-            val result = withPackageMutation { appListSync.apply(this, plan, selected) }
-            publish {
-                it.copy(
-                    lastError = null,
-                    lastAppListMessage =
-                        "应用列表已更新：新增 ${result.inserted}、更新 ${result.updated}、" +
-                            "删除 ${result.deleted}，目录共 ${result.rows} 行",
-                )
-            }
-            result
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            failAppList("更新系统应用失败", failure)
-            throw failure
-        } catch (failure: Exception) {
-            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
-            failAppList("更新系统应用失败", error)
-            throw error
-        }
-
-    /**
-     * Replaces the persisted application-list blocklist.
-     *
-     * The packages are trimmed, blank entries are dropped, duplicates removed and the result sorted,
-     * so the stored list is stable. Blocking I/O: the caller runs this off the main thread.
-     */
-    suspend fun updateAppListBlocklist(packages: Set<String>) {
-        val normalized = packages
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-            .sorted()
-        persistState { state -> state.copy(appListBlocklist = normalized) }
-    }
-
-    /**
-     * Installs one prepared package with the [selected] splits through the daemon. The caller waits;
-     * progress and the result are published as [Snapshot.lastInstallMessage] and a failure is
-     * rethrown for the UI.
-     */
-    internal suspend fun installPackage(prepared: PreparedInstall, selected: Set<String>): MdmRow {
-        requireDaemon()
-        setInstallMessage("正在安装 ${prepared.base.label}…")
-        return try {
-            val row = ManagedApps.install(this, prepared, selected)
-            setInstallMessage("已安装 ${row.name}（${row.packageName}）")
-            row
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: InstallPackageException) {
-            setInstallMessage(failure.message ?: failure.describe())
-            throw failure
-        } catch (failure: Exception) {
-            setInstallMessage("安装失败：${failure.describe()}")
-            throw failure
-        }
-    }
-
-    /** Uninstalls one managed package; the caller waits and a failure is rethrown for the UI. */
-    suspend fun uninstall(packageName: String) {
-        requireDaemon()
-        setInstallMessage("正在卸载 $packageName…")
-        try {
-            ManagedApps.uninstall(this, packageName)
-            setInstallMessage("已卸载 $packageName")
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            setInstallMessage("卸载失败：${failure.describe()}")
-            throw failure
-        }
-    }
-
-    /**
-     * Runs every teardown step and returns the daemon's failure list.
-     *
-     * The daemon can remove tekit before the caller receives the result.
-     */
-    internal suspend fun teardown(): TeardownExecution = PackageOperations.withLock {
-        runTeardown(TeardownRequest.params(snapshot.state), expectedDaemon = null)
-    }
-
     /** Starts a package workflow after checking App state under the suspension lock. */
     internal suspend fun <T> withPackageMutation(block: suspend () -> T): T = PackageOperations.withLock {
         if (isBlockedForNormal()) throw RpcException(ErrorCode.UNAVAILABLE, "tekit 已暂停")
         block()
-    }
-
-    internal fun teardownFromActionKey(daemon: IDaemonService) {
-        scope.launch {
-            initialStateLoaded.await()
-            try {
-                PackageOperations.withLock {
-                    val plan = TeardownRequest.actionKeyParams(snapshot.state) ?: return@withLock
-                    runTeardown(plan, expectedDaemon = daemon)
-                }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                Log.w(TAG, "Action Key teardown failed: ${failure.describe()}", failure)
-            }
-        }
-    }
-
-    private suspend fun runTeardown(
-        plan: TeardownParams,
-        expectedDaemon: IDaemonService?,
-    ): TeardownExecution {
-        requireDaemon()
-        val daemon = DaemonRegistry.daemon()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-        if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
-            throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
-        }
-        logs.stop()
-        setTeardownMessage("正在卸载…")
-        return try {
-            ActivationAttempts.mark(appContext)
-            val execution = executeTeardown(daemonClient, daemon, plan)
-            setTeardownMessage(teardownMessage(execution))
-            execution
-        } catch (failure: CancellationException) {
-            setTeardownMessage("卸载结果待确认")
-            throw failure
-        } catch (failure: RpcException) {
-            val prefix = if (failure.code.mayHaveExecuted || failure.code == ErrorCode.PROTOCOL) {
-                "卸载结果待确认"
-            } else {
-                "卸载失败"
-            }
-            setTeardownMessage("$prefix：${failure.describe()}")
-            throw failure
-        } catch (failure: Exception) {
-            setTeardownMessage("卸载失败：${failure.describe()}")
-            throw failure
-        }
     }
 
     /**
@@ -1233,15 +1041,9 @@ class ProductRuntime(
         if (!isCurrentAndNormal(daemon)) return
         var mdmNote: String? = null
         try {
-            mdmNote = reconcileMdm(session)
+            mdmNote = CatalogueReconciliation.reconcile(this, session)
         } catch (error: RpcException) {
-            if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                if (mdmStateUsed()) {
-                    failure = "结算 MDM 目录失败：${error.describe()}"
-                } else {
-                    Log.w(TAG, "mdm.reconcile is unavailable: ${error.describe()}")
-                }
-            }
+            failure = "结算 MDM 目录失败：${error.describe()}"
         }
         if (!isCurrentAndNormal(daemon)) return
         try {
@@ -1331,100 +1133,6 @@ class ProductRuntime(
     }
 
     /**
-     * Settles the persisted install claims, then reconciles the OEM catalogue for the packages
-     * tekit manages. Runs after the policy and permission steps of the handshake.
-     *
-     * The daemon deletes the rows of packages in `scope` that are not managed, never tekit's own
-     * row, and reports managed packages without a row as `missing`. On success the local scope
-     * collapses to the managed packages plus the claims that are still open; managed packages are
-     * never dropped here. Returns the message to report for missing rows.
-     */
-    private suspend fun reconcileMdm(session: DaemonSession): String? =
-        PackageOperations.withLock {
-            val daemon = session.daemon
-            if (!isCurrentAndNormal(daemon)) return@withLock null
-            settleInstallClaims()
-            val state = snapshot.state
-            // An open claim's row is not an orphan: its install may still commit, and mdmservice
-            // uninstalls a package whose row is missing. Only settled scope packages are deletable.
-            val openClaims = state.installClaims.mapTo(HashSet()) { it.packageName }
-            val result = session.call(
-                Methods.MdmReconcile,
-                MdmReconcileParams(
-                    scope = state.mdmScope.filterNot { it in openClaims }.distinct(),
-                    managed = state.managedApps.distinct(),
-                ),
-            )
-            if (!isCurrentAndNormal(daemon)) return@withLock null
-            val beforeCollapse = snapshot.state
-            if (beforeCollapse.collapsedMdmScope() != beforeCollapse.mdmScope) {
-                persistState { current -> current.copy(mdmScope = current.collapsedMdmScope()) }
-            }
-            Log.i(
-                TAG,
-                "mdm.reconcile: deleted ${result.deleted}, rows ${result.rows}, " +
-                    "missing ${result.missing.size}",
-            )
-            if (result.missing.isEmpty()) null
-            else "MDM 目录缺少已管理应用：${result.missing.joinToString("、")}"
-        }
-
-    /** Whether tekit ever wrote MDM state; only then is a reconcile failure worth reporting. */
-    private fun mdmStateUsed(): Boolean {
-        val state = snapshot.state
-        return state.mdmScope.isNotEmpty() ||
-            state.managedApps.isNotEmpty() ||
-            state.installClaims.isNotEmpty()
-    }
-
-    /** Applies the local claim settlement; the reconcile call then works from the settled state. */
-    private fun settleInstallClaims() {
-        val settlement = InstallClaimSettlement.settle(
-            claims = snapshot.state.installClaims,
-            now = System.currentTimeMillis(),
-            installed = ::installedVersionOf,
-        )
-        if (settlement.settled.isEmpty()) return
-        try {
-            persistState { state ->
-                state.copy(
-                    managedApps = state.managedApps.withPackages(settlement.managed),
-                    installClaims = state.installClaims.filterNot { it in settlement.settled },
-                )
-            }
-        } catch (failure: RuntimeException) {
-            reportError("保存安装结算结果失败：${failure.describe()}")
-            return
-        }
-        settlement.settled.forEach { PendingInstalls.remove(it.packageName) }
-        settlement.managed.forEach(PendingInstalls::remove)
-    }
-
-    private fun installedVersionOf(packageName: String): ClaimedPackage =
-        try {
-            @Suppress("DEPRECATION")
-            val info = appContext.packageManager.getPackageInfo(packageName, 0)
-            ClaimedPackage.Installed(info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        } catch (failure: PackageManager.NameNotFoundException) {
-            ClaimedPackage.Missing
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not read the installed version of $packageName: ${failure.describe()}")
-            ClaimedPackage.Unknown
-        }
-
-    private fun List<String>.withPackages(packages: List<String>): List<String> {
-        val additions = packages.filter { it.isNotBlank() && it !in this }
-        return if (additions.isEmpty()) this else this + additions
-    }
-
-    /** The MDM scope after a successful reconcile: every managed package plus every open claim. */
-    private fun AppState.collapsedMdmScope(): List<String> =
-        (managedApps + installClaims.map { it.packageName })
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-
-    /**
      * Removes the vendor engineering-mode task that activation opened.
      *
      * Only called when the daemon reports `cgroupDetached`: `tasks.remove` kills the task's process
@@ -1498,28 +1206,7 @@ class ProductRuntime(
         }
     }
 
-    private fun setInstallMessage(message: String) {
-        publish { it.copy(lastInstallMessage = message) }
-    }
-
-    private fun setTeardownMessage(message: String) {
-        publish { it.copy(lastTeardownMessage = message) }
-    }
-
-    /** Publishes one application-list failure as both the status message and the last error. */
-    private fun failAppList(prefix: String, failure: Throwable) {
-        val message = "$prefix：${failure.describe()}"
-        publish { it.copy(lastError = message, lastAppListMessage = message) }
-    }
-
-    private fun teardownMessage(execution: TeardownExecution): String =
-        when {
-            execution.result.failures.isNotEmpty() -> "卸载未完成，${execution.result.failures.size} 项需要检查"
-            execution.selfRemovalPending -> "卸载请求已受理，等待系统确认"
-            else -> "卸载已完成"
-        }
-
-    internal fun reportError(message: String) {
+    internal fun reportError(message: String?) {
         publish { it.copy(lastError = message) }
     }
 
@@ -1613,21 +1300,3 @@ internal fun lifecycleApps(state: AppState, pendingInstalls: Set<String>): List<
         .filter(String::isNotEmpty)
         .filter { it != Endpoints.APP_PACKAGE }
         .distinct()
-
-/**
- * The teardown request the App sends: every step, the managed packages and the full MDM scope.
- *
- * `mdmPackages` is the union of the MDM scope and the managed packages so a row left by an earlier
- * install is removed too; duplicates collapse because the daemon deletes one row per package.
- */
-internal object TeardownRequest {
-    fun actionKeyParams(state: AppState): TeardownParams? =
-        if (state.config.allowActionKeyUninstall) params(state).copy(fromActionKey = true) else null
-
-    fun params(state: AppState): TeardownParams =
-        TeardownParams(
-            steps = TeardownStep.entries,
-            managedApps = state.managedApps,
-            mdmPackages = (state.mdmScope + state.managedApps).distinct(),
-        )
-}

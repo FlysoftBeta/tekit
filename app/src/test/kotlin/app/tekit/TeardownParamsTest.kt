@@ -1,5 +1,6 @@
 package app.tekit
 
+import app.tekit.maintenance.TeardownRequest
 import app.tekit.maintenance.replyTimeoutMs
 import app.tekit.protocol.Methods
 import app.tekit.protocol.TeardownStep

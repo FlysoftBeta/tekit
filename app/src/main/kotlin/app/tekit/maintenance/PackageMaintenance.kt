@@ -1,13 +1,21 @@
 package app.tekit.maintenance
 
+import android.util.Log
 import androidx.annotation.StringRes
+import app.tekit.ActivationAttempts
+import app.tekit.DaemonRegistry
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.bridge.IDaemonService
+import app.tekit.catalog.AppListSync
 import app.tekit.catalog.SystemApp
 import app.tekit.catalog.SystemApps
+import app.tekit.install.PackageOperations
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.TeardownParams
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
@@ -42,13 +50,14 @@ internal class PackageMaintenance(
     private val scope: CoroutineScope,
 ) {
     private val context get() = runtime.appContext
+    private val appListSync = AppListSync(context)
     private val mutableState = MutableStateFlow(PackageMaintenanceState())
     val state = mutableState.asStateFlow()
 
     fun uninstall(packageName: String) {
         runAction {
             try {
-                withContext(Dispatchers.IO) { runtime.uninstall(packageName) }
+                withContext(Dispatchers.IO) { runtime.installOperations.uninstall(packageName) }
                 runtime.showOperationMessage(context.getString(R.string.msg_uninstall_succeeded, packageName))
             } catch (failure: CancellationException) {
                 throw failure
@@ -110,7 +119,9 @@ internal class PackageMaintenance(
         publishList(AppListUpdateState.Planning)
         scope.launch {
             try {
-                val plan = withContext(Dispatchers.IO) { runtime.appListPlan() }
+                val plan = withContext(Dispatchers.IO) {
+                    catalogueRequest("读取应用列表失败") { appListSync.plan(runtime) }
+                }
                 if (plan.entries.isEmpty()) applyAppListPlan(plan, emptyList())
                 else publishList(AppListUpdateState.Review(plan))
             } catch (failure: CancellationException) {
@@ -126,7 +137,10 @@ internal class PackageMaintenance(
         if (review.plan !== plan) return
         scope.launch {
             val error = try {
-                withContext(Dispatchers.IO) { runtime.updateAppListBlocklist(packages) }
+                withContext(Dispatchers.IO) {
+                    val normalized = packages.map(String::trim).filter(String::isNotEmpty).distinct().sorted()
+                    runtime.persistState { it.copy(appListBlocklist = normalized) }
+                }
                 null
             } catch (failure: CancellationException) {
                 throw failure
@@ -151,7 +165,11 @@ internal class PackageMaintenance(
         publishList(AppListUpdateState.Applying)
         runAction {
             try {
-                val result = withContext(Dispatchers.IO) { runtime.appListApply(plan, selected) }
+                val result = withContext(Dispatchers.IO) {
+                    catalogueRequest("更新系统应用失败") {
+                        runtime.withPackageMutation { appListSync.apply(runtime, plan, selected) }
+                    }
+                }
                 publishList(AppListUpdateState.Done(context.getString(
                     R.string.apps_update_list_synced, result.inserted, result.updated, result.deleted,
                 )))
@@ -163,6 +181,17 @@ internal class PackageMaintenance(
             }
         }
     }
+
+    private suspend fun <T> catalogueRequest(operation: String, request: suspend () -> T): T =
+        try {
+            request().also { runtime.reportError(null) }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            val error = failure as? RpcException ?: RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
+            runtime.reportError("$operation：${error.describe()}")
+            throw error
+        }
 
     fun dismissAppListUpdate(plan: AppListPlan) {
         val review = state.value.appListUpdate as? AppListUpdateState.Review
@@ -191,7 +220,9 @@ internal class PackageMaintenance(
         }
         runAction {
             try {
-                val execution = withContext(Dispatchers.IO) { runtime.teardown() }
+                val execution = withContext(Dispatchers.IO) {
+                    PackageOperations.withLock { runTeardown(TeardownRequest.params(runtime.state)) }
+                }
                 when {
                     execution.result.failures.isNotEmpty() -> {
                         mutableState.update { it.copy(teardownFailures = execution.result) }
@@ -213,6 +244,41 @@ internal class PackageMaintenance(
                 runtime.showOperationMessage(context.getString(message, failure.describe()))
             }
         }
+    }
+
+    fun teardownFromActionKey(daemon: IDaemonService) {
+        scope.launch(Dispatchers.IO) {
+            runtime.awaitInitialState()
+            try {
+                PackageOperations.withLock {
+                    val plan = TeardownRequest.actionKeyParams(runtime.state) ?: return@withLock
+                    val execution = runTeardown(plan, expectedDaemon = daemon)
+                    if (execution.result.failures.isNotEmpty()) {
+                        mutableState.update { it.copy(teardownFailures = execution.result) }
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "Action Key teardown failed: ${failure.describe()}", failure)
+            }
+        }
+    }
+
+    /** Executes the package snapshot selected under the shared lock. */
+    private suspend fun runTeardown(
+        plan: TeardownParams,
+        expectedDaemon: IDaemonService? = null,
+    ): TeardownExecution {
+        runtime.requireDaemon()
+        val daemon = DaemonRegistry.daemon()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, ProductRuntime.NEEDS_DAEMON)
+        if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
+        }
+        runtime.logs.stop()
+        ActivationAttempts.mark(context)
+        return executeTeardown(runtime.daemonClient, daemon, plan)
     }
 
     fun dismissTeardownFailures() = mutableState.update { it.copy(teardownFailures = null) }
@@ -238,4 +304,8 @@ internal class PackageMaintenance(
     )
 
     private fun catalogueChanged() = mutableState.update { it.copy(catalogueRevision = it.catalogueRevision + 1) }
+
+    private companion object {
+        const val TAG = "PackageMaintenance"
+    }
 }

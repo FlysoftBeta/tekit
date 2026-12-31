@@ -66,7 +66,7 @@ class BridgeProvider : ContentProvider() {
             if (method == Endpoints.BRIDGE_METHOD_ACTION_KEY_DEHYDRATE) {
                 app.runtime.dehydrateFromActionKey(daemon)
             } else {
-                app.runtime.teardownFromActionKey(daemon)
+                app.runtime.packageMaintenance.teardownFromActionKey(daemon)
             }
             return Bundle.EMPTY
         }
