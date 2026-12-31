@@ -823,8 +823,10 @@ forces `external-controller`, `secret` and `external-ui`; appends an HTTP proxy 
 the rewriter port; and prepends one rule per rewriter host pattern, targeting `tekit-rewriter`.
 `find-process-mode: off` is set when process lookup is disabled.
 
-A reload re-reads the profile and restarts the kernel with the same TUN fd, controller, secret and
-rewriter port, so the interface and dashboard endpoint survive.
+A reload re-reads the profile and applies it with the same TUN fd, controller, secret and rewriter
+port. If the apply fails and the native listener still owns the TUN fd, the VPN stays running and
+the reload reports the error. If the TUN is lost, the service releases its resources and publishes
+`VpnState.Failed`. The startup coordinator can retry when the current profile and consent are ready.
 
 ### VPN startup and status
 

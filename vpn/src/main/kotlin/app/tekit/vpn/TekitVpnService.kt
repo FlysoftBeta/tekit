@@ -61,7 +61,7 @@ class TekitVpnService : VpnService() {
                 START_NOT_STICKY
             }
             action == VpnController.ACTION_RELOAD -> {
-                scope.launch { reloadKernel() }
+                scope.launch { reloadKernel(startId) }
                 START_NOT_STICKY
             }
             intent == null || action == VpnController.ACTION_START || action == SERVICE_INTERFACE -> {
@@ -160,11 +160,10 @@ class TekitVpnService : VpnService() {
     }
 
     /**
-     * Applies a new profile and the current process-lookup setting to the running kernel. The TUN
-     * descriptor, controller, secret and rewriter port stay unchanged, so the VPN interface never
-     * goes down and the controller endpoint survives a reload.
+     * Applies the profile on the current TUN descriptor. After a failed apply, the native kernel
+     * reports whether it still owns that tunnel.
      */
-    private fun reloadKernel() {
+    private fun reloadKernel(startId: Int) {
         val running = coreOverrides
         if (running == null) {
             VpnController.reloadFailed("VPN is not running")
@@ -177,14 +176,19 @@ class TekitVpnService : VpnService() {
             val store = ProfileStore(this)
             store.prepare()
             val overrides = running.copy(findProcess = config.findProcess)
-            applyFindProcess(config.findProcess)
             MihomoCore.start(store.homeDir.absolutePath, store.read(), overrides)
             coreOverrides = overrides
+            applyFindProcess(config.findProcess)
             VpnController.reloadSucceeded()
             Log.i(TAG, "mihomo profile reloaded")
         } catch (error: MihomoException) {
-            Log.e(TAG, "Could not reload the mihomo profile", error)
-            VpnController.reloadFailed("could not reload the mihomo profile: ${error.describe()}")
+            val operation = "Could not reload the mihomo profile"
+            if (MihomoCore.hasActiveTun(running.tunFd)) {
+                Log.e(TAG, operation, error)
+                VpnController.reloadFailed("$operation: ${error.describe()}")
+            } else {
+                fail(operation, error, startId)
+            }
         } catch (error: LinkageError) {
             Log.e(TAG, "Could not load the VPN kernel for a reload", error)
             VpnController.reloadFailed("could not load the VPN kernel: ${error.describe()}")
@@ -267,10 +271,10 @@ class TekitVpnService : VpnService() {
         return builder.establish() ?: throw IllegalStateException("VPN permission was revoked")
     }
 
-    private fun fail(operation: String, error: Throwable) {
+    private fun fail(operation: String, error: Throwable, startId: Int = latestStartId) {
         Log.e(TAG, operation, error)
         tearDown(VpnState.Failed("$operation: ${error.describe()}"))
-        stopSelf(latestStartId)
+        stopSelf(startId)
     }
 
     private fun tearDown(failure: VpnState.Failed? = null) {

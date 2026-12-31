@@ -79,6 +79,14 @@ func Java_app_tekit_mihomo_MihomoCore_nativeStart(env *C.JNIEnv, receiver C.jobj
 	return javaError(env, start(homeDir, profileYAML, overridesJSON))
 }
 
+//export Java_app_tekit_mihomo_MihomoCore_hasActiveTun
+func Java_app_tekit_mihomo_MihomoCore_hasActiveTun(env *C.JNIEnv, receiver C.jobject, fd C.jint) C.jboolean {
+	if hasActiveTun(int(fd)) {
+		return C.JNI_TRUE
+	}
+	return C.JNI_FALSE
+}
+
 //export Java_app_tekit_mihomo_MihomoCore_stop
 func Java_app_tekit_mihomo_MihomoCore_stop(env *C.JNIEnv, receiver C.jobject) {
 	stop()

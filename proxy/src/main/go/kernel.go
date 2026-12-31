@@ -84,6 +84,18 @@ func start(homeDir, profile, overridesJSON string) error {
 	return nil
 }
 
+func hasActiveTun(fd int) bool {
+	kernelMutex.Lock()
+	defer kernelMutex.Unlock()
+
+	active := listener.GetTunConf()
+	if !active.Enable || active.FileDescriptor != fd {
+		return false
+	}
+	_, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	return err == nil
+}
+
 func stop() {
 	kernelMutex.Lock()
 	defer kernelMutex.Unlock()

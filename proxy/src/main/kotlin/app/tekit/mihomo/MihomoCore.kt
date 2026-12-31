@@ -60,6 +60,9 @@ object MihomoCore {
         if (error != null) throw MihomoException(error)
     }
 
+    /** Whether the running listener still holds this TUN descriptor. */
+    external fun hasActiveTun(fd: Int): Boolean
+
     /** Stops the kernel and closes the TUN fd it owns. Idempotent. */
     external fun stop()
 
