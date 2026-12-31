@@ -165,7 +165,7 @@ object ManagedApps {
         selected: Set<String>,
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmRow =
-        PackageOperations.withLock {
+        runtime.withPackageMutation {
             val baseRow = toMdmRow(prepared.base)
             val apks = prepared.apks(selected)
             recordClaim(runtime, baseRow)
@@ -248,7 +248,7 @@ object ManagedApps {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
-        PackageOperations.withLock {
+        runtime.withPackageMutation {
             try {
                 runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
             } catch (failure: RpcException) {

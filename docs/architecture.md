@@ -289,9 +289,11 @@ visibility, and completes hydration and resumes Ensure when all items succeed. T
 coordinator for the attached Main session. A failed restore keeps the state `APP_READY` and the
 App retries.
 
-`system.dehydrate` is accepted only in `HYDRATED`. The App persists `notHydrated = true` before
-sending its plan to the attached daemon. The daemon resolves its one named managed Companion
-profile before starting the transition. `beginDehydrate()` moves the state to `APP_READY`; the
+`system.dehydrate` is accepted only in `HYDRATED`. The App holds the package-operation lock from
+the suspension check through the reply and persists `notHydrated = true` before sending the plan.
+It declines suspension while another package workflow owns the lock. Package mutations check the
+persisted suspension state after acquiring the lock. The daemon resolves its one named managed
+Companion profile before starting the transition. `beginDehydrate()` moves the state to `APP_READY`; the
 reply acknowledges the transition and lists cleanup failures, and a missing reply leaves the App
 observing the daemon's hydration state. The daemon pauses Ensure, resets the App policy, and then:
 

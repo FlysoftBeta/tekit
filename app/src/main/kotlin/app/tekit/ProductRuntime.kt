@@ -782,7 +782,7 @@ class ProductRuntime(
         selected: List<AppListChangeKey>,
     ): AppListSyncResult =
         try {
-            val result = appListSync.apply(this, plan, selected)
+            val result = withPackageMutation { appListSync.apply(this, plan, selected) }
             publish {
                 it.copy(
                     lastError = null,
@@ -895,6 +895,12 @@ class ProductRuntime(
      */
     internal suspend fun teardown(): TeardownExecution = PackageOperations.withLock {
         runTeardown(TeardownRequest.params(snapshot.state), expectedDaemon = null)
+    }
+
+    /** Starts a package workflow after checking App state under the suspension lock. */
+    internal suspend fun <T> withPackageMutation(block: suspend () -> T): T = PackageOperations.withLock {
+        if (isBlockedForNormal()) throw RpcException(ErrorCode.UNAVAILABLE, "tekit 已暂停")
+        block()
     }
 
     internal fun teardownFromActionKey(daemon: IDaemonService) {
@@ -1077,77 +1083,83 @@ class ProductRuntime(
         }
         scope.launch {
             try {
-                if (isBlockedForNormal()) return@launch
-                if (snapshot.daemonStatus == null) {
-                    reportError("daemon 尚未完成握手，无法暂停 tekit")
-                    return@launch
-                }
-                val current = snapshot.state
-                if (current.display.trial != null ||
-                    current.update.phase == UpdatePhase.INSTALLING ||
-                    current.update.phase == UpdatePhase.INSTALLED ||
-                    current.installClaims.isNotEmpty() ||
-                    PendingInstalls.snapshot().isNotEmpty() ||
-                    ActivationController.isRunning()
-                ) {
+                if (!PackageOperations.tryWithLock { dehydrateAttachedApp(expectedDaemon) }) {
                     reportError("有进行中的操作，无法暂停 tekit")
-                    return@launch
                 }
-                // `system.dehydrate` is only accepted while the daemon reports HYDRATED. Check
-                // that before persisting the flag, because a daemon that cannot dehydrate would
-                // leave the App blocked with no RPC that can end the state.
-                val daemon = expectedDaemon ?: DaemonRegistry.daemon()
-                if (daemon == null) {
-                    reportError("daemon 当前无法开始暂停，请稍后重试")
-                    return@launch
-                }
-                val capability = readHydrationStatus(daemon)
-                if (capability?.state != HydrationState.HYDRATED) {
-                    reportError("daemon 当前无法开始暂停，请稍后重试")
-                    return@launch
-                }
-                if (!isCurrent(daemon)) {
-                    return@launch
-                }
-                val apps = lifecycleApps(current, PendingInstalls.snapshot())
-                try {
-                    persistState { state -> state.copy(notHydrated = true) }
-                } catch (failure: RuntimeException) {
-                    reportError("保存暂停状态失败：${failure.describe()}")
-                    return@launch
-                }
-                onNotHydratedEntered()
-                val rejected = try {
-                    val result =
-                        daemonClient.call(
-                            Methods.SystemDehydrate,
-                            DehydrateParams(apps, fromActionKey = expectedDaemon != null),
-                            expectedDaemon = daemon,
-                        )
-                    if (result.failures.isNotEmpty()) {
-                        reportHydrationError(
-                            "暂停未完成：${lifecycleFailures(result.failures)}",
-                        )
-                    }
-                    return@launch
-                } catch (failure: RpcException) {
-                    reportHydrationError("暂停失败：${failure.describe()}")
-                    !failure.code.mayHaveExecuted && failure.code != ErrorCode.PROTOCOL
-                } catch (failure: RuntimeException) {
-                    reportHydrationError("暂停失败：${failure.describe()}")
-                    false
-                }
-                if (rejected && readHydrationStatus(daemon)?.state == HydrationState.HYDRATED &&
-                    clearNotHydratedAndResume(daemon)
-                ) {
-                    return@launch
-                }
-                unconfirmedDehydrate = UnconfirmedDehydrate(daemon)
-                hydrationWake.trySend(Unit)
             } finally {
                 synchronized(dehydrateLock) { dehydrateRequested = false }
             }
         }
+    }
+
+    /** Takes and persists the package snapshot under the process-wide package lock. */
+    private suspend fun dehydrateAttachedApp(expectedDaemon: IDaemonService?) {
+        if (isBlockedForNormal()) return
+        if (snapshot.daemonStatus == null) {
+            reportError("daemon 尚未完成握手，无法暂停 tekit")
+            return
+        }
+        // Persist the suspension flag only when the peer can accept system.dehydrate.
+        val daemon = expectedDaemon ?: DaemonRegistry.daemon()
+        if (daemon == null) {
+            reportError("daemon 当前无法开始暂停，请稍后重试")
+            return
+        }
+        val capability = readHydrationStatus(daemon)
+        if (capability?.state != HydrationState.HYDRATED) {
+            reportError("daemon 当前无法开始暂停，请稍后重试")
+            return
+        }
+        if (!isCurrent(daemon)) {
+            return
+        }
+        val current = snapshot.state
+        val pendingInstalls = PendingInstalls.snapshot()
+        if (current.display.trial != null ||
+            current.update.phase == UpdatePhase.INSTALLING ||
+            current.update.phase == UpdatePhase.INSTALLED ||
+            current.installClaims.isNotEmpty() ||
+            pendingInstalls.isNotEmpty() ||
+            ActivationController.isRunning()
+        ) {
+            reportError("有进行中的操作，无法暂停 tekit")
+            return
+        }
+        val apps = lifecycleApps(current, pendingInstalls)
+        try {
+            persistState { state -> state.copy(notHydrated = true) }
+        } catch (failure: RuntimeException) {
+            reportError("保存暂停状态失败：${failure.describe()}")
+            return
+        }
+        onNotHydratedEntered()
+        val rejected = try {
+            val result =
+                daemonClient.call(
+                    Methods.SystemDehydrate,
+                    DehydrateParams(apps, fromActionKey = expectedDaemon != null),
+                    expectedDaemon = daemon,
+                )
+            if (result.failures.isNotEmpty()) {
+                reportHydrationError(
+                    "暂停未完成：${lifecycleFailures(result.failures)}",
+                )
+            }
+            return
+        } catch (failure: RpcException) {
+            reportHydrationError("暂停失败：${failure.describe()}")
+            !failure.code.mayHaveExecuted && failure.code != ErrorCode.PROTOCOL
+        } catch (failure: RuntimeException) {
+            reportHydrationError("暂停失败：${failure.describe()}")
+            false
+        }
+        if (rejected && readHydrationStatus(daemon)?.state == HydrationState.HYDRATED &&
+            clearNotHydratedAndResume(daemon)
+        ) {
+            return
+        }
+        unconfirmedDehydrate = UnconfirmedDehydrate(daemon)
+        hydrationWake.trySend(Unit)
     }
 
     /** Stops every automatic App track before the daemon runs the dehydrate cleanup. */

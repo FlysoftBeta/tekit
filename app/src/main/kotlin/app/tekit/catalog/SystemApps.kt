@@ -4,7 +4,6 @@ import android.content.Context
 import app.tekit.ProductRuntime
 import app.tekit.install.LocalApk
 import app.tekit.install.ManagedApps
-import app.tekit.install.PackageOperations
 import app.tekit.install.PendingInstalls
 import app.tekit.install.installCatalogueRow
 import app.tekit.install.installRpcTimeout
@@ -53,7 +52,7 @@ internal object SystemApps {
      * Downloads and installs one system app.
      *
      * The APK is streamed into `cache/mdm-download`, hashed and inspected locally; its package name,
-     * version code and signing certificate must match the catalogue row. Under [PackageOperations]
+     * version code and signing certificate must match the catalogue row. Under the package lock
      * the row is written, the APK is installed and, when the installed version differs, the row is
      * written again. The cached file is deleted in every case. No tekit state is written: the
      * package stays out of `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` and
@@ -103,7 +102,8 @@ internal object SystemApps {
             }
             val local = inspectDownloaded(context, apk)
             requireMatches(row, local)
-            return PackageOperations.withLock {
+            return runtime.withPackageMutation {
+                requireNotManaged(runtime, row.packageName)
                 installCatalogueRow(
                     row = row,
                     writeRow = { written ->
@@ -134,8 +134,8 @@ internal object SystemApps {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
-        requireNotManaged(runtime, packageName)
-        PackageOperations.withLock {
+        runtime.withPackageMutation {
+            requireNotManaged(runtime, packageName)
             runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
         }
     }

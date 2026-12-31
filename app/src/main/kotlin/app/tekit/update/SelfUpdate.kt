@@ -8,7 +8,6 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.ProductRuntime
 import app.tekit.catalog.OwnedApps
-import app.tekit.install.PackageOperations
 import app.tekit.install.installRpcTimeout
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
@@ -193,7 +192,7 @@ object SelfUpdate {
         file: File,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): UpdateStatus =
-        PackageOperations.withLock {
+        runtime.withPackageMutation {
             val apk = inspect(context, file)
             val cached = copyToCache(context, apk)
             try {
