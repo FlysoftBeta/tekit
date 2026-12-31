@@ -11,6 +11,17 @@ class UpdateRecoveryTest {
     private val startedAt = 1_000L
 
     @Test
+    fun onlyADatedOpenInstallSchedulesADeadline() {
+        val pending = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt)
+        val deadline = startedAt + UpdateRecovery.SETTLE_GRACE_MS
+
+        assertEquals(1L, UpdateRecovery.settleDelay(pending, deadline - 1))
+        assertNull(UpdateRecovery.settleDelay(pending, deadline))
+        assertNull(UpdateRecovery.settleDelay(pending.copy(startedAt = 0), startedAt))
+        assertNull(UpdateRecovery.settleDelay(pending.copy(phase = UpdatePhase.INSTALLED), startedAt))
+    }
+
+    @Test
     fun theInstalledTargetCompletesAnOpenInstall() {
         val settled =
             UpdateRecovery.settle(

@@ -48,7 +48,6 @@ import app.tekit.protocol.TaskParams
 import app.tekit.protocol.TeardownParams
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
-import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
 import app.tekit.runtime.ConfigOperations
 import app.tekit.runtime.DisplayOperations
@@ -57,9 +56,7 @@ import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
-import app.tekit.update.SelfUpdate
 import app.tekit.update.SelfUpdateOperations
-import app.tekit.update.UpdateRecovery
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
@@ -111,7 +108,6 @@ class ProductRuntime(
         val statusText: String,
         val lastError: String?,
         val lastInstallMessage: String? = null,
-        val lastUpdateMessage: String? = null,
         val lastTeardownMessage: String? = null,
         val lastAppListMessage: String? = null,
         /** Whether the persisted state has been loaded and published. */
@@ -182,7 +178,6 @@ class ProductRuntime(
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
-    private var updateSettleJob: Job? = null
     private var hydrationJob: Job? = null
     private var normalHydrationRetryJob: Job? = null
     private var started = false
@@ -270,7 +265,6 @@ class ProductRuntime(
     val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
     val lastError: String? get() = snapshot.lastError
     val lastInstallMessage: String? get() = snapshot.lastInstallMessage
-    val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
     val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
@@ -330,7 +324,7 @@ class ProductRuntime(
             if (loaded.notHydrated) {
                 startHydrationObserver()
             } else {
-                recoverUpdate()
+                selfUpdates.recover()
                 // A trial from an earlier process is settled on start or on the first daemon attach.
                 displayOperations.recoverAttached()
                 logs.resume()
@@ -735,38 +729,6 @@ class ProductRuntime(
     }
 
     /**
-     * Replaces the App with the APK in [file] through `update.install`. The caller waits; the
-     * result is published as [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
-     *
-     * [file] is the composite update package or its first volume. [nextVolume] is asked for each
-     * following volume the zstd stream needs and returns the file the user picked. The persisted
-     * `update` record is written by [SelfUpdate] before the daemon call, so a process death caused
-     * by the package replacement is recovered on the next start.
-     */
-    suspend fun updateSelf(
-        file: File,
-        nextVolume: suspend (number: Int) -> File,
-    ): UpdateStatus {
-        requireDaemon()
-        setUpdateMessage("正在安装更新…")
-        return try {
-            val status = SelfUpdate.installPackage(appContext, this, file, nextVolume)
-            setUpdateMessage(updateStatusMessage(status))
-            status
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            // An executed request keeps INSTALLING; the message must not claim it definitely failed.
-            val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
-            setUpdateMessage("$prefix：${failure.describe()}")
-            throw failure
-        } catch (failure: Exception) {
-            setUpdateMessage("更新失败：${failure.describe()}")
-            throw failure
-        }
-    }
-
-    /**
      * Runs every teardown step and returns the daemon's failure list.
      *
      * The daemon can remove tekit before the caller receives the result.
@@ -828,62 +790,6 @@ class ProductRuntime(
         } catch (failure: Exception) {
             setTeardownMessage("卸载失败：${failure.describe()}")
             throw failure
-        }
-    }
-
-    /**
-     * Settles an update record left open by a previous process.
-     *
-     * Only the installed version proves a completed install; an `INSTALLING` record stays open for
-     * [UpdateRecovery.SETTLE_GRACE_MS], which covers the daemon's own install timeout, so a daemon
-     * that is still installing is never reported as failed. The check runs after the state load,
-     * on every daemon attach and once the grace deadline passes; a success that lands later still
-     * turns a premature `FAILED` back into `COMPLETE`.
-     */
-    private fun recoverUpdate() {
-        if (isBlockedForNormal()) return
-        val settled =
-            try {
-                UpdateRecovery.settle(
-                    current = snapshot.state.update,
-                    installedVersionCode = SelfUpdate.installedVersionCode(appContext),
-                    now = System.currentTimeMillis(),
-                )
-            } catch (failure: RuntimeException) {
-                reportError("读取更新状态失败：${failure.describe()}")
-                return
-            }
-        if (settled == null) {
-            scheduleUpdateSettle()
-            return
-        }
-        val persisted =
-            try {
-                persistState { state -> state.copy(update = settled) }
-            } catch (failure: RuntimeException) {
-                reportError("保存更新状态失败：${failure.describe()}")
-                return
-            }
-        when (persisted.update.phase) {
-            UpdatePhase.COMPLETE ->
-                setUpdateMessage("更新已完成（版本 ${persisted.update.targetVersionCode}）")
-            UpdatePhase.FAILED ->
-                setUpdateMessage("更新失败：${persisted.update.detail ?: "更新未生效"}")
-            else -> scheduleUpdateSettle()
-        }
-    }
-
-    /** Wakes [recoverUpdate] when an open install's grace deadline passes. */
-    private fun scheduleUpdateSettle() {
-        if (isBlockedForNormal()) return
-        val update = snapshot.state.update
-        if (update.phase != UpdatePhase.INSTALLING || update.startedAt <= 0) return
-        val remaining = update.startedAt + UpdateRecovery.SETTLE_GRACE_MS - System.currentTimeMillis()
-        if (remaining <= 0) return
-        updateSettleJob?.cancel()
-        updateSettleJob = scope.launch {
-            delay(remaining)
-            recoverUpdate()
         }
     }
 
@@ -989,8 +895,7 @@ class ProductRuntime(
     private fun onNotHydratedEntered() {
         handshakeJob?.cancel()
         handshakeJob = null
-        updateSettleJob?.cancel()
-        updateSettleJob = null
+        selfUpdates.recover()
         normalHydrationRetryJob?.cancel()
         normalHydrationRetryJob = null
         hydrateCompletionPeer = null
@@ -1202,7 +1107,7 @@ class ProductRuntime(
     /** Re-arms the ordinary startup tracks after a controlled clear of the blocked state. */
     private fun hydrateResume() {
         hydrationJob = null
-        recoverUpdate()
+        selfUpdates.recover()
         displayOperations.recoverAttached()
         logs.resume()
         refresh()
@@ -1259,7 +1164,7 @@ class ProductRuntime(
                 statusText = STATUS_CONNECTING,
             )
         }
-        scope.launch { recoverUpdate() }
+        selfUpdates.recover()
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
@@ -1584,7 +1489,7 @@ class ProductRuntime(
     internal fun isCurrentAndNormal(daemon: IDaemonService): Boolean =
         !isBlockedForNormal() && isCurrent(daemon)
 
-    private fun requireDaemon() {
+    internal fun requireDaemon() {
         if (isBlockedForNormal()) {
             throw RpcException(ErrorCode.UNAVAILABLE, "tekit 已暂停")
         }
@@ -1597,10 +1502,6 @@ class ProductRuntime(
         publish { it.copy(lastInstallMessage = message) }
     }
 
-    private fun setUpdateMessage(message: String) {
-        publish { it.copy(lastUpdateMessage = message) }
-    }
-
     private fun setTeardownMessage(message: String) {
         publish { it.copy(lastTeardownMessage = message) }
     }
@@ -1609,20 +1510,6 @@ class ProductRuntime(
     private fun failAppList(prefix: String, failure: Throwable) {
         val message = "$prefix：${failure.describe()}"
         publish { it.copy(lastError = message, lastAppListMessage = message) }
-    }
-
-    private fun updateStatusMessage(status: UpdateStatus): String {
-        val phase =
-            when (status.phase) {
-                UpdatePhase.IDLE -> "更新空闲"
-                UpdatePhase.INSTALLING -> "正在安装更新（目标版本 ${status.targetVersionCode}）"
-                UpdatePhase.INSTALLED ->
-                    "已安装更新（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
-                UpdatePhase.COMPLETE -> "更新已完成（版本 ${status.targetVersionCode}）"
-                UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
-            }
-        val detail = status.detail?.takeIf { it.isNotBlank() }
-        return if (detail == null) phase else "$phase：$detail"
     }
 
     private fun teardownMessage(execution: TeardownExecution): String =

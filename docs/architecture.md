@@ -486,6 +486,10 @@ present user prompts. Settings can answer an outstanding update volume request o
 uninstall step. A density trial keeps its deadline across windows. Install claims, self-update
 records, and the density trial record support reconciliation after process death.
 
+[`SelfUpdateOperations`](../app/src/main/kotlin/app/tekit/update/SelfUpdateOperations.kt) owns
+the update request, volume prompt, status message, and settlement deadline. Recovery reads and
+settles the durable update record under the same package lock as installation and suspension.
+
 ### Background startup
 
 `TekitApplication.onCreate` loads the state off the main thread,

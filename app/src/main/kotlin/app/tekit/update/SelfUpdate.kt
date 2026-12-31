@@ -90,6 +90,12 @@ internal object UpdateRecovery {
     /** The daemon's install timeout plus a reply grace period. */
     const val SETTLE_GRACE_MS: Long = SelfUpdate.DEFAULT_TIMEOUT_MS + 60_000L
 
+    /** Time until the next check for a dated, unfinished install. */
+    fun settleDelay(current: UpdateState, now: Long): Long? {
+        if (current.phase != UpdatePhase.INSTALLING || current.startedAt <= 0L) return null
+        return (SETTLE_GRACE_MS - (now - current.startedAt)).takeIf { it > 0L }
+    }
+
     fun settle(
         current: UpdateState,
         installedVersionCode: Int,

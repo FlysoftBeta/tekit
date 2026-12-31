@@ -23,6 +23,7 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
+import app.tekit.state.UpdateState
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
 import app.tekit.state.LogCollectConfig
@@ -64,8 +65,7 @@ internal fun updatePhaseLabel(context: Context, phase: UpdatePhase): String =
     )
 
 /** The persisted update phase plus the message of the current or last run. */
-internal fun updateSummary(context: Context, snapshot: ProductRuntime.Snapshot): String {
-    val update = snapshot.state.update
+internal fun updateSummary(context: Context, update: UpdateState, message: String?): String {
     val phase = context.getString(
         when (update.phase) {
             UpdatePhase.IDLE -> R.string.update_idle
@@ -76,7 +76,7 @@ internal fun updateSummary(context: Context, snapshot: ProductRuntime.Snapshot):
         },
         update.targetVersionCode,
     )
-    val note = snapshot.lastUpdateMessage?.takeIf { it.isNotBlank() }
+    val note = message?.takeIf { it.isNotBlank() }
         ?: update.detail?.takeIf { it.isNotBlank() }
     return if (note == null) {
         context.getString(R.string.update_summary, phase)

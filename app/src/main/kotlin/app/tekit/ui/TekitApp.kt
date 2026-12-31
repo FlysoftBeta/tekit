@@ -97,6 +97,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
         }
     }
     val selfUpdate by runtime.selfUpdates.state.collectAsStateWithLifecycle()
+    val updateMessage by runtime.selfUpdates.message.collectAsStateWithLifecycle()
     val operationBusy = maintenance.busy || displayState.busy || selfUpdate.isRunning
     val pageBusy = operationBusy || manualUninstall.active
     val finishedUpdate = selfUpdate as? SelfUpdateOperation.Finished
@@ -318,6 +319,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     logs = logs,
+                    updateMessage = updateMessage,
                     busy = pageBusy,
                     activationRunning = activation.running,
                     onOpenStatus = openStatus,

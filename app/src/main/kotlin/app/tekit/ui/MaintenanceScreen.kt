@@ -15,6 +15,7 @@ internal fun MaintenanceScreen(
     snapshot: ProductRuntime.Snapshot,
     issue: StatusIssue?,
     logs: LogsState,
+    updateMessage: String?,
     busy: Boolean,
     activationRunning: Boolean,
     onOpenStatus: () -> Unit,
@@ -42,7 +43,7 @@ internal fun MaintenanceScreen(
                     enabled = connected && !busy,
                     onClick = onPickUpdate,
                 )
-                SectionRow { Hint(updateSummary(context, snapshot)) }
+                SectionRow { Hint(updateSummary(context, snapshot.state.update, updateMessage)) }
             }
             SettingsSection(stringResource(R.string.maintenance_disable)) {
                 PauseItem(snapshot, busy, activationRunning, onDehydrate)
