@@ -27,6 +27,8 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -59,10 +61,7 @@ class DaemonClient(
         timeoutMs: Long = TIMEOUT_MS,
         expectedDaemon: IDaemonService? = null,
     ): R =
-        exchange(method, params, timeoutMs) { service, paramsJson, callback ->
-            if (expectedDaemon != null && service.asBinder() != expectedDaemon.asBinder()) {
-                throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
-            }
+        exchange(method, params, timeoutMs, expectedDaemon) { service, paramsJson, callback ->
             service.call(method.name, paramsJson, callback)
         }
 
@@ -235,10 +234,16 @@ class DaemonClient(
         method: Method<P, R>,
         params: P,
         timeoutMs: Long,
+        expectedDaemon: IDaemonService? = null,
         send: (IDaemonService, String, IDaemonCallback) -> Unit,
     ): R {
         val service = daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+        val binder = service.asBinder()
+        if (expectedDaemon != null && binder != expectedDaemon.asBinder()) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
+        }
+        currentCoroutineContext().ensureActive()
         val reply = CompletableDeferred<Frame>()
         val callback = object : IDaemonCallback.Stub() {
             override fun onFrame(frame: String?) {
@@ -255,7 +260,6 @@ class DaemonClient(
                 }
             }
         }
-        val binder = service.asBinder()
         val death = IBinder.DeathRecipient {
             reply.completeExceptionally(
                 RpcException(ErrorCode.DISCONNECTED, "tekit-daemon died during ${method.name}"),
@@ -272,6 +276,7 @@ class DaemonClient(
         }
         return try {
             val paramsJson = encodeJson(method.params, params).toString()
+            currentCoroutineContext().ensureActive()
             try {
                 send(service, paramsJson, callback)
             } catch (failure: RemoteException) {
@@ -309,16 +314,18 @@ class DaemonClient(
         }
     }
 
-    private companion object {
-        const val TAG = "DaemonClient"
+    internal companion object {
+        private const val TAG = "DaemonClient"
         const val TIMEOUT_MS = 30_000L
 
         /** The snapshot call returns a descriptor, not its bytes; a healthy daemon answers in ms. */
-        const val SNAPSHOT_TIMEOUT_MS = 3_000L
+        private const val SNAPSHOT_TIMEOUT_MS = 3_000L
 
         /** A stream start always needs a callback; the collector learns about the end from EOF. */
-        val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {
-            override fun onFrame(frame: String?) = Unit
+        private val NOOP_CALLBACK: IDaemonCallback by lazy {
+            object : IDaemonCallback.Stub() {
+                override fun onFrame(frame: String?) = Unit
+            }
         }
     }
 }

@@ -183,6 +183,10 @@ callback; the method table, attach keys and frame shapes are frozen in [contract
 Every call is `oneway`; work runs in the daemon's IO coroutine scope, not on the binder thread. The
 only synchronous AIDL transaction is `openTaskSnapshot`.
 
+Main runs each handshake against one daemon binder. Its
+[`DaemonSession`](../app/src/main/kotlin/app/tekit/client/DaemonSession.kt) negotiates the protocol and
+keeps subsequent calls bound to that peer. A replacement attachment starts its own handshake.
+
 FD rules: the App owns a descriptor until the call, then closes it; the daemon closes its received
 descriptor after the handler and before the reply; handlers that read an upload use a duplicate, so
 each descriptor has exactly one close on each side. A log stream sink transfers ownership to the

@@ -1,0 +1,55 @@
+package app.tekit.client
+
+import app.tekit.DaemonClient
+import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.DaemonStatus
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Method
+import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcException
+import kotlinx.coroutines.delay
+
+/** App RPCs scoped to the daemon binder that began a workflow. */
+internal class DaemonSession(
+    private val client: DaemonClient,
+    val daemon: IDaemonService,
+) {
+    suspend fun <P, R> call(
+        method: Method<P, R>,
+        params: P,
+        timeoutMs: Long = DaemonClient.TIMEOUT_MS,
+    ): R = client.call(method, params, timeoutMs, expectedDaemon = daemon)
+
+    /** Waits briefly for the daemon to publish its App session after the provider returns. */
+    suspend fun readStatus(): DaemonStatus {
+        repeat(MAX_HANDSHAKE_RETRIES) {
+            try {
+                return readStatusOnce()
+            } catch (failure: RpcException) {
+                if (!failure.code.isAttachRace()) throw failure
+                delay(HANDSHAKE_RETRY_DELAY_MS)
+            }
+        }
+        return readStatusOnce()
+    }
+
+    private suspend fun readStatusOnce(): DaemonStatus {
+        val hello = call(Methods.SystemHello, Unit)
+        if (hello.protocolVersion != Endpoints.PROTOCOL_VERSION) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "daemon protocol ${hello.protocolVersion} does not match ${Endpoints.PROTOCOL_VERSION}",
+            )
+        }
+        return call(Methods.SystemStatus, Unit)
+    }
+
+    private companion object {
+        const val MAX_HANDSHAKE_RETRIES = 3
+        const val HANDSHAKE_RETRY_DELAY_MS = 200L
+    }
+}
+
+internal fun ErrorCode.isAttachRace(): Boolean =
+    this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
