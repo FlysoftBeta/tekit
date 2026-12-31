@@ -112,10 +112,10 @@ accessibility path, VPN, dock, Install, Settings or background startup tracks.
 
 Dehydrate hides the Main package and the managed apps only in user 0. The Companion package stays
 installed and visible in its managed profile. `app.tekit`'s MDM self row is removed with the other
-hidden packages' rows; its install-whitelist entry remains. Hydration recreates the self row from
-the installed APK's metadata (the same values the bootstrap self row carries) before unhiding Main,
-so a fresh daemon can restore Main without its in-memory state. Teardown removes that identity and
-the whole Companion profile.
+hidden packages' rows; the install whitelist is left unchanged. Hydration recreates the self row
+from the installed APK's metadata (the same values the bootstrap self row carries) before unhiding
+Main, so a fresh daemon can restore Main without its in-memory state. Teardown removes that
+identity and the whole Companion profile.
 
 Companion handshake uses the existing AppSession and bridge binders. The daemon keeps a Main bridge
 to user 0 and a second Companion bridge to the profile user, so Companion can see the daemon and

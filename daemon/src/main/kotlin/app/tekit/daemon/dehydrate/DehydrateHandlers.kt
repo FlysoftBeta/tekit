@@ -123,7 +123,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             false
         }
 
-        // Hide every app before any MDM policy/whitelist cleanup so no visible app is exposed to
+        // Hide every app before any MDM policy cleanup so no visible app is exposed to
         // mdmservice with its policy already removed. Only a package this run knows is hidden may
         // lose its catalogue row: mdmservice uninstalls a visible package that has no row.
         val hidden = LinkedHashSet<String>()
@@ -142,13 +142,10 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 report.record("mdm_policy", "remove tekit's MDM policy $device", failure)
             }
         }
-        // tekit stays installed and visible as Companion in its managed profile. Its install-
-        // whitelist entry stays; its catalogue row is removed below with every other hidden
-        // package's row and rebuilt from the APK metadata on hydration.
-        val whitelist = lifecyclePackages(targets)
-        attempt(report, "install_whitelist", "remove the apps from the install whitelist") {
-            policyCleanup.removeInstallWhitelist(whitelist)
-        }
+        // The install whitelist is not part of dehydrate: its entries stay for every package.
+        // tekit stays installed and visible as Companion in its managed profile; its catalogue
+        // row is removed below with every other hidden package's row and rebuilt from the APK
+        // metadata on hydration.
         if (mdmInstalled) {
             attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
                 runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)

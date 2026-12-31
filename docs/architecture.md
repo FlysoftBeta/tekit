@@ -296,8 +296,7 @@ observing the daemon's hydration state. The daemon pauses Ensure, resets the App
    persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
 2. Hides every requested package, then Main's `app.tekit`, in user 0 only. The same package in the
    Companion user is not hidden. A package whose hide fails keeps its catalogue row.
-3. Removes the helper rows and install-whitelist entries of the requested packages. `app.tekit`'s
-   install-whitelist entry remains.
+3. Removes the helper rows of the requested packages. The install whitelist is left unchanged.
 4. Deletes the `APP_INFO` rows of the requested packages it hid, Main's own self row included, and
    refreshes mdmservice.
 

@@ -394,11 +394,10 @@ Main visible in `APP_READY`, where the App's recovery runs.
 releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
 revoking permission or AppOps grants; hides the listed packages and then Main's `app.tekit` in
-user 0 only; removes the helper policy rows and install-whitelist entries of the listed packages
-and refreshes mdmservice; deletes their `APP_INFO` catalogue rows, Main's own self row included,
-and refreshes mdmservice. `app.tekit`'s install-whitelist entry remains for the visible Companion
-and for cold recovery. A package whose hide fails keeps its row, and rows of packages that stayed
-visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
+user 0 only; removes the helper policy rows of the listed packages and refreshes mdmservice;
+deletes their `APP_INFO` catalogue rows, Main's own self row included, and refreshes mdmservice.
+The install whitelist is left unchanged. A package whose hide fails keeps its row, and rows of
+packages that stayed visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
 independently of Main's bridge, so Companion sees the state both before and after dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
