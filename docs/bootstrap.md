@@ -59,7 +59,7 @@ order:
 5. Install the pushed APK for user 0 with a shell-owned PackageInstaller session and grant its
    storage permissions.
 6. Provision the Companion profile through the Android framework and Binder APIs.
-7. Submit `/system/bin/app_process -Djava.class.path=<apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace`
+7. Submit `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace`
    as uid 1000 through engineering mode and wait until the previous daemon PID is gone and a
    replacement is running. This is the installer's explicit replace path; it never compares
    versions.
@@ -132,7 +132,7 @@ Companion offers two recovery paths:
   `CompanionCommand.command(sourceDir)` (a thin wrapper over `DaemonCommand.companion`), copies it
   to the primary clip and opens the vendor engineering mode in its own Managed Profile. The command
   is
-  `/system/bin/app_process -Djava.class.path=<apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
+  `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
   The user pastes it in the managed-profile Adb shell. That process has uid 101000 and app ID 1000;
   `--jump-engineermode` makes it open `com.sprd.engineermode/.EngineerModeActivity` in user 0
   through `IActivityManager.startActivityAsUser` and exit 0, without taking the instance lock,

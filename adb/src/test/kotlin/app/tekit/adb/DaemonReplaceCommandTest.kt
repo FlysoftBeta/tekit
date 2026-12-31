@@ -12,7 +12,7 @@ class DaemonReplaceCommandTest {
     fun `submits app_process directly with replace`() {
         val command = DaemonReplaceChannel.command(sourceDir)
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+            "/system/bin/app_process -cp $sourceDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace",
             command,
         )

@@ -28,7 +28,8 @@ object DaemonCommand {
         }
         return listOf(
             APP_PROCESS,
-            "-Djava.class.path=$sourceDir",
+            "-cp",
+            sourceDir,
             SYSTEM_BIN,
             "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
             MAIN_CLASS,

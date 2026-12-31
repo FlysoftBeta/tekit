@@ -710,7 +710,7 @@ a runtime, and every other uid exits 1.
 When no daemon is running, Companion copies one command to the primary clip:
 
 ```text
-/system/bin/app_process -Djava.class.path=<apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode
+/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode
 ```
 
 `CompanionCommand.command(sourceDir)` is the thin wrapper over

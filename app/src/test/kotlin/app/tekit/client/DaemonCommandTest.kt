@@ -11,7 +11,7 @@ class DaemonCommandTest {
     @Test
     fun `builds a literal app_process command without a shell script`() {
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+            "/system/bin/app_process -cp $sourceDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain",
             DaemonCommand.main(sourceDir),
         )
@@ -20,7 +20,7 @@ class DaemonCommandTest {
     @Test
     fun `appends replace and jump flags for companion activation`() {
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+            "/system/bin/app_process -cp $sourceDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode",
             DaemonCommand.companion(sourceDir),
         )
@@ -29,7 +29,7 @@ class DaemonCommandTest {
     @Test
     fun `passes extra arguments`() {
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+            "/system/bin/app_process -cp $sourceDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace",
             DaemonCommand.command(sourceDir, "--replace"),
         )
@@ -40,7 +40,7 @@ class DaemonCommandTest {
         val quoteDir = "/data/app/a'b/base.apk"
         val command = DaemonCommand.main(quoteDir)
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$quoteDir /system/bin " +
+            "/system/bin/app_process -cp $quoteDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain",
             command,
         )

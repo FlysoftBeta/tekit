@@ -27,7 +27,7 @@ Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/re
 run on the build machine, not on the device. There is no host or adb hydrate entry.
 
 The App and the daemon run from the same APK. The engineering-mode `app_process` command passes the
-installed APK as `-Djava.class.path=<apk>` and names `app.tekit.daemon.DaemonMain`, which accepts
+installed APK as `-cp <apk>` and names `app.tekit.daemon.DaemonMain`, which accepts
 the options `--replace` and `--jump-engineermode` and no positional argument. The App's activation
 command sends no option ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt));
 the update/restart path spawns the new daemon with `--replace` and sets `CLASSPATH` to the installed
@@ -374,7 +374,7 @@ vendor engineering mode:
 1. Companion builds `CompanionCommand.command(sourceDir)`, a thin wrapper over
    `DaemonCommand.companion(sourceDir)`, copies it to the primary clip and opens the engineering
    mode in its own Managed Profile. The command is
-   `/system/bin/app_process -Djava.class.path=<apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
+   `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
 2. The user pastes the command into that managed-profile engineering mode. Its process has uid
    101000 and app ID 1000; with `--jump-engineermode` it opens
    `com.sprd.engineermode/.EngineerModeActivity` in user 0 through
@@ -501,7 +501,7 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
 3. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 4. It builds the `app_process` command with `DaemonCommand.main(sourceDir)` —
-   `/system/bin/app_process -Djava.class.path=<sourceDir> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain`
+   `/system/bin/app_process -cp <sourceDir> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain`
    — and enters it directly into the Adb shell page; when the page still shows the previous
    command, the automator clicks `END` once, enters the text, clicks `start_btn1` once and presses
    Home. The page execs the whitespace-separated argv without a shell, so every token is literal

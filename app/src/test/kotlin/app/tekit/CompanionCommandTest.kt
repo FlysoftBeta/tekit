@@ -14,7 +14,7 @@ class CompanionCommandTest {
         val command = CompanionCommand.command(sourceDir)
 
         assertEquals(
-            "/system/bin/app_process -Djava.class.path=$sourceDir /system/bin " +
+            "/system/bin/app_process -cp $sourceDir /system/bin " +
                 "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode",
             command,
         )

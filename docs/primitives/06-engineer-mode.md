@@ -73,11 +73,16 @@ echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
 启动 daemon 不需要 shell，直接把 `app_process` 命令行按 argv 提交。页面不做引号或变量处理，
-每个 token 都是字面值，`-Djava.class.path=<apk>` 中的 APK 路径不能含空白：
+每个 token 都是字面值，`-cp <apk>` 中的 APK 路径不能含空白：
 
 ```text
-/system/bin/app_process -Djava.class.path=/data/app/.../base.apk /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain
+/system/bin/app_process -cp /data/app/.../base.apk /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain
 ```
+
+`app_process` 把第一个非 `-` 参数（这里是 `/system/bin`，即 `cmd-dir`）之前的 `-` 参数交给
+ART，`--nice-name=` 等进程选项在 `cmd-dir` 之后、类名之前。ART 的应用 classpath 只认
+`-cp <path>` / `-classpath <path>` 或 `CLASSPATH` 环境变量；`-Djava.class.path=...` 只写系统
+属性，不设置运行时 classpath。
 
 末尾可带 `--replace`、`--jump-engineermode`。Main 自动激活不带选项；Companion 的激活命令是
 `... DaemonMain --replace --jump-engineermode`；安装器的 daemon 替换是
