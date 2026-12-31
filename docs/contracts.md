@@ -269,6 +269,7 @@ and a failed post-install row correction keeps it.
 | `system.status` | `Unit` | `DaemonStatus` | — | no |
 | `system.permissions` | `Unit` | `PermissionSnapshot` | — | no |
 | `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
+| `system.sprdStartup` | `Unit` | `SprdStartupStatus` | — | no |
 | `system.policy` | `DevicePolicy` | `Unit` | — | yes |
 | `system.hydration` | `Unit` | `HydrationStatus` | — | no |
 | `system.hydrateMain` | `Unit` | `Unit` | — | yes |

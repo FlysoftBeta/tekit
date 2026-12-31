@@ -4,6 +4,7 @@ import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.util.Log
+import app.tekit.bridge.SprdStartupSettings
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.system.AppOps
@@ -255,6 +256,18 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
                 added = added + plan.missing
             }
         }
+    }
+}
+
+/** Repairs Main's SPRD startup rules when the vendor power service is accessible. */
+internal class SprdStartupEnsurer : GuardedEnsurer() {
+    override val id = "sprd-startup"
+
+    override fun ensure(policy: DevicePolicy) {
+        if (!SprdStartupSettings.supported) return
+        val settings = SprdStartupSettings.connect() ?: return
+        val rejected = settings.allowlistMissing(Endpoints.APP_PACKAGE)
+        check(rejected.isEmpty()) { "SPRD rejected allowlist requests: ${rejected.joinToString()}" }
     }
 }
 

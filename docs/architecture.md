@@ -83,7 +83,8 @@ daemon's own update/restart path are its starts.
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
 `/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, writes
 the install whitelist, installs the App with a shell-owned PackageInstaller session, grants its
-storage permissions, and provisions the Companion profile. It requests daemon replacement through
+storage permissions, provisions SPRD startup allowlists on the Android 9 CB-C8-STU, and provisions
+the Companion profile. It requests daemon replacement through
 engineering mode, allows `android:activate_vpn`, enables the accessibility service and starts Main
 with the opaque installer appConfig extra. See [bootstrap.md](bootstrap.md).
 
@@ -137,7 +138,8 @@ App applies its own state after it is running.
 ```text
 app -> protocol, bridge, activation, adb, daemon, vpn, proxy
 daemon -> protocol, bridge, hidden-api (compileOnly)
-adb -> activation, protocol, hidden-api (compileOnly)
+adb -> activation, protocol, bridge, hidden-api (compileOnly)
+bridge -> hidden-api (compileOnly)
 vpn -> rewriter (api), proxy, protocol
 rewriter -> okhttp (api), protocol
 ```
@@ -145,8 +147,8 @@ rewriter -> okhttp (api), protocol
 | Module | Package | Responsibility |
 | --- | --- | --- |
 | [`protocol`](../protocol/build.gradle.kts) | `app.tekit.protocol` | Pure JVM: `Endpoints`, `Methods`, strict DTOs, frames, error vocabulary, handler dispatch |
-| [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties` |
-| [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
+| [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties`, `IPowerManagerEx` |
+| [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces and the SPRD power service adapter |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
 | [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
 | [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, Companion provisioning, shell-owned installer/settings/AppOps, `am` runner |
@@ -945,8 +947,12 @@ Destinations:
 Routes:
 
 - `Status`: daemon activation (button, auto activation, accessibility service),
-  the VPN state and retry action, the four permission gates and their repair, session
-  facts, stop;
+  the VPN state and retry action, the four permission gates and their repair, SPRD startup policy
+  and its system Settings guide on the Android 9 CB-C8-STU, session facts, and stop. The daemon
+  reads Main's three allowlist entries when `power_ex` is reachable and fills missing entries
+  during Ensure and `system.repair`. The App refreshes the read while it is in the foreground.
+  A confirmed missing entry appears as an Overview issue. An unavailable read leaves the
+  Overview verdict to the other health checks;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers
   with their line windows, the buffer size and clearing;

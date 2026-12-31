@@ -67,6 +67,8 @@
 -dontwarn android.content.pm.IPackageManager$*
 -dontwarn android.content.pm.ParceledListSlice
 -dontwarn android.os.ServiceManager
+-dontwarn android.os.sprdpower.IPowerManagerEx
+-dontwarn android.os.sprdpower.IPowerManagerEx$Stub
 -dontwarn android.os.SystemProperties
 -dontwarn android.view.IWindowManager
 -dontwarn android.view.IWindowManager$*

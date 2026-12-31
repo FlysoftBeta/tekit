@@ -39,6 +39,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         BluetoothEnsurer(runtime.helperPolicy),
         DocumentsUiEnsurer(runtime),
         PersistentAppsEnsurer(runtime.settings),
+        SprdStartupEnsurer(),
     )
 
     private fun vpnEnsurers(packageService: () -> Packages?): List<Ensurer> = listOf(

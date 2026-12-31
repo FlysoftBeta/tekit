@@ -51,21 +51,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.ActivationController
 import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.TekitApplication
+import app.tekit.bridge.SprdStartupSettings
 import app.tekit.focus.FocusDashboard
 import app.tekit.install.InstallPackages
 import app.tekit.maintenance.AppListUpdateState
+import app.tekit.protocol.SprdStartupStatus
 import app.tekit.runtime.DensityTrial
 import app.tekit.update.SelfUpdateOperation
 import app.tekit.update.UpdatePackage
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -139,6 +143,18 @@ internal fun TekitApp(runtime: ProductRuntime) {
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var sprdStartup by remember(runtime) { mutableStateOf<SprdStartupStatus?>(null) }
+    LaunchedEffect(runtime, lifecycleOwner, snapshot.daemonConnected, snapshot.daemonStatus?.pid) {
+        sprdStartup = null
+        if (SprdStartupSettings.supported && snapshot.daemonConnected) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    sprdStartup = runtime.readSprdStartup()
+                    delay(SPRD_STARTUP_REFRESH_MS)
+                }
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -209,7 +225,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
     }
 
     val activation = ActivationUi(activationMessage, activationRunning, accessibilityConnected)
-    val issue = statusIssue(snapshot, vpnState, accessibilityConnected)
+    val issue = statusIssue(snapshot, vpnState, accessibilityConnected, sprdStartup)
 
     // The panel and the editor install their own handlers, which run before this one.
     BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
@@ -351,6 +367,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = runtime::submitConfigChange,
                     onStopDaemon = packages::stopDaemon,
+                    sprdStartup = sprdStartup,
+                    onOpenBatterySettings = ui::openSprdBatterySettings,
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {
@@ -598,3 +616,4 @@ private enum class FilePickerTarget {
 }
 
 private const val TRIAL_SECONDS = (DensityTrial.TIMEOUT_MS / 1_000L).toInt()
+private const val SPRD_STARTUP_REFRESH_MS = 10_000L

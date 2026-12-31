@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.bridge.SprdStartupSettings
+import app.tekit.protocol.SprdStartupStatus
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
@@ -28,6 +30,8 @@ internal fun StatusScreen(
     onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
+    sprdStartup: SprdStartupStatus?,
+    onOpenBatterySettings: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
@@ -55,6 +59,9 @@ internal fun StatusScreen(
                 }
             }
             PermissionsSection(snapshot, onRepair)
+            if (SprdStartupSettings.supported) {
+                SprdStartupSection(sprdStartup, onOpenBatterySettings)
+            }
             SessionSection(snapshot)
             if (connected) {
                 SettingsSection(stringResource(R.string.daemon_stop_section)) {
@@ -130,6 +137,53 @@ internal fun StatusScreen(
             onDismiss = { confirmStop = false },
         )
     }
+}
+
+@Composable
+private fun SprdStartupSection(status: SprdStartupStatus?, onOpenBatterySettings: () -> Unit) {
+    val context = LocalContext.current
+    var showGuide by remember { mutableStateOf(false) }
+    SettingsSection(stringResource(R.string.sprd_startup_title)) {
+        SprdStartupRow(R.string.sprd_startup_auto_launch, status?.autoLaunch)
+        SprdStartupRow(R.string.sprd_startup_secondary_launch, status?.secondaryLaunch)
+        SprdStartupRow(R.string.sprd_startup_cleanup_exempt, status?.lockscreenCleanupExempt)
+        LinkItem(
+            title = stringResource(R.string.sprd_startup_guide),
+            icon = TekitIcons.OpenExternal,
+            onClick = { showGuide = true },
+        )
+    }
+    if (showGuide) {
+        ConfirmDialog(
+            title = stringResource(R.string.sprd_startup_guide),
+            text = stringResource(
+                R.string.sprd_startup_instructions,
+                remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() },
+            ),
+            confirmLabel = stringResource(R.string.sprd_battery_settings_open),
+            onConfirm = {
+                showGuide = false
+                onOpenBatterySettings()
+            },
+            onDismiss = { showGuide = false },
+        )
+    }
+}
+
+@Composable
+private fun SprdStartupRow(title: Int, allowlisted: Boolean?) {
+    if (allowlisted == null) return
+    SettingsItem(
+        title = stringResource(title),
+        icon = TekitIcons.Power,
+        trailing = {
+            StatusValue(
+                ok = allowlisted,
+                okText = stringResource(R.string.sprd_startup_allowlisted),
+                problemText = stringResource(R.string.sprd_startup_not_allowlisted),
+            )
+        },
+    )
 }
 
 @Composable

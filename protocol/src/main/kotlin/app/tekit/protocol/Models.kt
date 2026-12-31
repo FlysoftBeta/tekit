@@ -135,6 +135,14 @@ data class PermissionSnapshot(
     val lockdown: Boolean,
 )
 
+/** Whether Main is allowlisted for each SPRD rule. Null means the rule could not be read. */
+@Serializable
+data class SprdStartupStatus(
+    val autoLaunch: Boolean?,
+    val secondaryLaunch: Boolean?,
+    val lockscreenCleanupExempt: Boolean?,
+)
+
 @Serializable
 data class StartActivityParams(val component: String)
 

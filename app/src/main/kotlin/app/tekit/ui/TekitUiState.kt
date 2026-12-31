@@ -62,6 +62,20 @@ internal class TekitUiState(
         }
     }
 
+    fun openSprdBatterySettings() {
+        val intent = Intent().setClassName(
+            "com.android.settings",
+            "com.android.settings.Settings\$PowerUsageSummaryActivity",
+        )
+        try {
+            context.startActivity(intent)
+        } catch (failure: ActivityNotFoundException) {
+            showMessage(context.getString(R.string.sprd_battery_settings_unavailable))
+        } catch (failure: SecurityException) {
+            showMessage(context.getString(R.string.sprd_battery_settings_unavailable))
+        }
+    }
+
     fun reloadVpn() {
         runtime.reloadVpn()
     }

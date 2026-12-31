@@ -57,7 +57,10 @@ order:
 4. Merge `app.tekit` into `Settings.Global.install_whitelist` as `com.android.shell`; existing
    entries are preserved.
 5. Install the pushed APK for user 0 with a shell-owned PackageInstaller session and grant its
-   storage permissions.
+   storage permissions. On the Android 9 CB-C8-STU, bootstrap also uses SPRD's `power_ex` service as
+   shell to allowlist `app.tekit` for AutoLaunch, SecondaryLaunch and lock-screen cleanup. It reads
+   back the three entries and logs any that need attention. Installation can finish with these
+   entries pending, and Main's Status page offers the system Settings guide.
 6. Provision the Companion profile through the Android framework and Binder APIs.
 7. Submit `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace`
    as uid 1000 through engineering mode and wait until the previous daemon PID is gone and a

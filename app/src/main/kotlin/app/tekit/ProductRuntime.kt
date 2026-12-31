@@ -32,6 +32,7 @@ import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.SprdStartupStatus
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.TaskParams
 import app.tekit.protocol.UpdatePhase
@@ -492,6 +493,12 @@ class ProductRuntime(
     /** Re-runs negotiation for the attached peer or publishes a disconnected snapshot. */
     fun refresh() {
         daemonHandshakes.refresh(DaemonRegistry.daemon())
+    }
+
+    internal suspend fun readSprdStartup(): SprdStartupStatus? = try {
+        daemonClient.call(Methods.SystemSprdStartup, Unit)
+    } catch (failure: RpcException) {
+        null
     }
 
     private fun publishDisconnected(daemon: IDaemonService?) {

@@ -11,6 +11,7 @@ object Methods {
     val SystemStatus = Method("system.status", Unit.serializer(), DaemonStatus.serializer())
     val SystemPermissions = Method("system.permissions", Unit.serializer(), PermissionSnapshot.serializer())
     val SystemRepair = Method("system.repair", Unit.serializer(), PermissionSnapshot.serializer())
+    val SystemSprdStartup = Method("system.sprdStartup", Unit.serializer(), SprdStartupStatus.serializer())
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
 

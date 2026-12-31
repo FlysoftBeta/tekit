@@ -194,6 +194,7 @@ private object Bootstrap {
         InstallWhitelist.ensure()
         installApk(apkPath)
         grantStoragePermissions()
+        configureSprdStartup()
         ManagedProfileProvisioner.provision(shellContext)
         replaceDaemon(systemContext)
         allowVpnAppOp(shellContext)

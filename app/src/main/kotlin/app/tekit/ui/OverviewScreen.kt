@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.SprdStartupStatus
 import app.tekit.vpn.VpnState
 
 /** The overall state with its one next step; an open [issue] adds the way to the status page. */
@@ -62,12 +63,13 @@ internal data class ActivationUi(
 )
 
 /** The first thing that keeps tekit from working, in the order the user has to fix it. */
-internal enum class StatusIssue { Daemon, Vpn, Permissions, Accessibility }
+internal enum class StatusIssue { Daemon, Vpn, Permissions, Accessibility, SprdStartup }
 
 internal fun statusIssue(
     snapshot: ProductRuntime.Snapshot,
     vpnState: VpnState,
     accessibilityConnected: Boolean,
+    sprdStartup: SprdStartupStatus?,
 ): StatusIssue? {
     return when {
         !snapshot.daemonConnected -> StatusIssue.Daemon
@@ -75,6 +77,9 @@ internal fun statusIssue(
             StatusIssue.Vpn
         snapshot.permissions?.allGranted() == false -> StatusIssue.Permissions
         !accessibilityConnected -> StatusIssue.Accessibility
+        sprdStartup?.let {
+            it.autoLaunch == false || it.secondaryLaunch == false || it.lockscreenCleanupExempt == false
+        } == true -> StatusIssue.SprdStartup
         else -> null
     }
 }
@@ -131,6 +136,12 @@ private fun OverviewHero(
                 onClick = onOpenAccessibility,
             )
         }
+        StatusIssue.SprdStartup -> HeroCard(
+            icon = TekitIcons.Warning,
+            title = stringResource(R.string.overview_sprd_startup),
+            summary = stringResource(R.string.overview_sprd_startup_summary),
+            tone = HeroTone.Problem,
+        )
     }
 }
 

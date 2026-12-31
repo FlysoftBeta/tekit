@@ -24,6 +24,7 @@ kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
 
 dependencies {
     implementation(project(":activation"))
+    implementation(project(":bridge"))
     implementation(project(":protocol"))
     compileOnly(project(":hidden-api"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
