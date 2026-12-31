@@ -360,14 +360,6 @@ with the touch prompt and retries for another five seconds. Both launch windows 
 exclusive gate. Exhausting them leaves Main visible in `APP_READY`. Main continues the pending
 operation when its process returns and attaches.
 
-On the Android 9 CB-C8-STU, the daemon supervises Main package stops during `APP_READY` and
-`HYDRATED`. A fresh system ActivityManager force-stop record for Main in user 0 triggers recovery.
-For a visible, stopped Main the daemon requests a foreground start of Main's `RuntimeService` and
-wakes the bridge.
-If Main is still absent after the service start window, the daemon opens Main's hydration activity
-automatically. Dehydrate and teardown retain exclusive ownership of their transitions. After a
-background attach or hydration completion on Android 9, Main also ensures `RuntimeService`.
-
 The App owns the `notHydrated` holder in `app-state.json`. While it is true, Main Activities finish
 without displaying product content and `ProductRuntime` runs the read-only hydration observer.
 Normal handshake, automatic activation, VPN, Dock, install, and log collection are suspended; the
@@ -485,11 +477,18 @@ user 0 before Main attaches; until either answer arrives it reports `APP_READY` 
 
 ## Startup and activation
 
-[`RuntimeService`](../app/src/main/kotlin/app/tekit/RuntimeService.kt) keeps the Main App process in the
-foreground independently of the VPN and publishes an ongoing notification that opens Settings. The
-boot receiver requests it on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`; a resumed Main Activity can
-also start it. Android can recreate the started service after reclaiming the process. A new
-`TekitApplication` loads durable App state and initializes a new `ProductRuntime`.
+[`RuntimeService`](../app/src/main/kotlin/app/tekit/RuntimeService.kt) gives Main foreground-service
+priority while the App runs in the background independently of the VPN. It publishes an ongoing
+notification that opens Settings. The boot receiver requests it on `BOOT_COMPLETED` and
+`MY_PACKAGE_REPLACED`; a resumed Main Activity can also start it. Android can recreate the started
+service after reclaiming the process. A new `TekitApplication` loads durable App state and
+initializes a new `ProductRuntime`.
+
+On the Android 9 CB-C8-STU, the daemon checks Main's `RuntimeService` every five seconds while Main
+is visible in `APP_READY` or `HYDRATED` and dehydrate is idle. It requests a foreground start when
+the service is missing or has not entered the foreground. On Android 9, `ProductRuntime` also
+ensures the service after a background attach or hydration completion. The service accepts repeated
+start requests and creates its foreground notification on the first successful start.
 
 ### Interactive operations
 

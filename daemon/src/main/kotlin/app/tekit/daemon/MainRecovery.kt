@@ -1,14 +1,16 @@
 package app.tekit.daemon
 
+import android.app.ActivityManager
 import android.app.IActivityManager
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -16,120 +18,72 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.lang.reflect.InvocationTargetException
-import java.util.concurrent.atomic.AtomicReference
 
-/** Restores Main after a force-stop. */
+/** Keeps Main's foreground RuntimeService running while hydration permits it. */
 internal class MainRecovery(private val runtime: DaemonRuntime) {
-    private val reader = AtomicReference<Process?>()
-    private val latestStop = AtomicReference<MainForceStop?>()
+    private val component = ComponentName(Endpoints.APP_PACKAGE, "${Endpoints.APP_PACKAGE}.RuntimeService")
+    private val activities by lazy {
+        checkNotNull(runtime.system.getSystemService(ActivityManager::class.java))
+    }
 
-    @Volatile
-    private var closed = false
-    private var collector: Job? = null
+    private var monitor: Job? = null
 
     fun start() {
         if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P ||
             Build.MODEL != "CB-C8-STU" || Build.HARDWARE != "ud710_21c10"
         ) return
-        collector = runtime.scope.launch {
+        monitor = runtime.scope.launch {
             while (isActive) {
                 try {
-                    collect()
+                    val uid = visibleMainUid()
+                    if (uid != null && !serviceIsForeground(uid)) {
+                        restoreRuntimeService(uid)
+                    }
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    if (isActive) Log.w(TAG, "Main stop observation failed: ${failure.describe()}")
-                } finally {
-                    latestStop.set(null)
+                    if (isActive) Log.w(TAG, "Main recovery check failed: ${failure.describe()}")
                 }
-                delay(RECONNECT_MS)
+                delay(CHECK_INTERVAL_MS)
             }
         }
     }
 
     fun close() {
-        closed = true
-        latestStop.set(null)
-        collector?.cancel()
-        reader.getAndSet(null)?.destroy()
+        monitor?.cancel()
     }
 
-    private fun collect() {
-        val listenStartedAtMs = System.currentTimeMillis()
-        val logcat = ProcessBuilder(
-            "/system/bin/logcat", "-b", "main", "-b", "system",
-            "-v", "threadtime,uid,epoch,usec", "-T", "1", "-s",
-            "ActivityManager",
-        ).redirectErrorStream(true).start()
-        reader.set(logcat)
-        try {
-            if (closed) return
-            logcat.inputStream.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    if (closed) return@useLines
-                    val stop = MainForceStop.parse(line, listenStartedAtMs) ?: continue
-                    latestStop.set(stop)
-                    runtime.scope.launch {
-                        delay(SETTLE_MS)
-                        recover(stop)
-                    }
-                }
-            }
-        } finally {
-            reader.compareAndSet(logcat, null)
-            logcat.destroy()
+    private fun visibleMainUid(): Int? {
+        if (runtime.lifecycle.state == DaemonState.STOPPING || !runtime.hydration.allowsMainRecovery()) return null
+        val packages = runtime.hydrationPackages() ?: return null
+        if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) return null
+        return try {
+            packages.getPackageUid(Endpoints.APP_PACKAGE)
+        } catch (failure: RpcException) {
+            if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
         }
     }
 
-    private suspend fun recover(stop: MainForceStop) {
-        if (System.currentTimeMillis() - stop.timestampMs !in 0..MAX_EVENT_AGE_MS || !eligible(stop)) return
-        try {
-            val manager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
-                ?: error("the activity manager is unavailable")
-            runtime.lifecycle.exclusive("recover Main after force-stop", EXCLUSIVE_WAIT_MS).use {
-                if (!eligible(stop)) return
-                val packages = runtime.hydrationPackages() ?: return
-                val main = packages.getPackageInfo(Endpoints.APP_PACKAGE).applicationInfo ?: return
-                if (main.uid != stop.appUid || packages.isApplicationHidden(Endpoints.APP_PACKAGE)) return
-                if (!eligible(stop)) return
-                if (main.flags and ApplicationInfo.FLAG_STOPPED == 0 && mainIsRunning(manager, stop.appUid)) {
-                    runtime.bridge.reattach()
-                    return
-                }
-                try {
-                    startRuntimeService(manager)
-                    Log.i(TAG, "requested Main's RuntimeService after force-stop")
-                } catch (failure: Exception) {
-                    if (failure is CancellationException) throw failure
-                    Log.w(TAG, "could not start Main's RuntimeService: ${failure.describe()}")
-                }
-                runtime.bridge.reattach()
-            }
-
-            delay(SERVICE_START_GRACE_MS)
-            if (!eligible(stop) || mainIsRunning(manager, stop.appUid)) return
-            runtime.lifecycle.exclusive("launch Main after force-stop", EXCLUSIVE_WAIT_MS).use {
-                if (!eligible(stop) || mainIsRunning(manager, stop.appUid)) return
-                val packages = runtime.hydrationPackages() ?: return
-                if (packages.isApplicationHidden(Endpoints.APP_PACKAGE) || !eligible(stop)) return
-                runtime.hydration.launchMainAnchor()
-                Log.i(TAG, "requested Main's hydration activity after force-stop")
-                runtime.bridge.reattach()
-            }
-        } catch (failure: Exception) {
-            if (failure is CancellationException) throw failure
-            Log.w(TAG, "could not recover Main after force-stop: ${failure.describe()}")
+    @Suppress("DEPRECATION") // This monitor runs under the system UID on Android 9.
+    private fun serviceIsForeground(uid: Int): Boolean {
+        val services = checkNotNull(activities.getRunningServices(Int.MAX_VALUE)) {
+            "ActivityManager returned no service list"
+        }
+        return services.any {
+            it.uid == uid && it.service == component && it.pid > 0 && it.foreground
         }
     }
 
-    private fun eligible(stop: MainForceStop): Boolean =
-        !closed && latestStop.get() === stop &&
-            runtime.lifecycle.state != DaemonState.STOPPING && runtime.hydration.allowsMainRecovery()
+    private fun restoreRuntimeService(uid: Int) {
+        runtime.lifecycle.exclusive("restore Main's foreground service", EXCLUSIVE_WAIT_MS).use {
+            if (visibleMainUid() != uid || serviceIsForeground(uid)) return
+            startRuntimeService()
+            Log.i(TAG, "requested Main's RuntimeService")
+        }
+    }
 
-    private fun mainIsRunning(manager: IActivityManager, uid: Int): Boolean =
-        manager.runningAppProcesses.orEmpty().any { it.uid == uid && it.processName == Endpoints.APP_PACKAGE }
-
-    private fun startRuntimeService(manager: IActivityManager) {
-        val component = ComponentName(Endpoints.APP_PACKAGE, "${Endpoints.APP_PACKAGE}.RuntimeService")
+    private fun startRuntimeService() {
+        val manager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+            ?: error("the activity manager is unavailable")
         val intent = Intent().setComponent(component).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         val start = IActivityManager::class.java.methods.single {
             it.name == "startService" && it.parameterTypes.size == 6
@@ -144,10 +98,7 @@ internal class MainRecovery(private val runtime: DaemonRuntime) {
 
     private companion object {
         const val TAG = "tekit-daemon-main-recovery"
-        const val SETTLE_MS = 200L
+        const val CHECK_INTERVAL_MS = 5_000L
         const val EXCLUSIVE_WAIT_MS = 10_000L
-        const val SERVICE_START_GRACE_MS = 1_200L
-        const val MAX_EVENT_AGE_MS = 1_500L
-        const val RECONNECT_MS = 2_000L
     }
 }

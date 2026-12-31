@@ -21,6 +21,8 @@ class RuntimeService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (foreground) return START_STICKY
+
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.runtime_notification_channel), NotificationManager.IMPORTANCE_LOW),

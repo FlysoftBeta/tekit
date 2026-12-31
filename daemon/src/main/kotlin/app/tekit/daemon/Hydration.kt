@@ -305,10 +305,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private fun waitingForMain(): Boolean =
         !closing() && phase == Phase.APP_READY && runtime.session == null
 
-    fun launchMainAnchor() {
-        startActivityForUser(activityManager(), MAIN_HYDRATION_ACTIVITY, Endpoints.USER_ID)
-    }
-
     private fun openCompanionTouchPrompt(): Boolean {
         if (!waitingForMain()) return false
         return try {

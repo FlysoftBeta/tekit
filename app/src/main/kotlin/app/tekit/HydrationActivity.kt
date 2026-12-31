@@ -34,7 +34,6 @@ class HydrationActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             runtime.snapshotFlow.first { isHydrationComplete(it) }
-            RuntimeService.ensureStarted(this@HydrationActivity)
             finish()
         }
     }
