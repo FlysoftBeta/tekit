@@ -177,11 +177,18 @@ internal class Packages(private val manager: IPackageManager) {
         }
     }
 
+    /** Changes visibility only when the package is in the opposite state. */
+    fun setApplicationHiddenIfNeeded(packageName: String, hidden: Boolean) {
+        if (isApplicationHidden(packageName) != hidden) {
+            setApplicationHidden(packageName, hidden)
+        }
+    }
+
     /**
      * Hides or unhides [packageName] for the daemon user. PackageManager returns false when it
      * refuses the change, which is an error rather than a successful no-op.
      */
-    fun setApplicationHidden(packageName: String, hidden: Boolean) {
+    private fun setApplicationHidden(packageName: String, hidden: Boolean) {
         requirePackageName(packageName)
         val changed = binderCall("set $packageName hidden to $hidden") {
             manager.setApplicationHiddenSettingAsUser(packageName, hidden, Endpoints.USER_ID)
@@ -247,6 +254,9 @@ internal class Packages(private val manager: IPackageManager) {
         const val CALLING_PACKAGE = "android"
     }
 }
+
+internal fun PackageInfo.installedVersionName(): String =
+    versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
 
 /** What one delete result means once the package's presence has been checked again. */
 internal enum class UninstallOutcome {

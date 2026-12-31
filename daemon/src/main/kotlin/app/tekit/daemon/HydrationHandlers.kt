@@ -68,9 +68,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
             hasRow = { runtime.mdmCatalog.queryByPackage(it) != null },
             restoreVisibility = { packageName ->
                 requireCurrentSession(session)
-                if (packages.isApplicationHidden(packageName)) {
-                    packages.setApplicationHidden(packageName, false)
-                }
+                packages.setApplicationHiddenIfNeeded(packageName, hidden = false)
             },
         )
     }

@@ -2,6 +2,7 @@ package app.tekit.daemon.mdm
 
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.Packages
+import app.tekit.daemon.system.installedVersionName
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -47,8 +48,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         val info = packages.installedPackageInfo(packageName) ?: return null
         return InstalledVersion(
             versionCode = info.longVersionCode.toInt(),
-            versionName = info.versionName?.takeIf { it.isNotBlank() }
-                ?: info.longVersionCode.toString(),
+            versionName = info.installedVersionName(),
         )
     }
 

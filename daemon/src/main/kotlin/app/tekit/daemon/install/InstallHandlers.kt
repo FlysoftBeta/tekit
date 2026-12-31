@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.system.InstallMetadata
+import app.tekit.daemon.system.installedVersionName
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstallParams

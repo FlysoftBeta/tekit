@@ -166,9 +166,7 @@ internal class Installer(
         val info = packages.installedPackageInfo(packageName) ?: return
         val app = info.applicationInfo ?: return
         if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0 || info.longVersionCode < targetVersion) return
-        if (packages.isApplicationHidden(packageName)) {
-            packages.setApplicationHidden(packageName, false)
-        }
+        packages.setApplicationHiddenIfNeeded(packageName, hidden = false)
     }
 
     private fun abandon(session: PackageInstaller.Session) {

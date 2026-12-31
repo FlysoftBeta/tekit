@@ -376,9 +376,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val networkKillJob = networkKill.start(runtime.scope)
         try {
             try {
-                if (packages.isApplicationHidden(Endpoints.APP_PACKAGE)) {
-                    packages.setApplicationHidden(Endpoints.APP_PACKAGE, false)
-                }
+                packages.setApplicationHiddenIfNeeded(Endpoints.APP_PACKAGE, hidden = false)
             } catch (failure: Exception) {
                 return "could not unhide tekit: ${failure.describe()}"
             }

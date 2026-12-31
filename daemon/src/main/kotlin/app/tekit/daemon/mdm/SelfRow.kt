@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.system.Packages
+import app.tekit.daemon.system.installedVersionName
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
 import java.io.File
@@ -68,10 +69,9 @@ internal object SelfRow {
         if (signer == null || digest == null) {
             null
         } else {
-            val versionName = info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString()
             fromApk(
                 versionCode = info.longVersionCode.toInt(),
-                versionName = versionName,
+                versionName = info.installedVersionName(),
                 signature = md5Hex(signer.toByteArray()),
                 md5 = digest.first,
                 size = digest.second,

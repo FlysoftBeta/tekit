@@ -197,9 +197,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             if (packages.installedPackageInfo(packageName) == null) {
                 return false
             }
-            if (!packages.isApplicationHidden(packageName)) {
-                packages.setApplicationHidden(packageName, true)
-            }
+            packages.setApplicationHiddenIfNeeded(packageName, hidden = true)
             true
         } catch (failure: Exception) {
             report.record("hide_packages", "hide $packageName", failure)

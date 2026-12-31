@@ -33,6 +33,3 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
         return packages.getPackageInfo(metadata.packageName)
     }
 }
-
-internal fun PackageInfo.installedVersionName(): String =
-    versionName?.takeIf { it.isNotBlank() } ?: longVersionCode.toString()
