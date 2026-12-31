@@ -188,6 +188,10 @@ only synchronous AIDL transaction is `openTaskSnapshot`.
 Main runs each handshake against one daemon binder. Its
 [`DaemonSession`](../app/src/main/kotlin/app/tekit/client/DaemonSession.kt) negotiates the protocol and
 keeps subsequent calls bound to that peer. A replacement attachment starts its own handshake.
+[`DaemonHandshakeCoordinator`](../app/src/main/kotlin/app/tekit/client/DaemonHandshakeCoordinator.kt)
+owns attachment, refresh, readiness retry, suspension and stop scheduling. Requests refer to the
+peer that was current when they were submitted. Policy sends share one lock and read the latest
+published App configuration after acquiring it.
 
 FD rules: the App owns a descriptor until the call, then closes it; the daemon closes its received
 descriptor after the handler and before the reply; handlers that read an upload use a duplicate, so

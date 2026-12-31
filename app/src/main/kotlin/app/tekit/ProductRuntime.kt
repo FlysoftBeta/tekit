@@ -7,7 +7,9 @@ import android.util.Log
 import app.tekit.bridge.IDaemonService
 import app.tekit.catalog.CatalogueReconciliation
 import app.tekit.catalog.OwnedApps
+import app.tekit.client.DaemonHandshakeCoordinator
 import app.tekit.client.DaemonSession
+import app.tekit.client.DevicePolicyUpdates
 import app.tekit.client.isAttachRace
 import app.tekit.install.InstallOperations
 import app.tekit.install.PackageOperations
@@ -18,7 +20,6 @@ import app.tekit.maintenance.ManualUninstall
 import app.tekit.maintenance.PackageMaintenance
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DehydrateParams
-import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HydrateAppsParams
@@ -57,15 +58,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -154,10 +152,16 @@ class ProductRuntime(
 
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
     private val listeners = CopyOnWriteArraySet<Listener>()
-    private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
-    private var handshakeJob: Job? = null
+    private val daemonHandshakes = DaemonHandshakeCoordinator(
+        scope = scope,
+        currentDaemon = DaemonRegistry::daemon,
+        canHandshake = { !isBlockedForNormal() },
+        onAttachment = ::onDaemonChanged,
+        onDisconnected = ::publishDisconnected,
+        handshake = ::handshake,
+    )
+    private val daemonListener = DaemonRegistry.Listener(daemonHandshakes::attachmentChanged)
     private var hydrationJob: Job? = null
-    private var normalHydrationRetryJob: Job? = null
     private var started = false
 
     /**
@@ -197,7 +201,7 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    private val devicePolicyLock = Mutex()
+    private val devicePolicyUpdates = DevicePolicyUpdates { snapshot.state.config.toDevicePolicy() }
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -381,13 +385,13 @@ class ProductRuntime(
 
     /** Persists a change, publishes it and pushes the derived policy to a live daemon. Blocking I/O. */
     fun updateState(block: (AppState) -> AppState) {
-        val next = try {
+        try {
             persistState(block)
         } catch (failure: RuntimeException) {
             reportError("保存状态失败：${failure.describe()}")
             return
         }
-        pushCurrentPolicySoon(next.config)
+        scope.launch { pushCurrentPolicy() }
     }
 
     /**
@@ -426,9 +430,7 @@ class ProductRuntime(
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        devicePolicyLock.withLock {
-            pushCurrentPolicy(next.config.toDevicePolicy())
-        }
+        pushCurrentPolicy()
         logs.configChanged()
         return next
     }
@@ -473,13 +475,25 @@ class ProductRuntime(
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
         try {
             ActivationAttempts.mark(appContext)
-            daemonCall(Methods.SystemStop, Unit)
+            daemonCall(Methods.SystemStop, Unit, expectedDaemon = daemon)
         } catch (failure: RpcException) {
-            reportError("停止 daemon 失败：${failure.describe()}")
+            publish(currentDaemon = daemon) { it.copy(lastError = "停止 daemon 失败：${failure.describe()}") }
             throw failure
         }
-        handshakeJob?.cancel()
-        handshakeJob = null
+        daemonHandshakes.stopped(daemon)
+    }
+
+    /** Requests a retry when the current handshake has finished or is waiting to retry. */
+    fun retryHandshake() {
+        daemonHandshakes.refresh(DaemonRegistry.daemon(), force = false)
+    }
+
+    /** Re-runs negotiation for the attached peer or publishes a disconnected snapshot. */
+    fun refresh() {
+        daemonHandshakes.refresh(DaemonRegistry.daemon())
+    }
+
+    private fun publishDisconnected(daemon: IDaemonService?) {
         publish(currentDaemon = daemon) {
             it.copy(
                 daemonConnected = false,
@@ -488,38 +502,6 @@ class ProductRuntime(
                 statusText = STATUS_DISCONNECTED,
             )
         }
-    }
-
-    /**
-     * Repeats the handshake for a user who asks to connect while a daemon is attached but not
-     * usable; a handshake that is still running is left alone.
-     */
-    fun retryHandshake() {
-        if (isBlockedForNormal()) return
-        if (handshakeJob?.isActive != true) refresh()
-    }
-
-    /** Re-runs the handshake; with no daemon it only re-publishes the disconnected state. */
-    fun refresh() {
-        if (isBlockedForNormal()) return
-        normalHydrationRetryJob?.cancel()
-        normalHydrationRetryJob = null
-        val daemon = DaemonRegistry.daemon()
-        if (daemon == null) {
-            handshakeJob?.cancel()
-            handshakeJob = null
-            publish {
-                it.copy(
-                    daemonConnected = false,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_DISCONNECTED,
-                )
-            }
-            return
-        }
-        handshakeJob?.cancel()
-        handshakeJob = scope.launch { handshake(daemon) }
     }
 
     fun startVpn() {
@@ -700,12 +682,9 @@ class ProductRuntime(
     }
 
     /** Stops every automatic App track before the daemon runs the dehydrate cleanup. */
-    private fun onNotHydratedEntered() {
-        handshakeJob?.cancel()
-        handshakeJob = null
+    private suspend fun onNotHydratedEntered() {
+        daemonHandshakes.cancel()
         selfUpdates.recover()
-        normalHydrationRetryJob?.cancel()
-        normalHydrationRetryJob = null
         hydrateCompletionPeer = null
         unconfirmedDehydrate = null
         logs.stop()
@@ -824,11 +803,9 @@ class ProductRuntime(
         val state = snapshot.state
         val plan = HydrateAppsParams(lifecycleApps(state, PendingInstalls.snapshot()))
         try {
-            daemonClient.call(
-                Methods.SystemPolicy,
-                state.config.toDevicePolicy(),
-                expectedDaemon = daemon,
-            )
+            devicePolicyUpdates.withLatestPolicy { policy ->
+                daemonClient.call(Methods.SystemPolicy, policy, expectedDaemon = daemon)
+            }
         } catch (failure: RpcException) {
             reportHydrationError("恢复策略失败：${failure.describe()}")
             return false
@@ -947,11 +924,7 @@ class ProductRuntime(
             onBlockedDaemonChanged(daemon)
             return
         }
-        normalHydrationRetryJob?.cancel()
-        normalHydrationRetryJob = null
         logs.onDaemonChanged(daemon != null)
-        handshakeJob?.cancel()
-        handshakeJob = null
         if (daemon == null) {
             publish {
                 it.copy(
@@ -973,7 +946,6 @@ class ProductRuntime(
             )
         }
         selfUpdates.recover()
-        handshakeJob = scope.launch { handshake(daemon) }
     }
 
     /**
@@ -981,23 +953,21 @@ class ProductRuntime(
      * hydration observation armed; no handshake, policy or normal session state is published.
      */
     private fun onBlockedDaemonChanged(daemon: IDaemonService?) {
-        handshakeJob?.cancel()
-        handshakeJob = null
         if (daemon == null && snapshot.hydration != null) {
             publish { it.copy(hydration = null) }
         }
         startHydrationObserver()
     }
 
-    /** Negotiates the protocol and initializes one daemon session. */
-    private suspend fun handshake(daemon: IDaemonService) {
-        if (!isCurrentAndNormal(daemon)) return
+    /** Negotiates and initializes one peer. A true result requests a readiness retry. */
+    private suspend fun handshake(daemon: IDaemonService): Boolean {
+        if (!isCurrentAndNormal(daemon)) return false
         val session = DaemonSession(daemonClient, daemon)
         val status = try {
             session.readStatus()
         } catch (failure: RpcException) {
             currentCoroutineContext().ensureActive()
-            if (!isCurrentAndNormal(daemon)) return
+            if (!isCurrentAndNormal(daemon)) return false
             publish(currentDaemon = daemon) {
                 it.copy(
                     daemonConnected = true,
@@ -1007,24 +977,21 @@ class ProductRuntime(
                     lastError = "连接 daemon 失败：${failure.describe()}",
                 )
             }
-            return
+            return false
         }
-        runHandshakeSteps(session, status)
+        return runHandshakeSteps(session, status)
     }
 
     /** Applies App state and recovers pending operations for the peer that passed negotiation. */
-    private suspend fun runHandshakeSteps(session: DaemonSession, status: DaemonStatus) {
+    private suspend fun runHandshakeSteps(session: DaemonSession, status: DaemonStatus): Boolean {
         val daemon = session.daemon
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
-        devicePolicyLock.withLock {
-            if (!isCurrentAndNormal(daemon)) return
+        devicePolicyUpdates.withLatestPolicy { policy ->
+            if (!isCurrentAndNormal(daemon)) return@withLatestPolicy
             try {
-                session.call(
-                    Methods.SystemPolicy,
-                    snapshot.state.config.toDevicePolicy(),
-                )
+                session.call(Methods.SystemPolicy, policy)
             } catch (error: RpcException) {
                 if (error.code != ErrorCode.UNKNOWN_METHOD) {
                     failure = "推送策略失败：${error.describe()}"
@@ -1038,14 +1005,14 @@ class ProductRuntime(
                 }
             }
         }
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         var mdmNote: String? = null
         try {
             mdmNote = CatalogueReconciliation.reconcile(this, session)
         } catch (error: RpcException) {
             failure = "结算 MDM 目录失败：${error.describe()}"
         }
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         try {
             OwnedApps.ensure(this, expectedDaemon = daemon)
         } catch (error: RpcException) {
@@ -1056,7 +1023,7 @@ class ProductRuntime(
             if (error is CancellationException) throw error
             failure = failure ?: "同步 MDM 自有行失败：${error.describe()}"
         }
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         if (status.cgroupDetached) {
             cleanupEngineerModeTasks(session)
         } else {
@@ -1065,10 +1032,10 @@ class ProductRuntime(
                 "daemon is still in the launcher cgroup; keeping the engineering-mode task",
             )
         }
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         val hydrationFailure = ensureHydrationComplete(session)
         currentCoroutineContext().ensureActive()
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         if (hydrationFailure != null) {
             publish(currentDaemon = daemon) {
                 it.copy(
@@ -1079,12 +1046,11 @@ class ProductRuntime(
                     lastError = hydrationFailure,
                 )
             }
-            scheduleNormalHydrationRetry(daemon)
-            return
+            return true
         }
         val recoveryFailure = displayOperations.recover(daemon)
         currentCoroutineContext().ensureActive()
-        if (!isCurrentAndNormal(daemon)) return
+        if (!isCurrentAndNormal(daemon)) return false
         publish(currentDaemon = daemon) {
             it.copy(
                 daemonConnected = true,
@@ -1094,6 +1060,7 @@ class ProductRuntime(
                 lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
             )
         }
+        return false
     }
 
     /**
@@ -1117,18 +1084,6 @@ class ProductRuntime(
             HydrationState.HYDRATED -> null
             HydrationState.APP_READY -> "等待 daemon 完成复水"
             HydrationState.NOT_HYDRATED -> "tekit 已暂停"
-        }
-    }
-
-    private fun scheduleNormalHydrationRetry(daemon: IDaemonService) {
-        if (isBlockedForNormal()) return
-        normalHydrationRetryJob?.cancel()
-        normalHydrationRetryJob = scope.launch {
-            delay(NORMAL_HYDRATION_RETRY_MS)
-            normalHydrationRetryJob = null
-            if (isBlockedForNormal() || !isCurrent(daemon)) return@launch
-            if (handshakeJob?.isActive == true) return@launch
-            refresh()
         }
     }
 
@@ -1165,29 +1120,22 @@ class ProductRuntime(
         }
     }
 
-    /** Pushes the current VPN intent with [config] off the main thread, serialized with the switch. */
-    private fun pushCurrentPolicySoon(config: AppConfig) {
-        if (isBlockedForNormal()) return
-        scope.launch {
-            devicePolicyLock.withLock {
-                pushCurrentPolicy(config.toDevicePolicy())
+    /** Sends the latest saved policy to the attached peer. */
+    private suspend fun pushCurrentPolicy() {
+        devicePolicyUpdates.withLatestPolicy { policy ->
+            if (isBlockedForNormal()) return@withLatestPolicy
+            val daemon = DaemonRegistry.daemon() ?: return@withLatestPolicy
+            try {
+                daemonClient.call(Methods.SystemPolicy, policy, expectedDaemon = daemon)
+            } catch (failure: RpcException) {
+                if (!isCurrentAndNormal(daemon)) return@withLatestPolicy
+                reportError(
+                    when (failure.code) {
+                        ErrorCode.UNKNOWN_METHOD, ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
+                        else -> "推送策略失败：${failure.describe()}"
+                    },
+                )
             }
-        }
-    }
-
-    /** Pushes [policy] before [updateConfig] returns; the config itself is already persisted. */
-    private suspend fun pushCurrentPolicy(policy: DevicePolicy) {
-        if (isBlockedForNormal()) return
-        if (!DaemonRegistry.isConnected()) return
-        try {
-            daemonClient.call(Methods.SystemPolicy, policy)
-        } catch (failure: RpcException) {
-            reportError(
-                when (failure.code) {
-                    ErrorCode.UNKNOWN_METHOD, ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
-                    else -> "推送策略失败：${failure.describe()}"
-                },
-            )
         }
     }
 
@@ -1277,7 +1225,6 @@ class ProductRuntime(
         private const val HYDRATION_SETTLE_MS = 6_000L
         private const val HYDRATION_RETRY_MS = 2_000L
         private const val HYDRATION_RPC_TIMEOUT_MS = 10_000L
-        private const val NORMAL_HYDRATION_RETRY_MS = 5_000L
     }
 }
 
