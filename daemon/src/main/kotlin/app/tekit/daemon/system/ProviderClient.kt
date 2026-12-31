@@ -123,6 +123,25 @@ internal class ProviderClient {
         }
     }
 
+    /** Updates the selected rows, inserting the values when the update count is zero or absent. */
+    fun upsert(
+        provider: IContentProvider,
+        uri: Uri,
+        values: ContentValues,
+        selection: String,
+        selectionArgs: Array<String>,
+    ) {
+        val updated = invoke(
+            provider,
+            uri,
+            "update",
+            Args(values = values, selection = selection, selectionArgs = selectionArgs),
+        ) as? Int ?: 0
+        if (updated == 0) {
+            invoke(provider, uri, "insert", Args(values = values))
+        }
+    }
+
     /**
      * Calls a provider's `call` method. API 31+ takes an [android.content.AttributionSource];
      * earlier releases take the calling package plus an authority, or the four-argument form on

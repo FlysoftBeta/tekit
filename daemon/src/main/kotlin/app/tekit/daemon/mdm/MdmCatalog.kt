@@ -54,20 +54,13 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     fun upsert(row: MdmRow) {
         requirePackageName(row.packageName)
         providers.withProvider(AUTHORITY) { provider ->
-            val values = row.values()
-            val updated = providers.invoke(
+            providers.upsert(
                 provider,
                 URI,
-                "update",
-                ProviderClient.Args(
-                    values = values,
-                    selection = PACKAGE_SELECTION,
-                    selectionArgs = arrayOf(row.packageName),
-                ),
-            ) as? Int ?: 0
-            if (updated == 0) {
-                providers.invoke(provider, URI, "insert", ProviderClient.Args(values = values))
-            }
+                row.values(),
+                PACKAGE_SELECTION,
+                arrayOf(row.packageName),
+            )
         }
     }
 

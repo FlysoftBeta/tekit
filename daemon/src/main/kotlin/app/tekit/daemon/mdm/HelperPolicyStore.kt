@@ -48,19 +48,13 @@ internal class HelperPolicyStore(private val providers: ProviderClient) {
                 put(KEY_DEVICE, device)
                 put(KEY_TYPE, TYPE)
             }
-            val updated = providers.invoke(
+            providers.upsert(
                 provider,
                 URI,
-                "update",
-                ProviderClient.Args(
-                    values = values,
-                    selection = DEVICE_SELECTION,
-                    selectionArgs = arrayOf(device),
-                ),
-            ) as? Int ?: 0
-            if (updated == 0) {
-                providers.invoke(provider, URI, "insert", ProviderClient.Args(values = values))
-            }
+                values,
+                DEVICE_SELECTION,
+                arrayOf(device),
+            )
         }
     }
 
