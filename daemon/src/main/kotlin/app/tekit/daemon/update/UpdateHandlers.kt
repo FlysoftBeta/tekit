@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
+import app.tekit.daemon.install.InstallRow
 import app.tekit.daemon.install.InstallWorkflow
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.installedVersionName
@@ -45,19 +46,11 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
             )
         }
         val catalog = runtime.mdmCatalog
-        val current = catalog.queryByPackage(Endpoints.APP_PACKAGE)
-            ?: throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the catalogue has no row for ${Endpoints.APP_PACKAGE}; write it first",
-            )
-        if (current.versionCode != request.versionCode) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the catalogue row for ${Endpoints.APP_PACKAGE} has version code " +
-                    "${current.versionCode}, installing ${request.versionCode}; write the " +
-                    "matching row first",
-            )
-        }
+        val current = InstallRow.require(
+            catalog.queryByPackage(Endpoints.APP_PACKAGE),
+            Endpoints.APP_PACKAGE,
+            request.versionCode,
+        )
         val installed = workflow.install(
             files,
             InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode, request.size),

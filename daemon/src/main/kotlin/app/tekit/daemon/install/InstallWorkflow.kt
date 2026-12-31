@@ -6,6 +6,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 
 internal class InstallWorkflow(private val runtime: DaemonRuntime) {
@@ -29,5 +30,31 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         installer.installFromFds(files, metadata, timeoutMs, restoreVisibility)
         return packages.getPackageInfo(metadata.packageName)
+    }
+}
+
+/** Checks that the catalogue contains the package and version before installation. */
+internal object InstallRow {
+    fun require(
+        row: MdmRow?,
+        packageName: String,
+        versionCode: Int,
+        writeMethod: String? = null,
+    ): MdmRow {
+        val writer = writeMethod?.let { " with $it" }.orEmpty()
+        if (row == null) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue has no row for $packageName; write it$writer first",
+            )
+        }
+        if (row.versionCode != versionCode) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue row for $packageName has version code ${row.versionCode}, " +
+                    "installing $versionCode; write the matching row$writer first",
+            )
+        }
+        return row
     }
 }

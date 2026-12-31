@@ -9,7 +9,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmInstalled
-import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
@@ -32,7 +31,12 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
     private fun install(params: MdmInstallParams, files: List<ParcelFileDescriptor>): MdmInstalled {
         val workflow = InstallWorkflow(runtime)
         val request = InstallRequest.validate(params, files.size)
-        InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
+        InstallRow.require(
+            runtime.mdmCatalog.queryByPackage(request.packageName),
+            request.packageName,
+            request.versionCode,
+            writeMethod = Methods.MdmRowWrite.name,
+        )
         val installed = workflow.install(
             files,
             InstallMetadata(request.packageName, request.versionCode, request.size),
@@ -103,30 +107,6 @@ internal data class InstallRequest(
                 size = params.size,
                 timeoutMs = params.timeoutMs,
                 fileCount = fileCount,
-            )
-        }
-    }
-}
-
-/**
- * The catalogue precondition of `mdm.install`: a row for the package and version must exist, because
- * mdmservice removes a package it cannot match to a row.
- */
-internal object InstallRow {
-    fun require(row: MdmRow?, request: InstallRequest) {
-        if (row == null) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the catalogue has no row for ${request.packageName}; " +
-                    "write it with mdm.rowWrite first",
-            )
-        }
-        if (row.versionCode != request.versionCode) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the catalogue row for ${request.packageName} has version code " +
-                    "${row.versionCode}, installing ${request.versionCode}; " +
-                    "write the matching row with mdm.rowWrite first",
             )
         }
     }

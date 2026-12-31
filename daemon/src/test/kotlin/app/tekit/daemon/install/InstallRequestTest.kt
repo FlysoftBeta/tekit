@@ -1,8 +1,10 @@
 package app.tekit.daemon.install
 
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
+import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -64,16 +66,17 @@ class InstallRequestTest {
     @Test
     fun rejectsAMissingCatalogueRow() {
         val failure = assertThrows(RpcException::class.java) {
-            InstallRow.require(null, request())
+            InstallRow.require(null, PACKAGE, VERSION_CODE, writeMethod = Methods.MdmRowWrite.name)
         }
 
         assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+        assertEquals("the catalogue has no row for $PACKAGE; write it with mdm.rowWrite first", failure.message)
     }
 
     @Test
     fun rejectsACatalogueRowOfAnotherVersion() {
         val failure = assertThrows(RpcException::class.java) {
-            InstallRow.require(row(versionCode = 6), request(versionCode = 7))
+            InstallRow.require(row(versionCode = 6), PACKAGE, VERSION_CODE, writeMethod = Methods.MdmRowWrite.name)
         }
 
         assertEquals(ErrorCode.BAD_REQUEST, failure.code)
@@ -81,7 +84,21 @@ class InstallRequestTest {
 
     @Test
     fun acceptsACatalogueRowOfTheRequestedVersion() {
-        InstallRow.require(row(versionCode = 7), request(versionCode = 7))
+        val current = row()
+        assertEquals(current, InstallRow.require(current, PACKAGE, VERSION_CODE))
+    }
+
+    @Test
+    fun selfUpdateReportsTheVersionMismatchWithItsOwnWriteInstruction() {
+        val failure = assertThrows(RpcException::class.java) {
+            InstallRow.require(row(packageName = Endpoints.APP_PACKAGE, versionCode = 6), Endpoints.APP_PACKAGE, 7)
+        }
+
+        assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+        assertEquals(
+            "the catalogue row for app.tekit has version code 6, installing 7; write the matching row first",
+            failure.message,
+        )
     }
 
     private fun failureOf(
