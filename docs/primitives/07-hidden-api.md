@@ -25,7 +25,7 @@
 | `android.content.IIntentSender` | `send(code, intent, resolvedType, whitelistToken, finishedReceiver, requiredPermission, options)` + `Stub` |
 | `android.content.IIntentReceiver` | 仅作参数类型，空接口 |
 | `android.content.pm.IPackageManager` | `getPackageUid` / `getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned(versionedPackage, observer, userId, flags)`、`installExistingPackageAsUser`（API 28 四参、API 29+ 五参带权限列表）、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4 参与 5 参）、`getComponentEnabledSetting`、`getPackageInstaller` + `Stub` |
-| `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`、`openSession(sessionId)` + `Stub` |
+| `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`, `openSession(sessionId)`, `abandonSession(sessionId)`, and `Stub` |
 | `android.content.pm.IPackageInstallerSession` | 只要类型（包进公开 `PackageInstaller.Session`） |
 | `android.content.pm.IPackageDeleteObserver2` | `onUserActionRequired`、`onPackageDeleted` + `Stub` |
 | `android.content.pm.ParceledListSlice<T>` | `getList()` |

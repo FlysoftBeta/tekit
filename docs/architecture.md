@@ -599,6 +599,9 @@ visible version. It returns the version PackageManager actually reports; when th
 requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
 daemon timeout (300 s default) plus 30 s.
 
+If a newly created install session cannot be opened or wrapped, the daemon abandons it by ID. A
+failure during abandonment is attached to the original error.
+
 The claim must be durable before the App sends the request. An open claim for the same package is
 settled against PackageManager before another install can claim it. After the daemon confirms the
 install, the App persists `managedApps` and clears the claim in one state write, then writes the

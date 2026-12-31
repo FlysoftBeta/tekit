@@ -73,10 +73,7 @@ internal class Installer(
         val sessionId = step("create an install session for ${metadata.packageName}") {
             installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
         }
-        val raw = step("open install session $sessionId") {
-            installer.openSession(sessionId)
-        } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
-        val session = step("wrap install session $sessionId") { wrapSession(raw) }
+        val session = openCreatedSession(sessionId)
         var commitAccepted = false
         var installFailure: Throwable? = null
         try {
@@ -103,6 +100,16 @@ internal class Installer(
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
+
+    private fun openCreatedSession(sessionId: Int): PackageInstaller.Session = try {
+        val raw = step("open install session $sessionId") {
+            installer.openSession(sessionId)
+        } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
+        step("wrap install session $sessionId") { wrapSession(raw) }
+    } catch (failure: Throwable) {
+        cleanupSession(sessionId, "abandon", failure) { installer.abandonSession(sessionId) }
+        throw failure
+    }
 
     private fun writeSession(session: PackageInstaller.Session, name: String, fd: ParcelFileDescriptor) {
         val length = fd.statSize.takeIf { it >= 0 } ?: UNKNOWN_LENGTH
@@ -177,11 +184,13 @@ internal class Installer(
     private fun cleanupSession(sessionId: Int, action: String, original: Throwable?, cleanup: () -> Unit) {
         try {
             step("$action install session $sessionId", cleanup)
-        } catch (failure: RpcException) {
-            if (original == null) {
+        } catch (failure: Throwable) {
+            if (original != null) {
+                if (failure !== original) original.addSuppressed(failure)
+            } else if (failure is RpcException) {
                 Log.w(TAG, failure.message, failure)
             } else {
-                original.addSuppressed(failure)
+                throw failure
             }
         }
     }
