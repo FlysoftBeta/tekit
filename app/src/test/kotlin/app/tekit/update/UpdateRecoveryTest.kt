@@ -28,10 +28,16 @@ class UpdateRecoveryTest {
                 current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
                 installedVersionCode = 56,
                 now = startedAt + 1,
-            )
+            ) { "abc" }
 
         assertEquals(UpdatePhase.COMPLETE, settled?.phase)
         assertNull(settled?.detail)
+    }
+
+    @Test
+    fun aRestartBeforeReplacingAnEqualVersionKeepsTheUpdateOpen() {
+        val pending = UpdateState(UpdatePhase.INSTALLING, 56, "new", startedAt)
+        assertNull(UpdateRecovery.settle(pending, 56, startedAt + 1) { "old" })
     }
 
     @Test
@@ -84,7 +90,7 @@ class UpdateRecoveryTest {
                 current = UpdateState(UpdatePhase.FAILED, 56, "abc", startedAt, "timeout"),
                 installedVersionCode = 56,
                 now = startedAt + 1,
-            )
+            ) { "abc" }
 
         assertEquals(UpdatePhase.COMPLETE, settled?.phase)
         assertNull(settled?.detail)

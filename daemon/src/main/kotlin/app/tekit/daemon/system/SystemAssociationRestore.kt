@@ -21,6 +21,7 @@ internal class SystemAssociationRestore(
     fun restore(
         managedApps: Collection<String>,
         alwaysRunApps: () -> Collection<String>,
+        providers: ProviderClient,
         restoreVpn: () -> Unit,
         attempt: (step: String, description: String, action: () -> Unit) -> Unit,
     ) {
@@ -35,7 +36,12 @@ internal class SystemAssociationRestore(
             listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + managedApps + alwaysRunApps(),
         )
         attempt("persistent_apps", "remove tekit's persistent-app entries") {
-            settings.removePersistentApps(persistentApps)
+            settings.forgetPersistentApps(persistentApps)
+            // Hiding or uninstalling Main must be able to stop its current process.
+            if (packages != null && providers.isPersistent(Endpoints.APP_PACKAGE)) {
+                settings.confirmPersistentAppUnlisted(Endpoints.APP_PACKAGE, allowReload = true)
+                providers.ensureOrdinaryProcess(Endpoints.APP_PACKAGE, packages)
+            }
         }
     }
 

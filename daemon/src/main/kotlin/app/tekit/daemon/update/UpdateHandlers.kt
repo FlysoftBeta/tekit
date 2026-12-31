@@ -23,9 +23,7 @@ import app.tekit.protocol.UpdateStatus
  * The App writes the target self row before this call; this handler only requires that the row
  * matches the requested version, installs, and follows the version PackageManager actually reports.
  *
- * A persistent App process is refused before anything is written: it would survive the install and
- * the system would restart it from the replaced APK. tekit is kept out of the persistent list, so a
- * device restart makes it an ordinary process.
+ * The shared installer resets Main's persistent process after staging, before replacing its APK.
  *
  * The daemon keeps no update state: the App owns `update.phase` and decides what to do with a lost
  * reply. The restart is scheduled to run after the reply frame has been sent, so it never blocks it.
@@ -39,12 +37,6 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
         val workflow = InstallWorkflow(runtime)
         val request = UpdateRequest.validate(params, files.size)
-        if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE)) {
-            throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "tekit 仍是系统常驻进程，请重启设备后再更新",
-            )
-        }
         val catalog = runtime.mdmCatalog
         val current = InstallRow.require(
             catalog.queryByPackage(Endpoints.APP_PACKAGE),

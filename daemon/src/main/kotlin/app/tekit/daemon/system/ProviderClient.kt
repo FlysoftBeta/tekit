@@ -288,26 +288,24 @@ internal class ProviderClient {
     }
 
     /**
-     * Whether the running main process of [packageName] is persistent. The system decides that when
-     * it creates the process record from the OEM list; a later list change does not reach it. False
-     * when no such process runs.
+     * Whether a user-0 process running [packageName] is persistent. The system decides that when
+     * it creates the process record from the OEM list.
      */
-    fun isPersistent(packageName: String): Boolean = mapped("read the process of $packageName") {
-        val process = mainProcess(activityManager(), packageName) ?: return@mapped false
+    fun isPersistent(packageName: String, uid: Int? = null): Boolean = mapped("read the process of $packageName") {
         // The field is public but hidden, so the SDK stubs do not have it.
-        val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags").getInt(process)
-        flags and FLAG_PERSISTENT != 0
+        val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags")
+        packageProcesses(activityManager(), packageName, uid).any { flags.getInt(it) and FLAG_PERSISTENT != 0 }
     }
 
     /**
      * Drops the process records of [packageName]'s UID, persistent ones included, which neither
      * [endProcess] nor a force stop does. The system restarts a persistent process from a new record
-     * that keeps the old APK path but reads the OEM list again. Returns false when no main process
-     * of the package runs.
+     * that keeps the old APK path but reads the OEM list again. Returns false when the package has
+     * no running process in user 0.
      */
-    fun dropProcessRecords(packageName: String): Boolean = mapped("drop the processes of $packageName") {
+    fun dropProcessRecords(packageName: String, uid: Int? = null): Boolean = mapped("drop the processes of $packageName") {
         val activityManager = activityManager()
-        val process = mainProcess(activityManager, packageName) ?: return@mapped false
+        val process = packageProcesses(activityManager, packageName, uid).firstOrNull() ?: return@mapped false
         activityManager.killUid(
             process.uid % PER_USER_RANGE,
             process.uid / PER_USER_RANGE,
@@ -316,11 +314,38 @@ internal class ProviderClient {
         true
     }
 
+    /** Rebuilds a persistent process while its installed APK is still available. */
+    fun ensureOrdinaryProcess(packageName: String, packages: Packages) {
+        val uid = packages.installedPackageInfo(packageName)?.applicationInfo?.uid ?: return
+        if (!isPersistent(packageName, uid)) return
+        if (uid < FIRST_APPLICATION_UID || packages.packagesForUid(uid) != setOf(packageName)) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "$packageName has a persistent process with a shared or system UID")
+        }
+        dropProcessRecords(packageName, uid)
+        val deadline = SystemClock.elapsedRealtime() + PROCESS_REBUILD_MS
+        while (isPersistent(packageName, uid)) {
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "$packageName is still persistent after restarting its process")
+            }
+            SystemClock.sleep(PROCESS_POLL_MS)
+        }
+    }
+
     private fun mainProcess(
         activityManager: IActivityManager,
         packageName: String,
     ): ActivityManager.RunningAppProcessInfo? =
-        activityManager.runningAppProcesses.orEmpty().firstOrNull { it.processName == packageName }
+        packageProcesses(activityManager, packageName, null).firstOrNull { it.processName == packageName }
+
+    private fun packageProcesses(
+        activityManager: IActivityManager,
+        packageName: String,
+        uid: Int?,
+    ): Sequence<ActivityManager.RunningAppProcessInfo> =
+        activityManager.runningAppProcesses.orEmpty().asSequence().filter {
+            it.uid / PER_USER_RANGE == Endpoints.USER_ID && (uid == null || it.uid == uid) &&
+                (it.processName == packageName || it.pkgList?.contains(packageName) == true)
+        }
 
     private fun activityManager(): IActivityManager =
         IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
@@ -372,6 +397,9 @@ internal class ProviderClient {
 
         /** UserHandle.PER_USER_RANGE, hidden. */
         const val PER_USER_RANGE = 100_000
+        const val FIRST_APPLICATION_UID = 10_000
+        const val PROCESS_REBUILD_MS = 5_000L
+        const val PROCESS_POLL_MS = 100L
         const val OPEN_RETRY_DELAY_MS = 200L
         val STRINGS: Class<*> = Array<String>::class.java
     }

@@ -49,7 +49,8 @@ internal class Installer(
         fds: List<ParcelFileDescriptor>,
         metadata: InstallMetadata,
         timeoutMs: Long,
-        restoreVisibility: Boolean = false,
+        restoreVisibility: Boolean,
+        prepareCommit: () -> AutoCloseable,
     ) {
         if (metadata.packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
@@ -74,10 +75,12 @@ internal class Installer(
             installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
         }
         val session = openCreatedSession(sessionId)
+        val receiver = LocalIntentReceiver()
+        var protection: AutoCloseable? = null
         var commitAccepted = false
+        var abandoned = false
         var installFailure: Throwable? = null
         try {
-            val receiver = LocalIntentReceiver()
             fds.forEachIndexed { index, fd ->
                 val name = if (index == 0) BASE_APK else "split$index.apk"
                 step("write $name into the install session") {
@@ -85,21 +88,48 @@ internal class Installer(
                 }
             }
             step("commit the install of ${metadata.packageName}") {
-                session.commit(receiver.intentSender())
+                val sender = receiver.intentSender()
+                protection = prepareCommit()
+                session.commit(sender)
             }
             commitAccepted = true
             receiver.awaitSuccess(metadata.packageName, timeoutMs)
             confirmInstalled(metadata.packageName, metadata.versionCode, restoreVisibility)
         } catch (failure: Throwable) {
             installFailure = failure
-            if (!commitAccepted) cleanupSession(sessionId, "abandon", failure, session::abandon)
+            if (!commitAccepted || !receiver.isFinished) {
+                cleanupSession(sessionId, "abandon", failure) {
+                    session.abandon()
+                    abandoned = true
+                }
+            }
             throw failure
         } finally {
-            cleanupSession(sessionId, "close", installFailure, session::close)
+            try {
+                cleanupSession(sessionId, "close", installFailure, session::close)
+            } finally {
+                protection?.let { restriction ->
+                    val restore = { restorePersistentApp(metadata.packageName, restriction) }
+                    if (abandoned || receiver.isFinished) {
+                        restore()
+                    } else {
+                        // PackageManager can still replace the APK after the caller timed out.
+                        receiver.afterFinish(restore)
+                    }
+                }
+            }
         }
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
+
+    private fun restorePersistentApp(packageName: String, protection: AutoCloseable) {
+        try {
+            protection.close()
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not restore the persistent-app entry for $packageName", failure)
+        }
+    }
 
     private fun openCreatedSession(sessionId: Int): PackageInstaller.Session = try {
         val raw = step("open install session $sessionId") {
@@ -235,6 +265,13 @@ internal class Installer(
      */
     private class LocalIntentReceiver {
         private val result = CompletableFuture<Intent>()
+        private val finished = CompletableFuture<Unit>()
+        val isFinished: Boolean get() = finished.isDone
+
+        fun afterFinish(restore: () -> Unit) {
+            finished.thenRunAsync { restore() }
+        }
+
 
         private val sender = object : IIntentSender.Stub() {
             override fun send(
@@ -246,7 +283,13 @@ internal class Installer(
                 requiredPermission: String?,
                 options: Bundle?,
             ) {
-                result.complete(intent ?: Intent())
+                val reply = intent ?: Intent()
+                if (reply.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE) !=
+                    PackageInstaller.STATUS_PENDING_USER_ACTION
+                ) {
+                    finished.complete(Unit)
+                }
+                result.complete(reply)
             }
         }
 

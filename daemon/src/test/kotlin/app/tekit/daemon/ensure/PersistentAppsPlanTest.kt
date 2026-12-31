@@ -55,6 +55,19 @@ class PersistentAppsPlanTest {
     }
 
     @Test
+    fun waitsForAnUpdatingPackageBeforeRestoringItsEntry() {
+        val plan = PersistentAppsPlan.compute(
+            current = null,
+            desired = listOf(Endpoints.APP_PACKAGE, "com.example.one"),
+            added = setOf(Endpoints.APP_PACKAGE),
+            updating = setOf(Endpoints.APP_PACKAGE),
+        )
+
+        assertEquals(listOf("com.example.one"), plan.missing)
+        assertEquals(emptyList<String>(), plan.stale)
+    }
+
+    @Test
     fun normalizesDesiredDuplicatesAndBlankNames() {
         val plan = PersistentAppsPlan.compute(
             current = " com.example.kept ",
@@ -67,15 +80,15 @@ class PersistentAppsPlanTest {
     }
 
     @Test
-    fun removesTekitWhoeverAddedIt() {
+    fun keepsAnExistingTekitEntry() {
         val plan = PersistentAppsPlan.compute(
             current = "com.example.user,app.tekit",
-            desired = emptyList(),
+            desired = listOf(Endpoints.APP_PACKAGE),
             added = emptySet(),
         )
 
         assertEquals(emptyList<String>(), plan.missing)
-        assertEquals(listOf("app.tekit"), plan.stale)
+        assertEquals(emptyList<String>(), plan.stale)
     }
 
     @Test
@@ -91,7 +104,7 @@ class PersistentAppsPlanTest {
     }
 
     @Test
-    fun theEngineeringModeIsAlwaysKeptAndTekitNever() {
+    fun keepsMainAndEngineeringModeAlongsideTheConfiguredApps() {
         val policy = DevicePolicy(
             usbDebugging = false,
             allowDocumentsUi = false,
@@ -100,9 +113,12 @@ class PersistentAppsPlanTest {
             alwaysRunApps = listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
         )
 
-        assertEquals(listOf("com.example.one", Endpoints.ENGINEER_MODE_PACKAGE), persistentApps(policy))
         assertEquals(
-            listOf(Endpoints.ENGINEER_MODE_PACKAGE),
+            listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
+            persistentApps(policy),
+        )
+        assertEquals(
+            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
             persistentApps(policy.copy(alwaysRunApps = emptyList())),
         )
     }

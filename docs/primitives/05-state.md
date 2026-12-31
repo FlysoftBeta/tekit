@@ -116,47 +116,18 @@ system Context；`tekit-adb` 的 manager 来自 `com.android.shell` package Cont
 
 ## 5.5 逗号列表：常驻应用
 
-`persistent_app_white_list` 是 `Settings.Global` 的逗号列表。`SettingsStore` 的
-`mergePersistentApps` / `removePersistentApps` 走 `ListCodec` 的 merge/remove（trim、丢空项、
-值不变返回 `null`）。`PersistentAppsEnsurer` 先算 `desired = policy.alwaysRunApps - app.tekit`，
-再用当前键值、`desired` 和内存里的 `added` 调 `PersistentAppsPlan.compute`：
+`Settings.Global.persistent_app_white_list` stores a comma-separated list of packages. AMS uses
+the list when creating a process record. The hidden `RunningAppProcessInfo.flags` field exposes
+`FLAG_PERSISTENT` (`1 shl 1`). A persistent process survives ordinary force-stop and package
+replacement, and AMS can restart it using the original APK path.
 
-```kotlin
-data class PersistentAppsPlan(val missing: List<String>, val stale: List<String>) {
-    companion object {
-        fun compute(
-            current: String?,
-            desired: Collection<String>,
-            added: Set<String>,
-        ): PersistentAppsPlan {
-            val wanted = desired.map(String::trim).filter(String::isNotEmpty).distinct()
-            val present = ListCodec.values(current, ',')
-            return PersistentAppsPlan(
-                missing = wanted.filter { it !in present },
-                stale = (added.map(String::trim) + present.filter { it == Endpoints.APP_PACKAGE })
-                    .filter(String::isNotEmpty)
-                    .filter { it !in wanted }
-                    .distinct(),
-            )
-        }
-    }
-}
-```
+To replace an APK safely, remove the package from the list and use
+`IActivityManager.killUid(appId, userId, reason)` to discard its persistent record while the
+original APK still exists. Confirm the rebuilt process is ordinary, or that the old process is
+gone, before commit. Restoring the entry affects the next process record.
 
-`stale` 是本实例加过、但已不在 `desired` 的包，加上列表里无论谁加的 `app.tekit`。先移除
-`stale`，再在 `missing` 非空时调用 `mergePersistentApps(desired)`；`added` 只在内存里，daemon
-重启后从空集开始重算，合并是幂等的。
-
-名单里的应用由 AMS 当作 persistent 进程：进程退出后立即重启，`force-stop` 和安装替换都不会结束它。
-
-- 标记在创建进程记录时确定。改名单不影响运行中的进程；进程崩溃后重启，标记仍在。
-- 替换 APK 后，AMS 用原来的 `ApplicationInfo` 重启进程，旧 APK 路径已删除，进程会反复崩溃重启，
-  直到设备重启。会自更新的应用不要放进名单。
-- 不重启设备去掉标记：先移出名单，再用 `IActivityManager.killUid(appId, userId, reason)` 丢弃记录；
-  新记录按当前名单判断，但 APK 路径仍是原来的，所以应在替换 APK 之前做。
-- 查询：`getRunningAppProcesses` 返回的隐藏字段 `flags` 含 `FLAG_PERSISTENT`（`1 shl 1`）。
-
-读-改-写要串行（并发安装会互相覆盖）；`ListCodec` 返回 `null` 表示无需写，不要写空串。
+`SettingsStore` serializes list mutations and policy reconciliation. `ListCodec` trims entries,
+drops empty entries, and returns `null` when the value needs no write.
 `SettingsStore` 的读-改-写 helper 共用一把锁，`EnsureEngine` 的每一轮由 `passLock` 串行；各 ensurer
 只碰自己的 key。
 

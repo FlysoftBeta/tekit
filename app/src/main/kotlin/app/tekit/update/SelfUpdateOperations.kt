@@ -111,7 +111,9 @@ internal class SelfUpdateOperations(
         if (current.phase == UpdatePhase.IDLE || current.phase == UpdatePhase.COMPLETE) return@withLock null
         val now = System.currentTimeMillis()
         val settled = try {
-            UpdateRecovery.settle(current, SelfUpdate.installedVersionCode(runtime.appContext), now)
+            UpdateRecovery.settle(current, SelfUpdate.installedVersionCode(runtime.appContext), now) {
+                SelfUpdate.installedApkMd5(runtime.appContext)
+            }
         } catch (failure: RuntimeException) {
             runtime.reportError("读取更新状态失败：${failure.describe()}")
             return@withLock null

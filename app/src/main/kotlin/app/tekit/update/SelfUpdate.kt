@@ -80,7 +80,8 @@ internal object SelfUpdatePolicy {
 /**
  * The state a persisted update settles into.
  *
- * Only the installed version proves a completed install; a lost reply does not. An `INSTALLING`
+ * The installed version and, for a same-version replacement, the APK digest settle a lost reply.
+ * An `INSTALLING`
  * record stays open for [SETTLE_GRACE_MS] because a live daemon may still be installing it (the
  * daemon's own install timeout is [SelfUpdate.DEFAULT_TIMEOUT_MS]); only after that deadline is it
  * recorded as failed. A success that lands later still turns a premature `FAILED` back into
@@ -100,31 +101,34 @@ internal object UpdateRecovery {
         current: UpdateState,
         installedVersionCode: Int,
         now: Long,
+        installedMd5: () -> String? = { null },
     ): UpdateState? =
         when (current.phase) {
             UpdatePhase.INSTALLING -> when {
-                current.targetVersionCode > 0 &&
-                    installedVersionCode >= current.targetVersionCode ->
+                matchesTarget(current, installedVersionCode, installedMd5) ->
                     current.copy(phase = UpdatePhase.COMPLETE, detail = null)
                 current.startedAt > 0 && now - current.startedAt >= SETTLE_GRACE_MS ->
                     current.copy(
                         phase = UpdatePhase.FAILED,
                         detail =
                             "更新超时：已安装版本 $installedVersionCode，" +
-                                "低于更新目标 ${current.targetVersionCode}",
+                                "未确认安装目标 APK（版本 ${current.targetVersionCode}）",
                     )
                 else -> null
             }
             UpdatePhase.INSTALLED -> current.copy(phase = UpdatePhase.COMPLETE)
             // The daemon may have finished the install after the deadline; never keep a stale failure.
-            UpdatePhase.FAILED -> when {
-                current.targetVersionCode > 0 &&
-                    installedVersionCode >= current.targetVersionCode ->
-                    current.copy(phase = UpdatePhase.COMPLETE, detail = null)
-                else -> null
-            }
+            UpdatePhase.FAILED -> current.takeIf { matchesTarget(it, installedVersionCode, installedMd5) }
+                ?.copy(phase = UpdatePhase.COMPLETE, detail = null)
             UpdatePhase.IDLE, UpdatePhase.COMPLETE -> null
         }
+
+    private fun matchesTarget(current: UpdateState, installedVersion: Int, installedMd5: () -> String?): Boolean =
+        current.targetVersionCode > 0 && (
+            installedVersion > current.targetVersionCode ||
+                installedVersion == current.targetVersionCode &&
+                (current.targetMd5.isBlank() || current.targetMd5.equals(installedMd5(), ignoreCase = true))
+            )
 }
 
 /**
@@ -183,6 +187,16 @@ object SelfUpdate {
     /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
     fun installedVersionCode(context: Context): Int =
         installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
+
+    internal fun installedApkMd5(context: Context): String? {
+        val sourceDir = installedPackageInfo(context, Endpoints.APP_PACKAGE)?.applicationInfo?.sourceDir
+            ?: return null
+        return try {
+            md5Hex(File(sourceDir))
+        } catch (_: IOException) {
+            null
+        }
+    }
 
     /**
      * Installs [file] as the new `app.tekit`.

@@ -26,6 +26,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * every package query, uninstall and enabled-setting call goes through the supplied binder.
  */
 internal class Packages(private val manager: IPackageManager) {
+    fun packagesForUid(uid: Int): Set<String> = binderCall("look up the packages of uid $uid") {
+        manager.getPackagesForUid(uid).orEmpty().toSet()
+    }
+
     fun getPackageUid(packageName: String, flags: Int = 0): Int {
         requirePackageName(packageName)
         val uid = binderCall("look up the uid of $packageName") {

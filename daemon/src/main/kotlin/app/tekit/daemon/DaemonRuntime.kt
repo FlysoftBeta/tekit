@@ -3,7 +3,6 @@ package app.tekit.daemon
 import android.content.Context
 import android.content.pm.IPackageManager
 import android.os.Process
-import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
@@ -624,11 +623,8 @@ internal class DaemonRuntime {
      */
     private fun rebuildAppProcess() {
         try {
-            settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE))
-            SystemClock.sleep(PERSISTENT_LIST_GRACE_MS)
-            if (settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE)) != null) {
-                throw RpcException(ErrorCode.INTERNAL, "tekit was still in the persistent-app list")
-            }
+            settings.forgetPersistentApps(listOf(Endpoints.APP_PACKAGE))
+            settings.confirmPersistentAppUnlisted(Endpoints.APP_PACKAGE, allowReload = true)
             val dropped = providers.dropProcessRecords(Endpoints.APP_PACKAGE)
             Log.i(TAG, "rebuilding the persistent App process that runs a replaced APK: $dropped")
         } catch (failure: RpcException) {
@@ -661,7 +657,6 @@ internal class DaemonRuntime {
         const val HANDOFF_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS
 
         /** Lets the system see the changed persistent-app list before it creates a process record. */
-        const val PERSISTENT_LIST_GRACE_MS = 1_000L
 
         /** Bounds the wait for the holder's reply grace and exit hooks. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L

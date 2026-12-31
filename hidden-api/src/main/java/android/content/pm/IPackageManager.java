@@ -12,6 +12,7 @@ public interface IPackageManager extends IInterface {
     int getPackageUid(String packageName, int flags, int userId) throws RemoteException;
 
     int getPackageUid(String packageName, long flags, int userId) throws RemoteException;
+    String[] getPackagesForUid(int uid) throws RemoteException;
 
     PackageInfo getPackageInfo(String packageName, int flags, int userId) throws RemoteException;
 

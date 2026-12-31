@@ -3,6 +3,9 @@ package app.tekit.daemon.system
 import android.os.Bundle
 import android.os.SystemClock
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * `Settings.Secure` / `Settings.Global` through the settings provider's external provider handle.
@@ -13,6 +16,8 @@ import app.tekit.protocol.Endpoints
  */
 internal class SettingsStore(private val providers: ProviderClient) {
     private val lock = Any()
+    private val persistentUpdates = mutableMapOf<String, Boolean>()
+    private val pendingPersistentRestores = mutableSetOf<String>()
 
     fun secure(key: String): String? = read(SECURE_GET, key)
 
@@ -56,11 +61,73 @@ internal class SettingsStore(private val providers: ProviderClient) {
     }
 
     fun mergePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
-        ListCodec.merge(it, apps, COMMA)
+        ListCodec.merge(it, apps - persistentUpdates.keys, COMMA)
     }
 
-    fun removePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
+    /** Explicit policy removal also cancels restoration from an earlier install. */
+    fun forgetPersistentApps(apps: Collection<String>) = synchronized(lock) {
+        removePersistentApps(apps)
+        pendingPersistentRestores.removeAll(apps.toSet())
+        apps.forEach { if (it in persistentUpdates) persistentUpdates[it] = false }
+    }
+
+    /** Serializes a policy pass with the short list changes at either end of an APK replacement. */
+    fun reconcilePersistentApps(reconcile: (String?, Set<String>) -> Unit) = synchronized(lock) {
+        pendingPersistentRestores.toList().forEach(::restorePersistentEntry)
+        reconcile(global(PERSISTENT_APPS), persistentUpdates.keys)
+    }
+
+    class PersistentAppSuspension(val wasListed: Boolean, private val finish: () -> Unit) : AutoCloseable {
+        private val closed = AtomicBoolean(false)
+
+        override fun close() {
+            if (closed.compareAndSet(false, true)) finish()
+        }
+    }
+
+    fun suspendPersistentApp(packageName: String): PersistentAppSuspension = synchronized(lock) {
+        if (packageName in persistentUpdates) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "$packageName already has an active install")
+        }
+        val listed = isPersistentAppListed(packageName)
+        persistentUpdates[packageName] = packageName in pendingPersistentRestores || listed
+        try {
+            removePersistentApps(listOf(packageName))
+        } catch (failure: Throwable) {
+            try {
+                finishPersistentUpdate(packageName)
+            } catch (restoreFailure: Exception) {
+                failure.addSuppressed(restoreFailure)
+            }
+            throw failure
+        }
+        PersistentAppSuspension(listed) { finishPersistentUpdate(packageName) }
+    }
+
+    fun isPersistentAppListed(packageName: String): Boolean =
+        packageName in ListCodec.values(global(PERSISTENT_APPS), COMMA)
+
+    fun confirmPersistentAppUnlisted(packageName: String, allowReload: Boolean) {
+        if (allowReload) SystemClock.sleep(PERSISTENT_LIST_GRACE_MS)
+        if (isPersistentAppListed(packageName)) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "$packageName is still on the persistent-app list")
+        }
+    }
+
+    private fun removePersistentApps(apps: Collection<String>) = updateGlobalList(PERSISTENT_APPS) {
         ListCodec.remove(it, apps, COMMA)
+    }
+
+    private fun finishPersistentUpdate(packageName: String) = synchronized(lock) {
+        if (persistentUpdates.remove(packageName) != true) return@synchronized
+        pendingPersistentRestores += packageName
+        restorePersistentEntry(packageName)
+    }
+
+    private fun restorePersistentEntry(packageName: String) {
+        if (packageName in persistentUpdates) return
+        mergePersistentApps(listOf(packageName))
+        if (isPersistentAppListed(packageName)) pendingPersistentRestores -= packageName
     }
 
     fun addInstallWhitelist(packages: Collection<String>): String? = updateGlobalList(INSTALL_WHITELIST) {
@@ -140,6 +207,7 @@ internal class SettingsStore(private val providers: ProviderClient) {
         const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
         const val ICON_BLACKLIST = "icon_blacklist"
         const val PERSISTENT_APPS = "persistent_app_white_list"
+        const val PERSISTENT_LIST_GRACE_MS = 1_000L
         const val INSTALL_WHITELIST = "install_whitelist"
         const val ADB_ENABLED = "adb_enabled"
         const val DEFAULT_ICON_BLACKLIST = "rotate,headset"

@@ -30,7 +30,6 @@ internal object EnsureTargets {
     const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
     const val ASSISTANT = "assistant"
     const val ICON_BLACKLIST = "icon_blacklist"
-    const val PERSISTENT_APPS = "persistent_app_white_list"
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
     const val VPN_DIALOGS_PACKAGE = "com.android.vpndialogs"
     const val VPN_ICON = "vpn"
@@ -223,17 +222,9 @@ internal class VpnConsentEnsurer(private val packageService: () -> Packages?) : 
 }
 
 /**
- * Keeps [DevicePolicy.alwaysRunApps] and the vendor engineering mode in the OEM persistent-app list
- * and tekit out of it. The engineering mode is the page the activation drives, so it stays resident.
- *
- * The system restarts a persistent process from the APK path it was first started with, so a listed
- * App crashes in a loop once a self update has replaced that APK. The daemon's bridge, the
- * accessibility service and the boot receiver start the App instead.
- *
- * Apart from tekit, only entries this instance added are removed when they leave the policy; an
- * entry the user or the OEM already had is never removed. The set of added entries is memory-only,
- * so a daemon restart simply starts from an empty set and the merge is idempotent. It is guarded by
- * the engine's pass lock.
+ * Keeps Main, engineering mode, and [DevicePolicy.alwaysRunApps] in the OEM persistent-app list.
+ * A package being replaced is excluded until its install session settles. Only entries this
+ * instance added are removed when they leave the policy.
  */
 internal class PersistentAppsEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "persistent-apps"
@@ -241,18 +232,13 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
     private var added: Set<String> = emptySet()
 
     override fun ensure(policy: DevicePolicy) {
-        val desired = persistentApps(policy)
-        val plan = PersistentAppsPlan.compute(
-            current = settings.global(EnsureTargets.PERSISTENT_APPS),
-            desired = desired,
-            added = added,
-        )
-        if (plan.stale.isNotEmpty()) {
-            settings.removePersistentApps(plan.stale)
-            added = added - plan.stale.toSet()
-        }
-        if (plan.missing.isNotEmpty()) {
-            if (settings.mergePersistentApps(desired) != null) {
+        settings.reconcilePersistentApps { current, updating ->
+            val plan = PersistentAppsPlan.compute(current, persistentApps(policy), added, updating)
+            if (plan.stale.isNotEmpty()) {
+                settings.forgetPersistentApps(plan.stale)
+                added = added - plan.stale.toSet()
+            }
+            if (plan.missing.isNotEmpty() && settings.mergePersistentApps(plan.missing) != null) {
                 added = added + plan.missing
             }
         }
@@ -271,14 +257,15 @@ internal class SprdStartupEnsurer : GuardedEnsurer() {
     }
 }
 
-/** The packages tekit keeps in the persistent-app list for [policy]; never tekit itself. */
+/** The packages tekit keeps in the persistent-app list for [policy]. */
 internal fun persistentApps(policy: DevicePolicy): List<String> =
-    (policy.alwaysRunApps + Endpoints.ENGINEER_MODE_PACKAGE).distinct() - Endpoints.APP_PACKAGE
+    (policy.alwaysRunApps.map(String::trim).filter(String::isNotEmpty) +
+        Endpoints.APP_PACKAGE + Endpoints.ENGINEER_MODE_PACKAGE).distinct()
 
 /**
  * The pure diff between the persistent-app list, the desired packages and the entries this engine
  * added. [missing] are the desired packages the list does not have yet; [stale] are the entries this
- * engine added that the policy no longer wants, and tekit's own entry whoever added it.
+ * engine added that the policy no longer wants.
  */
 internal data class PersistentAppsPlan(
     val missing: List<String>,
@@ -289,12 +276,13 @@ internal data class PersistentAppsPlan(
             current: String?,
             desired: Collection<String>,
             added: Set<String>,
+            updating: Set<String> = emptySet(),
         ): PersistentAppsPlan {
             val wanted = desired.map(String::trim).filter(String::isNotEmpty).distinct()
             val present = ListCodec.values(current, ',')
             return PersistentAppsPlan(
-                missing = wanted.filter { it !in present },
-                stale = (added.map(String::trim) + present.filter { it == Endpoints.APP_PACKAGE })
+                missing = wanted.filter { it !in present && it !in updating },
+                stale = added.map(String::trim)
                     .filter(String::isNotEmpty)
                     .filter { it !in wanted }
                     .distinct(),

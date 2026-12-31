@@ -395,6 +395,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         SystemAssociationRestore(runtime.settings, runtime.packages).restore(
             managedApps = params.managedApps,
             alwaysRunApps = { runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty() },
+            providers = runtime.providers,
             restoreVpn = { restoreVpn(report) },
         ) { _, description, action ->
             attempt(TeardownStep.SYSTEM, description, report, action)

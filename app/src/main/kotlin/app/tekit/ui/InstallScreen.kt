@@ -254,7 +254,7 @@ private fun Status(
         is InstallUiState.Installing -> Progress(stringResource(R.string.install_running))
         is InstallUiState.Done -> CenteredText(
             stringResource(
-                if (state.restartDevice) R.string.install_done_restart else R.string.install_done,
+                R.string.install_done,
             ),
         )
         is InstallUiState.Failed -> Column(

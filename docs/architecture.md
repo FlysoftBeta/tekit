@@ -308,7 +308,8 @@ observing the daemon's hydration state. The daemon pauses Ensure, resets the App
 
 1. Releases tekit's system associations through the shared restore primitives: accessibility,
    always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
-   persistent-app entries and a display trial. Permission and AppOps grants stay as they are.
+   persistent-app entries and a display trial. It rebuilds a persistent Main process as ordinary
+   before hiding Main.
 2. Hides every requested package, then Main's `app.tekit`, in user 0 only. The same package in the
    Companion user is not hidden. A package whose hide fails keeps its catalogue row.
 3. Removes the helper rows of the requested packages and the install-whitelist entries of the
@@ -637,6 +638,14 @@ daemon timeout (300 s default) plus 30 s.
 If a newly created install session cannot be opened or wrapped, the daemon abandons it by ID. A
 failure during abandonment is attached to the original error.
 
+After staging the APKs, both install paths temporarily remove the target from
+`persistent_app_white_list`. The daemon checks that the entry is gone, then calls `killUid` if
+the old process is persistent and its UID belongs solely to the target app. It confirms that
+the process is ordinary or gone before committing. Policy reconciliation skips the target until
+the session settles. The daemon restores the previous entry on success or failure after the
+session finishes or is abandoned. Android applies the restored entry when it creates a process
+record for the updated app.
+
 The claim must be durable before the App sends the request. An open claim for the same package is
 settled against PackageManager before another install can claim it. After the daemon confirms the
 install, the App persists `managedApps` and clears the claim in one state write, then writes the
@@ -681,17 +690,16 @@ and directories are ignored, unsafe entry paths are rejected, and the APK is cap
 version not lower than the installed one and the same signing certificate, copies the extracted APK
 to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
 read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. Before the
-call the App writes the target self row through the same owner path as every other owned row. The
-daemon refuses the update while the App process is persistent and asks for a device restart;
-otherwise it requires that row and version, keeps the whitelist, installs, confirms the version,
-rewrites the row to the installed version, and schedules a restart from the installed `sourceDir`;
-the reply leaves before the restart. On a failed install the App rewrites the self row from the
-version PackageManager reports.
+call the App writes the target self row through the same owner path as every other owned row.
+The daemon requires that row and version and uses the shared install workflow. The daemon owns
+the staged install session and the system PackageManager binders, so it can finish the commit
+after the old Main process exits. It rewrites the row to the installed version and schedules a
+daemon restart from the installed `sourceDir`. On a definite install failure received by the App,
+the App rewrites the self row from the version PackageManager reports.
 
-The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
-660 s; then a version below the target becomes `FAILED`, but a later observed success turns
-`FAILED` back to `COMPLETE`. Replacing the running daemon is an explicit installer/update action,
-not a handshake version decision.
+The App settles `INSTALLING` from the installed version and checks the APK digest when the
+installed version equals the target. It keeps an unconfirmed install open for 660 s. A later
+matching install updates `FAILED` to `COMPLETE`.
 
 ### Teardown
 
@@ -749,7 +757,7 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
 | VpnConsent | disable `com.android.vpndialogs/.ConfirmDialog` |
-| PersistentApps | add `alwaysRunApps` and `com.sprd.engineermode`; remove tekit and the entries this instance added |
+| PersistentApps | maintain `app.tekit`, `com.sprd.engineermode`, and `alwaysRunApps`, excluding packages with an active APK replacement |
 
 Dehydrate and teardown release tekit's VPN associations. Teardown's
 [`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt) clears always-on

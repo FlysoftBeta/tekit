@@ -28,7 +28,10 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
     ): PackageInfo {
         InstallWhitelist.add(runtime.settings, metadata.packageName)
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
-        installer.installFromFds(files, metadata, timeoutMs, restoreVisibility)
+        val persistentUpdate = PersistentAppUpdate(runtime.settings, runtime.providers, packages)
+        installer.installFromFds(files, metadata, timeoutMs, restoreVisibility) {
+            persistentUpdate.prepare(metadata.packageName)
+        }
         return packages.getPackageInfo(metadata.packageName)
     }
 }

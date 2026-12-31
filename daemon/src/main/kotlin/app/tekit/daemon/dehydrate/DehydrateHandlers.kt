@@ -88,6 +88,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         associations.restore(
             managedApps = targets,
             alwaysRunApps = { oldPolicy?.alwaysRunApps.orEmpty() },
+            providers = runtime.providers,
             restoreVpn = {
                 attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
                     associations.clearAlwaysOnVpn()

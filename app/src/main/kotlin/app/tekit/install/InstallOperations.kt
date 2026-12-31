@@ -55,15 +55,10 @@ internal sealed interface InstallUiState {
 
     data class Installing(override val facts: InstallFacts) : InstallUiState
 
-    /**
-     * [launch] opens the app; null when it has no launcher activity. [restartDevice] is set when an
-     * always-run app was replaced: its process is persistent and keeps the replaced APK until the
-     * device restarts.
-     */
+    /** [launch] opens the app when it has a launcher activity. */
     data class Done(
         override val facts: InstallFacts,
         val launch: Intent?,
-        val restartDevice: Boolean,
     ) : InstallUiState
 
     /** With [facts] the install failed and can be repeated; without them the file is unusable. */
@@ -216,8 +211,6 @@ internal class InstallSession(
                 mutableState.value = InstallUiState.Done(
                     facts = facts,
                     launch = runCatching { packageManager.getLaunchIntentForPackage(facts.packageName) }.getOrNull(),
-                    restartDevice = facts.current != null &&
-                        facts.packageName in runtime.state.config.alwaysRunApps,
                 )
             } catch (failure: CancellationException) {
                 throw failure
