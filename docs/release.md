@@ -51,7 +51,8 @@ The script:
 4. stages `tekit/boot/`, `tekit/cert/iflytek.pem`, `tekit/update/tekit.apk`, `tekit/README.txt` and
    `tekit/SHA256SUMS`, rewriting the example certificate path to the package-local
    `../../cert/iflytek.pem`;
-5. writes the archive and splits it into Gitee volumes.
+5. writes a candidate archive and Gitee volumes, verifies the extracted package and recombined
+   volumes, then promotes the verified set into the output directory.
 
 Output under `develop/release/out/`:
 
@@ -71,6 +72,12 @@ outer `SHA256SUMS` hashes the archive. The package carries exactly one `config.e
 `volumes/README.txt` records the concatenation command and the archive SHA-256.
 
 The script never uploads and never reads credentials from the environment.
+
+During promotion, `develop/release/out.previous/` holds the previous output set. Packaging
+restores it if promotion fails and removes it after the replacement is in place. If the packager
+is forcibly terminated, confirm that the PID recorded in `develop/release/package.lock` has
+exited, remove that lock, and rerun packaging. The next run restores the previous output if
+`out/` is absent.
 
 ## Build and publish
 

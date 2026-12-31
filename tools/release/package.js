@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { buildPackageOutput } = require('./package-output');
 
 const projectRoot = path.join(__dirname, '..', '..');
 const bootRoot = path.join(projectRoot, 'boot');
@@ -19,7 +20,7 @@ const metadataFile = path.join(releaseDir, 'output-metadata.json');
 const keystorePropertiesFile = path.join(projectRoot, 'develop', 'release', 'keystore.properties');
 const rewriterCertFile = path.join(projectRoot, 'develop', 'release', 'cert', 'iflytek.pem');
 const outDir = path.join(projectRoot, 'develop', 'release', 'out');
-const volumesDir = path.join(outDir, 'volumes');
+const packageLock = path.join(projectRoot, 'develop', 'release', 'package.lock');
 const logDir = path.join(projectRoot, 'build', 'release-logs');
 const stagingDir = path.join(projectRoot, 'build', 'release-package');
 const verifyDir = path.join(projectRoot, 'build', 'release-verify');
@@ -27,15 +28,13 @@ const packageName = 'tekit';
 const packageRoot = path.join(stagingDir, packageName);
 const buildToolsVersion = '37.0.0';
 const volumeSize = 90 * 1024 * 1024;
-const skipBuild = process.argv.includes('--skip-build');
 
 // The staged boot suite: no tests, no node_modules, no local boot/config, no build output.
 const BOOT_EXCLUDED_DIRECTORIES = new Set(['test', 'node_modules', 'config', 'build', 'coverage']);
 const BOOT_DIRECTORIES = ['installer', 'rewriter', 'scripts'];
 
 function fail(message) {
-    console.error(`release: ${message}`);
-    process.exit(1);
+    throw new Error(message);
 }
 
 function quote(value) {
@@ -53,12 +52,8 @@ function resolveJavaHome() {
     return candidate;
 }
 
-const javaHome = resolveJavaHome();
-const env = {
-    ...process.env,
-    JAVA_HOME: javaHome,
-    PATH: `${path.join(javaHome, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
-};
+let javaHome;
+let env;
 
 /** Runs a command through the shell with inherited stdio; returns its exit status. */
 function run(commandLine, cwd = projectRoot) {
@@ -520,7 +515,6 @@ function tarList(tar, archive) {
 }
 
 function packArchive(tar, archive) {
-    fs.rmSync(archive, { force: true });
     const packed = spawnSync(
         tar,
         ['-c', '-f', archive, '--zstd', '-C', stagingDir, packageName],
@@ -534,29 +528,12 @@ function packArchive(tar, archive) {
     }
 }
 
-/** Removes earlier release files from outDir; unrelated files stay. */
-function cleanStaleOutputs() {
-    fs.mkdirSync(outDir, { recursive: true });
-    for (const name of fs.readdirSync(outDir)) {
-        const target = path.join(outDir, name);
-        if (name === path.basename(volumesDir)) {
-            fs.rmSync(target, { recursive: true, force: true });
-            continue;
-        }
-        const stale = /^tekit.*\.(?:zip|apk|tar\.zst|tar\.zst\.\d+)$/.test(name);
-        if (stale && fs.statSync(target).isFile()) {
-            fs.rmSync(target, { force: true });
-        }
-    }
-}
-
 /**
  * Gitee rejects attachments above 100 MB, so the same archive is also split into numbered volumes.
  * GitHub keeps the whole archive; Gitee gets the volumes and their own checksum file.
  */
-function writeVolumes(archivePath, archiveName, archiveSha256) {
-    fs.rmSync(volumesDir, { recursive: true, force: true });
-    fs.mkdirSync(volumesDir, { recursive: true });
+function writeVolumes(volumesDir, archivePath, archiveName, archiveSha256) {
+    fs.mkdirSync(volumesDir);
     const names = [];
     const buffer = Buffer.alloc(volumeSize);
     const file = fs.openSync(archivePath, 'r');
@@ -583,6 +560,13 @@ function writeVolumes(archivePath, archiveName, archiveSha256) {
     );
     fs.writeFileSync(sumsFile, `${lines.join('\n')}\n`);
     verifyChecksums(sumsFile);
+    const combined = crypto.createHash('sha256');
+    for (const name of names) {
+        combined.update(fs.readFileSync(path.join(volumesDir, name)));
+    }
+    if (combined.digest('hex') !== archiveSha256) {
+        fail('the combined volumes do not match the archive');
+    }
 
     const copySources = names.join('+');
     const readme = [
@@ -605,7 +589,7 @@ function writeVolumes(archivePath, archiveName, archiveSha256) {
         '',
     ].join('\n');
     fs.writeFileSync(path.join(volumesDir, 'README.txt'), readme);
-    return { names, sumsFile };
+    return { names };
 }
 
 function readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }) {
@@ -663,195 +647,224 @@ function readmeText({ versionName, versionCode, applicationId, apkSha256, certif
     ].join('\n');
 }
 
-fs.mkdirSync(logDir, { recursive: true });
+function assemblePackage(candidateDir, skipBuild) {
+    fs.mkdirSync(logDir, { recursive: true });
 
-if (!skipBuild) {
-    console.log(`building signed release in ${projectRoot}`);
-    const status = run('gradlew.bat :app:assembleRelease');
-    if (status !== 0) {
-        fail(`gradlew.bat :app:assembleRelease exited with ${status}`);
+    if (!skipBuild) {
+        console.log(`building signed release in ${projectRoot}`);
+        const status = run('gradlew.bat :app:assembleRelease');
+        if (status !== 0) {
+            fail(`gradlew.bat :app:assembleRelease exited with ${status}`);
+        }
     }
-}
 
-if (!fs.existsSync(metadataFile)) {
-    fail(
-        `missing ${metadataFile}; ` +
-            (skipBuild
-                ? '--skip-build needs an existing release build'
-                : 'the build produced no release metadata'),
+    if (!fs.existsSync(metadataFile)) {
+        fail(
+            `missing ${metadataFile}; ` +
+                (skipBuild
+                    ? '--skip-build needs an existing release build'
+                    : 'the build produced no release metadata'),
+        );
+    }
+    const metadata = JSON.parse(fs.readFileSync(metadataFile, 'utf8'));
+    const element = metadata.elements?.[0];
+    const versionCode = element?.versionCode;
+    const versionName = element?.versionName;
+    const applicationId = metadata.applicationId;
+    const outputFile = element?.outputFile;
+    if (!Number.isInteger(versionCode) || typeof versionName !== 'string' ||
+        !applicationId || !outputFile) {
+        fail(`cannot read versionCode, versionName or applicationId from ${metadataFile}`);
+    }
+    if (/[\\/:*?"<>|]/.test(versionName)) {
+        fail(`versionName cannot be used in a file name: ${versionName}`);
+    }
+    const apkFile = path.join(releaseDir, outputFile);
+    if (!fs.existsSync(apkFile)) {
+        fail(`release APK is missing: ${apkFile}`);
+    }
+
+    if (!fs.existsSync(keystorePropertiesFile)) {
+        fail(`missing ${keystorePropertiesFile}; release builds need the private signing key`);
+    }
+    const keystoreProperties = readProperties(keystorePropertiesFile);
+    for (const key of ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']) {
+        if (!keystoreProperties.get(key)) {
+            fail(`missing ${key} in ${keystorePropertiesFile}`);
+        }
+    }
+    const storeFile = path.resolve(projectRoot, keystoreProperties.get('storeFile'));
+    if (!fs.existsSync(storeFile)) {
+        fail(`signing keystore is missing: ${storeFile}`);
+    }
+
+    const apksigner = findApksigner();
+    console.log(`verifying ${apkFile} with build-tools ${buildToolsVersion} apksigner`);
+    const verified = capture(
+        `${quote(apksigner)} verify --print-certs --verbose ${quote(apkFile)}`,
+        'apksigner',
     );
-}
-const metadata = JSON.parse(fs.readFileSync(metadataFile, 'utf8'));
-const element = metadata.elements?.[0];
-const versionCode = element?.versionCode;
-const versionName = element?.versionName;
-const applicationId = metadata.applicationId;
-const outputFile = element?.outputFile;
-if (!Number.isInteger(versionCode) || typeof versionName !== 'string' ||
-    !applicationId || !outputFile) {
-    fail(`cannot read versionCode, versionName or applicationId from ${metadataFile}`);
-}
-if (/[\\/:*?"<>|]/.test(versionName)) {
-    fail(`versionName cannot be used in a file name: ${versionName}`);
-}
-const apkFile = path.join(releaseDir, outputFile);
-if (!fs.existsSync(apkFile)) {
-    fail(`release APK is missing: ${apkFile}`);
-}
-
-if (!fs.existsSync(keystorePropertiesFile)) {
-    fail(`missing ${keystorePropertiesFile}; release builds need the private signing key`);
-}
-const keystoreProperties = readProperties(keystorePropertiesFile);
-for (const key of ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']) {
-    if (!keystoreProperties.get(key)) {
-        fail(`missing ${key} in ${keystorePropertiesFile}`);
+    if (verified.status !== 0) {
+        fail(`apksigner verify failed with exit ${verified.status}`);
     }
-}
-const storeFile = path.resolve(projectRoot, keystoreProperties.get('storeFile'));
-if (!fs.existsSync(storeFile)) {
-    fail(`signing keystore is missing: ${storeFile}`);
-}
+    const signerCount = /Number of signers:\s*(\d+)/.exec(verified.output);
+    if (!signerCount || Number(signerCount[1]) !== 1) {
+        fail(`the release APK must have exactly one signer, found ${signerCount?.[1] ?? 'none'}`);
+    }
+    const reportedDigest = /certificate SHA-256 digest:\s*([0-9a-fA-F]+)/.exec(verified.output);
+    if (!reportedDigest) {
+        fail('apksigner did not report a signer certificate SHA-256 digest');
+    }
+    const certificateSha256 = reportedDigest[1].toLowerCase();
 
-const apksigner = findApksigner();
-console.log(`verifying ${apkFile} with build-tools ${buildToolsVersion} apksigner`);
-const verified = capture(
-    `${quote(apksigner)} verify --print-certs --verbose ${quote(apkFile)}`,
-    'apksigner',
-);
-if (verified.status !== 0) {
-    fail(`apksigner verify failed with exit ${verified.status}`);
-}
-const signerCount = /Number of signers:\s*(\d+)/.exec(verified.output);
-if (!signerCount || Number(signerCount[1]) !== 1) {
-    fail(`the release APK must have exactly one signer, found ${signerCount?.[1] ?? 'none'}`);
-}
-const reportedDigest = /certificate SHA-256 digest:\s*([0-9a-fA-F]+)/.exec(verified.output);
-if (!reportedDigest) {
-    fail('apksigner did not report a signer certificate SHA-256 digest');
-}
-const certificateSha256 = reportedDigest[1].toLowerCase();
-
-// The APK must be signed by the key in develop/release/keystore.properties, not by any key that
-// happens to be present. keytool reads the expected certificate fingerprint.
-const keytool = path.join(javaHome, 'bin', 'keytool.exe');
-const expectedKey = capture(
-    `${quote(keytool)} -list -v -keystore ${quote(storeFile)} ` +
-        `-alias ${quote(keystoreProperties.get('keyAlias'))} ` +
-        `-storepass ${quote(keystoreProperties.get('storePassword'))}`,
-    'keytool',
-);
-if (expectedKey.status !== 0) {
-    fail(`keytool cannot read ${storeFile} (exit ${expectedKey.status})`);
-}
-const expectedDigest = /SHA256:\s*([0-9A-Fa-f:]+)/.exec(expectedKey.output);
-if (!expectedDigest) {
-    fail(`keytool did not report a SHA256 fingerprint for ${keystoreProperties.get('keyAlias')}`);
-}
-const expectedSha256 = expectedDigest[1].replace(/:/g, '').toLowerCase();
-if (expectedSha256 !== certificateSha256) {
-    fail(
-        `the APK is signed by ${certificateSha256}, not by ${expectedSha256} ` +
-            `from ${keystorePropertiesFile}`,
+    // The APK must be signed by the key in develop/release/keystore.properties, not by any key that
+    // happens to be present. keytool reads the expected certificate fingerprint.
+    const keytool = path.join(javaHome, 'bin', 'keytool.exe');
+    const expectedKey = capture(
+        `${quote(keytool)} -list -v -keystore ${quote(storeFile)} ` +
+            `-alias ${quote(keystoreProperties.get('keyAlias'))} ` +
+            `-storepass ${quote(keystoreProperties.get('storePassword'))}`,
+        'keytool',
     );
+    if (expectedKey.status !== 0) {
+        fail(`keytool cannot read ${storeFile} (exit ${expectedKey.status})`);
+    }
+    const expectedDigest = /SHA256:\s*([0-9A-Fa-f:]+)/.exec(expectedKey.output);
+    if (!expectedDigest) {
+        fail(`keytool did not report a SHA256 fingerprint for ${keystoreProperties.get('keyAlias')}`);
+    }
+    const expectedSha256 = expectedDigest[1].replace(/:/g, '').toLowerCase();
+    if (expectedSha256 !== certificateSha256) {
+        fail(
+            `the APK is signed by ${certificateSha256}, not by ${expectedSha256} ` +
+                `from ${keystorePropertiesFile}`,
+        );
+    }
+
+    buildMocks();
+    verifyApkEmbedsRewriterCertificate(apkFile);
+
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    fs.mkdirSync(packageRoot, { recursive: true });
+    const stagedApk = path.join(packageRoot, 'update', 'tekit.apk');
+    fs.mkdirSync(path.dirname(stagedApk), { recursive: true });
+    fs.copyFileSync(apkFile, stagedApk);
+    const apkSha256 = sha256File(stagedApk);
+    if (apkSha256 !== sha256File(apkFile)) {
+        fail('the staged APK does not match the built release APK');
+    }
+
+    stageBootSuite(versionName);
+    stageRewriterCertificate();
+    rewriteStagedCertPaths();
+    verifyStagedRewriterConfig();
+    verifyNoDevelopTmp(packageRoot);
+    verifyInstallerDefaultApk(stagedApk);
+
+    const innerChecksums = writePackageChecksums();
+    const stagedReadme = path.join(packageRoot, 'README.txt');
+    fs.writeFileSync(
+        stagedReadme,
+        readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }),
+    );
+
+    const tar = findTar();
+    const archiveName = `tekit-${versionName}-${versionCode}.tar.zst`;
+    const archivePath = path.join(candidateDir, archiveName);
+    packArchive(tar, archivePath);
+
+    const requiredEntries = [
+        `${packageName}/update/tekit.apk`,
+        `${packageName}/cert/iflytek.pem`,
+        `${packageName}/boot/installer/index.js`,
+        `${packageName}/boot/rewriter/index.js`,
+        `${packageName}/boot/config.example/installer.json`,
+        `${packageName}/boot/config.example/rewriter.json`,
+        `${packageName}/SHA256SUMS`,
+    ];
+    const entries = tarList(tar, archivePath);
+    for (const required of requiredEntries) {
+        if (!entries.includes(required)) {
+            fail(`${archiveName} is missing ${required}`);
+        }
+    }
+    const configExampleEntries = entries.filter((entry) => entry.includes('/config.example/'));
+    const configExampleRoots = new Set(
+        configExampleEntries.map((entry) => entry.slice(0, entry.indexOf('/config.example/'))),
+    );
+    if (configExampleRoots.size !== 1 || !configExampleRoots.has(`${packageName}/boot`)) {
+        fail(`${archiveName} must have exactly one config.example, under boot/`);
+    }
+    if (entries.some((entry) => entry.startsWith(`${packageName}/config.example/`))) {
+        fail(`${archiveName} contains the duplicate outer config.example`);
+    }
+
+    fs.rmSync(verifyDir, { recursive: true, force: true });
+    fs.mkdirSync(verifyDir, { recursive: true });
+    const unpacked = spawnSync(tar, ['-xf', archivePath, '-C', verifyDir], {
+        stdio: 'inherit',
+        env,
+    });
+    if (unpacked.error) {
+        fail(`cannot extract ${archivePath}: ${unpacked.error.message}`);
+    }
+    if (unpacked.status !== 0) {
+        fail(`${tar} -xf ${archivePath} exited with ${unpacked.status}`);
+    }
+    verifyChecksums(path.join(verifyDir, packageName, 'SHA256SUMS'));
+    for (const required of requiredEntries.map((entry) => entry.slice(packageName.length + 1))) {
+        if (!fs.existsSync(path.join(verifyDir, packageName, required))) {
+            fail(`the extracted package is missing ${required}`);
+        }
+    }
+
+    const archiveSha256 = sha256File(archivePath);
+    const outerChecksumFile = path.join(candidateDir, 'SHA256SUMS');
+    fs.writeFileSync(outerChecksumFile, `${archiveSha256}  ${archiveName}\n`);
+    verifyChecksums(outerChecksumFile);
+    const archiveSize = fs.statSync(archivePath).size;
+    const volumes = writeVolumes(path.join(candidateDir, 'volumes'), archivePath, archiveName, archiveSha256);
+
+    return {
+        versionName, versionCode, applicationId, apkFile, apkSha256, certificateSha256,
+        innerChecksums, archiveName, archiveSha256, archiveSize, volumes,
+    };
 }
 
-buildMocks();
-verifyApkEmbedsRewriterCertificate(apkFile);
+function packageRelease({ outputDir = outDir, skipBuild = false } = {}) {
+    javaHome = resolveJavaHome();
+    env = {
+        ...process.env,
+        JAVA_HOME: javaHome,
+        PATH: `${path.join(javaHome, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
+    };
+    const {
+        versionName, versionCode, applicationId, apkFile, apkSha256, certificateSha256,
+        innerChecksums, archiveName, archiveSha256, archiveSize, volumes,
+    } = buildPackageOutput(outputDir, (candidateDir) => assemblePackage(candidateDir, skipBuild), packageLock);
 
-fs.rmSync(stagingDir, { recursive: true, force: true });
-fs.mkdirSync(packageRoot, { recursive: true });
-const stagedApk = path.join(packageRoot, 'update', 'tekit.apk');
-fs.mkdirSync(path.dirname(stagedApk), { recursive: true });
-fs.copyFileSync(apkFile, stagedApk);
-const apkSha256 = sha256File(stagedApk);
-if (apkSha256 !== sha256File(apkFile)) {
-    fail('the staged APK does not match the built release APK');
+    console.log('');
+    console.log(`release version: ${versionName} (versionCode ${versionCode})`);
+    console.log(`applicationId: ${applicationId}`);
+    console.log(`signed APK: ${apkFile}`);
+    console.log(`APK SHA-256: ${apkSha256}`);
+    console.log(`signing certificate SHA-256: ${certificateSha256}`);
+    console.log(`package: ${packageRoot} (${innerChecksums.count} files in SHA256SUMS)`);
+    console.log(`archive: ${path.join(outputDir, archiveName)}`);
+    console.log(`archive SHA-256: ${archiveSha256}`);
+    console.log(`archive size: ${archiveSize} bytes`);
+    console.log(`checksums: ${path.join(outputDir, 'SHA256SUMS')}`);
+    console.log(`volumes: ${volumes.names.join(', ')}`);
+    console.log(`volume checksums: ${path.join(outputDir, 'volumes', 'SHA256SUMS')}`);
 }
 
-stageBootSuite(versionName);
-stageRewriterCertificate();
-rewriteStagedCertPaths();
-verifyStagedRewriterConfig();
-verifyNoDevelopTmp(packageRoot);
-verifyInstallerDefaultApk(stagedApk);
-
-const innerChecksums = writePackageChecksums();
-const stagedReadme = path.join(packageRoot, 'README.txt');
-fs.writeFileSync(
-    stagedReadme,
-    readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }),
-);
-
-const tar = findTar();
-const archiveName = `tekit-${versionName}-${versionCode}.tar.zst`;
-cleanStaleOutputs();
-const archivePath = path.join(outDir, archiveName);
-packArchive(tar, archivePath);
-
-const requiredEntries = [
-    `${packageName}/update/tekit.apk`,
-    `${packageName}/cert/iflytek.pem`,
-    `${packageName}/boot/installer/index.js`,
-    `${packageName}/boot/rewriter/index.js`,
-    `${packageName}/boot/config.example/installer.json`,
-    `${packageName}/boot/config.example/rewriter.json`,
-    `${packageName}/SHA256SUMS`,
-];
-const entries = tarList(tar, archivePath);
-for (const required of requiredEntries) {
-    if (!entries.includes(required)) {
-        fail(`${archiveName} is missing ${required}`);
+if (require.main === module) {
+    try {
+        packageRelease({ skipBuild: process.argv.includes('--skip-build') });
+    } catch (error) {
+        console.error(`release: ${error.message}`);
+        process.exitCode = 1;
     }
 }
-const configExampleEntries = entries.filter((entry) => entry.includes('/config.example/'));
-const configExampleRoots = new Set(
-    configExampleEntries.map((entry) => entry.slice(0, entry.indexOf('/config.example/'))),
-);
-if (configExampleRoots.size !== 1 || !configExampleRoots.has(`${packageName}/boot`)) {
-    fail(`${archiveName} must have exactly one config.example, under boot/`);
-}
-if (entries.some((entry) => entry.startsWith(`${packageName}/config.example/`))) {
-    fail(`${archiveName} contains the duplicate outer config.example`);
-}
 
-fs.rmSync(verifyDir, { recursive: true, force: true });
-fs.mkdirSync(verifyDir, { recursive: true });
-const unpacked = spawnSync(tar, ['-xf', archivePath, '-C', verifyDir], {
-    stdio: 'inherit',
-    env,
-});
-if (unpacked.error) {
-    fail(`cannot extract ${archivePath}: ${unpacked.error.message}`);
-}
-if (unpacked.status !== 0) {
-    fail(`${tar} -xf ${archivePath} exited with ${unpacked.status}`);
-}
-verifyChecksums(path.join(verifyDir, packageName, 'SHA256SUMS'));
-for (const required of requiredEntries.map((entry) => entry.slice(packageName.length + 1))) {
-    if (!fs.existsSync(path.join(verifyDir, packageName, required))) {
-        fail(`the extracted package is missing ${required}`);
-    }
-}
-
-const archiveSha256 = sha256File(archivePath);
-const outerChecksumFile = path.join(outDir, 'SHA256SUMS');
-fs.writeFileSync(outerChecksumFile, `${archiveSha256}  ${archiveName}\n`);
-verifyChecksums(outerChecksumFile);
-const archiveSize = fs.statSync(archivePath).size;
-const volumes = writeVolumes(archivePath, archiveName, archiveSha256);
-
-console.log('');
-console.log(`release version: ${versionName} (versionCode ${versionCode})`);
-console.log(`applicationId: ${applicationId}`);
-console.log(`signed APK: ${apkFile}`);
-console.log(`APK SHA-256: ${apkSha256}`);
-console.log(`signing certificate SHA-256: ${certificateSha256}`);
-console.log(`package: ${packageRoot} (${innerChecksums.count} files in SHA256SUMS)`);
-console.log(`archive: ${archivePath}`);
-console.log(`archive SHA-256: ${archiveSha256}`);
-console.log(`archive size: ${archiveSize} bytes`);
-console.log(`checksums: ${outerChecksumFile}`);
-console.log(`volumes: ${volumes.names.join(', ')}`);
-console.log(`volume checksums: ${volumes.sumsFile}`);
-console.log('not uploaded: uploading is a separate, explicit step');
+module.exports = { packageRelease };
