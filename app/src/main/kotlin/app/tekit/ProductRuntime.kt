@@ -3,6 +3,7 @@ package app.tekit
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.bridge.IDaemonService
@@ -52,6 +53,7 @@ import app.tekit.vpn.VpnStateSource
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -191,6 +193,9 @@ class ProductRuntime(
      */
     @Volatile
     private var hydrateCompletionPeer: IDaemonService? = null
+
+    /** The first startup handshake can reuse the catalogue registration from this hydration. */
+    private val hydratedCataloguePeer = AtomicReference<IBinder?>()
 
     /**
      * The dehydrate request whose receipt is unknown after a failed call. A stable HYDRATED
@@ -690,6 +695,7 @@ class ProductRuntime(
 
     /** Stops every automatic App track before the daemon runs the dehydrate cleanup. */
     private suspend fun onNotHydratedEntered() {
+        hydratedCataloguePeer.set(null)
         daemonHandshakes.cancel()
         selfUpdates.recover()
         hydrateCompletionPeer = null
@@ -886,9 +892,12 @@ class ProductRuntime(
 
     private fun clearNotHydratedAndResume(daemon: IDaemonService): Boolean {
         if (!isCurrent(daemon)) return false
+        val binder = daemon.asBinder()
+        if (hydrateCompletionPeer?.asBinder() == binder) hydratedCataloguePeer.set(binder)
         try {
             persistState { state -> state.copy(notHydrated = false) }
         } catch (failure: RuntimeException) {
+            hydratedCataloguePeer.compareAndSet(binder, null)
             reportHydrationError("保存恢复状态失败：${failure.describe()}")
             return false
         }
@@ -1029,14 +1038,17 @@ class ProductRuntime(
         }
         if (!isCurrentAndNormal(daemon)) return false
         var mdmNote: String? = null
+        var reconciled = false
         try {
             mdmNote = CatalogueReconciliation.reconcile(this, session)
+            reconciled = true
         } catch (error: RpcException) {
             failure = "结算 MDM 目录失败：${error.describe()}"
         }
         if (!isCurrentAndNormal(daemon)) return false
         try {
-            OwnedApps.ensure(this, expectedDaemon = daemon)
+            val registeredByHydration = hydratedCataloguePeer.getAndSet(null) == daemon.asBinder()
+            OwnedApps.ensure(this, expectedDaemon = daemon, includeSelf = !reconciled || !registeredByHydration)
         } catch (error: RpcException) {
             if (error.code != ErrorCode.UNKNOWN_METHOD) {
                 failure = failure ?: "同步 MDM 自有行失败：${error.describe()}"

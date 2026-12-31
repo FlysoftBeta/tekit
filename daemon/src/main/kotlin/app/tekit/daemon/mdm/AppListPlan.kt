@@ -31,9 +31,9 @@ internal object AppListPlanner {
         payload: AppListPayload,
     ): AppListPlan {
         val currentByPackage = current.associateBy { it.packageName }
-        val keep = payload.keepPackages.toHashSet()
+        val keep = payload.keepPackages.toHashSet().apply { add(Endpoints.APP_PACKAGE) }
         val desired = payload.dataList
-            .filterNot { it.packageName in keep || it.packageName == Endpoints.APP_PACKAGE }
+            .filterNot { it.packageName in keep }
             .associateBy { it.packageName }
         val planned = HashSet<String>(desired.size + current.size)
         val entries = ArrayList<AppListPlanEntry>(desired.size + current.size)
@@ -72,7 +72,6 @@ internal object AppListPlanner {
             if (packageName.isBlank() ||
                 packageName in desired ||
                 packageName in keep ||
-                packageName == Endpoints.APP_PACKAGE ||
                 !planned.add(packageName)
             ) {
                 continue

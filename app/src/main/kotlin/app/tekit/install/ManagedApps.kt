@@ -1,9 +1,7 @@
 package app.tekit.install
 
 import android.content.Context
-import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.ProductRuntime
@@ -21,7 +19,6 @@ import app.tekit.state.InstallClaim
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -64,7 +61,7 @@ object ManagedApps {
             throw IllegalArgumentException("${file.path} is not a readable file")
         }
         val packageManager = context.packageManager
-        val info = archiveInfo(packageManager, file)
+        val info = apkArchiveInfo(packageManager, file)
             ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
         val applicationInfo = info.applicationInfo
             ?: throw IllegalArgumentException("${file.path} has no application info")
@@ -79,9 +76,9 @@ object ManagedApps {
             packageName = packageName,
             versionCode = versionCode,
             versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
-            signature = signatureMd5(info)
+            signature = signingCertificateMd5(info)
                 ?: throw IllegalArgumentException("${file.path} has no signing certificate"),
-            md5 = md5Hex(file),
+            md5 = apkMd5(file),
             size = file.length(),
             label = packageManager.getApplicationLabel(applicationInfo).toString(),
             file = file,
@@ -109,21 +106,10 @@ object ManagedApps {
      * The base catalogue row of an installed package, rebuilt from the installed APK and the package
      * manager. Null when the package is not installed or its metadata cannot be read.
      */
-    @Suppress("DEPRECATION")
     internal fun installedMdmRow(context: Context, packageName: String): MdmRow? {
         val packageManager = context.packageManager
-        val flags = PackageManager.MATCH_UNINSTALLED_PACKAGES or
-            PackageManager.GET_SIGNATURES or
-            PackageManager.GET_SIGNING_CERTIFICATES
         val info = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(flags.toLong()),
-                )
-            } else {
-                packageManager.getPackageInfo(packageName, flags)
-            }
+            installedApkInfo(context, packageName, includeHidden = true)
         } catch (failure: PackageManager.NameNotFoundException) {
             return null
         } catch (failure: RuntimeException) {
@@ -133,7 +119,12 @@ object ManagedApps {
         val sourceDir = applicationInfo.sourceDir ?: return null
         val file = File(sourceDir)
         if (!file.isFile) return null
-        val signature = signatureMd5(info) ?: return null
+        val signature = signingCertificateMd5(info) ?: return null
+        val digest = try {
+            InstalledApkDigests.read(context, info, file)
+        } catch (_: IOException) {
+            return null
+        }
         val versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString()
         val local = LocalApk(
@@ -141,8 +132,8 @@ object ManagedApps {
             versionCode = versionCode,
             versionName = versionName,
             signature = signature,
-            md5 = md5Hex(file),
-            size = file.length(),
+            md5 = digest.md5,
+            size = digest.size,
             label = packageManager.getApplicationLabel(applicationInfo).toString(),
             file = file,
         )
@@ -222,6 +213,7 @@ object ManagedApps {
                 )
             }
             saveInstalledResult(baseRow.name) { completeInstall(runtime, installedRow.packageName) }
+            InstalledApkDigests.refresh(runtime.appContext, installedRow.packageName)
             PendingInstalls.remove(installedRow.packageName)
             runtime.refreshVpnConfig()
             try {
@@ -285,29 +277,6 @@ object ManagedApps {
                 failure,
             )
         }
-
-    @Suppress("DEPRECATION")
-    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
-        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
-        // argument. Both flags are needed for signingInfo to be populated on 28.
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageArchiveInfo(
-                file.path,
-                PackageManager.PackageInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            packageManager.getPackageArchiveInfo(file.path, flags)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun signatureMd5(info: PackageInfo): String? {
-        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
-            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
-            ?: info.signatures?.firstOrNull()
-        return signer?.let { md5Hex(it.toByteArray()) }
-    }
 
     private fun validate(local: LocalApk) {
         if (local.packageName == Endpoints.APP_PACKAGE) {
@@ -486,22 +455,3 @@ private const val RPC_DEADLINE_GRACE_MS = 30_000L
 internal object InstallClaimPolicy {
     fun survives(code: ErrorCode): Boolean = code.mayHaveExecuted
 }
-
-private fun md5Hex(file: File): String {
-    val digest = MessageDigest.getInstance("MD5")
-    file.inputStream().use { input ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            digest.update(buffer, 0, read)
-        }
-    }
-    return digest.digest().toHex()
-}
-
-private fun md5Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("MD5").digest(bytes).toHex()
-
-private fun ByteArray.toHex(): String =
-    joinToString("") { "%02x".format(it.toInt() and 0xff) }

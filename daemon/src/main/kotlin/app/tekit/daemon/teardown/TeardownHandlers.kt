@@ -345,7 +345,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         if (!mdmServiceInstalled(TeardownStep.MDM_ROWS, report)) {
             return
         }
-        val targets = lifecyclePackages(params.managedApps + params.mdmPackages)
+        val targets = lifecyclePackages(params.managedApps + params.mdmPackages).filter { it != Endpoints.APP_PACKAGE }
         for (packageName in targets) {
             attempt(TeardownStep.MDM_ROWS, "delete the MDM row of $packageName", report) {
                 runtime.mdmCatalog.delete(packageName)

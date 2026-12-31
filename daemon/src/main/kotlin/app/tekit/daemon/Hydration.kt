@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.ServiceManager
 import android.util.Log
-import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.SelfRow
 import app.tekit.daemon.system.NetworkKillLoop
 import app.tekit.protocol.DaemonState
@@ -362,10 +361,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             ?: SelfRow.fromInstalled(packages)
             ?: return "the installed APK metadata for tekit's self MDM row is unavailable"
         try {
-            runtime.mdmCatalog.upsert(selfRow)
-            runtime.selfRow = selfRow
-            runtime.markSelfRegistered()
-            InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
+            runtime.writeOwnedCatalogueRows(listOf(selfRow))
         } catch (failure: Exception) {
             return "could not restore tekit: ${failure.describe()}"
         }
@@ -387,7 +383,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         } finally {
             networkKill.stop(networkKillJob)
         }
-        runtime.markSelfRegistered()
         return null
     }
 

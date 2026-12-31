@@ -3,12 +3,16 @@ package app.tekit.update
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.ProductRuntime
 import app.tekit.catalog.OwnedApps
+import app.tekit.install.InstalledApkDigests
+import app.tekit.install.apkArchiveInfo
+import app.tekit.install.apkMd5
 import app.tekit.install.installRpcTimeout
+import app.tekit.install.installedApkInfo
+import app.tekit.install.signingCertificateMd5
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
@@ -19,7 +23,6 @@ import app.tekit.protocol.describe
 import app.tekit.state.UpdateState
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -161,14 +164,14 @@ object SelfUpdate {
             throw IllegalArgumentException("${file.path} is not a readable file")
         }
         val packageManager = context.packageManager
-        val info = archiveInfo(packageManager, file)
+        val info = apkArchiveInfo(packageManager, file)
             ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
         val packageName = info.packageName
         if (packageName.isNullOrBlank()) {
             throw IllegalArgumentException("${file.path} has no package name")
         }
         val versionCode = versionCodeOf(info)
-        val signature = signatureMd5(info)
+        val signature = signingCertificateMd5(info)
             ?: throw IllegalArgumentException("${file.path} has no signing certificate")
         val apk =
             SelfApk(
@@ -176,7 +179,7 @@ object SelfUpdate {
                 versionCode = versionCode,
                 versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
                 signature = signature,
-                md5 = md5Hex(file),
+                md5 = apkMd5(file),
                 size = file.length(),
                 file = file,
             )
@@ -189,10 +192,10 @@ object SelfUpdate {
         installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
 
     internal fun installedApkMd5(context: Context): String? {
-        val sourceDir = installedPackageInfo(context, Endpoints.APP_PACKAGE)?.applicationInfo?.sourceDir
-            ?: return null
+        val info = installedPackageInfo(context, Endpoints.APP_PACKAGE) ?: return null
+        val sourceDir = info.applicationInfo?.sourceDir ?: return null
         return try {
-            md5Hex(File(sourceDir))
+            InstalledApkDigests.read(context, info, File(sourceDir)).md5
         } catch (_: IOException) {
             null
         }
@@ -229,6 +232,7 @@ object SelfUpdate {
                 }
                 val status = callInstall(runtime, cached, apk, timeoutMs)
                 persistInstalled(runtime)
+                InstalledApkDigests.refresh(context, Endpoints.APP_PACKAGE)
                 status
             } finally {
                 cached.delete()
@@ -355,7 +359,7 @@ object SelfUpdate {
         return InstalledSelf(
             versionCode = versionCodeOf(info),
             signature =
-                signatureMd5(info)
+                signingCertificateMd5(info)
                     ?: throw IllegalStateException(
                         "the installed ${Endpoints.APP_PACKAGE} has no signing certificate",
                     ),
@@ -376,7 +380,7 @@ object SelfUpdate {
             target.delete()
             throw failure
         }
-        if (target.length() != apk.size || md5Hex(target) != apk.md5) {
+        if (target.length() != apk.size || apkMd5(target) != apk.md5) {
             target.delete()
             throw IllegalArgumentException("${apk.file.path} changed while it was copied")
         }
@@ -386,61 +390,9 @@ object SelfUpdate {
     private fun versionCodeOf(info: PackageInfo): Int =
         info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-    @Suppress("DEPRECATION")
-    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
-        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
-        // argument. Both flags are needed so the signer is available on every supported OS.
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageArchiveInfo(
-                file.path,
-                PackageManager.PackageInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            packageManager.getPackageArchiveInfo(file.path, flags)
-        }
+    private fun installedPackageInfo(context: Context, packageName: String): PackageInfo? = try {
+        installedApkInfo(context, packageName)
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
     }
-
-    @Suppress("DEPRECATION")
-    private fun installedPackageInfo(context: Context, packageName: String): PackageInfo? {
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(flags.toLong()),
-                )
-            } else {
-                context.packageManager.getPackageInfo(packageName, flags)
-            }
-        } catch (failure: PackageManager.NameNotFoundException) {
-            null
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun signatureMd5(info: PackageInfo): String? {
-        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
-            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
-            ?: info.signatures?.firstOrNull()
-        return signer?.let { md5Hex(it.toByteArray()) }
-    }
-
-    private fun md5Hex(file: File): String {
-        val digest = MessageDigest.getInstance("MD5")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().toHex()
-    }
-
-    private fun md5Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("MD5").digest(bytes).toHex()
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }

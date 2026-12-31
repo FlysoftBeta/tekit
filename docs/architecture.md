@@ -454,6 +454,10 @@ The record carries `notHydrated`. The schema is in
 [contracts.md](contracts.md#state-file-app-statejson-version-5); the upgrade map is in the codec.
 The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage.
+The App caches installed base APK digests in per-user device-protected preferences. Bridge attach,
+catalogue restore and update recovery share the cache. Each entry describes one installed APK and
+is validated against PackageManager and the APK file. Confirmed updates refresh the entry from the
+installed package.
 [`DisplayOperations`](../app/src/main/kotlin/app/tekit/runtime/DisplayOperations.kt) owns the App's
 density trial and persists it under `display` before sending the requested density. Confirm and
 cancel use the daemon that opened the trial. Startup and daemon attach reconcile an orphaned
@@ -623,7 +627,7 @@ VPN snapshot is refreshed so the rewriter hides it.
 `mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–64 read descriptors and only the target
 package name, version, size and timeout, never the row itself. The App writes the row first. The
 daemon then checks that the row exists with the requested version, adds the package to the install
-whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session owned by
+whitelist, sends the OEM refresh broadcast, then runs one PackageInstaller session owned by
 uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
 wait for the local `IIntentSender` success result, and confirm that PackageManager reports at
 least the target version. If it reports the installed package only in a lookup that includes hidden
@@ -770,15 +774,17 @@ provider's camelCase keys, reads/selects use uppercase columns; a row is updated
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
 `mdm.ownedWrite` refreshes when its caller asks, as do `mdm.install`, `update.install`,
-`mdm.appListApply` and teardown; the provider remains authoritative.
+`mdm.appListApply` and teardown. The refresh call returns after dispatching the broadcast. The
+provider remains authoritative for catalogue reads.
 
 `app.tekit` and every managed/scope package are the same kind of owner on the App side
 ([`OwnedApps`](../app/src/main/kotlin/app/tekit/catalog/OwnedApps.kt)). Each owner has a base row (self from
 the installed APK and fixed self metadata, managed apps from their APK) plus a stable disguise
 target package in `app-state.json`. `NAME`/`ICON` are cached when that target is selected and are
 not refreshed afterwards. The App sends rows through `mdm.ownedWrite`; `TYPE` is always `2`. When a
-package joins the owner set, rows that used it as their target are rewritten first. The App writes
-only the affected owners.
+package joins the owner set, rows that used it as their target are rewritten first. A hydration
+batch writes every owned row, including Main. Startup writes pending rows and registers Main in
+the same batch. The first handshake after hydration can reuse Main's registration on the same daemon.
 
 The daemon exposes the catalogue methods: `mdm.rowWrite` upserts one raw row, `mdm.ownedWrite`
 stores the App's already-disguised owned rows and adds their packages to the install whitelist,
@@ -796,8 +802,8 @@ deletes rows that are inside `scope`, not managed and not tekit; a managed packa
 returned in `missing`. The App settles claims first (installed
 version at or above target joins `managedApps`; missing/old claims remain until the 10 min TTL; an
 unreadable package state keeps the claim), then collapses `mdmScope` to `managedApps + open
-claims`. After that the App syncs its owner rows and repeats the self row/install-whitelist
-write. Reconcile is scope-limited; the explicit application-list update is not.
+claims`. After that the App syncs its owner rows. The explicit application-list update reviews the
+full catalogue.
 
 The App-side application list
 ([`AppListSync`](../app/src/main/kotlin/app/tekit/catalog/AppListSync.kt),

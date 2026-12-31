@@ -12,6 +12,7 @@ import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
+import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
@@ -83,10 +84,7 @@ internal class DaemonRuntime {
     var ensureEngine: EnsureEngine? = null
         private set
 
-    /** True once the App has written tekit's own MDM row for the attached App build. */
-    @Volatile
-    var selfRegistered: Boolean = false
-        private set
+    val selfRegistered: Boolean get() = selfRow != null
 
     /** The display density measured at startup, or null when the measurement failed. */
     @Volatile
@@ -118,7 +116,7 @@ internal class DaemonRuntime {
     lateinit var mdmCatalog: MdmCatalog
         private set
 
-    /** The last self row written by the App; teardown uses it to restore a still-installed tekit. */
+    /** The last recorded self row, used to restore registration if teardown leaves Main installed. */
     @Volatile
     var selfRow: MdmRow? = null
 
@@ -414,14 +412,12 @@ internal class DaemonRuntime {
         return false
     }
 
-    /** Records that the App wrote tekit's own MDM row. */
-    fun markSelfRegistered() {
-        selfRegistered = true
-    }
-
-    /** Records that tekit's own MDM row is no longer present. */
-    fun markSelfUnregistered() {
-        selfRegistered = false
+    internal fun writeOwnedCatalogueRows(rows: List<MdmRow>) {
+        for (row in rows) {
+            mdmCatalog.upsert(row)
+            if (row.packageName == Endpoints.APP_PACKAGE) selfRow = row
+        }
+        InstallWhitelist.add(settings, rows.map { it.packageName })
     }
 
     fun requireMainSession(): AppSession =

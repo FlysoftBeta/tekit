@@ -13,7 +13,6 @@ import app.tekit.protocol.RpcException
 import app.tekit.state.AppState
 import app.tekit.state.MdmDisguiseAssignment
 import app.tekit.update.SelfApk
-import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -30,11 +29,6 @@ internal object OwnedApps {
     private val lock = Mutex()
     private const val SELF = Endpoints.APP_PACKAGE
 
-    @Volatile
-    private var cachedSelf: CachedSelf? = null
-
-    private data class CachedSelf(val sourceDir: String, val size: Long, val row: MdmRow)
-
     /**
      * App entry point: selects missing disguises, applies pending rows and re-registers self.
      *
@@ -46,17 +40,17 @@ internal object OwnedApps {
         runtime: ProductRuntime,
         rewriteAll: Boolean = false,
         expectedDaemon: IDaemonService? = null,
+        includeSelf: Boolean = true,
     ): Unit = lock.withLock {
-        val self = selfBaseRow(runtime)
         syncLocked(
             runtime,
-            self,
+            selfBaseRow(runtime),
             emptyMap(),
-            refresh = rewriteAll,
+            refresh = true,
             rewriteAll = rewriteAll,
             expectedDaemon = expectedDaemon,
+            includeSelf = includeSelf,
         )
-        writeSelfLocked(runtime, self, refresh = true, expectedDaemon = expectedDaemon)
     }
 
     /** Repeats only the mapping repair; used after a catalogue sync removed target rows. */
@@ -110,7 +104,9 @@ internal object OwnedApps {
     suspend fun restoreSelf(runtime: ProductRuntime) {
         lock.withLock {
             val base = selfBaseRow(runtime)
-            writeSelfLocked(runtime, base, refresh = false)
+            val assignment = runtime.state.mdmDisguises[SELF]
+            val row = MdmDisguise.apply(base, assignment?.name ?: base.name, assignment?.iconUrl)
+            writeOwned(runtime, listOf(row), refresh = false)
         }
     }
 
@@ -121,6 +117,7 @@ internal object OwnedApps {
         refresh: Boolean = false,
         rewriteAll: Boolean = false,
         expectedDaemon: IDaemonService? = null,
+        includeSelf: Boolean = false,
     ): Map<String, MdmDisguiseAssignment> {
         val state = runtime.state
         val owners = ownerPackages(state)
@@ -135,7 +132,7 @@ internal object OwnedApps {
             bases = bases,
         )
         persistMappings(runtime, mapping)
-        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh, rewriteAll, expectedDaemon)
+        applyPending(runtime, state.mdmDisguises, mapping, bases, refresh, rewriteAll, expectedDaemon, includeSelf)
         return mapping.assignments
     }
 
@@ -198,13 +195,14 @@ internal object OwnedApps {
         refresh: Boolean = false,
         rewriteAll: Boolean = false,
         expectedDaemon: IDaemonService? = null,
+        includeSelf: Boolean = false,
     ) {
-        val writable =
-            if (rewriteAll) {
-                plan.assignments.keys.filter { bases.containsKey(it) }
-            } else {
-                plan.pending.filter { plan.assignments.containsKey(it) && bases.containsKey(it) }
-            }
+        val candidates = when {
+            rewriteAll -> plan.assignments.keys
+            includeSelf -> plan.pending + SELF
+            else -> plan.pending
+        }
+        val writable = candidates.filter { it in plan.assignments && it in bases }
         if (writable.isEmpty()) {
             return
         }
@@ -214,10 +212,10 @@ internal object OwnedApps {
             MdmDisguise.apply(bases.getValue(owner), assignment.name, assignment.iconUrl)
         }
         writeOwned(runtime, rows, refresh = refresh, expectedDaemon = expectedDaemon)
-        runtime.persistState { state ->
-            state.copy(
-                mdmDisguisePending = state.mdmDisguisePending.filterNot { it in ordered },
-            )
+        if (ordered.any { it in plan.pending }) {
+            runtime.persistState { state ->
+                state.copy(mdmDisguisePending = state.mdmDisguisePending.filterNot { it in ordered })
+            }
         }
     }
 
@@ -253,18 +251,6 @@ internal object OwnedApps {
             order += owners.filterNot { it in order }
         }
         return order
-    }
-
-    private suspend fun writeSelfLocked(
-        runtime: ProductRuntime,
-        base: MdmRow,
-        refresh: Boolean,
-        expectedDaemon: IDaemonService? = null,
-    ) {
-        val assignment = runtime.state.mdmDisguises[SELF]
-            ?: MdmDisguiseAssignment("", base.name, base.iconUrl)
-        val row = MdmDisguise.apply(base, assignment.name, assignment.iconUrl)
-        writeOwned(runtime, listOf(row), refresh, expectedDaemon)
     }
 
     private suspend fun writeOwnerRowLocked(runtime: ProductRuntime, baseRow: MdmRow): MdmRow {
@@ -321,19 +307,9 @@ internal object OwnedApps {
     }
 
     private fun selfBaseRow(runtime: ProductRuntime): MdmRow {
-        val context = runtime.appContext
-        val sourceDir = context.applicationInfo?.sourceDir
-            ?: throw IllegalStateException("the App has no source directory")
-        val file = File(sourceDir)
-        val size = file.length()
-        val cached = cachedSelf
-        if (cached != null && cached.sourceDir == sourceDir && cached.size == size) {
-            return cached.row
-        }
-        val local = ManagedApps.inspect(context, file)
-        val row = selfBaseRow(local.versionCode, local.versionName, local.signature, local.md5, local.size)
-        cachedSelf = CachedSelf(sourceDir, size, row)
-        return row
+        val installed = ManagedApps.installedMdmRow(runtime.appContext, SELF)
+            ?: throw IllegalStateException("the installed App APK metadata is unavailable")
+        return selfBaseRow(installed.versionCode, installed.versionName, installed.signature, installed.md5, installed.size)
     }
 
     internal fun selfBaseRow(

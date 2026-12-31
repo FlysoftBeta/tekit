@@ -164,7 +164,6 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 runtime.mdmCatalog.delete(packageName)
                 if (packageName == Endpoints.APP_PACKAGE) {
                     runtime.selfRow = null
-                    runtime.markSelfUnregistered()
                 }
             } catch (failure: Exception) {
                 report.record("mdm_rows", "delete the MDM row of $packageName", failure)

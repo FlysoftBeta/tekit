@@ -3,23 +3,23 @@ package app.tekit
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import app.tekit.bridge.IDaemonService
+import app.tekit.install.InstalledApkDigests
+import app.tekit.install.installedApkInfo
+import app.tekit.install.signingCertificateMd5
 import app.tekit.protocol.AppRole
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.hasSystemAppId
 import java.io.File
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -33,16 +33,6 @@ import java.util.concurrent.TimeUnit
  * package binders.
  */
 class BridgeProvider : ContentProvider() {
-    /** One APK digest per process: the APK is over 100 MB with GeckoView, so hashing per attach stalls. */
-    private val digestLock = Any()
-    private var cachedDigest: ApkDigest? = null
-
-    private data class ApkDigest(
-        val sourceDir: String,
-        val size: Long,
-        val md5: String,
-    )
-
     /**
      * The APK this process was started from. The OEM may replace the package without ending the
      * process, and the framework then updates `applicationInfo` in place, so the path is kept here.
@@ -165,16 +155,14 @@ class BridgeProvider : ContentProvider() {
     private fun buildReply(): Bundle {
         val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
         val appInfo = appContext.applicationInfo
-        val info = selfPackageInfo(appContext)
+        val info = installedApkInfo(appContext, appContext.packageName)
         val role = AppIdentity.role(appContext)
         val sourceDir = info.applicationInfo?.sourceDir
             ?: throw IllegalStateException("the App has no source directory")
-        val source = File(sourceDir)
-        if (!source.isFile) {
-            throw IllegalStateException("the App APK is missing at $sourceDir")
-        }
         val (packageManager, packageInstaller) = packageBinders()
-        val digest = apkDigest(source, sourceDir)
+        val digest = InstalledApkDigests.read(appContext, info, File(sourceDir))
+        val signature = signingCertificateMd5(info)
+            ?: throw IllegalStateException("${info.packageName} has no signing certificate")
         return Bundle().apply {
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER, packageManager)
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_INSTALLER, packageInstaller)
@@ -196,7 +184,7 @@ class BridgeProvider : ContentProvider() {
                 info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             )
             putString(Endpoints.BRIDGE_REPLY_VERSION_NAME, info.versionName ?: "")
-            putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
+            putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signature)
             putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)
             putLong(Endpoints.BRIDGE_REPLY_SIZE, digest.size)
             putString(Endpoints.BRIDGE_REPLY_ROLE, role?.name)
@@ -251,46 +239,6 @@ class BridgeProvider : ContentProvider() {
      */
     private class MainStateNotLoadedException :
         RuntimeException("the App state has not loaded; retry the attach")
-
-    /**
-     * The APK's size and MD5, computed once per process and source path. Every install puts the
-     * package in a new directory, so a replaced APK is always hashed again.
-     */
-    private fun apkDigest(
-        source: File,
-        sourceDir: String,
-    ): ApkDigest =
-        synchronized(digestLock) {
-            val size = source.length()
-            val cached = cachedDigest
-            if (cached != null && cached.sourceDir == sourceDir && cached.size == size) {
-                return cached
-            }
-            ApkDigest(sourceDir, size, md5Hex(source)).also { cachedDigest = it }
-        }
-
-    @Suppress("DEPRECATION")
-    private fun selfPackageInfo(context: Context): PackageInfo {
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        val packageManager = context.packageManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageInfo(
-                context.packageName,
-                PackageManager.PackageInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            packageManager.getPackageInfo(context.packageName, flags)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun signingCertificateMd5(info: PackageInfo): String {
-        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
-            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
-            ?: info.signatures?.firstOrNull()
-            ?: throw IllegalStateException("${info.packageName} has no signing certificate")
-        return md5Hex(signer.toByteArray())
-    }
 
     /** Both hidden package services, obtained from the App's [android.app.ActivityThread]. */
     private fun packageBinders(): Pair<IBinder, IBinder> {
@@ -371,24 +319,5 @@ class BridgeProvider : ContentProvider() {
         const val ATTACH_STATE_WAIT_MS = 5_000L
         const val ATTACH_RUNTIME_POLL_MS = 20L
         val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
-
-        fun md5Hex(file: File): String {
-            val digest = MessageDigest.getInstance("MD5")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                }
-            }
-            return digest.digest().toHex()
-        }
-
-        fun md5Hex(bytes: ByteArray): String =
-            MessageDigest.getInstance("MD5").digest(bytes).toHex()
     }
 }
-
-private fun ByteArray.toHex(): String =
-    joinToString("") { "%02x".format(it.toInt() and 0xff) }

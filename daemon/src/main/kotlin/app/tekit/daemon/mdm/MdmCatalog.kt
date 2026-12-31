@@ -7,7 +7,6 @@ import android.content.IContentProvider
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
-import android.os.SystemClock
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -81,9 +80,8 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     }
 
     /**
-     * Asks mdmservice to re-read the catalogue after a write. The service offers no completion
-     * signal for the broadcast, so this waits a fixed two seconds before returning. The wait is a
-     * heuristic, not a confirmation: the provider is authoritative and the next read decides.
+     * Asks mdmservice to re-read the catalogue after a write. Returns after dispatching the
+     * broadcast. Callers read the provider to verify catalogue rows.
      */
     fun sendRefreshBroadcast(context: Context) {
         val intent = Intent(ACTION_REFRESH_SERVICE_DATA)
@@ -100,7 +98,6 @@ internal class MdmCatalog(private val providers: ProviderClient) {
                 failure,
             )
         }
-        SystemClock.sleep(REFRESH_SETTLE_MS)
     }
 
     private fun query(
@@ -215,6 +212,5 @@ internal class MdmCatalog(private val providers: ProviderClient) {
         const val EXTRA_ONLY_WHITELIST = "isOnlyWhiteList"
         const val EXTRA_SYNC_APPLIST = "syncApplist"
         const val EXTRA_SYNC_WHITE_URL = "serviceSyncWhiteUrl"
-        const val REFRESH_SETTLE_MS = 2_000L
     }
 }

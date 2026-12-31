@@ -72,14 +72,8 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
                     "owned row ${row.packageName} has type ${row.type}, expected ${MdmDisguise.TYPE_TEKIT}",
                 )
             }
-            runtime.mdmCatalog.upsert(row)
-            if (row.packageName == Endpoints.APP_PACKAGE) {
-                runtime.selfRow = row
-                runtime.markSelfRegistered()
-            }
         }
-        // An owned row means the package is one tekit manages: keep its install-whitelist entry.
-        InstallWhitelist.add(runtime.settings, params.rows.map { it.packageName })
+        runtime.writeOwnedCatalogueRows(params.rows)
         if (params.refresh) {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         }
