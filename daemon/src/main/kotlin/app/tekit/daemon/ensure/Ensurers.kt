@@ -183,9 +183,7 @@ internal class DocumentsUiEnsurer(private val runtime: DaemonRuntime) : GuardedE
             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
         }
         try {
-            if (packages.getApplicationEnabledSetting(EnsureTargets.DOCUMENTS_UI_PACKAGE) != wanted) {
-                packages.setApplicationEnabledSetting(EnsureTargets.DOCUMENTS_UI_PACKAGE, wanted, 0)
-            }
+            packages.setApplicationEnabledSettingIfNeeded(EnsureTargets.DOCUMENTS_UI_PACKAGE, wanted)
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) throw failure
             Log.i(TAG, "${EnsureTargets.DOCUMENTS_UI_PACKAGE} is not installed")
@@ -206,15 +204,10 @@ internal class VpnConsentEnsurer(private val packageService: () -> Packages?) : 
     override fun ensure(policy: DevicePolicy) {
         val packages = packageService() ?: return
         try {
-            if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            ) {
-                packages.setComponentEnabledSetting(
-                    EnsureTargets.VPN_CONFIRM_DIALOG,
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    0,
-                )
-            }
+            packages.setComponentEnabledSettingIfNeeded(
+                EnsureTargets.VPN_CONFIRM_DIALOG,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            )
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) throw failure
             Log.i(TAG, "${EnsureTargets.VPN_DIALOGS_PACKAGE} is not installed")

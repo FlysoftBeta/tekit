@@ -119,39 +119,40 @@ internal class Packages(private val manager: IPackageManager) {
      * device only has the five parameter form. The four parameter form is the component signature
      * up to Android 13, so it must not be used here.
      */
-    fun setApplicationEnabledSetting(packageName: String, newState: Int, flags: Int = 0) {
+    fun setApplicationEnabledSettingIfNeeded(packageName: String, newState: Int) {
         requirePackageName(packageName)
+        val current = binderCall("read the enabled state of $packageName") {
+            manager.getApplicationEnabledSetting(packageName, Endpoints.USER_ID)
+        }
+        if (current == newState) return
         binderCall("set $packageName enabled state to $newState") {
             manager.setApplicationEnabledSetting(
                 packageName,
                 newState,
-                flags,
+                0,
                 Endpoints.USER_ID,
                 CALLING_PACKAGE,
             )
         }
     }
 
-    fun setComponentEnabledSetting(component: ComponentName, newState: Int, flags: Int = 0) {
+    fun setComponentEnabledSettingIfNeeded(component: ComponentName, newState: Int) {
+        val current = binderCall("read the enabled state of $component") {
+            manager.getComponentEnabledSetting(component, Endpoints.USER_ID)
+        }
+        if (current == newState) return
         binderCall("set $component enabled state to $newState") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 manager.setComponentEnabledSetting(
                     component,
                     newState,
-                    flags,
+                    0,
                     Endpoints.USER_ID,
                     CALLING_PACKAGE,
                 )
             } else {
-                manager.setComponentEnabledSetting(component, newState, flags, Endpoints.USER_ID)
+                manager.setComponentEnabledSetting(component, newState, 0, Endpoints.USER_ID)
             }
-        }
-    }
-
-    fun getApplicationEnabledSetting(packageName: String): Int {
-        requirePackageName(packageName)
-        return binderCall("read the enabled state of $packageName") {
-            manager.getApplicationEnabledSetting(packageName, Endpoints.USER_ID)
         }
     }
 
@@ -200,11 +201,6 @@ internal class Packages(private val manager: IPackageManager) {
             )
         }
     }
-
-    fun getComponentEnabledSetting(component: ComponentName): Int =
-        binderCall("read the enabled state of $component") {
-            manager.getComponentEnabledSetting(component, Endpoints.USER_ID)
-        }
 
     private fun isInstalled(packageName: String): Boolean = try {
         getPackageInfo(packageName)

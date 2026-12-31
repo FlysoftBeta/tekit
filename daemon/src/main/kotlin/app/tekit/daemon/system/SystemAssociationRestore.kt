@@ -43,15 +43,10 @@ internal class SystemAssociationRestore(
         val manager = packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         try {
-            if (manager.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            ) {
-                manager.setComponentEnabledSetting(
-                    EnsureTargets.VPN_CONFIRM_DIALOG,
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                    0,
-                )
-            }
+            manager.setComponentEnabledSettingIfNeeded(
+                EnsureTargets.VPN_CONFIRM_DIALOG,
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+            )
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) {
                 throw failure
@@ -75,15 +70,10 @@ internal class SystemAssociationRestore(
         val manager = packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         try {
-            if (manager.getApplicationEnabledSetting(EnsureTargets.DOCUMENTS_UI_PACKAGE) !=
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            ) {
-                manager.setApplicationEnabledSetting(
-                    EnsureTargets.DOCUMENTS_UI_PACKAGE,
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                    0,
-                )
-            }
+            manager.setApplicationEnabledSettingIfNeeded(
+                EnsureTargets.DOCUMENTS_UI_PACKAGE,
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+            )
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) {
                 throw failure
