@@ -34,7 +34,6 @@ import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SprdStartupStatus
 import app.tekit.protocol.StartActivityParams
-import app.tekit.protocol.TaskParams
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
 import app.tekit.runtime.ConfigOperations
@@ -1047,15 +1046,6 @@ class ProductRuntime(
             failure = failure ?: "同步 MDM 自有行失败：${error.describe()}"
         }
         if (!isCurrentAndNormal(daemon)) return false
-        if (status.cgroupDetached) {
-            cleanupEngineerModeTasks(session)
-        } else {
-            Log.w(
-                TAG,
-                "daemon is still in the launcher cgroup; keeping the engineering-mode task",
-            )
-        }
-        if (!isCurrentAndNormal(daemon)) return false
         val hydrationFailure = ensureHydrationComplete(session)
         currentCoroutineContext().ensureActive()
         if (!isCurrentAndNormal(daemon)) return false
@@ -1107,39 +1097,6 @@ class ProductRuntime(
             HydrationState.HYDRATED -> null
             HydrationState.APP_READY -> "等待 daemon 完成复水"
             HydrationState.NOT_HYDRATED -> "tekit 已暂停"
-        }
-    }
-
-    /**
-     * Removes the vendor engineering-mode task that activation opened.
-     *
-     * Only called when the daemon reports `cgroupDetached`: `tasks.remove` kills the task's process
-     * group, and a daemon still in the launcher's cgroup would be killed with it. When detach
-     * failed, the task is kept so the daemon stays alive; the user or a later cleanup can remove it.
-     *
-     * The daemon's recents list is authoritative and `tasks.remove` finishes the task's activities,
-     * so a later user or app cannot resume it. Best effort: an unreachable daemon leaves the task
-     * alone instead of failing the handshake.
-     */
-    private suspend fun cleanupEngineerModeTasks(session: DaemonSession) {
-        val tasks = try {
-            session.call(Methods.TasksRecent, Unit).tasks
-        } catch (failure: RpcException) {
-            Log.w(TAG, "could not read recents for the activation cleanup: ${failure.describe()}")
-            return
-        }
-        for (task in tasks) {
-            if (task.packageName != Endpoints.ENGINEER_MODE_PACKAGE) continue
-            if (!isCurrentAndNormal(session.daemon)) return
-            try {
-                session.call(Methods.TasksRemove, TaskParams(task.taskId))
-                Log.i(TAG, "removed the vendor engineering-mode task ${task.taskId}")
-            } catch (failure: RpcException) {
-                Log.w(
-                    TAG,
-                    "could not remove the engineering-mode task ${task.taskId}: ${failure.describe()}",
-                )
-            }
         }
     }
 

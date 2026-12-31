@@ -83,10 +83,6 @@ internal class DaemonRuntime {
     var ensureEngine: EnsureEngine? = null
         private set
 
-    @Volatile
-    var cgroupDetached: Boolean = false
-        private set
-
     /** True once the App has written tekit's own MDM row for the attached App build. */
     @Volatile
     var selfRegistered: Boolean = false
@@ -181,10 +177,6 @@ internal class DaemonRuntime {
         val claim = claimInstance(replace)
         if (claim == InstanceClaim.Leave) {
             return false
-        }
-        cgroupDetached = CgroupDetach.detach()
-        if (!cgroupDetached) {
-            Log.w(TAG, "the process did not leave its launcher cgroup")
         }
         system = SystemContext.create()
         toast = DaemonToast(system)

@@ -176,7 +176,6 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
 - 如果进入输入页时 `start_btn1` 显示 `END`，点一次只让页面重新接受命令；它不会结束上一条命令，
   也不会向该进程发送信号。页面背后的命令可能继续运行，不要依赖这次点击做清理。
   不要用 `END`/`START` 的切换推断结果。
-- daemon 自身在启动时 `setsid` 并脱离 launcher 的 cgroup，页面状态与 daemon 的生命周期无关。
 - 每一步都重新读树纠偏：点击返回 true 不代表页面变了。
 
 ## 6.4 EngineerModeAutomator
@@ -395,18 +394,7 @@ fun enableViewIds(automation: UiAutomation): Boolean = runCatching {
 `disconnect` 放在 finally。`app_process` 里还要先 `Looper.prepareMainLooper()`（没有 ActivityThread）。
 App 侧的无障碍服务在主线程轮询（400ms），bootstrap 在 200ms 轮询；超时和重试由调用方负责。
 
-## 6.6 收尾：用 recents 关掉工程模式
+## 6.6 Leaving the Engineering Mode screen
 
-不要 force-stop（会连带杀别的）。daemon 握手成功后，App 读 `tasks.recent`，找到该包的 task，
-调 `tasks.remove` —— 等价于划掉卡片：
-
-```kotlin
-for (task in daemonClient.recentTasks().tasks) {
-    if (task.packageName != "com.sprd.engineermode") continue
-    daemonClient.taskRemove(task.taskId)
-}
-```
-
-移除 task 会杀掉它所在 cgroup 里的进程，所以只在 daemon 报告已脱离启动器的 `pid_<pid>` cgroup
-（`cgroupDetached`）时才做；否则保留卡片。这是 best effort：daemon 不可达时保持原样，不让握手失败。App 激活期间遮罩还在时也可以先按 Home，
-让用户回到原界面，再在后台清 recents。
+Pressing Home leaves the Engineering Mode task in Android Recents. Removing the task can terminate
+processes in the launcher’s process cgroup, including the daemon.

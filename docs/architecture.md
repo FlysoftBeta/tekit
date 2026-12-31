@@ -54,10 +54,8 @@ The Companion bridge always targets the user returned by
    process name.
 2. Bind the abstract-socket instance lock. If another instance holds it, take the instance over or
    ask the holder to attach again and exit 0 (see [Instance handoff](#instance-handoff)).
-3. Best-effort `CgroupDetach` into a sibling group named `tekit-daemon`; failure only means the
-   daemon keeps the launcher's lifetime.
-4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
-5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
+3. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
+4. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, build the Main bridge and, when the named profile exists, the
    Companion bridge. Both bridges keep trying to attach. The hydration state starts in an internal
    probing phase that reports `APP_READY` provisionally: Main's attach reply decides `HYDRATED` or
@@ -65,12 +63,12 @@ The Companion bridge always targets the user returned by
    whether Main is hidden in user 0 (`NOT_HYDRATED` or `APP_READY`), retrying a failed read every
    second. Main's declaration wins over later Companion probes. A daemon that connects to neither
    remains in probing and retries indefinitely; it does not check whether the App exists.
-6. On every Main attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
+5. On every Main attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
    Companion attaches are never boot coordinators. A Main attach that declares
    `notHydrated=true` while the daemon was `HYDRATED` pauses Ensure and clears its policy
    (`stopEnsureAfterHydrationLoss`).
-7. The `EnsureEngine` (owned for the daemon instance) runs only while `HYDRATED`: it starts on a
+6. The `EnsureEngine` (owned for the daemon instance) runs only while `HYDRATED`: it starts on a
    `HYDRATED` Main attach and applies the default policy until the App pushes `system.policy`.
    In `APP_READY` the engine is stopped and `system.policy` records the App's policy for
    hydration completion; a successful `system.hydrateComplete` resumes it through
@@ -464,8 +462,8 @@ rollback timer.
 
 The daemon persists no state file. It keeps in-memory state: the attached
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
-and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
-flags, the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
+and the five service binders from the bridge reply, the `selfRegistered` flag,
+the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
 the restart schedule in
 [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
@@ -552,9 +550,8 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    the active window is no longer `com.sprd.engineermode`, so Home has taken effect; a 5 s fallback
    presses Home again and removes it. Ten taps on the overlay and the system's interrupt path are
    the manual escape. The run times out after 60 s.
-6. After the handshake, the App removes the vendor engineering-mode task from recents only when the
-   daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
-   `tasks.remove` would kill a daemon still in the launcher's cgroup.
+
+The Engineering Mode task stays in Android Recents. The Dock filters Engineering Mode by package.
 
 The automatic activation has one rule and makes one attempt per period. A period starts with a system
 boot or a package replacement, so a self update and a boot install start a new one. The attempt runs

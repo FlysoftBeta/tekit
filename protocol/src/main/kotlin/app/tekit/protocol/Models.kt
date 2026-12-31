@@ -55,7 +55,6 @@ data class DaemonStatus(
     val appUid: Int,
     val appConnected: Boolean,
     val selfRegistered: Boolean,
-    val cgroupDetached: Boolean,
     val lastError: String?,
 )
 
