@@ -47,49 +47,42 @@ internal class SettingsStore(private val providers: ProviderClient) {
      * Adds an icon to hide. The system default is `rotate,headset`; an unset setting means that
      * default, and writing the setting replaces it, so the first write starts from the default.
      */
-    fun addIconBlacklist(entry: String): String? = synchronized(lock) {
+    fun addIconBlacklist(entry: String): String? = updateIconBlacklist {
+        ListCodec.add(it, entry, COMMA)
+    }
+
+    fun removeIconBlacklist(entry: String): String? = updateIconBlacklist {
+        ListCodec.remove(it, listOf(entry), COMMA)
+    }
+
+    fun mergePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
+        ListCodec.merge(it, apps, COMMA)
+    }
+
+    fun removePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
+        ListCodec.remove(it, apps, COMMA)
+    }
+
+    fun addInstallWhitelist(packages: Collection<String>): String? = updateGlobalList(INSTALL_WHITELIST) {
+        ListCodec.merge(it, packages, SEMICOLON, wrapped = true)
+    }
+
+    fun removeInstallWhitelist(packages: Collection<String>): String? = updateGlobalList(INSTALL_WHITELIST) {
+        ListCodec.remove(it, packages, SEMICOLON, wrapped = true)
+    }
+
+    private inline fun updateIconBlacklist(update: (String) -> String?): String? = synchronized(lock) {
         val current = secure(ICON_BLACKLIST) ?: DEFAULT_ICON_BLACKLIST
-        val updated = ListCodec.add(current, entry, COMMA) ?: return@synchronized null
+        val updated = update(current) ?: return@synchronized null
         putSecure(ICON_BLACKLIST, updated)
         updated
     }
 
-    fun removeIconBlacklist(entry: String): String? = synchronized(lock) {
-        val current = secure(ICON_BLACKLIST) ?: DEFAULT_ICON_BLACKLIST
-        val updated = ListCodec.remove(current, listOf(entry), COMMA) ?: return@synchronized null
-        putSecure(ICON_BLACKLIST, updated)
+    private inline fun updateGlobalList(key: String, update: (String?) -> String?): String? = synchronized(lock) {
+        val updated = update(global(key)) ?: return@synchronized null
+        putGlobal(key, updated)
         updated
     }
-
-    fun mergePersistentApps(apps: Collection<String>): String? = synchronized(lock) {
-        val updated = ListCodec.merge(global(PERSISTENT_APPS), apps, COMMA) ?: return@synchronized null
-        putGlobal(PERSISTENT_APPS, updated)
-        updated
-    }
-
-    fun removePersistentApps(apps: Collection<String>): String? = synchronized(lock) {
-        val updated = ListCodec.remove(global(PERSISTENT_APPS), apps, COMMA) ?: return@synchronized null
-        putGlobal(PERSISTENT_APPS, updated)
-        updated
-    }
-
-    fun addInstallWhitelist(packages: Collection<String>): String? = synchronized(lock) {
-        val updated = ListCodec.merge(global(INSTALL_WHITELIST), packages, SEMICOLON, wrapped = true)
-            ?: return@synchronized null
-        putGlobal(INSTALL_WHITELIST, updated)
-        updated
-    }
-
-    fun addInstallWhitelist(packageName: String): String? = addInstallWhitelist(listOf(packageName))
-
-    fun removeInstallWhitelist(packages: Collection<String>): String? = synchronized(lock) {
-        val updated = ListCodec.remove(global(INSTALL_WHITELIST), packages, SEMICOLON, wrapped = true)
-            ?: return@synchronized null
-        putGlobal(INSTALL_WHITELIST, updated)
-        updated
-    }
-
-    fun removeInstallWhitelist(packageName: String): String? = removeInstallWhitelist(listOf(packageName))
 
     /**
      * Writes `adb_enabled` and reads it back for up to two seconds. The MDM recomputes the policy
