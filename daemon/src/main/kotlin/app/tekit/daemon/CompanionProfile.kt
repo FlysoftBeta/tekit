@@ -6,6 +6,8 @@ import app.tekit.protocol.Endpoints
 
 /** Identifies tekit's one named managed profile before a cross-user or destructive action. */
 internal object CompanionProfile {
+    const val ACTIVITY = "app.tekit.CompanionActivity"
+
     /** All profiles named and flagged as tekit's Companion, or null when Android could not answer. */
     fun ownedUserIds(context: Context): List<Int>? {
         return try {

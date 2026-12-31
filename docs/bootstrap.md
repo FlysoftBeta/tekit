@@ -137,15 +137,16 @@ Companion offers two recovery paths:
   `CompanionCommand.command(sourceDir)` (a thin wrapper over `DaemonCommand.companion`), copies it
   to the primary clip and opens the vendor engineering mode in its own Managed Profile. The command
   is
-  `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
+  `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode --open-companion`.
   The user pastes it in the managed-profile Adb shell. That process has uid 101000 and app ID 1000;
   `--jump-engineermode` makes it open `com.sprd.engineermode/.EngineerModeActivity` in user 0
   through `IActivityManager.startActivityAsUser` and exit 0, without taking the instance lock,
   creating a bridge or touching state. The clipboard is shared with the main user through
   related-profile clipboard sharing. The user pastes the same command in the main-user engineering
   mode; that process has uid 1000, ignores `--jump-engineermode`, takes the instance with
-  `--replace` and starts the daemon. The page splits the command on whitespace and execs it
-  without a shell, so the APK path must contain no whitespace. Both AppBridges then keep retrying:
+  `--replace` and starts the daemon. After startup, `--open-companion` opens Companion in its
+  managed profile. The page splits the command on whitespace and execs it without a shell, so the
+  APK path must contain no whitespace. Both AppBridges then keep retrying:
   Main's attach reply declares `HYDRATED` or `APP_READY`, and a daemon reached by Companion alone
   probes Main's visibility in user 0 for `NOT_HYDRATED` or `APP_READY`. The Activity shows the
   matching action.
@@ -155,8 +156,8 @@ confirm absence for three seconds. Companion waits for its bridge when the lock 
 an attach call is in progress. Once a binder arrives, Companion polls `system.hydration` and
 retries temporary errors while the session is being published or replaced.
 
-While the daemon is `NOT_HYDRATED`, holding the Action Key for at least 5 seconds and under 15
-seconds and then releasing it also schedules hydration.
+While the daemon is `NOT_HYDRATED`, three short Action Key presses with at most 250 ms between
+presses also schedule hydration.
 
 `system.hydrateMain` is the only state-changing RPC allowed from Companion; in `NOT_HYDRATED` it
 schedules the daemon's exclusive conversion (in `APP_READY` it is an idempotent success, in
@@ -171,8 +172,8 @@ in the foreground until hydration completes, then finishes. A failed first launc
 “请触摸屏幕” toast. If Main is still unattached, the daemon opens Companion with the same prompt
 and retries for five more seconds. Exhausting the windows leaves the daemon `APP_READY`; it does
 not run dehydrate cleanup. A failed restore leaves it `NOT_HYDRATED`, retryable. Main's
-`ProductRuntime` then restores managed packages and completes hydration. Companion keeps its
-read-only hydration view while Main is active.
+`ProductRuntime` then restores managed packages, completes hydration, and opens Dock. Companion
+keeps its read-only hydration view while Main is active.
 
 The daemon uses the package binder supplied by Companion, with target user 0 explicitly.
 The installer writes `install_whitelist` through the shell helper.

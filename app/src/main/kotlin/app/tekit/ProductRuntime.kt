@@ -1,5 +1,6 @@
 package app.tekit
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -893,7 +894,8 @@ class ProductRuntime(
     private fun clearNotHydratedAndResume(daemon: IDaemonService): Boolean {
         if (!isCurrent(daemon)) return false
         val binder = daemon.asBinder()
-        if (hydrateCompletionPeer?.asBinder() == binder) hydratedCataloguePeer.set(binder)
+        val completedHydration = hydrateCompletionPeer?.asBinder() == binder
+        if (completedHydration) hydratedCataloguePeer.set(binder)
         try {
             persistState { state -> state.copy(notHydrated = false) }
         } catch (failure: RuntimeException) {
@@ -905,7 +907,20 @@ class ProductRuntime(
         unconfirmedDehydrate = null
         publish { it.copy(hydration = null, hydrationError = null) }
         hydrateResume()
+        if (completedHydration) scope.launch { openDockAfterHydration(daemon) }
         return true
+    }
+
+    private suspend fun openDockAfterHydration(daemon: IDaemonService) {
+        if (isBlockedForNormal()) return
+        val component = ComponentName(appContext, DockActivity::class.java).flattenToString()
+        try {
+            daemonClient.call(Methods.SystemStartActivity, StartActivityParams(component), expectedDaemon = daemon)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not open Dock after hydration: ${failure.describe()}", failure)
+        }
     }
 
     /** Re-arms the ordinary startup tracks after a controlled clear of the blocked state. */

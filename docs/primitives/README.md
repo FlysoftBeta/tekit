@@ -11,7 +11,7 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 
 | primitive 里的角色 | tekit 实现 |
 | --- | --- |
-| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（选项 `--replace`、`--jump-engineermode`） |
+| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（选项 `--replace`、`--jump-engineermode`、`--open-companion`） |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
 | App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |

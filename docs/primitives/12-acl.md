@@ -70,7 +70,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，把 `app_process` 命令行直接提交到
    Adb Shell：`/system/bin/app_process -cp <sourceDir> /system/bin
    --nice-name=tekit-daemon app.tekit.daemon.DaemonMain`（不带选项；Companion 用同一条命令行加
-   `--replace --jump-engineermode`，安装器替换加 `--replace`）。页面按空白拆 argv、不经过 shell；
+   `--replace --jump-engineermode --open-companion`，安装器替换加 `--replace`）。页面按空白拆 argv、不经过 shell；
    工程模式进程对 `apk_data_file` 有 read/execute，直接跑 App 的 dex 和 APK 里解压出的 `.so`。
    页面只负责启动，完成信号是 daemon 通过 bridge attach。managed profile 的页面进程是 uid 101000；
    带 `--jump-engineermode` 的 app-ID-1000 进程调用 `IActivityManager.startActivityAsUser` 打开

@@ -20,7 +20,7 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
     private val dispatcher = ActionKeyDispatcher()
     private val handler = Handler(Looper.getMainLooper())
     private val dispatching = AtomicBoolean()
-    private val shortPress = Runnable {
+    private val finishSequence = Runnable {
         synchronized(guard) {
             if (!closed) dispatcher.onTimeout(SystemClock.uptimeMillis())?.let(::dispatch)
         }
@@ -126,13 +126,13 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
 
     private fun acceptEvent(event: ActionKeyEvent) {
         dispatcher.onEvent(event, SystemClock.uptimeMillis())?.let(::dispatch)
-        handler.removeCallbacks(shortPress)
-        dispatcher.shortPressDeadline?.let { handler.postAtTime(shortPress, it) }
+        handler.removeCallbacks(finishSequence)
+        dispatcher.sequenceDeadline?.let { handler.postAtTime(finishSequence, it) }
     }
 
     private fun resetGesture() {
         dispatcher.reset()
-        handler.removeCallbacks(shortPress)
+        handler.removeCallbacks(finishSequence)
     }
 
     private fun dispatch(gesture: ActionKeyGesture) {

@@ -5,6 +5,13 @@ import org.junit.Test
 
 class DaemonMainLaunchTest {
     @Test
+    fun companionActivationParsesBothStagesWithTheSameArguments() {
+        val entry = DaemonMain.parseEntry(arrayOf("--replace", "--jump-engineermode", "--open-companion"))
+        assertEquals(DaemonMain.Entry(replace = true, jumpEngineerMode = true, openCompanion = true), entry)
+        assertEquals(DaemonMain.Entry(replace = true), DaemonMain.parseEntry(arrayOf("--replace")))
+    }
+
+    @Test
     fun onlyTheSystemUidInUserZeroRunsTheDaemon() {
         assertEquals(LaunchDecision.RUN, launchDecision(1000, jumpEngineerMode = false))
         assertEquals(LaunchDecision.RUN, launchDecision(1000, jumpEngineerMode = true))

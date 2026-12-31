@@ -57,7 +57,7 @@ object DaemonMain {
         setProcessName(Endpoints.DAEMON_NICE_NAME)
         val runtime = DaemonRuntime()
         try {
-            if (!runtime.start(entry.replace)) {
+            if (!runtime.start(entry.replace, entry.openCompanion)) {
                 exitProcess(0)
             }
         } catch (failure: Throwable) {
@@ -67,25 +67,28 @@ object DaemonMain {
         Looper.loop()
     }
 
-    private data class Entry(
+    internal data class Entry(
         val replace: Boolean = false,
         val jumpEngineerMode: Boolean = false,
+        val openCompanion: Boolean = false,
     )
 
-    private fun parseEntry(args: Array<String>): Entry? {
+    internal fun parseEntry(args: Array<String>): Entry? {
         var replace = false
         var jumpEngineerMode = false
+        var openCompanion = false
         for (option in args) {
             when (option) {
                 "--replace" -> replace = true
                 "--jump-engineermode" -> jumpEngineerMode = true
+                "--open-companion" -> openCompanion = true
                 else -> {
                     Log.e(TAG, "unknown tekit-daemon option: $option")
                     return null
                 }
             }
         }
-        return Entry(replace, jumpEngineerMode)
+        return Entry(replace, jumpEngineerMode, openCompanion)
     }
 
     private fun jumpToEngineerMode(): Boolean = try {

@@ -49,56 +49,70 @@ internal class ActionKeyDispatcher {
     private data class Press(val loggedAt: Long, val receivedAt: Long)
 
     private val pressed = mutableMapOf<Int?, Press>()
-    private var multiple = false
+    private var sequenceDevice: Int? = null
+    private var invalidSequence = false
+    private var shortPresses = 0
     private var lastReleaseMs: Long? = null
-    private var quietUntil: Long? = null
-    var shortPressDeadline: Long? = null
+    var sequenceDeadline: Long? = null
         private set
 
     fun onEvent(event: ActionKeyEvent, receivedAt: Long): ActionKeyGesture? {
         if (event.down) {
+            if (event.deviceId in pressed) return null
             val withinSequence = lastReleaseMs?.let { event.timeMs - it in 0..MULTI_PRESS_MS } == true ||
-                quietUntil?.let { receivedAt <= it } == true
-            multiple = pressed.isNotEmpty() || withinSequence
-            pressed.putIfAbsent(event.deviceId, Press(event.timeMs, receivedAt))
-            shortPressDeadline = null
-            return null
+                sequenceDeadline?.let { receivedAt < it } == true
+            var completed: ActionKeyGesture? = null
+            if (pressed.isEmpty() && !withinSequence) {
+                completed = onTimeout(receivedAt)
+                sequenceDevice = event.deviceId
+            }
+            if (pressed.isNotEmpty() || event.deviceId != sequenceDevice) invalidSequence = true
+            pressed[event.deviceId] = Press(event.timeMs, receivedAt)
+            sequenceDeadline = null
+            return completed
         }
         val down = pressed.remove(event.deviceId) ?: return null
         if (pressed.isNotEmpty()) return null
+        val isolated = lastReleaseMs == null
         lastReleaseMs = event.timeMs
-        quietUntil = receivedAt + MULTI_PRESS_MS
-        if (multiple || event.timeMs < down.loggedAt) return null
+        sequenceDeadline = receivedAt + MULTI_PRESS_MS + 1
+        if (invalidSequence) return null
         val duration = event.timeMs - down.loggedAt
-        val elapsed = receivedAt - down.receivedAt
-        // The log clock can jump on a wall-clock correction. Confirm against uptime too.
-        if (duration >= TEARDOWN_PRESS_MS) {
-            return ActionKeyGesture.TEARDOWN.takeIf { elapsed >= TEARDOWN_PRESS_MS }
+        if (duration in 0 until SHORT_PRESS_LIMIT_MS) {
+            shortPresses++
+            return null
         }
-        if (duration >= TOGGLE_HYDRATION_PRESS_MS) {
-            return ActionKeyGesture.TOGGLE_HYDRATION.takeIf { elapsed >= TOGGLE_HYDRATION_PRESS_MS }
+        invalidSequence = true
+        // The log clock can jump on a wall-clock correction. Confirm holds against uptime too.
+        return ActionKeyGesture.TEARDOWN.takeIf {
+            isolated && duration >= TEARDOWN_PRESS_MS && receivedAt - down.receivedAt >= TEARDOWN_PRESS_MS
         }
-        shortPressDeadline = receivedAt + MULTI_PRESS_MS + 1
-        return null
     }
 
     fun onTimeout(now: Long): ActionKeyGesture? {
-        val deadline = shortPressDeadline ?: return null
+        val deadline = sequenceDeadline ?: return null
         if (now < deadline) return null
-        shortPressDeadline = null
-        return ActionKeyGesture.SHORT
+        val gesture = when {
+            invalidSequence -> null
+            shortPresses == 1 -> ActionKeyGesture.SHORT
+            shortPresses == 3 -> ActionKeyGesture.TOGGLE_HYDRATION
+            else -> null
+        }
+        reset()
+        return gesture
     }
 
     fun reset() {
         pressed.clear()
-        multiple = false
+        sequenceDevice = null
+        invalidSequence = false
+        shortPresses = 0
         lastReleaseMs = null
-        quietUntil = null
-        shortPressDeadline = null
+        sequenceDeadline = null
     }
 
     private companion object {
-        const val TOGGLE_HYDRATION_PRESS_MS = 5_000L
+        const val SHORT_PRESS_LIMIT_MS = 5_000L
         const val TEARDOWN_PRESS_MS = 15_000L
         const val MULTI_PRESS_MS = 250L
     }

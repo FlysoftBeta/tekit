@@ -20,7 +20,7 @@ document and [contracts.md](contracts.md).
 | --- | --- | --- | --- | --- |
 | Main App | `app.tekit` in user 0: `TekitApplication` / `RuntimeService` / `DockActivity` / `SettingsActivity` / `HydrationActivity` / `InstallActivity` / `TekitAccessibilityService` | app UID | explicit component starts, assistant, bootstrap `am start`, boot receiver, package replacement, accessibility bind | `app-state.json`, operation execution, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | Companion App | `app.tekit` in its Managed Profile: `CompanionActivity` and `BridgeProvider` | app UID of the profile | explicit Companion component start, daemon bridge attach | manual engineering-mode recovery entry and its AppSession |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [--replace] [--jump-engineermode]` | System app ID 1000 in user 0; an app-ID-1000 process in another user with `--jump-engineermode` opens user 0's engineering mode and exits | Main's accessibility activation, installer daemon replacement, Companion's engineering-mode command, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [--replace] [--jump-engineermode] [--open-companion]` | System app ID 1000 in user 0; an app-ID-1000 process in another user with `--jump-engineermode` opens user 0's engineering mode and exits | Main's accessibility activation, installer daemon replacement, Companion's engineering-mode command, or daemon update/restart | system services, OEM providers, installs, policy, display, recents/usage, log pipes, hydration, teardown |
 | `tekit-adb` | `app_process`: `BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row, Main install, Companion provisioning, shell settings, installer appConfig |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`, `tools/release/package.js`)
@@ -28,13 +28,13 @@ run on the build machine, not on the device. There is no host or adb hydrate ent
 
 The App and the daemon run from the same APK. The engineering-mode `app_process` command passes the
 installed APK as `-cp <apk>` and names `app.tekit.daemon.DaemonMain`, which accepts
-the options `--replace` and `--jump-engineermode` and no positional argument. The App's activation
+the options `--replace`, `--jump-engineermode`, and `--open-companion`. The App's activation
 command sends no option ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/client/DaemonCommand.kt));
 the update/restart path spawns the new daemon with `--replace` and sets `CLASSPATH` to the installed
 APK; the installer sends `--replace`; Companion's single engineering-mode command sends
-`--replace --jump-engineermode`. Without `--replace`, a starting process asks the holder to attach
-again and exits 0. With `--replace`, the new process takes the instance even when a holder from any
-build exists.
+`--replace --jump-engineermode --open-companion`. Without `--replace`, a starting process asks the
+holder to attach again and exits 0. With `--replace`, the new process takes the instance even when a
+holder from any build exists.
 
 [`DaemonMain`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt) checks its uid before any
 `setsid`, Looper or runtime work. An app-ID-1000 process in user 0 runs. An app-ID-1000 process in
@@ -251,9 +251,10 @@ If the new process dies or never asks, the running instance stays in charge and 
 
 `--replace` is the only way a new process takes the lock from a live holder. The installer uses it
 after installing an APK; the self-update/restart path uses it when spawning `DaemonMain --replace`;
-Companion's engineering-mode command is `DaemonMain --replace --jump-engineermode`. A start without
-`--replace` requests a reattach and does not displace a holder. When two daemons are attached during
-a handoff, `DaemonRegistry` uses the latest one and falls back to the survivor when that one exits.
+Companion's engineering-mode command is `DaemonMain --replace --jump-engineermode --open-companion`.
+A start without `--replace` requests a reattach and leaves the holder in charge. When two daemons
+are attached during a handoff, `DaemonRegistry` uses the latest one and falls back to the survivor
+when that one exits.
 
 ## Dehydrate and hydrate
 
@@ -329,9 +330,9 @@ from its own state and the installed packages during hydration.
 
 The daemon keeps independent Main and Companion AppSessions at the same time. Companion's package
 binder is available whether or not Main is still running. A hydrate request is one of: the
-Companion RPC `system.hydrateMain`, the instance lock's `0x48` byte, or an Action Key hold of at
-least 5 and under 15 seconds in `NOT_HYDRATED`. A request while probing is kept pending and
-answered `ALREADY`; `NOT_HYDRATED` starts one exclusive conversion job (ack `SCHEDULED`, `0x01`);
+Companion RPC `system.hydrateMain`, the instance lock's `0x48` byte, or three short Action Key
+presses in `NOT_HYDRATED`. A request while probing is kept pending and answered `ALREADY`.
+`NOT_HYDRATED` starts one exclusive conversion job (ack `SCHEDULED`, `0x01`), and
 `APP_READY` or `HYDRATED` answers `ALREADY` (`0x02`). `system.hydrateMain` requires the Companion
 role: in `NOT_HYDRATED` it schedules the conversion, in `APP_READY` it is an idempotent success, and
 in `HYDRATED` it is `UNAVAILABLE`. `Hydration.runHydrate` holds the exclusive gate and calls
@@ -368,7 +369,8 @@ App publishes no VPN configuration (`null`) to `VpnStateSource`, so a sticky VPN
 configuration. The normal configuration returns after the flag clears. An `APP_READY` observation
 runs `recoverHydration` (policy, owned rows, `hydrateApply` or the two-step handshake). A successful
 completion reply, or a `HYDRATED` observation from the daemon that received the completion request,
-clears the flag. A dehydrate request whose result is uncertain records that daemon, and a
+clears the flag. Once the clear is saved, Main calls `system.startActivity` on the completing
+daemon to open Dock. A dehydrate request whose result is uncertain records that daemon, and a
 `HYDRATED` observation from the same daemon clears the flag after the state has stayed `HYDRATED`
 for `HYDRATION_SETTLE_MS` (6 s). `NOT_HYDRATED` clears the completion peer and the unconfirmed
 request. A dehydrate call that is definitely rejected while the daemon still reports `HYDRATED`
@@ -391,7 +393,7 @@ vendor engineering mode:
 1. Companion builds `CompanionCommand.command(sourceDir)`, a thin wrapper over
    `DaemonCommand.companion(sourceDir)`, copies it to the primary clip and opens the engineering
    mode in its own Managed Profile. The command is
-   `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode`.
+   `/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode --open-companion`.
 2. The user pastes the command into that managed-profile engineering mode. Its process has uid
    101000 and app ID 1000; with `--jump-engineermode` it opens
    `com.sprd.engineermode/.EngineerModeActivity` in user 0 through
@@ -400,7 +402,8 @@ vendor engineering mode:
    content unless a cross-profile clipboard restriction is set.
 3. The user pastes the same command into the main-user engineering mode. That process has uid 1000,
    where `--jump-engineermode` has no effect; `--replace` takes the instance from any live holder
-   and the new daemon starts with the Main and Companion bridges.
+   and the new daemon starts with the Main and Companion bridges. Once the instance is serving
+   and the bridges have started, `--open-companion` launches Companion in its managed profile.
 
 The engineering-mode page execs the command's whitespace-separated argv literally, so the APK path
 must contain no whitespace. No script file is written for the daemon launch. The installer submits
@@ -422,19 +425,16 @@ gestures when the stream ends or delivers stale events. The listener uses its ow
 leaves the log buffers and the App's log pipes intact. On orderly exit, it restores the property
 if it changed the value and the property still reads `VERBOSE`.
 
-In `HYDRATED`, a press shorter than 5 seconds toggles the Dock after a 250 ms quiet window. The App
-closes a resumed Dock on its main thread. The daemon opens the Dock when the App has no resumed
-Dock. A second down in the window suppresses action for the press sequence. A hold of at least
-15 seconds in `HYDRATED` requests full teardown on release when the App's Maintenance setting
-allows Action Key uninstall. The setting defaults to off.
-
-A hold of at least 5 seconds and under 15 seconds is the hydration toggle
-(`ActionKeyGesture.TOGGLE_HYDRATION`). In `HYDRATED`, it requests dehydrate. In `NOT_HYDRATED`, it
-schedules the same daemon-owned hydrate conversion as Companion. Every gesture is ignored in
-`APP_READY`, and `NOT_HYDRATED` accepts no gesture other than this long hold. The daemon asks the
-attached Main App to run dehydrate and teardown with the App-owned package plan. The daemon attempts
-to show “脱水” when dehydrate starts, “复水” when an Action Key hydrate is scheduled, and “移除”
-when an Action Key teardown starts.
+Short presses last less than 5 seconds. The daemon groups presses from the same device when at
+most 250 ms separate a release from the next press, then acts after a 250 ms quiet window. In
+`HYDRATED`, a single short press toggles Dock. The App closes a resumed Dock on its main thread,
+and the daemon opens Dock when the App has no resumed Dock. Exactly three short presses request
+dehydrate in `HYDRATED` or schedule the daemon-owned hydrate conversion in `NOT_HYDRATED`. A single
+hold of at least 15 seconds in `HYDRATED` requests teardown on release when the App's Maintenance
+setting allows Action Key uninstall. The setting defaults to off. `APP_READY` ignores all gestures.
+The daemon asks the attached Main App to run dehydrate and teardown with the App-owned package plan.
+The daemon attempts to show “脱水” when dehydrate starts, “复水” when an Action Key hydrate is
+scheduled, and “移除” when an Action Key teardown starts.
 
 Teardown keeps its own uninstall plan and self-uninstall path. It shares the system-association,
 MDM-policy and VPN restore primitives with dehydrate; dehydrate has no uninstall step.

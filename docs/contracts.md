@@ -332,8 +332,8 @@ connected the daemon stays probing and retries; there is no app-existence check 
 branch.
 
 A hydrate request comes from `system.hydrateMain` (Companion role only), the instance lock byte
-`0x48`, or an Action Key hold in `NOT_HYDRATED`. Through `Hydration.requestHydrate` it is kept
-pending while probing; in `NOT_HYDRATED` it schedules one exclusive conversion job (ack
+`0x48`, or three short Action Key presses in `NOT_HYDRATED`. `Hydration.requestHydrate` keeps it
+pending while probing. In `NOT_HYDRATED` it schedules one exclusive conversion job (ack
 `SCHEDULED` / `0x01`); in `APP_READY` or `HYDRATED` it answers `ALREADY` (`0x02`). One job
 serializes the transitions, so repeated hydrate requests are idempotent and a request during
 dehydrate stays pending until cleanup finishes.
@@ -379,8 +379,8 @@ reported in `system.status`.
 The daemon has no compiled version identity in its handshake. `--replace` on `DaemonMain` is the
 explicit instruction to take the instance lock from a live holder: the installer uses
 `DaemonMain --replace`, self-update/restart spawns `DaemonMain --replace`, and Companion's command
-uses `DaemonMain --replace --jump-engineermode`. Without the flag, a start only requests a reattach
-and leaves the holder in charge.
+uses `DaemonMain --replace --jump-engineermode --open-companion`. Without `--replace`, a start
+requests a reattach and leaves the holder in charge.
 
 `system.dehydrate` is accepted only in `HYDRATED`. The App persists `notHydrated = true` before
 sending its package plan. The daemon resolves its one named managed Companion profile before the
@@ -434,8 +434,9 @@ Activities finish without displaying product content and `ProductRuntime` observ
 are suspended, and it publishes no VPN configuration (`null`) until the flag clears. A failed
 hydration or handshake leaves the flag true. The App clears it after a successful completion reply
 or a `HYDRATED` observation from the daemon that received its completion request
-(`hydrateCompletionPeer`). `unconfirmedDehydrate` is created only for a `system.dehydrate` that
-this App process sent to a daemon whose result is uncertain (for example `mayHaveExecuted`); a
+(`hydrateCompletionPeer`). After saving the cleared flag, Main requests Dock through
+`system.startActivity` on that daemon. `unconfirmedDehydrate` tracks a `system.dehydrate` this App
+process sent to a daemon whose result is uncertain (for example `mayHaveExecuted`). A
 `HYDRATED` observation from that same daemon clears the flag after `HYDRATION_SETTLE_MS` (6 s). A
 `NOT_HYDRATED` observation clears the completion peer and the unconfirmed request. A dehydrate
 call that is definitely rejected while the daemon still reports `HYDRATED` clears the flag at
@@ -449,14 +450,15 @@ full connected state, and `NOT_HYDRATED` reports “tekit 已暂停”. The hand
 
 When no daemon exists, Companion copies one activation command to the shared clipboard and opens
 the engineering mode in its managed profile. The managed-profile page process has uid 101000 and
-app ID 1000; pasting the command there runs `DaemonMain --replace --jump-engineermode`, which
-opens `com.sprd.engineermode/.EngineerModeActivity` in user 0 through
-`IActivityManager.startActivityAsUser` and exits 0 without touching the lock, bridge or state; a
-failed jump exits 1. The clipboard is shared with related profiles unless a cross-profile
+app ID 1000. Pasting the command there runs `DaemonMain --replace --jump-engineermode --open-companion`,
+which opens `com.sprd.engineermode/.EngineerModeActivity` in user 0 through
+`IActivityManager.startActivityAsUser` and exits 0 before runtime setup. A failed jump exits 1.
+The clipboard is shared with related profiles unless a cross-profile
 clipboard restriction is set. The user pastes the same command into the main-user engineering
 mode; that process has uid 1000, ignores `--jump-engineermode`, takes the instance with
-`--replace` and starts the daemon. The Activity shows the hydration action only in
-`NOT_HYDRATED`; pressing it calls `system.hydrateMain`. Main attaches on its separate bridge and
+`--replace` and starts the daemon. `--open-companion` opens Companion in its managed profile once
+the instance is serving and the bridges have started. The Activity shows the hydration action only
+in `NOT_HYDRATED`, where pressing it calls `system.hydrateMain`. Main attaches on its separate bridge and
 declares its `notHydrated` in the attach reply. See
 [Companion activation command](#companion-activation-command).
 
@@ -715,7 +717,7 @@ a runtime, and every other uid exits 1.
 When no daemon is running, Companion copies one command to the primary clip:
 
 ```text
-/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode
+/system/bin/app_process -cp <apk> /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode --open-companion
 ```
 
 `CompanionCommand.command(sourceDir)` is the thin wrapper over
@@ -726,7 +728,8 @@ Managed Profile. The user pastes the command there; the uid-101000 (app ID 1000)
 bridge or changing state; a failed start logs and exits 1. The clipboard is shared across related
 profiles unless a cross-profile clipboard restriction is set. The user pastes the same command in
 the main-user engineering mode; that uid-1000 process ignores `--jump-engineermode` and takes the
-instance from a live holder with `--replace`. The page splits the command on whitespace and execs
-the argv without a shell, so the APK path must contain no whitespace. The App's activation without
+instance from a live holder with `--replace`, then opens Companion in its managed profile with
+`--open-companion` once the daemon starts serving. The page splits the command on whitespace and
+execs the argv without a shell, so the APK path must contain no whitespace. The App's activation without
 a daemon is `DaemonCommand.main(sourceDir)` with no option; the installer's replacement command is
 the same `app_process` line with `--replace`.

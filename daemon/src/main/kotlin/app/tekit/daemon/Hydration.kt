@@ -310,7 +310,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             val userId = runtime.companionSession?.userId ?: CompanionProfile.ownedUserId(runtime.system)
                 ?: error("the Companion profile is unavailable")
             if (!waitingForMain()) return false
-            startActivityForUser(activityManager(), COMPANION_ACTIVITY, userId, showTouchPrompt = true)
+            startActivityForUser(activityManager(), CompanionProfile.ACTIVITY, userId, showTouchPrompt = true)
             true
         } catch (failure: Exception) {
             Log.w(TAG, "could not reopen Companion: ${failure.describe()}", failure)
@@ -406,7 +406,6 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         const val MAIN_LAUNCH_WINDOW_MS = 5_000L
         const val MAIN_LAUNCH_RETRY_MS = 200L
         const val MAIN_HYDRATION_ACTIVITY = "app.tekit.HydrationActivity"
-        const val COMPANION_ACTIVITY = "app.tekit.CompanionActivity"
     }
 }
 

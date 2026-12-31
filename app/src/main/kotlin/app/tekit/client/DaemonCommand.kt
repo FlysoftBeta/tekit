@@ -16,9 +16,9 @@ object DaemonCommand {
     /** The main user's automatic activation: starts the daemon with no options. */
     fun main(sourceDir: String): String = command(sourceDir)
 
-    /** Companion activation: replaces a live holder and jumps to the main user's engineering mode. */
+    /** Companion activation: jumps to user 0, where the daemon takes over and opens Companion. */
     fun companion(sourceDir: String): String =
-        command(sourceDir, ARG_REPLACE, ARG_JUMP_ENGINEER_MODE)
+        command(sourceDir, ARG_REPLACE, ARG_JUMP_ENGINEER_MODE, ARG_OPEN_COMPANION)
 
     /** The page command; [args] follow `DaemonMain` on the command line. */
     fun command(sourceDir: String, vararg args: String): String {
@@ -42,4 +42,5 @@ object DaemonCommand {
     private const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
     private const val ARG_REPLACE = "--replace"
     private const val ARG_JUMP_ENGINEER_MODE = "--jump-engineermode"
+    private const val ARG_OPEN_COMPANION = "--open-companion"
 }

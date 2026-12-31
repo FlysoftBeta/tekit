@@ -18,10 +18,11 @@ class DaemonCommandTest {
     }
 
     @Test
-    fun `appends replace and jump flags for companion activation`() {
+    fun `appends companion activation flags`() {
         assertEquals(
             "/system/bin/app_process -cp $sourceDir /system/bin " +
-                "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain --replace --jump-engineermode",
+                "--nice-name=tekit-daemon app.tekit.daemon.DaemonMain " +
+                "--replace --jump-engineermode --open-companion",
             DaemonCommand.companion(sourceDir),
         )
     }

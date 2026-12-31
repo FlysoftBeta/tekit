@@ -1,6 +1,7 @@
 package app.tekit.daemon
 
 import android.os.PowerManager
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
@@ -63,9 +64,9 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
  * Starts an already validated flattened component as uid 1000 and waits for `am -W` to report that
  * it is in the foreground.
  */
-internal fun startActivityWithAm(component: String) {
+internal fun startActivityWithAm(component: String, userId: Int = Endpoints.USER_ID) {
     val process = try {
-        ProcessBuilder(AM, "start", "-W", "-n", component, "--user", "0")
+        ProcessBuilder(AM, "start", "-W", "-n", component, "--user", userId.toString())
             .redirectErrorStream(true)
             .start()
     } catch (failure: IOException) {

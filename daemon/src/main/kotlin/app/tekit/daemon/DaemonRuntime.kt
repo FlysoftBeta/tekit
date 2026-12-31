@@ -171,7 +171,7 @@ internal class DaemonRuntime {
      * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
      * the caller, which exits 1.
      */
-    fun start(replace: Boolean = false): Boolean {
+    fun start(replace: Boolean = false, openCompanion: Boolean = false): Boolean {
         val claim = claimInstance(replace)
         if (claim == InstanceClaim.Leave) {
             return false
@@ -277,7 +277,21 @@ internal class DaemonRuntime {
             TAG,
             "tekit-daemon (replace=$replace) is serving as uid ${Process.myUid()}",
         )
+        if (openCompanion) scope.launch { openCompanionActivity(companionUser) }
         return true
+    }
+
+    private fun openCompanionActivity(userId: Int?) {
+        if (lifecycle.state == DaemonState.STOPPING) return
+        if (userId == null || userId == Endpoints.USER_ID) {
+            Log.w(TAG, "could not open Companion: the Companion profile is unavailable")
+            return
+        }
+        try {
+            startActivityWithAm("${Endpoints.APP_PACKAGE}/${CompanionProfile.ACTIVITY}", userId)
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not open Companion: ${failure.describe()}", failure)
+        }
     }
 
     private fun logRpcFailure(method: String, code: ErrorCode, failure: Throwable) {

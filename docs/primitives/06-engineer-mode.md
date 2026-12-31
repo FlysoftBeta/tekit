@@ -84,11 +84,12 @@ ART，`--nice-name=` 等进程选项在 `cmd-dir` 之后、类名之前。ART �
 `-cp <path>` / `-classpath <path>` 或 `CLASSPATH` 环境变量；`-Djava.class.path=...` 只写系统
 属性，不设置运行时 classpath。
 
-末尾可带 `--replace`、`--jump-engineermode`。Main 自动激活不带选项；Companion 的激活命令是
-`... DaemonMain --replace --jump-engineermode`；安装器的 daemon 替换是
-`... DaemonMain --replace`。进程的 uid 决定它的动作：user 0 的 uid 1000 运行 daemon；managed
-profile 的 uid 101000 带 `--jump-engineermode` 时只打开 user 0 的工程模式并退出 0，失败时记日志
-并退出 1。
+`DaemonMain` accepts `--replace`, `--jump-engineermode`, and `--open-companion`. Main automatic
+activation passes no options. Companion activation uses
+`... DaemonMain --replace --jump-engineermode --open-companion`, and installer replacement uses
+`... DaemonMain --replace`. UID 1000 in user 0 runs the daemon. With `--jump-engineermode`, UID
+101000 in the managed profile opens user 0's engineering mode and exits 0. A failed jump logs the
+failure and exits 1.
 
 `/sdcard/tekit` 是 uid 1000 页面与 uid 2000 bootstrap / App 都能读写的唯一位置：bootstrap 的
 `row.sh` 和它的日志、标记，以及 App 的 `logbuffer` 都在这里。daemon 的启动命令由页面 argv 直接

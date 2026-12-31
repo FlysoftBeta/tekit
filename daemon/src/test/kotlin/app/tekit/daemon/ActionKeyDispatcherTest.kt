@@ -16,7 +16,7 @@ class ActionKeyDispatcherTest {
         assertNull(dispatcher.onTimeout(500))
     }
 
-    @Test fun aSecondDownAt250MsCancelsSinglePressAndSuppressesTheEntireSequence() {
+    @Test fun aHoldInsideAMultiPressSequenceDoesNotRequestTeardown() {
         press(0, down = true)
         press(60, down = false)
         press(310, down = true)
@@ -27,10 +27,40 @@ class ActionKeyDispatcherTest {
         assertNull(dispatcher.onTimeout(15_851))
     }
 
-    @Test fun hydrationToggleFiresOnReleaseAtFiveSeconds() {
+    @Test fun threeShortPressesToggleHydrationAfterTheQuietWindow() {
+        tap(0)
+        tap(300)
+        tap(600)
+        assertNull(dispatcher.onTimeout(900))
+        assertEquals(ActionKeyGesture.TOGGLE_HYDRATION, dispatcher.onTimeout(901))
+        assertNull(dispatcher.onTimeout(1_000))
+    }
+
+    @Test fun twoShortPressesDoNotTriggerAnAction() {
+        tap(0)
+        tap(150)
+        assertNull(dispatcher.onTimeout(451))
+    }
+
+    @Test fun fourShortPressesDoNotTriggerAnAction() {
+        tap(0)
+        tap(150)
+        tap(300)
+        tap(450)
+        assertNull(dispatcher.onTimeout(751))
+    }
+
+    @Test fun separateInputDevicesDoNotFormAHydrationGesture() {
+        tap(0)
+        tap(150, deviceId = 5)
+        tap(300)
+        assertNull(dispatcher.onTimeout(601))
+    }
+
+    @Test fun aHoldFromFiveSecondsUpToTeardownDoesNotTriggerAnAction() {
         press(0, down = true)
         assertNull(dispatcher.onTimeout(5_000))
-        assertEquals(ActionKeyGesture.TOGGLE_HYDRATION, press(5_000, down = false))
+        assertNull(press(5_000, down = false))
         assertNull(press(5_001, down = false))
         assertNull(dispatcher.onTimeout(6_000))
     }
@@ -44,12 +74,10 @@ class ActionKeyDispatcherTest {
         assertNull(dispatcher.onTimeout(16_000))
     }
 
-    @Test fun releaseBeforeTeardownThresholdTogglesHydrationEvenWhenReceiptWasDelayed() {
+    @Test fun releaseBeforeTeardownThresholdDoesNotTriggerAnActionWhenReceiptWasDelayed() {
         press(0, down = true)
-        assertEquals(
-            ActionKeyGesture.TOGGLE_HYDRATION,
-            dispatcher.onEvent(ActionKeyEvent(14_999, 4, false), receivedAt = 15_010),
-        )
+        assertNull(dispatcher.onEvent(ActionKeyEvent(14_999, 4, false), receivedAt = 15_010))
+        assertNull(dispatcher.onTimeout(15_261))
     }
 
     @Test fun hydrationStateSelectsWhichActionEachGestureCanRun() {
@@ -125,4 +153,9 @@ class ActionKeyDispatcherTest {
 
     private fun press(timeMs: Long, down: Boolean): ActionKeyGesture? =
         dispatcher.onEvent(ActionKeyEvent(timeMs, 4, down), timeMs)
+
+    private fun tap(timeMs: Long, deviceId: Int = 4) {
+        assertNull(dispatcher.onEvent(ActionKeyEvent(timeMs, deviceId, true), timeMs))
+        assertNull(dispatcher.onEvent(ActionKeyEvent(timeMs + 50, deviceId, false), timeMs + 50))
+    }
 }
