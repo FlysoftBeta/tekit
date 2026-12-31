@@ -9,12 +9,17 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { compareAssets, digestNote, planGiteePublication, publishGitee } = require('./gitee-publication');
+const { acquireReleaseLock } = require('./package-output');
 
 const projectRoot = path.join(__dirname, '..', '..');
 const appBuildFile = path.join(projectRoot, 'app', 'build.gradle.kts');
 const metadataFile = path.join(
     projectRoot, 'app', 'build', 'outputs', 'apk', 'release', 'output-metadata.json');
 const releaseOutDir = path.join(projectRoot, 'develop', 'release', 'out');
+const packageLock = path.join(releaseOutDir, '..', 'package.lock');
+const publicationLock = path.join(releaseOutDir, '..', 'publication.lock');
+const publicationReceipt = path.join(releaseOutDir, '..', 'publication-attempt.json');
 const volumesDir = path.join(releaseOutDir, 'volumes');
 const packageScript = path.join(__dirname, 'package.js');
 
@@ -33,12 +38,12 @@ const usage = [
     '',
     'Options:',
     '  --skip-build   reuse the existing release APK; packaging and verification still run',
-    '  --overwrite    replace the current version assets on both services',
+    '  --overwrite    replace GitHub assets and conflicting incomplete Gitee releases',
     '  --dry-run      build and print the publication plan without changing git or either service',
     '  --help         show this message',
     '',
-    'A release that already has all expected assets is kept as-is. A partial or different',
-    'release for the current version stops the command unless --overwrite is given.',
+    'An interrupted upload can resume from the same verified package. A conflicting release',
+    'requires --overwrite. Gitee retains complete packages until verification succeeds.',
     '',
 ].join('\n');
 
@@ -321,27 +326,6 @@ function getGithubRelease(tag) {
     );
 }
 
-function compareAssets(actual, expected) {
-    const problems = [];
-    for (const wanted of expected) {
-        const matches = actual.filter((asset) => asset.name === wanted.name);
-        if (matches.length === 0) {
-            problems.push(`missing ${wanted.name}`);
-        } else if (matches.length > 1) {
-            problems.push(`duplicate ${wanted.name}`);
-        } else {
-            const found = matches[0];
-            if (Number(found.size) !== wanted.size) {
-                problems.push(`${wanted.name}: size ${found.size}, expected ${wanted.size}`);
-            }
-            if (found.state !== undefined && found.state !== 'uploaded') {
-                problems.push(`${wanted.name}: state ${found.state}`);
-            }
-        }
-    }
-    return problems;
-}
-
 function versionFromBuildFile() {
     const source = fs.readFileSync(appBuildFile, 'utf8');
     const nameMatch = /versionName\s*=\s*"([^"]+)"/.exec(source);
@@ -491,20 +475,21 @@ function collectVolumes(archivePath) {
     if (checksumLines.length !== parts.length) {
         fail('Gitee volume SHA256SUMS does not list every part');
     }
-    let totalSize = 0;
-    for (const line of checksumLines) {
+    const combined = crypto.createHash('sha256');
+    for (const [index, line] of checksumLines.entries()) {
         const match = /^([0-9a-f]{64}) {2}(.+)$/.exec(line);
-        if (!match || !parts.includes(match[2])) {
+        if (!match || match[2] !== parts[index]) {
             fail(`invalid line in ${path.join(volumesDir, 'SHA256SUMS')}`);
         }
         const partPath = path.join(volumesDir, match[2]);
-        if (sha256File(partPath) !== match[1]) {
+        const bytes = fs.readFileSync(partPath);
+        if (crypto.createHash('sha256').update(bytes).digest('hex') !== match[1]) {
             fail(`Gitee volume checksum mismatch: ${match[2]}`);
         }
-        totalSize += fs.statSync(partPath).size;
+        combined.update(bytes);
     }
-    if (totalSize !== fs.statSync(archivePath).size) {
-        fail('the Gitee volumes do not add up to the release archive size');
+    if (combined.digest('hex') !== sha256File(archivePath)) {
+        fail('the Gitee volumes do not reassemble to the release archive');
     }
     const readme = fs.readFileSync(path.join(volumesDir, 'README.txt'), 'utf8');
     if (!readme.includes(sha256File(archivePath))) {
@@ -576,13 +561,117 @@ async function waitForGiteeAttachments(releaseId, expected) {
     fail(`Gitee release assets do not match the package: ${problems.join('; ')}`);
 }
 
-async function main() {
-    const options = parseOptions(process.argv.slice(2));
-    if (options.help) {
-        process.stdout.write(usage);
+function readPublicationReceipt(file, head, tag) {
+    if (!fs.existsSync(file)) return null;
+    const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (receipt.head !== head || receipt.tag !== tag) return null;
+    if (!/^[0-9a-f]{64}$/.test(receipt.digest)) fail("invalid saved release archive digest");
+    return receipt;
+}
+
+function savePublicationReceipt(file, head, tag, digest) {
+    const temporary = file + '.tmp';
+    fs.writeFileSync(temporary, JSON.stringify({ head, tag, digest }) + '\n');
+    fs.renameSync(temporary, file);
+}
+
+function githubPublication(release, assets, resuming, overwrite, tag) {
+    if (!release) return { action: 'create', upload: assets };
+    const actual = release.assets || [];
+    const problems = compareAssets(actual, assets);
+    if (overwrite) return { action: 'refresh', upload: assets };
+    if (problems.length === 0) return { action: 'keep', upload: [] };
+    const missing = assets.filter((asset) => !actual.some((item) => item.name === asset.name));
+    if (resuming && missing.length === problems.length) return { action: 'resume', upload: missing };
+    fail(`GitHub release ${tag} does not match this package (${problems.join('; ')}); rerun with --overwrite to replace it`);
+}
+
+function publishGithub(plan, tag, title, notes, assets) {
+    const uploads = plan.upload.map((asset) => asset.path);
+    if (plan.action === 'create') {
+        runInherited('gh', [
+            'release', 'create', tag, '-R', githubRepo, '--target', branch,
+            '--title', title, '--notes', notes, ...uploads,
+        ], `create GitHub release ${tag}`);
+    } else if (uploads.length > 0) {
+        const flags = plan.action === 'refresh' ? ['--clobber'] : [];
+        runInherited('gh', [
+            'release', 'upload', tag, ...uploads, '-R', githubRepo, ...flags,
+        ], `${plan.action} GitHub release ${tag}`);
+    }
+    const published = getGithubRelease(tag);
+    if (!published) fail(`GitHub release ${tag} is not visible after publishing`);
+    const pending = compareAssets(published.assets || [], assets);
+    if (pending.length > 0) fail(`GitHub release assets do not match the package: ${pending.join('; ')}`);
+    return published;
+}
+
+async function publishPreparedRelease(options, { version, head, tag, title, notes, receipt }) {
+    const assets = collectAssets(version);
+    const digest = sha256File(assets.archive.path);
+    if (receipt && receipt.digest !== digest) {
+        fail(`restore the verified archive for ${tag} (${receipt.digest}) in ${releaseOutDir} before retrying`);
+    }
+    const push = inspectPush();
+    if (push.head !== head) fail(`local ${branch} changed while preparing ${tag}`);
+    console.log(`release: archive SHA-256 ${digest}`);
+
+    const githubPlan = githubPublication(getGithubRelease(tag), assets.github, receipt !== null, options.overwrite, tag);
+    const giteePlan = planGiteePublication(
+        listGiteeReleases(), tag, assets.gitee, digest, options.overwrite, listGiteeAttachments,
+    );
+
+    if (options.dryRun) {
+        console.log(`dry run: git ${push.needed ? 'would push ' + branch : 'is already pushed'}`);
+        console.log(`dry run: GitHub would ${githubPlan.action} ${tag}`);
+        console.log(`dry run: Gitee would ${giteePlan.action} ${tag}`);
+        if (giteePlan.previous.length > 0) {
+            const previousTags = giteePlan.previous.map((release) => release.tag_name);
+            console.log(`dry run: Gitee would prune ${previousTags.join(', ')} after verifying ${tag}`);
+        }
         return;
     }
 
+    savePublicationReceipt(publicationReceipt, head, tag, digest);
+    if (push.needed) {
+        console.log(`release: pushing ${branch} to origin`);
+        runInherited('git', ['push', 'origin', branch], `push ${branch}`);
+        if (remoteHead() !== push.head) fail(`origin/${branch} is not at ${push.head} after pushing`);
+    } else {
+        console.log(`release: origin/${branch} is already at ${push.head}`);
+    }
+
+    const publishedGithub = publishGithub(githubPlan, tag, title, notes, assets.github);
+    console.log(`release: GitHub verified ${tag}: ${publishedGithub.url}`);
+    await publishGitee(giteePlan, {
+        create: async () => {
+            createGiteeRelease(tag, title, `${notes}\n\n${digestNote(digest)}`);
+            return waitForGiteeRelease(tag);
+        },
+        upload: (releaseId, asset) => {
+            console.log(`release: uploading ${asset.name} (${asset.size} bytes) to Gitee`);
+            uploadGiteeAsset(releaseId, asset);
+        },
+        verify: (releaseId) => waitForGiteeAttachments(releaseId, assets.gitee),
+        remove: (release) => {
+            giteeCall('DELETE', `/releases/${release.id}`, {
+                label: `delete Gitee release ${release.tag_name}`,
+            });
+            console.log(`release: Gitee deleted release ${release.tag_name}`);
+        },
+    });
+
+    const remaining = listGiteeReleases();
+    if (remaining.length !== 1 || remaining[0].tag_name !== tag) {
+        fail(`Gitee release retention is unverified: ${remaining.map((release) => release.tag_name).join(', ')}`);
+    }
+    fs.unlinkSync(publicationReceipt);
+    console.log(`published tekit ${version.versionName} (versionCode ${version.versionCode})`);
+    console.log(`GitHub: ${publishedGithub.url}`);
+    console.log(`Gitee:  ${giteeWebUrl}/${encodeURIComponent(tag)}`);
+}
+
+async function preparePublication(options) {
     requireCommand('git', ['--version'], 'check git');
     requireCommand('gh', ['--version'], 'check GitHub CLI');
     requireCommand('curl.exe', ['--version'], 'check curl');
@@ -593,160 +682,48 @@ async function main() {
     giteeToken();
     checkBranchAndWorktree();
 
+    const head = git(['rev-parse', 'HEAD']);
     const version = versionFromBuildFile();
     const tag = `tekit-${version.versionName}`;
     const title = `tekit ${version.versionName}`;
     const notes = `tekit ${version.versionName} (versionCode ${version.versionCode})`;
-    console.log(`release: preparing ${version.versionName} (versionCode ${version.versionCode})`);
-
-    runPackage(options.skipBuild);
-    versionFromBuildMetadata(version);
-    cleanWorktree('the build');
-    const push = inspectPush();
-    const assets = collectAssets(version);
-    console.log(`release: archive SHA-256 ${sha256File(assets.archive.path)}`);
-
-    const githubRelease = getGithubRelease(tag);
-    const githubProblems = githubRelease
-        ? compareAssets(githubRelease.assets || [], assets.github)
-        : [];
-    const giteeReleases = listGiteeReleases();
-    const giteeRelease = giteeReleases.find((release) => release.tag_name === tag) || null;
-    const giteeProblems = giteeRelease
-        ? compareAssets(listGiteeAttachments(giteeRelease.id), assets.gitee)
-        : [];
-    const oldGiteeReleases = giteeReleases.filter((release) => release.tag_name !== tag);
-
-    if (!options.overwrite) {
-        if (githubRelease && githubProblems.length > 0) {
-            fail(
-                `GitHub release ${tag} does not match this package (${githubProblems.join('; ')}); ` +
-                    'rerun with --overwrite to replace it',
-            );
-        }
-        if (giteeRelease && giteeProblems.length > 0) {
-            fail(
-                `Gitee release ${tag} does not match this package (${giteeProblems.join('; ')}); ` +
-                    'rerun with --overwrite to replace it',
-            );
-        }
-    }
-
-    const githubAction = !githubRelease ? 'create' : (options.overwrite ? 'refresh' : 'keep');
-    const giteeAction = !giteeRelease ? 'create' : (options.overwrite ? 'refresh' : 'keep');
-
-    if (options.dryRun) {
-        console.log('');
-        console.log(`dry run: git ${push.needed ? 'would push ' + branch : 'is already pushed'}`);
-        console.log(`dry run: GitHub would ${githubAction} ${tag}`);
-        console.log(`dry run: Gitee would ${giteeAction} ${tag}`);
-        if (oldGiteeReleases.length > 0) {
-            console.log(
-                'dry run: Gitee would delete old releases ' +
-                    oldGiteeReleases.map((release) => release.tag_name).join(', '),
-            );
-        }
-        console.log('dry run: no git or publishing changes were made');
-        return;
-    }
-
-    if (push.needed) {
-        console.log(`release: pushing ${branch} to origin`);
-        runInherited('git', ['push', 'origin', branch], `push ${branch}`);
-        if (remoteHead() !== push.head) {
-            fail(`origin/${branch} is not at ${push.head} after pushing`);
-        }
+    const receipt = readPublicationReceipt(publicationReceipt, head, tag);
+    if (receipt) {
+        console.log(`release: resuming publication of ${tag}`);
     } else {
-        console.log(`release: origin/${branch} is already at ${push.head}`);
+        console.log(`release: preparing ${version.versionName} (versionCode ${version.versionCode})`);
+        runPackage(options.skipBuild);
+        versionFromBuildMetadata(version);
+        cleanWorktree('the build');
     }
 
-    if (githubAction === 'create') {
-        runInherited(
-            'gh',
-            [
-                'release', 'create', tag,
-                '-R', githubRepo,
-                '--target', branch,
-                '--title', title,
-                '--notes', notes,
-                assets.archive.path,
-                assets.checksum.path,
-            ],
-            `create GitHub release ${tag}`,
-        );
-    } else if (githubAction === 'refresh') {
-        runInherited(
-            'gh',
-            [
-                'release', 'upload', tag,
-                assets.archive.path,
-                assets.checksum.path,
-                '-R', githubRepo,
-                '--clobber',
-            ],
-            `refresh GitHub release ${tag}`,
-        );
+    const unlockOutput = acquireReleaseLock(packageLock);
+    try {
+        await publishPreparedRelease(options, { version, head, tag, title, notes, receipt });
+    } finally {
+        unlockOutput();
     }
-    const publishedGithub = getGithubRelease(tag);
-    if (!publishedGithub) {
-        fail(`GitHub release ${tag} is not visible after publishing`);
-    }
-    const githubAfter = compareAssets(publishedGithub.assets || [], assets.github);
-    if (githubAfter.length > 0) {
-        fail(`GitHub release assets do not match the package: ${githubAfter.join('; ')}`);
-    }
-    console.log(`release: GitHub ${githubAction === 'keep' ? 'already published' : githubAction + 'd'} ${tag}: ${publishedGithub.url}`);
-
-    for (const release of oldGiteeReleases) {
-        giteeCall('DELETE', `/releases/${release.id}`, {
-            label: `delete old Gitee release ${release.tag_name}`,
-        });
-        console.log(`release: Gitee deleted old release ${release.tag_name}`);
-    }
-
-    let targetGitee = giteeRelease;
-    if (giteeAction === 'create') {
-        createGiteeRelease(tag, title, notes);
-        targetGitee = await waitForGiteeRelease(tag);
-    }
-    if (!targetGitee) {
-        fail(`Gitee release ${tag} is not visible after creation`);
-    }
-
-    if (giteeAction !== 'keep') {
-        if (giteeAction === 'refresh') {
-            const existingAttachments = listGiteeAttachments(targetGitee.id);
-            for (const attachment of existingAttachments) {
-                giteeCall('DELETE', `/releases/${targetGitee.id}/attach_files/${attachment.id}`, {
-                    label: `remove Gitee asset ${attachment.name}`,
-                });
-            }
-        }
-        for (const asset of assets.gitee) {
-            console.log(`release: uploading ${asset.name} (${asset.size} bytes) to Gitee`);
-            uploadGiteeAsset(targetGitee.id, asset);
-        }
-        await waitForGiteeAttachments(targetGitee.id, assets.gitee);
-    } else {
-        await waitForGiteeAttachments(targetGitee.id, assets.gitee);
-    }
-
-    const remainingGitee = listGiteeReleases();
-    const unexpected = remainingGitee.filter((release) => release.tag_name !== tag);
-    if (unexpected.length > 0) {
-        fail(
-            'Gitee still has non-current releases: ' +
-                unexpected.map((release) => release.tag_name).join(', '),
-        );
-    }
-    console.log(`release: Gitee ${giteeAction === 'keep' ? 'already published' : giteeAction + 'd'} ${tag}: ${giteeWebUrl}/${encodeURIComponent(tag)}`);
-    console.log('');
-    console.log(`published tekit ${version.versionName} (versionCode ${version.versionCode})`);
-    console.log(`GitHub: ${publishedGithub.url}`);
-    console.log(`Gitee:  ${giteeWebUrl}/${encodeURIComponent(tag)}`);
 }
 
-main().catch((error) => {
-    console.error(`release: ${error.message}`);
-    process.exitCode = 1;
-});
+async function main() {
+    const options = parseOptions(process.argv.slice(2));
+    if (options.help) {
+        process.stdout.write(usage);
+        return;
+    }
+    const unlockPublication = acquireReleaseLock(publicationLock);
+    try {
+        await preparePublication(options);
+    } finally {
+        unlockPublication();
+    }
+}
+
+if (require.main === module) {
+    main().catch((error) => {
+        console.error(`release: ${error.message}`);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { githubPublication, readPublicationReceipt, savePublicationReceipt };

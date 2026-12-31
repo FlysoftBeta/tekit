@@ -88,23 +88,24 @@ and publishes:
 node tools/release/release.js
 ```
 
-The command reads the App version from `app/build.gradle.kts`, runs `package.js`, verifies that the
-built version and packaged files match, pushes `v2` to `origin`, publishes the GitHub release, and
-then replaces the Gitee release. It verifies the uploaded asset names and sizes on both services.
-It does not change the version or create commits.
+The command reads the App version from `app/build.gradle.kts`, verifies the packaged files, pushes
+`v2` to `origin`, and publishes the GitHub and Gitee releases. It verifies the uploaded asset
+names and sizes on both services. Gitee retention runs after the current tag passes verification.
 
 The GitHub CLI (`gh auth login`) and Gitee CLI (`gitee auth login`) must be authenticated. The
 command uses their credential stores and reads no tokens from the repository or environment.
 
 - `--skip-build` reuses the existing release APK; `package.js` still verifies and packages it.
-- `--overwrite` uploads the current version's assets again, replacing the GitHub assets and
-  removing the Gitee release's attachments before uploading them.
-- `--dry-run` runs the build and reports the git and publication actions without pushing,
-  deleting, or uploading.
+- `--overwrite` replaces the GitHub assets and permits replacement of an incomplete Gitee release.
+  Publishing a different package over a complete Gitee tag requires a new version.
+- `--dry-run` prepares or validates the local package and prints the planned remote actions.
 
-A release that already has every expected asset is left unchanged. If its assets differ and
-`--overwrite` is absent, the command stops before changing either service. A real publish deletes
-every Gitee release whose tag is not the current `tekit-<versionName>`.
+For a first attempt the command runs `package.js`. Before publishing it records the commit, tag,
+and archive SHA-256 in `develop/release/publication-attempt.json`. Rerun from the same commit after
+an interrupted upload. The command verifies and reuses the recorded package in `out/`. Keep that
+directory until both services pass verification. The Gitee release notes carry the archive hash,
+which lets a retry distinguish its own partial upload and add the missing assets. The receipt is
+removed after both releases verify and Gitee retention completes.
 
 The GitHub and Gitee sections below describe the assets and manual commands for each service.
 
@@ -157,23 +158,12 @@ gitee auth login
 gitee config set default_repo hi-flysoft/study
 ```
 
-Before creating a release, delete every Gitee release whose tag is not the current one. This is the
-normal release step; do not skip it and do not ask per release:
+Create the new release and upload every file in `volumes/` while retaining the previous release:
 
 ```powershell
-$token = gitee auth token
-$base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
-foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
-  if ($r.tag_name -ne $tag) {
-    curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
-  }
-}
-```
-
-Then create the release and upload every file in `volumes/`:
-
-```powershell
-gitee release create -R hi-flysoft/study --tag $tag --target master -n $title -b $notes
+$archiveHash = ((Get-Content develop/release/out/SHA256SUMS -Raw).Trim() -split ' +', 2)[0]
+$giteeNotes = "$notes`n`nTekit archive SHA-256: $archiveHash"
+gitee release create -R hi-flysoft/study --tag $tag --target master -n $title -b $giteeNotes
 $id = (gitee release view $tag -R hi-flysoft/study --json=id | ConvertFrom-Json).id
 $token = gitee auth token
 foreach ($f in Get-ChildItem develop/release/out/volumes) {
@@ -182,11 +172,22 @@ foreach ($f in Get-ChildItem develop/release/out/volumes) {
 }
 ```
 
-A deletion returns 204. When retrying, first delete same-name attachments of the current release:
+Verify the new release's attachment names and sizes before pruning other tags:
 
 ```powershell
-gitee api /repos/hi-flysoft/study/releases/$id/attach_files
-gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<attachment-id> -X DELETE
+$base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
+$attachments = curl.exe -sSf "$base/$id/attach_files?access_token=$token" | ConvertFrom-Json
+foreach ($file in Get-ChildItem develop/release/out/volumes -File) {
+  $matches = @($attachments | Where-Object { $_.name -eq $file.Name })
+  if ($matches.Count -ne 1 -or [long]$matches[0].size -ne $file.Length) {
+    throw "Gitee attachment verification failed for $($file.Name)"
+  }
+}
+foreach ($release in (curl.exe -sSf "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
+  if ($release.tag_name -ne $tag) {
+    curl.exe -sSf -o NUL -X DELETE "$base/$($release.id)?access_token=$token"
+  }
+}
 ```
 
 ## Reassembling Gitee volumes
@@ -200,5 +201,6 @@ reassembled archive. In PowerShell use its byte copy, because `cat` is a text al
 - Upload only the enumerated assets: whole archive and `SHA256SUMS` on GitHub; the files under
   `volumes/` on Gitee.
 - Never upload the keystore, `keystore.properties`, `mdm-sdk.properties` or `develop/tmp/`.
-- Delete old Gitee releases as part of every release; never delete GitHub releases.
+- Prune old Gitee releases after the current Gitee package passes verification. Keep the GitHub
+  release history.
 - Do not force-push, and do not mix a version bump into a feature commit.
