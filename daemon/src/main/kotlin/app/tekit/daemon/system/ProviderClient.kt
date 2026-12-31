@@ -336,6 +336,10 @@ internal class ProviderClient {
             }
         }
 
+    fun killUid(uid: Int, reason: String) = mapped("kill uid $uid") {
+        killUid(activityManager(), uid, reason)
+    }
+
     private fun killUid(activityManager: IActivityManager, uid: Int, reason: String) {
         activityManager.killUid(uid % PER_USER_RANGE, uid / PER_USER_RANGE, reason)
     }

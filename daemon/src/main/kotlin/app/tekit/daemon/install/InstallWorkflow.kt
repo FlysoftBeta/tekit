@@ -2,6 +2,7 @@ package app.tekit.daemon.install
 
 import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
@@ -32,7 +33,24 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
         installer.installFromFds(files, metadata, timeoutMs, restoreVisibility) {
             persistentUpdate.prepare(metadata.packageName)
         }
+        refreshLauncher(metadata.packageName)
         return packages.getPackageInfo(metadata.packageName)
+    }
+
+    private fun refreshLauncher(installedPackage: String) {
+        try {
+            val uid = packages.getPackageUid(LAUNCHER_PACKAGE)
+            runtime.providers.killUid(uid, "tekit: installed $installedPackage")
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.NOT_FOUND) {
+                Log.w(TAG, "could not kill $LAUNCHER_PACKAGE after installing $installedPackage", failure)
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "tekit-daemon-install"
+        const val LAUNCHER_PACKAGE = "com.android.iflylauncher3"
     }
 }
 
