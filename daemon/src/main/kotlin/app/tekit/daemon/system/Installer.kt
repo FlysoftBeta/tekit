@@ -12,14 +12,16 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
-import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** The minimum install metadata needed by the session; the protocol rows carry the rest. */
 internal data class InstallMetadata(
@@ -75,8 +77,10 @@ internal class Installer(
             installer.openSession(sessionId)
         } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
         val session = step("wrap install session $sessionId") { wrapSession(raw) }
-        val receiver = LocalIntentReceiver()
+        var commitAccepted = false
+        var installFailure: Throwable? = null
         try {
+            val receiver = LocalIntentReceiver()
             fds.forEachIndexed { index, fd ->
                 val name = if (index == 0) BASE_APK else "split$index.apk"
                 step("write $name into the install session") {
@@ -86,15 +90,16 @@ internal class Installer(
             step("commit the install of ${metadata.packageName}") {
                 session.commit(receiver.intentSender())
             }
-        } catch (failure: RpcException) {
-            abandon(session)
+            commitAccepted = true
+            receiver.awaitSuccess(metadata.packageName, timeoutMs)
+            confirmInstalled(metadata.packageName, metadata.versionCode, restoreVisibility)
+        } catch (failure: Throwable) {
+            installFailure = failure
+            if (!commitAccepted) cleanupSession(sessionId, "abandon", failure, session::abandon)
             throw failure
-        } catch (failure: RuntimeException) {
-            abandon(session)
-            throw failure
+        } finally {
+            cleanupSession(sessionId, "close", installFailure, session::close)
         }
-        receiver.awaitSuccess(metadata.packageName, timeoutMs)
-        confirmInstalled(metadata.packageName, metadata.versionCode, restoreVisibility)
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
@@ -169,11 +174,15 @@ internal class Installer(
         packages.setApplicationHiddenIfNeeded(packageName, hidden = false)
     }
 
-    private fun abandon(session: PackageInstaller.Session) {
+    private fun cleanupSession(sessionId: Int, action: String, original: Throwable?, cleanup: () -> Unit) {
         try {
-            session.abandon()
-        } catch (failure: RuntimeException) {
-            // The session service may already be gone; there is no local resource to release.
+            step("$action install session $sessionId", cleanup)
+        } catch (failure: RpcException) {
+            if (original == null) {
+                Log.w(TAG, failure.message, failure)
+            } else {
+                original.addSuppressed(failure)
+            }
         }
     }
 
@@ -216,7 +225,7 @@ internal class Installer(
      * ProcessRecord cannot register a broadcast receiver, so `commit` targets this local sender.
      */
     private class LocalIntentReceiver {
-        private val results = SynchronousQueue<Intent>()
+        private val result = CompletableFuture<Intent>()
 
         private val sender = object : IIntentSender.Stub() {
             override fun send(
@@ -228,11 +237,7 @@ internal class Installer(
                 requiredPermission: String?,
                 options: Bundle?,
             ) {
-                try {
-                    results.offer(intent ?: Intent(), OFFER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                } catch (failure: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
+                result.complete(intent ?: Intent())
             }
         }
 
@@ -244,14 +249,17 @@ internal class Installer(
 
         fun awaitSuccess(packageName: String, timeoutMs: Long) {
             val intent = try {
-                results.poll(timeoutMs, TimeUnit.MILLISECONDS)
+                result.get(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (failure: InterruptedException) {
                 Thread.currentThread().interrupt()
-                throw RpcException(ErrorCode.TIMEOUT, "interrupted while installing $packageName")
-            } ?: throw RpcException(
-                ErrorCode.TIMEOUT,
-                "installing $packageName did not report a result in ${timeoutMs}ms",
-            )
+                throw RpcException(ErrorCode.TIMEOUT, "interrupted while installing $packageName", failure)
+            } catch (failure: TimeoutException) {
+                throw RpcException(
+                    ErrorCode.TIMEOUT,
+                    "installing $packageName did not report a result in ${timeoutMs}ms",
+                    failure,
+                )
+            }
             when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_SUCCESS -> Unit
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> throw RpcException(
@@ -269,9 +277,9 @@ internal class Installer(
     }
 
     private companion object {
+        const val TAG = "tekit-daemon-install"
         const val BASE_APK = "base.apk"
         const val UNKNOWN_LENGTH = -1L
-        const val OFFER_TIMEOUT_SECONDS = 5L
         const val CONFIRM_TIMEOUT_MS = 15_000L
         const val CONFIRM_POLL_MS = 500L
         const val INSTALL_REPLACE_EXISTING = 0x00000002

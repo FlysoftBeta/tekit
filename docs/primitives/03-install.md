@@ -195,12 +195,13 @@ fun confirmInstalled(pkg: String, expected: Int) {
 
 ## 3.6 接收 commit 回执（没有 ProcessRecord 也能收）
 
-以 system uid 跑在 `app_process` 里的进程不是注册在 ActivityManager 中的 App，收不到广播；自建一个
-`IIntentSender.Stub`，`send` 的参数表必须是设备上的 API 28 形状。
+An `app_process` daemon without an ActivityManager process record can receive the commit callback
+through an `IIntentSender.Stub`. The `send` parameters must match the device's binder interface.
+The receiver stores the first result so it can arrive before the caller starts waiting.
 
 ```kotlin
 class LocalIntentReceiver {
-    private val results = SynchronousQueue<Intent>()
+    private val result = CompletableFuture<Intent>()
 
     private val sender = object : IIntentSender.Stub() {
         override fun send(
@@ -208,7 +209,7 @@ class LocalIntentReceiver {
             whitelistToken: IBinder?, finishedReceiver: IIntentReceiver?,
             requiredPermission: String?, options: Bundle?,
         ) {
-            results.offer(intent ?: Intent(), 5, TimeUnit.SECONDS)
+            result.complete(intent ?: Intent())
         }
     }
 
@@ -219,8 +220,14 @@ class LocalIntentReceiver {
     }
 
     fun awaitSuccess(pkg: String, timeoutMs: Long) {
-        val intent = results.poll(timeoutMs, TimeUnit.MILLISECONDS)
-            ?: throw RpcException(ErrorCode.TIMEOUT, "installing $pkg did not report a result")
+        val intent = try {
+            result.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw RpcException(ErrorCode.TIMEOUT, "interrupted while installing $pkg", failure)
+        } catch (failure: TimeoutException) {
+            throw RpcException(ErrorCode.TIMEOUT, "installing $pkg did not report a result", failure)
+        }
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_PENDING_USER_ACTION -> throw RpcException(
