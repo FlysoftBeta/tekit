@@ -991,8 +991,10 @@ Site reports follow the Digital Wellbeing opt-in and are erased with its local h
 
 ### Log collection
 
-Log collection is App-owned; the daemon writes bytes into pipes and keeps no log file or
-configuration. While enabled, the App holds one `logcat -b all -v threadtime` pipe from the daemon.
+Main's process-scoped [`LogRuntime`](../app/src/main/kotlin/app/tekit/logs/LogRuntime.kt) owns the
+buffer, capture and views. `ProductRuntime` supplies the persisted capture settings and starts
+or suspends log work with the App lifecycle. While enabled, the App holds one
+`logcat -b all -v threadtime` pipe from the daemon.
 The collector reads the completion frame after draining each pipe. A failed or unresponsive live
 stream enters the collector's retry path. A failed finite snapshot is logged and the collector
 continues processing the other snapshots and persists the session.

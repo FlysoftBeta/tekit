@@ -112,7 +112,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
     val openStatus: () -> Unit = { navigator.open(Route.Status) }
-    val logs by runtime.logs.collectAsStateWithLifecycle()
+    val logs by runtime.logs.state.collectAsStateWithLifecycle()
 
     var activationMessage by remember { mutableStateOf(ActivationController.message()) }
     var activationRunning by remember { mutableStateOf(ActivationController.isRunning()) }

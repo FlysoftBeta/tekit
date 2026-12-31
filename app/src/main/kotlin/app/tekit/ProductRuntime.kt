@@ -1,15 +1,10 @@
 package app.tekit
 
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.os.Environment
 import android.os.SystemClock
-import android.os.UserManager
 import android.util.Log
-import androidx.core.content.ContextCompat
 import app.tekit.bridge.IDaemonService
 import app.tekit.catalog.AppListSync
 import app.tekit.catalog.OwnedApps
@@ -23,15 +18,8 @@ import app.tekit.install.ManagedApps
 import app.tekit.install.PackageOperations
 import app.tekit.install.PendingInstalls
 import app.tekit.install.PreparedInstall
-import app.tekit.logs.LogBuffer
-import app.tekit.logs.LogCollector
-import app.tekit.logs.LogDocument
-import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
-import app.tekit.logs.LogLines
-import app.tekit.logs.LogSession
-import app.tekit.logs.LogView
-import app.tekit.logs.LogViewBuilder
+import app.tekit.logs.LogRuntime
 import app.tekit.maintenance.ManualUninstall
 import app.tekit.maintenance.PackageMaintenance
 import app.tekit.maintenance.TeardownExecution
@@ -72,7 +60,6 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.DisplayTrialState
 import app.tekit.state.InstallerAppConfig
-import app.tekit.state.LogCollectConfig
 import app.tekit.update.SelfUpdate
 import app.tekit.update.SelfUpdateOperations
 import app.tekit.update.UpdateRecovery
@@ -82,7 +69,6 @@ import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CompletableDeferred
@@ -97,7 +83,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -119,7 +104,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ProductRuntime(
     private val store: AppStateStore,
     internal val appContext: Context,
-    private val logBufferFile: File,
+    logBufferFile: File,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -143,25 +128,6 @@ class ProductRuntime(
 
     /** One recovered density; [settledAt] tells repeated recoveries of the same dpi apart. */
     data class DisplayRecovery(val density: Int, val settledAt: Long)
-
-    /** The live capture state shown by the log screen. */
-    data class LogsState(
-        /** Changes with the stored lines and events; zero until the log buffer is open. */
-        val revision: Long = 0,
-        val collecting: Boolean = false,
-        val lastError: String? = null,
-    )
-
-    /** The open log buffer with everything that reads or writes it. */
-    private class Logs(
-        val buffer: LogBuffer,
-        val session: LogSession,
-        val collector: LogCollector,
-    ) {
-        val lines = LogLines(buffer)
-        val viewBuilder = LogViewBuilder(buffer)
-        val viewLock = Mutex()
-    }
 
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
@@ -221,7 +187,6 @@ class ProductRuntime(
     }
 
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
-    private val mutableLogs = MutableStateFlow(LogsState())
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
@@ -287,28 +252,8 @@ class ProductRuntime(
     @Volatile
     private var displayTrialLive = false
 
-    private val logsLock = Any()
-    private var logsPreparing = false
-
-    private var unlockReceiver: BroadcastReceiver? = null
-
-    @Volatile
-    private var openLogs: Logs? = null
-
-    /** Conflated wake-ups for the log page: a noisy capture must not rebuild it per line. */
-    private val logsRefresh = Channel<Unit>(Channel.CONFLATED)
-
     /** Conflated wake-up for the hydration observer's read-only poll. */
     private val hydrationWake = Channel<Unit>(Channel.CONFLATED)
-
-    init {
-        scope.launch {
-            for (ignored in logsRefresh) {
-                publishLogs()
-                delay(LOGS_REFRESH_INTERVAL_MS)
-            }
-        }
-    }
 
     @Volatile
     var snapshot: Snapshot = Snapshot(
@@ -326,8 +271,9 @@ class ProductRuntime(
     /** The published [Snapshot] as a flow; Compose collects this and the listener API stays as is. */
     val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
 
-    /** The capture state; the log screen collects this. */
-    val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
+    internal val logs = LogRuntime(appContext, logBufferFile, daemonClient, scope) {
+        if (isBlockedForNormal()) null else snapshot.state.config.logCollect
+    }
 
     /** True after [start] loaded the persisted state and published the VPN config. */
     val configLoaded: Boolean get() = stateLoaded
@@ -407,7 +353,7 @@ class ProductRuntime(
                 recoverUpdate()
                 // A trial from an earlier process is settled on start or on the first daemon attach.
                 recoverDisplayTrial()
-                waitForLogStorage()
+                logs.resume()
             }
         }
     }
@@ -532,7 +478,7 @@ class ProductRuntime(
         devicePolicyLock.withLock {
             pushCurrentPolicy(next.config.toDevicePolicy())
         }
-        applyLogConfig(next.config.logCollect)
+        logs.configChanged()
         return next
     }
 
@@ -745,156 +691,9 @@ class ProductRuntime(
         VpnController.reload(appContext)
     }
 
-    private fun publishLogs() {
-        val logs = openLogs ?: return
-        mutableLogs.update {
-            it.copy(revision = it.revision + 1, collecting = logs.collector.isCollecting)
-        }
-    }
-
-    /** Records an event now; throws while capture is not running. */
-    fun captureLogNow() {
-        requireLogs().collector.captureNow()
-        mutableLogs.update { it.copy(lastError = null) }
-    }
-
-    /** Drops every stored line and event. */
-    fun clearLogs() {
-        requireLogs().session.clear()
-        publishLogs()
-    }
-
-    /** The stored lines under [filter] with the events on them, built on the IO dispatcher. */
-    suspend fun logView(filter: LogFilter): LogView =
-        withContext(Dispatchers.IO) {
-            val logs = requireLogs()
-            logs.viewLock.withLock {
-                logs.viewBuilder.build(filter, logs.session.events()) { ensureActive() }
-            }
-        }
-
-    /** Reads the text of the rows of a [LogView]. */
-    val logLines: LogLines get() = requireLogs().lines
-
-    /** The text of one event under the saved filter; null when none of its lines are left. */
-    internal fun logDocument(eventId: Long): LogDocument? {
-        val logs = openLogs ?: return null
-        val event: LogEvent = logs.session.events().firstOrNull { it.id == eventId } ?: return null
-        val view = LogViewBuilder(logs.buffer).build(state.logFilter, listOf(event), only = event)
-        val range = view.events.firstOrNull() ?: return null
-        return LogDocument(view, view.rowsBetween(range.start, range.end), LogLines(logs.buffer))
-    }
-
     /** Remembers the filter of the log page. */
     fun setLogFilter(filter: LogFilter) {
         persistState { it.copy(logFilter = filter) }
-    }
-
-    /** Starts or stops capture for [config]; nothing starts before the log buffer is open. */
-    private fun applyLogConfig(config: LogCollectConfig) {
-        val logs = openLogs ?: return
-        if (isBlockedForNormal()) {
-            logs.collector.stop()
-            return
-        }
-        logs.collector.start(config)
-    }
-
-    private fun requireLogs(): Logs = openLogs ?: throw IllegalStateException("日志缓冲尚未就绪")
-
-    /**
-     * Shared storage is mounted only after the first unlock. The process is direct-boot aware, so
-     * wait for the unlock broadcast before touching [logBufferFile].
-     */
-    private fun waitForLogStorage() {
-        val userManager = appContext.getSystemService(UserManager::class.java)
-        if (userManager == null || userManager.isUserUnlocked) {
-            onLogStorageUnlocked()
-            return
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != Intent.ACTION_USER_UNLOCKED) return
-                unregisterUnlockReceiver()
-                onLogStorageUnlocked()
-            }
-        }
-        unlockReceiver = receiver
-        try {
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                IntentFilter(Intent.ACTION_USER_UNLOCKED),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        } catch (failure: RuntimeException) {
-            Log.e(TAG, "could not wait for the unlock broadcast: ${failure.describe()}")
-            return
-        }
-        // The broadcast may have arrived between the check and the registration.
-        if (userManager.isUserUnlocked) {
-            unregisterUnlockReceiver()
-            onLogStorageUnlocked()
-        }
-    }
-
-    private fun unregisterUnlockReceiver() {
-        val receiver = unlockReceiver ?: return
-        unlockReceiver = null
-        try {
-            appContext.unregisterReceiver(receiver)
-        } catch (failure: IllegalArgumentException) {
-            Log.w(TAG, "the unlock receiver was not registered: ${failure.describe()}")
-        }
-    }
-
-    /** Starts the log storage preparation once; its I/O runs on [Dispatchers.IO]. */
-    private fun onLogStorageUnlocked() {
-        if (isBlockedForNormal()) return
-        synchronized(logsLock) {
-            if (openLogs != null || logsPreparing) return
-            logsPreparing = true
-        }
-        scope.launch(Dispatchers.IO) { prepareLogStorage() }
-    }
-
-    /** Opens the log buffer off the main thread once shared storage is mounted, then starts capture. */
-    private suspend fun prepareLogStorage() {
-        val mounted = withTimeoutOrNull(STORAGE_MOUNT_TIMEOUT_MS) {
-            while (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
-                delay(STORAGE_MOUNT_POLL_MS)
-            }
-        }
-        if (mounted == null) Log.w(TAG, "shared storage is not mounted; logs cannot be saved")
-        val config = snapshot.state.config.logCollect
-        val buffer = try {
-            LogBuffer.open(logBufferFile, config.bufferMegabytes * BYTES_PER_MEGABYTE)
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not open the log buffer: ${failure.describe()}")
-            mutableLogs.update { it.copy(lastError = "打开日志缓冲失败：${failure.describe()}") }
-            synchronized(logsLock) { logsPreparing = false }
-            return
-        }
-        val session = LogSession(buffer)
-        val collector = LogCollector(
-            session = session,
-            daemon = daemonClient,
-            scope = scope,
-            listener = object : LogCollector.Listener {
-                override fun onCollectorChanged() {
-                    logsRefresh.trySend(Unit)
-                }
-
-                override fun onCollectorError(message: String) {
-                    mutableLogs.update { it.copy(lastError = message) }
-                }
-            },
-        )
-        synchronized(logsLock) {
-            openLogs = Logs(buffer, session, collector)
-            logsPreparing = false
-        }
-        if (!isBlockedForNormal()) applyLogConfig(snapshot.state.config.logCollect)
     }
 
     /**
@@ -1124,7 +923,7 @@ class ProductRuntime(
         if (expectedDaemon != null && daemon.asBinder() != expectedDaemon.asBinder()) {
             throw RpcException(ErrorCode.DISCONNECTED, "the requesting daemon was replaced")
         }
-        openLogs?.collector?.stop()
+        logs.stop()
         setTeardownMessage("正在卸载…")
         return try {
             ActivationAttempts.mark(appContext)
@@ -1361,7 +1160,7 @@ class ProductRuntime(
         normalHydrationRetryJob = null
         hydrateCompletionPeer = null
         unconfirmedDehydrate = null
-        openLogs?.collector?.stop()
+        logs.stop()
         try {
             VpnController.stop(appContext)
         } catch (failure: RuntimeException) {
@@ -1570,11 +1369,7 @@ class ProductRuntime(
         hydrationJob = null
         recoverUpdate()
         recoverDisplayTrial()
-        if (openLogs != null) {
-            applyLogConfig(snapshot.state.config.logCollect)
-        } else {
-            waitForLogStorage()
-        }
+        logs.resume()
         refresh()
     }
 
@@ -1605,7 +1400,7 @@ class ProductRuntime(
         }
         normalHydrationRetryJob?.cancel()
         normalHydrationRetryJob = null
-        openLogs?.collector?.onDaemonChanged(daemon != null)
+        logs.onDaemonChanged(daemon != null)
         // A dead daemon can no longer own a trial; recovery settles its record on the next attach.
         if (daemon == null) displayTrialLive = false
         handshakeJob?.cancel()
@@ -2069,8 +1864,6 @@ class ProductRuntime(
         private const val STATUS_CONNECTING = "正在连接 daemon…"
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
         private const val STATUS_HYDRATING = "tekit 正在恢复…"
-        private const val BYTES_PER_MEGABYTE = 1024L * 1024
-        private const val LOGS_REFRESH_INTERVAL_MS = 250L
 
         private const val HYDRATION_POLL_MS = 1_000L
         /** Outlasts the daemon's five-second exclusive gate wait. */
@@ -2078,10 +1871,6 @@ class ProductRuntime(
         private const val HYDRATION_RETRY_MS = 2_000L
         private const val HYDRATION_RPC_TIMEOUT_MS = 10_000L
         private const val NORMAL_HYDRATION_RETRY_MS = 5_000L
-
-        /** The unlock broadcast may precede the mount of shared storage by a few seconds. */
-        private const val STORAGE_MOUNT_TIMEOUT_MS = 30_000L
-        private const val STORAGE_MOUNT_POLL_MS = 200L
     }
 }
 

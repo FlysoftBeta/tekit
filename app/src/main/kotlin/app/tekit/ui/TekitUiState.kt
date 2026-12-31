@@ -97,7 +97,7 @@ internal class TekitUiState(
     fun captureLogNow() {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.captureLogNow() }
+                withContext(Dispatchers.IO) { runtime.logs.captureNow() }
                 showMessage(context.getString(R.string.msg_log_saved))
             } catch (failure: CancellationException) {
                 throw failure
@@ -110,7 +110,7 @@ internal class TekitUiState(
     fun clearLogs() {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.clearLogs() }
+                withContext(Dispatchers.IO) { runtime.logs.clear() }
                 showMessage(context.getString(R.string.msg_log_cleared))
             } catch (failure: CancellationException) {
                 throw failure
@@ -120,9 +120,9 @@ internal class TekitUiState(
         }
     }
 
-    suspend fun logView(filter: LogFilter): LogView = runtime.logView(filter)
+    suspend fun logView(filter: LogFilter): LogView = runtime.logs.view(filter)
 
-    fun logLines(): LogLines = runtime.logLines
+    fun logLines(): LogLines = runtime.logs.lines
 
     fun setLogFilter(filter: LogFilter) {
         scope.launch {

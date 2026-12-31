@@ -110,7 +110,7 @@ class LogContentProvider : ContentProvider() {
         val eventId = uri.pathSegments.firstOrNull()?.toLongOrNull()
             ?: throw FileNotFoundException("the URI names no event")
         return try {
-            runtime.logDocument(eventId)
+            runtime.logs.document(eventId, runtime.state.logFilter)
         } catch (failure: IOException) {
             throw FileNotFoundException("could not read the log buffer: ${failure.message}")
         } ?: throw FileNotFoundException("the event has no lines left")

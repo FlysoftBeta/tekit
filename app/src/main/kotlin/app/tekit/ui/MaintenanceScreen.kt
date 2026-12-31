@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.logs.LogsState
 import app.tekit.state.AppConfig
 
 /** tekit itself: its services, diagnostics, updates, suspension and removal. */
@@ -13,7 +14,7 @@ import app.tekit.state.AppConfig
 internal fun MaintenanceScreen(
     snapshot: ProductRuntime.Snapshot,
     issue: StatusIssue?,
-    logs: ProductRuntime.LogsState,
+    logs: LogsState,
     busy: Boolean,
     activationRunning: Boolean,
     onOpenStatus: () -> Unit,
