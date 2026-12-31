@@ -18,8 +18,8 @@ import kotlinx.coroutines.launch
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicReference
 
-/** Restores Main after a force-stop on the C8. */
-internal class SprdMainRecovery(private val runtime: DaemonRuntime) {
+/** Restores Main after a force-stop. */
+internal class MainRecovery(private val runtime: DaemonRuntime) {
     private val reader = AtomicReference<Process?>()
     private val latestStop = AtomicReference<MainForceStop?>()
 
