@@ -114,14 +114,11 @@ internal class ProviderClient {
         }
     }
 
-    fun <T> withProvider(authority: String, block: (IContentProvider) -> T): T {
-        val handle = open(authority)
-        return try {
-            block(handle.provider)
-        } finally {
-            handle.close()
-        }
-    }
+    fun <T> withProvider(
+        authority: String,
+        userId: Int = Endpoints.USER_ID,
+        block: (IContentProvider) -> T,
+    ): T = open(authority, userId).use { block(it.provider) }
 
     /** Updates the selected rows, inserting the values when the update count is zero or absent. */
     fun upsert(

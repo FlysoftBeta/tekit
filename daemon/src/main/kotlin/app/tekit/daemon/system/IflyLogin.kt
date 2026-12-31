@@ -24,10 +24,9 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class IflyLogin(private val providers: ProviderClient) {
     fun read(): IflyLoginState {
         val uri = Uri.parse("content://${Endpoints.IFly_LOGIN_AUTHORITY}/cylogin.json")
-        val descriptor = providers.withProvider(Endpoints.IFly_LOGIN_AUTHORITY) { provider ->
-            providers.openAssetFile(provider, uri)
+        val payload = providers.withProvider(Endpoints.IFly_LOGIN_AUTHORITY) { provider ->
+            providers.openAssetFile(provider, uri).use(::readPayload)
         }
-        val payload = descriptor.use { readPayload(it) }
         return parseLoginState(payload.removePrefix(BOM))
     }
 

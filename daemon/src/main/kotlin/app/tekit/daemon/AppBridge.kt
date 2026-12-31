@@ -265,9 +265,7 @@ internal class AppBridge(
 
     private fun attach(): Attachment {
         val target = targetUserId
-        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, target)
-        try {
-            val provider = handle.provider
+        val attachment = providers.withProvider(Endpoints.BRIDGE_AUTHORITY, target) { provider ->
             val extras = Bundle().apply {
                 putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
                 putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
@@ -281,17 +279,14 @@ internal class AppBridge(
                 null,
                 extras,
             ) ?: throw RpcException(ErrorCode.PROTOCOL, "the App bridge attach returned no reply")
-            val session = sessionFrom(reply, target)
-            val attachment = Attachment(provider, session)
-            try {
-                attachment.binder.linkToDeath(attachment, 0)
-            } catch (failure: RemoteException) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "the App died while attaching", failure)
-            }
-            return attachment
-        } finally {
-            handle.close()
+            Attachment(provider, sessionFrom(reply, target))
         }
+        try {
+            attachment.binder.linkToDeath(attachment, 0)
+        } catch (failure: RemoteException) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "the App died while attaching", failure)
+        }
+        return attachment
     }
 
     private fun sessionFrom(reply: Bundle, targetUserId: Int): AppSession = try {
