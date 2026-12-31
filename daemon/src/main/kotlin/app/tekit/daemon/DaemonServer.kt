@@ -93,23 +93,17 @@ internal class DaemonServer(
         callback: IDaemonCallback?,
     ) {
         val present = files?.filterNotNull().orEmpty()
-        if (files == null || present.size != files.size) {
+        val accepted = if (files != null && present.size == files.size) {
+            present
+        } else {
             present.forEach(::closeFd)
-            submit(
-                callerUid = Binder.getCallingUid(),
-                method = method,
-                paramsJson = paramsJson,
-                files = emptyList(),
-                requiresFile = true,
-                callback = callback,
-            )
-            return
+            emptyList()
         }
         submit(
             callerUid = Binder.getCallingUid(),
             method = method,
             paramsJson = paramsJson,
-            files = present,
+            files = accepted,
             requiresFile = true,
             callback = callback,
         )
@@ -120,20 +114,7 @@ internal class DaemonServer(
      * synchronous because the descriptor travels in this transaction, not in a reply frame.
      */
     override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
-        val app = session()
-        if (app?.appUid != Binder.getCallingUid()) {
-            return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
-        }
-        if (app.role != AppRole.MAIN) {
-            return encodeFailure(ErrorCode.PERMISSION_DENIED, "task snapshots require the Main role")
-        }
-        val state = hydration()
-        if (!HydrationGate.allowsAidl(state)) {
-            return encodeFailure(
-                ErrorCode.UNAVAILABLE,
-                "tekit-daemon is $state and does not serve task snapshots",
-            )
-        }
+        aidlAccessFailure("task snapshots")?.let { return FrameCodec.encode(it) }
         if (snapshot == null || snapshot.size != 1) {
             return encodeFailure(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")
         }
@@ -174,8 +155,8 @@ internal class DaemonServer(
     }
 
     /**
-     * Validates a stream request once for both commands. The server closes the descriptor only on a
-     * rejection; after [start] returns, the stream is its single owner.
+     * Validates a stream request. The server closes the descriptor on rejection. When [start]
+     * accepts the request, the stream owns the descriptor.
      */
     private fun startStream(
         sink: ParcelFileDescriptor?,
@@ -187,39 +168,10 @@ internal class DaemonServer(
             Log.w(TAG, "dropping a log stream without a callback")
             return
         }
-        val app = session()
-        if (app?.appUid != Binder.getCallingUid()) {
+        val failure = aidlAccessFailure("log streams", surface = "logs")
+        if (failure != null) {
             sink?.let(::closeFd)
-            reply(
-                callback,
-                Frame.Failure(
-                    0,
-                    RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
-                ),
-            )
-            return
-        }
-        if (app.role != AppRole.MAIN) {
-            sink?.let(::closeFd)
-            reply(
-                callback,
-                Frame.Failure(
-                    0,
-                    RpcError(ErrorCode.PERMISSION_DENIED, "log streams require the Main role"),
-                ),
-            )
-            return
-        }
-        val state = hydration()
-        if (!HydrationGate.allowsAidl(state)) {
-            sink?.let(::closeFd)
-            reply(
-                callback,
-                Frame.Failure(
-                    0,
-                    RpcError(ErrorCode.UNAVAILABLE, "tekit-daemon is $state and does not serve logs"),
-                ),
-            )
+            reply(callback, failure)
             return
         }
         if (sink == null) {
@@ -230,6 +182,27 @@ internal class DaemonServer(
             return
         }
         start(sink, callback)
+    }
+
+    private fun aidlAccessFailure(operation: String, surface: String = operation): Frame.Failure? {
+        val app = session()
+        if (app?.appUid != Binder.getCallingUid()) {
+            return Frame.Failure(
+                0,
+                RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+            )
+        }
+        if (app.role != AppRole.MAIN) {
+            return Frame.Failure(0, RpcError(ErrorCode.PERMISSION_DENIED, "$operation require the Main role"))
+        }
+        val state = hydration()
+        if (!HydrationGate.allowsAidl(state)) {
+            return Frame.Failure(
+                0,
+                RpcError(ErrorCode.UNAVAILABLE, "tekit-daemon is $state and does not serve $surface"),
+            )
+        }
+        return null
     }
 
     private fun encodeFailure(code: ErrorCode, message: String): String =
