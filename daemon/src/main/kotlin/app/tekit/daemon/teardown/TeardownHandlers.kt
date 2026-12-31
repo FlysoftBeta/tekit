@@ -91,8 +91,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         val removal = TeardownSelfRemoval.of(plan, report.succeeded)
         if (removal == null) {
             if (!report.succeeded) {
-                reassertSelfRow(report)
-                restartEnsure()
+                recoverFromCleanupFailure(report)
             }
             // A successful run without self removal keeps the engine stopped: restarting it would
             // write the settings that SYSTEM just restored back. The App drives any later run.
@@ -104,8 +103,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 TeardownStep.UNINSTALL_SELF,
                 RpcException(ErrorCode.UNAVAILABLE, "the installer is not available").toError(),
             )
-            reassertSelfRow(report)
-            restartEnsure()
+            recoverFromCleanupFailure(report)
             return
         }
         val companionIds = CompanionProfile.ownedUserIds(runtime.system)
@@ -117,8 +115,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                     "cannot read Android profiles before teardown",
                 ).toError(),
             )
-            reassertSelfRow(report)
-            restartEnsure()
+            recoverFromCleanupFailure(report)
             return
         }
         if (companionIds.size > 1) {
@@ -129,19 +126,16 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                     "more than one tekit Companion profile exists",
                 ).toError(),
             )
-            reassertSelfRow(report)
-            restartEnsure()
+            recoverFromCleanupFailure(report)
             return
         }
         val companionUserId = companionIds.singleOrNull()
         if (companionUserId != null && !removeCompanionProfile(companionUserId, report)) {
-            reassertSelfRow(report)
-            restartEnsure()
+            recoverFromCleanupFailure(report)
             return
         }
         if (!removeSelfRow(removal, report)) {
-            reassertSelfRow(report)
-            restartEnsure()
+            recoverFromCleanupFailure(report)
             return
         }
         if (awaitSelfRemoval) {
@@ -229,6 +223,11 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         return removed && report.succeeded
     }
 
+    private fun recoverFromCleanupFailure(report: TeardownReport) {
+        reassertSelfRow(report)
+        restartEnsure()
+    }
+
     /**
      * Puts tekit's self row back after a failure. mdmservice removes an installed package
      * whose row is missing, so the row and whitelist must exist before Ensure restarts and the run
@@ -236,13 +235,17 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      */
     private fun reassertSelfRow(report: TeardownReport) {
         attemptStep(TeardownStep.MDM_ROWS, "re-assert tekit's MDM row", report) {
-            val row = runtime.selfRow
-                ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
-            runtime.mdmCatalog.upsert(row)
+            writeSelfRow()
         }
         attemptStep(TeardownStep.MDM_POLICY, "restore tekit's install whitelist entry", report) {
             InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
         }
+    }
+
+    private fun writeSelfRow() {
+        val row = runtime.selfRow
+            ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
+        runtime.mdmCatalog.upsert(row)
     }
 
     private fun settleSelfRemoval(installer: Installer, session: AppSession, report: TeardownReport) {
@@ -299,9 +302,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     /** Best-effort registration restore before an exit that follows a failed self-uninstall. */
     private fun reassertSelfRowQuietly() {
         try {
-            val row = runtime.selfRow
-                ?: throw RpcException(ErrorCode.NOT_FOUND, "the self MDM row is not known yet")
-            runtime.mdmCatalog.upsert(row)
+            writeSelfRow()
             InstallWhitelist.add(runtime.settings, Endpoints.APP_PACKAGE)
             Log.i(TAG, "kept tekit registered because the self-uninstall failed")
         } catch (failure: Exception) {
