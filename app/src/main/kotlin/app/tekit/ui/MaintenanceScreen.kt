@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import app.tekit.BuildConfig
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.logs.LogsState
@@ -44,6 +45,7 @@ internal fun MaintenanceScreen(
                     onClick = onPickUpdate,
                 )
                 SectionRow { Hint(updateSummary(context, snapshot.state.update, updateMessage)) }
+                if (BuildConfig.TEST_CACHE_CLEAR) TestCacheClearRow(busy)
             }
             SettingsSection(stringResource(R.string.maintenance_disable)) {
                 PauseItem(snapshot, busy, activationRunning, onDehydrate)

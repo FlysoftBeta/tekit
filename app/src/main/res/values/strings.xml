@@ -419,6 +419,10 @@
     <string name="apps_update_list_blocklist_save">保存</string>
 
     <string name="maintenance_diagnostics">诊断</string>
+    <string name="test_clear_cache">清除 Tekit 缓存（测试）</string>
+    <string name="test_clear_cache_summary">只清理 Tekit 的临时缓存文件</string>
+    <string name="test_clear_cache_done">已清理 %1$s 缓存</string>
+    <string name="test_clear_cache_failed">缓存清理未完成</string>
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
     <string name="maintenance_update_pick">安装更新包</string>

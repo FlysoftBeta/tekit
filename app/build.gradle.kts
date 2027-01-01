@@ -42,6 +42,9 @@ android {
         versionCode = 123
         versionName = "3.2.1"
 
+        buildConfigField("boolean", "TEST_CACHE_CLEAR", providers.gradleProperty("tekitTestCacheClear")
+            .map { it.toBooleanStrict() }.orElse(false).get().toString())
+
         buildConfigField(
             "String",
             "MDM_SDK_APP_ID",
