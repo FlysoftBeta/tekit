@@ -69,8 +69,8 @@ The Companion bridge always targets the user returned by
    `notHydrated=true` while the daemon was `HYDRATED` pauses Ensure and clears its policy
    (`stopEnsureAfterHydrationLoss`).
 6. The `EnsureEngine` (owned for the daemon instance) runs only while `HYDRATED`: it starts on a
-   `HYDRATED` Main attach and applies the default policy until the App pushes `system.policy`.
-   In `APP_READY` the engine is stopped and `system.policy` records the App's policy for
+   `HYDRATED` Main attach and applies the default policy until the App pushes its policy.
+   In `APP_READY` the engine is stopped and the daemon records the App's policy for
    hydration completion; a successful `system.hydrateComplete` resumes it through
    `resumeEnsureAfterHydration`.
 
@@ -123,7 +123,7 @@ restore owned rows or drive hydration without the App. Bring-up therefore goes f
 2. Start the daemon. Companion's visible AppSession supplies the package binder that lets the
    daemon unhide Main in user 0; activation does the same for a normal first start.
 3. Hand control to Main once its bridge attaches. Main pushes its configuration and runs
-   the state-dependent work: `system.policy`, Ensure, owned rows, the package list it asks to
+   the state-dependent work: device policy, Ensure, owned rows, the package list it asks to
    unhide, and hydration completion.
 
 Bring-up paths do not reconstruct App configuration from daemon-side snapshots or side files; the
@@ -278,7 +278,7 @@ whether the App exists.
 
 The daemon's hydration gate accepts the full method table only in `HYDRATED`. In `APP_READY` it
 accepts `system.hello`, `system.status`, `system.hydration`, `system.stop`, the hydration handshake
-methods (`system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`,
+methods (`system.policyV2`, `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`,
 `display.cancel`, `tasks.recent`, `tasks.remove`), the hydrate completion methods
 (`system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete`) and `system.hydrateMain`. In
 `NOT_HYDRATED` it accepts only the four status methods, `system.dehydrate` and
@@ -287,7 +287,7 @@ in `HYDRATED`.
 
 While the App is not hydrated, its hydration observer (`ProductRuntime.observeHydration`) owns
 the rest of recovery. Main starts the observer on process startup and wakes it when the daemon
-attaches. On `APP_READY` the observer pushes `system.policy`, restores the App's MDM rows using
+attaches. On `APP_READY` the observer pushes the device policy, restores the App's MDM rows using
 its saved state and the installed packages, and sends `system.hydrateApply` with the package plan. During that
 exclusive call the daemon checks that every target has a catalogue row before restoring package
 visibility, and completes hydration and resumes Ensure when all items succeed. The two-step
@@ -737,11 +737,11 @@ system and MDM-policy steps use the same `SystemAssociationRestore`,
 ## Ensure
 
 [`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
-over all ensurers under one lock, immediately on `system.policy`/`system.repair` and every 10 s.
+over all ensurers under one lock, immediately on a policy update or `system.repair` and every 10 s.
 Before the App's first policy it uses the default policy (`usbDebugging=false`,
 `allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=true`, `alwaysRunApps=[]`); the App is
 attached and pushes its desired state immediately. It runs only while the daemon is `HYDRATED`.
-In `APP_READY`, `system.policy` records the App's policy for Ensure to apply at hydration
+In `APP_READY`, a policy update records the App's policy for Ensure to apply at hydration
 completion; a successful `system.hydrateComplete` moves the state to `HYDRATED` and
 `resumeEnsureAfterHydration` restarts the engine with that policy. A Main attach that declares
 `notHydrated=true` while the daemon was `HYDRATED` pauses the engine and clears its policy. Ensure
@@ -760,6 +760,12 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | DocumentsUI | enable/restore `com.android.documentsui` |
 | VpnConsent | disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | maintain `app.tekit`, `com.sprd.engineermode`, and `alwaysRunApps`, excluding packages with an active APK replacement |
+
+When Main enables OEM component cleanup, Ensure monitors Home while hydrated on tablets with
+`com.android.iflylauncher3` installed. Visible tasks and usage events reset the 60-second timer
+on a Home visit. At expiry, Ensure checks visibility again and force-stops
+`com.android.iflylauncher3` and `com.iflytek.iflylogin` for user 0 once per period away from Home.
+A visible login activity defers cleanup. Disabling the setting or pausing Ensure cancels the timer.
 
 Dehydrate and teardown release tekit's VPN associations. Teardown's
 [`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt) clears always-on

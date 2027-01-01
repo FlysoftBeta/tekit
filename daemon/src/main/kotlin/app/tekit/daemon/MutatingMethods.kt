@@ -17,6 +17,7 @@ internal object MutatingMethods {
 
     private val names: Set<String> = setOf(
         Methods.SystemPolicy.name,
+        Methods.SystemPolicyV2.name,
         Methods.SystemDehydrate.name,
         Methods.SystemHydrateApps.name,
         Methods.SystemHydrateComplete.name,

@@ -79,7 +79,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Only the main process constructs it. It loads `app-state.json` once, publishes an immutable
  * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
  * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
- * never calls `system.policy` without a live daemon session.
+ * sends policy only with a live daemon session.
  */
 class ProductRuntime(
     private val store: AppStateStore,
@@ -212,7 +212,7 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    private val devicePolicyUpdates = DevicePolicyUpdates { snapshot.state.config.toDevicePolicy() }
+    private val devicePolicyUpdates = DevicePolicyUpdates { snapshot.state.config.toDevicePolicyUpdate() }
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -420,7 +420,7 @@ class ProductRuntime(
 
     /**
      * Persists a config change, publishes it and, when a daemon is attached, pushes the derived
-     * [DevicePolicy] with `system.policy`.
+     * policy through the attached session.
      *
      * The config is persisted whether or not a daemon is connected; the next handshake pushes it.
      * A daemon that does not know `system.policy` reports [NEEDS_DAEMON] instead of failing the
@@ -826,7 +826,7 @@ class ProductRuntime(
         val plan = HydrateAppsParams(lifecycleApps(state, PendingInstalls.snapshot()))
         try {
             devicePolicyUpdates.withLatestPolicy { policy ->
-                daemonClient.call(Methods.SystemPolicy, policy, expectedDaemon = daemon)
+                DaemonSession(daemonClient, daemon).pushPolicy(policy)
             }
         } catch (failure: RpcException) {
             reportHydrationError("恢复策略失败：${failure.describe()}")
@@ -1042,7 +1042,7 @@ class ProductRuntime(
         devicePolicyUpdates.withLatestPolicy { policy ->
             if (!isCurrentAndNormal(daemon)) return@withLatestPolicy
             try {
-                session.call(Methods.SystemPolicy, policy)
+                session.pushPolicy(policy)
             } catch (error: RpcException) {
                 if (error.code != ErrorCode.UNKNOWN_METHOD) {
                     failure = "推送策略失败：${error.describe()}"
@@ -1146,7 +1146,7 @@ class ProductRuntime(
             if (isBlockedForNormal()) return@withLatestPolicy
             val daemon = DaemonRegistry.daemon() ?: return@withLatestPolicy
             try {
-                daemonClient.call(Methods.SystemPolicy, policy, expectedDaemon = daemon)
+                DaemonSession(daemonClient, daemon).pushPolicy(policy)
             } catch (failure: RpcException) {
                 if (!isCurrentAndNormal(daemon)) return@withLatestPolicy
                 reportError(

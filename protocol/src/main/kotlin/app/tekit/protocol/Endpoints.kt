@@ -69,7 +69,9 @@ object Endpoints {
     const val MDM_SERVICE_HELPER_AUTHORITY = "com.iflytek.mdmservice.provider.PolicyHelperProvider"
     const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
     const val MDM_ADMIN_PACKAGE = "com.iflytek.mdmadmin"
-    const val IFly_LOGIN_AUTHORITY = "com.iflytek.iflylogin.userdata"
+    const val IFly_LAUNCHER_PACKAGE = "com.android.iflylauncher3"
+    const val IFly_LOGIN_PACKAGE = "com.iflytek.iflylogin"
+    const val IFly_LOGIN_AUTHORITY = "$IFly_LOGIN_PACKAGE.userdata"
     const val PACKAGE_INSTALLER_PACKAGE = "com.android.packageinstaller"
     const val INSTALL_WHITELIST_KEY = "install_whitelist"
     const val SELF_APP_ID = 1922656L

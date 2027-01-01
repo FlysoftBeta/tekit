@@ -21,6 +21,7 @@ internal object HydrationGate {
 
     private val appReadyHandshake = setOf(
         Methods.SystemPolicy.name,
+        Methods.SystemPolicyV2.name,
         Methods.SystemPermissions.name,
         Methods.MdmApps.name,
         Methods.MdmOwnedWrite.name,

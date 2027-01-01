@@ -280,6 +280,7 @@ and a failed post-install row correction keeps it.
 | `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
 | `system.sprdStartup` | `Unit` | `SprdStartupStatus` | — | no |
 | `system.policy` | `DevicePolicy` | `Unit` | — | yes |
+| `system.policyV2` | `DevicePolicyUpdate` | `Unit` | — | yes |
 | `system.hydration` | `Unit` | `HydrationStatus` | — | no |
 | `system.hydrateMain` | `Unit` | `Unit` | — | yes |
 | `system.dehydrate` | `DehydrateParams` | `DehydrateResult` | — | yes |
@@ -379,7 +380,7 @@ The RPC gate accepts:
 | State | Accepted methods |
 | --- | --- |
 | `HYDRATED` | The normal method table without the three hydrate methods and `system.hydrateMain` |
-| `APP_READY` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete`, `system.hydrateMain` |
+| `APP_READY` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.policy`, `system.policyV2`, `system.permissions`, `mdm.apps`, `mdm.ownedWrite`, `mdm.reconcile`, `display.cancel`, `tasks.recent`, `tasks.remove`; `system.hydrateApply`, `system.hydrateApps`, `system.hydrateComplete`, `system.hydrateMain` |
 | `NOT_HYDRATED` | `system.hello`, `system.status`, `system.hydration`, `system.stop`; `system.dehydrate`, `system.hydrateMain` |
 
 The independent AIDL entries are served only in `HYDRATED`.
@@ -499,7 +500,7 @@ rule for the startup cleanup.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
-`system.policy` is the idempotent desired state. The mutating one-shot methods are ops:
+`system.policyV2` and `system.policy` apply idempotent desired state. The mutating one-shot methods are ops:
 `teardown.execute`, install/update, display changes and stop/restart. The App sends an op with a
 live daemon session and keeps no local op queue. Without a daemon the App offers a partial manual
 uninstall through the system uninstaller. See [Teardown](architecture.md#teardown).
@@ -510,8 +511,11 @@ and requests a Toast before executing the plan.
 
 `DevicePolicy` is `{usbDebugging, allowDocumentsUi, allowBluetooth, vpnEnabled, alwaysRunApps}`.
 `vpnEnabled` is a compatibility field. The App sends `true`, and the daemon applies the VPN gates
-independently of the field. In `APP_READY`, `system.policy` stores the App policy for Ensure to
-apply at hydration completion. The method is accepted in `HYDRATED` and `APP_READY`.
+independently of the field. `DevicePolicyUpdate` carries `{policy, autoStopOemComponents}`,
+where `policy` is a `DevicePolicy` and `autoStopOemComponents` is a boolean. Main sends it
+through `system.policyV2`. For a peer that only supports base policy, Main sends the nested
+`DevicePolicy` through `system.policy`. Both methods are accepted in `HYDRATED` and `APP_READY`.
+In `APP_READY` they store the policy for Ensure to apply at hydration completion.
 `PermissionSnapshot` is the four gates `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
 
 ## Installer appConfig
@@ -620,6 +624,7 @@ The default record:
 | `config.usbDebugging` | `Boolean` | `false` | `DevicePolicy` |
 | `config.allowDocumentsUi` | `Boolean` | `false` | `DevicePolicy` |
 | `config.allowBluetooth` | `Boolean` | `false` | `DevicePolicy` |
+| `config.autoStopOemComponents` | `Boolean` | `true` | OEM launcher and login cleanup |
 | `config.alwaysRunApps` | `List<String>` | `[]` | `DevicePolicy` |
 | `config.autoActivation` | `Boolean` | `true` | App-side |
 | `config.allowActionKeyUninstall` | `Boolean` | `false` | Allows Action Key teardown |
@@ -652,9 +657,9 @@ The default record:
 - `logCollect.windows` maps a trigger (`BOOT`, `MANUAL`, `KEYWORD:<keyword>`, `PRESET:<preset>`) to the
   logcat lines kept before and after it; `before: null` is the whole system buffer and an absent
   trigger uses `{before: 1000, after: 500}`.
-- `AppConfig.toDevicePolicy()` supplies `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, and
-  `alwaysRunApps` to the daemon. Telemetry, local policy, auto-activation, process lookup and log
-  collection stay in the App. A fresh install's `config` comes from the
+- `AppConfig.toDevicePolicyUpdate()` supplies `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
+  `alwaysRunApps`, and `autoStopOemComponents` to the daemon. Telemetry, local policy,
+  auto-activation, process lookup and log collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
 - `notHydrated` is the App's persisted hydration holder, written true before it sends
   `system.dehydrate`. The App clears it when the daemon confirms recovery (a successful completion

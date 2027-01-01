@@ -14,6 +14,7 @@ class MutatingMethodsTest {
             Methods.SystemPermissions.name to false,
             Methods.SystemRepair.name to true,
             Methods.SystemPolicy.name to true,
+            Methods.SystemPolicyV2.name to true,
             Methods.SystemHydration.name to false,
             Methods.SystemDehydrate.name to true,
             Methods.SystemHydrateApps.name to true,

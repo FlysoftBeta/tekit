@@ -2,7 +2,10 @@ package app.tekit.state
 
 import app.tekit.logs.LogFilter
 import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.DevicePolicyUpdate
 import app.tekit.protocol.UpdatePhase
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -36,7 +39,7 @@ data class MdmDisguiseAssignment(
     val iconUrl: String? = null,
 )
 
-/** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */
+/** User intent. [toDevicePolicyUpdate] selects the configuration enforced by the daemon. */
 @Serializable
 data class AppConfig(
     val blockTelemetry: Boolean = true,
@@ -45,6 +48,9 @@ data class AppConfig(
     val usbDebugging: Boolean = false,
     val allowDocumentsUi: Boolean = false,
     val allowBluetooth: Boolean = false,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val autoStopOemComponents: Boolean = true,
     val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
     val allowActionKeyUninstall: Boolean = false,
@@ -55,13 +61,16 @@ data class AppConfig(
      * The policy the daemon enforces. Telemetry, local policy, auto-activation, process lookup and
      * log collection are App-side concerns and stay in the App.
      */
-    fun toDevicePolicy(): DevicePolicy =
-        DevicePolicy(
-            usbDebugging = usbDebugging,
-            allowDocumentsUi = allowDocumentsUi,
-            allowBluetooth = allowBluetooth,
-            vpnEnabled = true,
-            alwaysRunApps = alwaysRunApps,
+    fun toDevicePolicyUpdate(): DevicePolicyUpdate =
+        DevicePolicyUpdate(
+            policy = DevicePolicy(
+                usbDebugging = usbDebugging,
+                allowDocumentsUi = allowDocumentsUi,
+                allowBluetooth = allowBluetooth,
+                vpnEnabled = true,
+                alwaysRunApps = alwaysRunApps,
+            ),
+            autoStopOemComponents = autoStopOemComponents,
         )
 }
 

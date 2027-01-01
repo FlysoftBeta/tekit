@@ -552,6 +552,6 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         val studentHomeDispatcher = ComponentName("com.iflytek.student.hd", "com.iflytek.elpmobile.student.ui.HDDispatcherActivity")
 
         fun ComponentName?.isToolbarRedirect(): Boolean = this != null && className.endsWith(".EmptyActivity") &&
-            (packageName == "com.iflytek.globaltoolbar.student" || packageName == "com.iflytek.iflylogin")
+            (packageName == "com.iflytek.globaltoolbar.student" || packageName == Endpoints.IFly_LOGIN_PACKAGE)
     }
 }

@@ -3,6 +3,7 @@ package app.tekit.client
 import app.tekit.DaemonClient
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.DaemonStatus
+import app.tekit.protocol.DevicePolicyUpdate
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Method
@@ -20,6 +21,15 @@ internal class DaemonSession(
         params: P,
         timeoutMs: Long = DaemonClient.TIMEOUT_MS,
     ): R = client.call(method, params, timeoutMs, expectedDaemon = daemon)
+
+    suspend fun pushPolicy(update: DevicePolicyUpdate) {
+        try {
+            call(Methods.SystemPolicyV2, update)
+        } catch (failure: RpcException) {
+            if (!failure.canUseLegacyDevicePolicy()) throw failure
+            call(Methods.SystemPolicy, update.policy)
+        }
+    }
 
     /** Waits briefly for the daemon to publish its App session after the provider returns. */
     suspend fun readStatus(): DaemonStatus {
@@ -53,3 +63,11 @@ internal class DaemonSession(
 
 internal fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
+
+/** Peers that only accept the base policy may refuse an unknown name at the hydration gate. */
+internal fun RpcException.canUseLegacyDevicePolicy(): Boolean =
+    code == ErrorCode.UNKNOWN_METHOD ||
+        (code == ErrorCode.UNAVAILABLE && (
+            message == "${Methods.SystemPolicyV2.name} is not available while tekit-daemon is APP_READY" ||
+                message == "${Methods.SystemPolicyV2.name} is not available while tekit-daemon is HYDRATING"
+            ))

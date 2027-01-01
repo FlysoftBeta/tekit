@@ -81,6 +81,13 @@ internal fun DeviceScreen(
                 checked = config.allowBluetooth,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(allowBluetooth = checked) } },
             )
+            SwitchItem(
+                title = stringResource(R.string.device_auto_stop_oem_components),
+                summary = stringResource(R.string.device_auto_stop_oem_components_summary),
+                icon = TekitIcons.Stop,
+                checked = config.autoStopOemComponents,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(autoStopOemComponents = checked) } },
+            )
         }
     }
 }

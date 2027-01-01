@@ -3,6 +3,7 @@ package app.tekit.daemon
 import android.app.ActivityManager
 import android.app.IActivityManager
 import android.app.IActivityTaskManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
@@ -33,6 +34,23 @@ import java.lang.reflect.InvocationTargetException
  */
 internal class SystemTasks(private val runtime: DaemonRuntime) {
     val dockSplit = DockSplitScreen(runtime, this)
+
+    /** The top activities of visible stacks, including secondary displays and split panes. */
+    internal fun visibleTopPackages(): Set<String> = call("read visible tasks") {
+        val (managerType, manager) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            IActivityTaskManager::class.java to taskManager()
+        } else {
+            IActivityManager::class.java to activityManager()
+        }
+        val method = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "getAllRootTaskInfos" else "getAllStackInfos"
+        val stacks = managerType.getMethod(method).invoke(manager) as List<*>
+        stacks.filterNotNull().mapNotNullTo(mutableSetOf()) { stack ->
+            val type = stack.javaClass
+            if (!type.getField("visible").getBoolean(stack)) return@mapNotNullTo null
+            val component = type.getField("topActivity").get(stack) as? ComponentName
+            component?.packageName
+        }
+    }
 
     fun recentTasks(max: Int = MAX_TASKS): RecentTasks {
         val slice = call("read the recent tasks") {

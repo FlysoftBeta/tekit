@@ -3,6 +3,7 @@ package app.tekit.daemon.ensure
 import android.os.Build
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.LauncherCleanup
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.DevicePolicy
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,6 +36,7 @@ import kotlinx.coroutines.launch
  * that do need it skip until the App comes back.
  */
 internal class EnsureEngine(private val runtime: DaemonRuntime) {
+    private val launcherCleanup = LauncherCleanup(runtime)
     private val ensurers = vpnEnsurers { runtime.packages } + listOf(
         AccessibilityEnsurer(runtime.settings),
         AssistantEnsurer(runtime.settings),
@@ -75,21 +78,25 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     private fun launchLoop(scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
-        while (isActive) {
-            try {
-                passLock.withLock { runPassLocked() }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (failure: Throwable) {
-                Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
+        coroutineScope {
+            launch { launcherCleanup.run() }
+            while (isActive) {
+                try {
+                    passLock.withLock { runPassLocked() }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: Throwable) {
+                    Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
+                }
+                delay(POLL_MS)
             }
-            delay(POLL_MS)
         }
     }
 
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
-    fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
+    fun apply(policy: DevicePolicy, autoStopOemComponents: Boolean? = null): PermissionSnapshot = passLock.withLock {
         synchronized(guard) { this.policy = policy }
+        if (autoStopOemComponents != null) launcherCleanup.setEnabled(autoStopOemComponents)
         reconcileAndReadSnapshotLocked()
     }
 
@@ -135,6 +142,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         synchronized(guard) {
             check(stopped) { "the ensure engine must be stopped before its policy is cleared" }
             policy = null
+            launcherCleanup.setEnabled(false)
         }
     }
 

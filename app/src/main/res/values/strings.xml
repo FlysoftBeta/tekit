@@ -347,6 +347,8 @@
     <string name="device_documents_ui">系统文件选择器</string>
     <string name="device_bluetooth">蓝牙</string>
     <string name="device_bluetooth_summary">允许使用蓝牙并更改蓝牙设置</string>
+    <string name="device_auto_stop_oem_components">自动清理高占用组件</string>
+    <string name="device_auto_stop_oem_components_summary">一分钟不打开 launcher 自动停止 launcher 与 login</string>
     <string name="device_admin_section">管理</string>
     <string name="device_local_admin">本地管理员</string>
     <string name="device_local_admin_summary">无需联网验证即可登录；登录一次或 5 分钟后恢复正常</string>

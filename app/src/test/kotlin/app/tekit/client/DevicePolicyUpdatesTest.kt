@@ -1,6 +1,7 @@
 package app.tekit.client
 
 import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.DevicePolicyUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -11,12 +12,13 @@ import org.junit.Test
 class DevicePolicyUpdatesTest {
     @Test
     fun aQueuedSendReadsTheLatestSavedPolicyAfterTakingTheLock() = runBlocking {
-        val original = DevicePolicy(false, false, false, false, emptyList())
-        val firstEdit = original.copy(alwaysRunApps = listOf("example.first"))
-        val latestEdit = original.copy(alwaysRunApps = listOf("example.latest"))
+        val policy = DevicePolicy(false, false, false, false, emptyList())
+        val original = DevicePolicyUpdate(policy, autoStopOemComponents = true)
+        val firstEdit = original.copy(policy = policy.copy(alwaysRunApps = listOf("example.first")))
+        val latestEdit = original.copy(autoStopOemComponents = false)
         var saved = original
         val updates = DevicePolicyUpdates { saved }
-        val sent = mutableListOf<DevicePolicy>()
+        val sent = mutableListOf<DevicePolicyUpdate>()
         val releaseWire = CompletableDeferred<Unit>()
         val handshake = launch(start = CoroutineStart.UNDISPATCHED) {
             updates.withLatestPolicy {

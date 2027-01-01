@@ -3,6 +3,7 @@ package app.tekit
 import android.os.IBinder
 import app.tekit.bridge.IDaemonService
 import app.tekit.client.DaemonSession
+import app.tekit.client.canUseLegacyDevicePolicy
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
@@ -13,10 +14,22 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DaemonSessionTest {
+    @Test
+    fun policyFallbackRequiresAnUnsupportedMethodOrLegacyHydrationGate() {
+        val method = Methods.SystemPolicyV2.name
+        assertTrue(RpcException(ErrorCode.UNKNOWN_METHOD, "no method $method").canUseLegacyDevicePolicy())
+        assertTrue(
+            RpcException(ErrorCode.UNAVAILABLE, "$method is not available while tekit-daemon is APP_READY")
+                .canUseLegacyDevicePolicy(),
+        )
+        assertFalse(RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is busy").canUseLegacyDevicePolicy())
+    }
+
     @Test
     fun aReplacedPeerCannotStartNegotiationOnItsReplacement() = runBlocking {
         val first = daemon()

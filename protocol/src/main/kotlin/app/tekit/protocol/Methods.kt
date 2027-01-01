@@ -16,6 +16,7 @@ object Methods {
     val SystemSprdStartup = Method("system.sprdStartup", Unit.serializer(), SprdStartupStatus.serializer())
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
+    val SystemPolicyV2 = Method("system.policyV2", DevicePolicyUpdate.serializer(), Unit.serializer())
 
     /** Read-only lifecycle state; answerable by an attached App in every hydration state. */
     val SystemHydration = Method("system.hydration", Unit.serializer(), HydrationStatus.serializer())

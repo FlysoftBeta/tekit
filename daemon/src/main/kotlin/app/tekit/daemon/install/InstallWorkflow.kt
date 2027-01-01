@@ -7,6 +7,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 
@@ -39,18 +40,17 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
 
     private fun refreshLauncher(installedPackage: String) {
         try {
-            val uid = packages.getPackageUid(LAUNCHER_PACKAGE)
+            val uid = packages.getPackageUid(Endpoints.IFly_LAUNCHER_PACKAGE)
             runtime.providers.killUid(uid, "tekit: installed $installedPackage")
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) {
-                Log.w(TAG, "could not kill $LAUNCHER_PACKAGE after installing $installedPackage", failure)
+                Log.w(TAG, "could not refresh the iFlytek launcher after installing $installedPackage", failure)
             }
         }
     }
 
     private companion object {
         const val TAG = "tekit-daemon-install"
-        const val LAUNCHER_PACKAGE = "com.android.iflylauncher3"
     }
 }
 

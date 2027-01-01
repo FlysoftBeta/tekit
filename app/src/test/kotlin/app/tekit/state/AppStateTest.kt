@@ -1,6 +1,7 @@
 package app.tekit.state
 
 import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.DevicePolicyUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -16,7 +17,8 @@ class AppStateTest {
                 alwaysRunApps = emptyList(),
             )
 
-        assertEquals(expected, AppConfig().toDevicePolicy())
+        val config = AppStateCodec.decode("""{"version":5,"config":{}}""").config
+        assertEquals(DevicePolicyUpdate(expected, autoStopOemComponents = true), config.toDevicePolicyUpdate())
     }
 
     @Test
@@ -36,6 +38,7 @@ class AppStateTest {
                 usbDebugging = true,
                 allowDocumentsUi = true,
                 allowBluetooth = true,
+                autoStopOemComponents = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
                 autoActivation = false,
                 findProcess = true,
@@ -58,6 +61,8 @@ class AppStateTest {
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
-        assertEquals(expected, config.toDevicePolicy())
+        val state = AppState(config = config)
+        val saved = AppStateCodec.decode(AppStateCodec.encode(state))
+        assertEquals(DevicePolicyUpdate(expected, autoStopOemComponents = false), saved.config.toDevicePolicyUpdate())
     }
 }

@@ -23,6 +23,7 @@ class HydrationGateTest {
     @Test
     fun appReadyAcceptsOnlyTheRecoveryHandshake() {
         assertTrue(HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.APP_READY))
+        assertTrue(HydrationGate.allows(Methods.SystemPolicyV2.name, HydrationState.APP_READY))
         assertTrue(HydrationGate.allows(Methods.MdmOwnedWrite.name, HydrationState.APP_READY))
         assertTrue(HydrationGate.allows(Methods.SystemHydrateApps.name, HydrationState.APP_READY))
         assertTrue(HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.APP_READY))
@@ -47,6 +48,7 @@ class HydrationGateTest {
             assertTrue(method, HydrationGate.allows(method, HydrationState.NOT_HYDRATED))
         }
         assertFalse(HydrationGate.allows(Methods.SystemPolicy.name, HydrationState.NOT_HYDRATED))
+        assertFalse(HydrationGate.allows(Methods.SystemPolicyV2.name, HydrationState.NOT_HYDRATED))
         assertFalse(HydrationGate.allows(Methods.SystemHydrateApps.name, HydrationState.NOT_HYDRATED))
         assertFalse(
             HydrationGate.allows(Methods.SystemHydrateComplete.name, HydrationState.NOT_HYDRATED),

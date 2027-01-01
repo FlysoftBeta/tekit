@@ -21,6 +21,9 @@ internal class EnsureHandlers(private val runtime: DaemonRuntime) {
         on(Methods.SystemPolicy) { policy ->
             engine().apply(policy)
         }
+        on(Methods.SystemPolicyV2) { update ->
+            engine().apply(update.policy, update.autoStopOemComponents)
+        }
         on(Methods.SystemPermissions) { engine().snapshot() }
         on(Methods.SystemRepair) { engine().repair() }
         on(Methods.SystemSprdStartup) { readSprdStartup() }

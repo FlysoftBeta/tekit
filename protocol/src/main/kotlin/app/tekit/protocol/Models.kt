@@ -115,6 +115,12 @@ data class DevicePolicy(
     val alwaysRunApps: List<String>,
 )
 
+@Serializable
+data class DevicePolicyUpdate(
+    val policy: DevicePolicy,
+    val autoStopOemComponents: Boolean,
+)
+
 /** The item of the one-shot VPN restore that failed. */
 @Serializable
 enum class VpnRestoreStep {
