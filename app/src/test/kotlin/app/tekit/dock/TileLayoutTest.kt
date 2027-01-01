@@ -30,6 +30,19 @@ class TileLayoutTest {
             }
         }
         assertEquals("the grid has a hole", grid.columns * 2 * grid.rows * 2, cells.size)
+        assertSeparated(grid, TileSize.WIDE)
+    }
+
+    private fun assertSeparated(grid: TileGrid, size: TileSize) {
+        val largeTiles = grid.tiles.filter { it.size == size }
+        for (left in largeTiles) {
+            for (right in largeTiles.filter { it.column == left.column + size.columns }) {
+                assertTrue(
+                    "${left.card.key} and ${right.card.key} share a side",
+                    left.row + size.rows <= right.row || right.row + size.rows <= left.row,
+                )
+            }
+        }
     }
 
     @Test
@@ -103,6 +116,7 @@ class TileLayoutTest {
             val grid = TileLayout.arrangeCompact(board, rows)
             assertEquals(board.cards, grid.tiles.map { it.card })
             assertEquals(rows, grid.rows)
+            assertSeparated(grid, TileSize.TALL)
             val occupied = mutableSetOf<Pair<Int, Int>>()
             for (tile in grid.tiles) {
                 for (column in tile.column until tile.column + tile.size.columns) {
@@ -113,5 +127,31 @@ class TileLayoutTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `compact board keeps tall tiles separated without an empty column`() {
+        val first = card("first", 10.0)
+        val second = card("second", 9.0)
+        val medium = card("medium", 4.0)
+        val other = card("other", 3.0)
+        val icon = card("icon", 0.1)
+
+        val crowded = TileLayout.arrangeCompact(DockBoard(null, listOf(first, second, medium, other, icon)), 2)
+        assertEquals(PlacedTile(second, TileSize.MEDIUM, 2, 0), crowded.tiles[1])
+        assertSeparated(crowded, TileSize.TALL)
+
+        val spaced = TileLayout.arrangeCompact(DockBoard(null, listOf(first, medium, other, second, icon)), 2)
+        assertEquals(listOf(0, 4), spaced.tiles.filter { it.size == TileSize.TALL }.map { it.column })
+    }
+
+    @Test
+    fun `wide tiles have a smaller tile between them and after a wide previous card`() {
+        val cards = listOf(card("first", 10.0), card("second", 9.0), card("m", 4.0), card("n", 3.0), card("o", 2.0))
+        val grid = TileLayout.arrange(cards, 1, hasPrevious = true)
+
+        assertFilled(grid, cards)
+        assertEquals(TileSize.MEDIUM, grid.tiles.first().size)
+        assertEquals(2, grid.tiles.count { it.size == TileSize.WIDE })
     }
 }

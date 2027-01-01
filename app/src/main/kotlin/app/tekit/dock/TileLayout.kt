@@ -23,11 +23,11 @@ internal data class TileGrid(val rows: Int, val columns: Int, val tiles: List<Pl
  * to the wide threshold are widened or narrowed.
  */
 internal object TileLayout {
-    fun arrange(cards: List<DockCard>, rows: Int): TileGrid {
+    fun arrange(cards: List<DockCard>, rows: Int, hasPrevious: Boolean = false): TileGrid {
         if (cards.isEmpty()) return TileGrid(1, 0, emptyList())
-        return pack(pieces(cards), rows)
+        return pack(pieces(cards), rows, hasPrevious)
             // Medium tiles alone always make a rectangle once one or two of them are widened.
-            ?: pack(cards.map { Piece(listOf(it), TileSize.MEDIUM, 0.0) }, rows)
+            ?: pack(cards.map { Piece(listOf(it), TileSize.MEDIUM, 0.0) }, rows, hasPrevious)
             ?: error("${cards.size} medium tiles do not fill $rows rows")
     }
 
@@ -36,27 +36,44 @@ internal object TileLayout {
         require(rows > 0)
         val bySize = rankedSizes(board.others)
         val occupied = mutableSetOf<Pair<Int, Int>>()
+        val tiles = mutableListOf<PlacedTile>()
         var width = 0
         var height = 0
-        val tiles = board.cards.map { card ->
-            val size = when (bySize[card.key]) {
+
+        fun findSpace(size: TileSize): Pair<Int, Int>? {
+            // Labelled tiles start on a full-block boundary. Icons also fit between blocks.
+            val step = if (size == TileSize.SMALL) 1 else 2
+            return (0..(width + 1) step step).firstNotNullOfOrNull { column ->
+                (0..(rows * 2 - size.rows) step step).firstOrNull { row ->
+                    !tiles.hasAdjacentTile(size, column, row) && cells(size, column, row).none(occupied::contains)
+                }?.let { row -> column to row }
+            }
+        }
+
+        for (card in board.cards) {
+            val preferred = when (bySize[card.key]) {
                 TileSize.WIDE -> if (rows > 1) TileSize.TALL else TileSize.MEDIUM
                 TileSize.SMALL -> TileSize.SMALL
                 else -> TileSize.MEDIUM
             }
-            // A labelled tile starts on a full-block boundary. Icons also fit between blocks.
-            val step = if (size == TileSize.SMALL) 1 else 2
-            val (column, row) = (0..(width + 1) step step).firstNotNullOf { column ->
-                (0..(rows * 2 - size.rows) step step).firstOrNull { row ->
-                    cells(size, column, row).none(occupied::contains)
-                }?.let { row -> column to row }
-            }
+            val position = findSpace(preferred)
+            val size = if (position == null) TileSize.MEDIUM else preferred
+            val (column, row) = position ?: checkNotNull(findSpace(size))
             occupied.addAll(cells(size, column, row))
             width = maxOf(width, column + size.columns)
             height = maxOf(height, row + size.rows)
-            PlacedTile(card, size, column, row)
+            tiles += PlacedTile(card, size, column, row)
         }
         return TileGrid(maxOf(1, (height + 1) / 2), (width + 1) / 2, tiles)
+    }
+
+    private fun List<PlacedTile>.hasAdjacentTile(size: TileSize, column: Int, row: Int): Boolean {
+        if (size != TileSize.TALL && size != TileSize.WIDE) return false
+        return any { other ->
+            other.size == size &&
+                (other.column + size.columns == column || column + size.columns == other.column) &&
+                other.row < row + size.rows && row < other.row + size.rows
+        }
     }
 
     private fun cells(size: TileSize, column: Int, row: Int) =
@@ -114,7 +131,7 @@ internal object TileLayout {
     }
 
     /** Null when no two resized pieces make a rectangle. */
-    private fun pack(pieces: List<Piece>, rows: Int): TileGrid? {
+    private fun pack(pieces: List<Piece>, rows: Int, hasPrevious: Boolean): TileGrid? {
         val usedRows = minOf(rows, pieces.size)
         val resizable = pieces.indices
             .filter { pieces[it].size != TileSize.SMALL }
@@ -128,11 +145,11 @@ internal object TileLayout {
         }
         return changes
             .map { change -> pieces.mapIndexed { index, piece -> if (index in change) piece.resized() else piece } }
-            .firstNotNullOfOrNull { place(it, usedRows) }
+            .firstNotNullOfOrNull { place(it, usedRows, hasPrevious) }
     }
 
     /** Fills the grid column by column; in the last column only one-block pieces still fit. */
-    private fun place(pieces: List<Piece>, rows: Int): TileGrid? {
+    private fun place(pieces: List<Piece>, rows: Int, hasPrevious: Boolean): TileGrid? {
         val blocks = pieces.sumOf { it.blocks }
         if (blocks % rows != 0) return null
         val columns = blocks / rows
@@ -142,7 +159,11 @@ internal object TileLayout {
         for (column in 0 until columns) {
             for (row in 0 until rows) {
                 if (column to row in taken) continue
-                val index = remaining.indexOfFirst { column + it.blocks <= columns }
+                val besidePrevious = hasPrevious && rows == 1 && column == 0
+                val index = remaining.indexOfFirst {
+                    column + it.blocks <= columns && !(besidePrevious && it.size == TileSize.WIDE) &&
+                        !tiles.hasAdjacentTile(it.size, column * 2, row * 2)
+                }
                 if (index < 0) return null
                 val piece = remaining.removeAt(index)
                 if (piece.blocks == 2) taken += column + 1 to row

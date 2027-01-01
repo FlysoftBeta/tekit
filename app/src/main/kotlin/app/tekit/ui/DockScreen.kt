@@ -552,7 +552,7 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlo
         }
 
         private fun of(board: DockBoard, rows: Int): DockLayout =
-            DockLayout(board.previous, TileLayout.arrange(board.others, rows))
+            DockLayout(board.previous, TileLayout.arrange(board.others, rows, hasPrevious = board.previous != null))
 
         fun compact(board: DockBoard, width: Dp, maxRows: Int, block: Dp): DockLayout {
             val startRows = minOf(2, maxRows)
@@ -715,19 +715,18 @@ private fun TaskTile(
                 ),
         ) {
             if (form == TileForm.SMALL) {
-                Box(
+                Column(
                     Modifier
                         .fillMaxSize()
+                        .padding(vertical = 2.dp)
                         .semantics { contentDescription = card.title },
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 ) {
-                    AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
-                    RunningDot(
-                        running,
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 4.dp),
-                    )
+                    Box(Modifier.weight(1f, fill = false)) {
+                        AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
+                    }
+                    RunningDot(running)
                 }
             } else {
                 TileImage(card, running, icon?.image, image, compact)
