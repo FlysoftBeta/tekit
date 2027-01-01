@@ -193,7 +193,7 @@ class TileLayoutTest {
     }
 
     @Test
-    fun `icons fill a whole interior gap and put an incomplete pair on the edge`() {
+    fun `labeled cards stack flush and icons sit underneath them`() {
         val tall = card("tall", 10.0)
         val medium = card("medium", 4.0)
         val first = card("first icon", 0.1)
@@ -201,9 +201,52 @@ class TileLayoutTest {
         val complete = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, first, medium, second)), iconRows = 6)
         val incomplete = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, first, medium)), iconRows = 6)
 
-        assertEquals(PlacedTile(first, TileSize.SMALL, 0, 3), complete.tiles[1])
-        assertEquals(PlacedTile(second, TileSize.SMALL, 1, 3), complete.tiles[3])
-        assertEquals(PlacedTile(first, TileSize.SMALL, 2, 0), incomplete.tiles[1])
+        assertEquals(PlacedTile(medium, TileSize.MEDIUM, 0, 3), complete.tiles[2])
+        assertEquals(PlacedTile(first, TileSize.SMALL, 0, 5), complete.tiles[1])
+        assertEquals(PlacedTile(second, TileSize.SMALL, 1, 5), complete.tiles[3])
+        assertEquals(PlacedTile(first, TileSize.SMALL, 0, 5), incomplete.tiles[1])
+    }
+
+    /** The visible size mix from the narrow C8 split picker, in reconstructed recency order. */
+    private fun narrowPickerSample(): DockBoard = DockBoard(
+        card("previous"),
+        listOf(
+            card("icon1", 0.1), card("tall1", 10.0), card("medium1", 4.0),
+            card("medium2", 4.0), card("tall2", 9.0), card("tall3", 8.0),
+            card("medium3", 3.0), card("icon2", 0.1), card("medium4", 3.0),
+            card("icon3", 0.1), card("icon4", 0.1), card("icon5", 0.1),
+        ),
+    )
+
+    @Test
+    fun `narrow split picker fits all thirteen tiles in eight icon rows without inner holes`() {
+        val board = narrowPickerSample()
+        val grid = TileLayout.fitCompact(board, iconColumns = 6, maxIconRows = 11)
+
+        assertEquals(board.cards, grid.tiles.map { it.card })
+        assertEquals(PlacedTile(board.cards.first(), TileSize.MEDIUM, 0, 0), grid.tiles.first())
+        assertEquals(6, grid.usedIconColumns)
+        assertEquals(8, grid.usedIconRows)
+        assertEquals(3, grid.tiles.count { it.size == TileSize.TALL })
+        assertSeparated(grid, TileSize.TALL)
+        for (column in 0 until grid.usedIconColumns) {
+            val occupied = grid.tiles
+                .filter { column in it.column until it.column + it.size.columns }
+                .flatMap { it.row until it.row + it.size.rows }
+                .sorted()
+            assertEquals((0 until occupied.size).toList(), occupied)
+        }
+    }
+
+    @Test
+    fun `scrolling layout keeps labeled recency order when it fits as well`() {
+        val board = narrowPickerSample()
+        val grid = TileLayout.fitCompact(board, iconColumns = 6, maxIconRows = 6)
+        val labeled = grid.tiles.filter { it.size != TileSize.SMALL }
+
+        assertEquals(8, grid.usedIconColumns)
+        assertEquals(6, grid.usedIconRows)
+        assertEquals(labeled, labeled.sortedWith(compareBy(PlacedTile::column, PlacedTile::row)))
     }
 
     @Test

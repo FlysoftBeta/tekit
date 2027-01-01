@@ -1028,9 +1028,10 @@ can use its entire pane. The standalone compact
 Dock limits its height to the greater of 40 percent of the available height or three medium rows
 with the controls, up to the available height. The previous task leads the grid. Thumbnail tiles
 place the app icon above the title and use a gradient with abbreviated last-use labels. All Apps
-and the task controls sit below the grid. Icon tiles fill complete gaps between labeled cards,
-and leftover icons sit on an outer edge. Smaller cards separate neighboring tall tiles in portrait
-and wide tiles in landscape. An upward swipe closes a task.
+and the task controls sit below the grid. Labeled cards stack flush, and icons fill the exposed
+bottom and trailing edges. Columns follow recency when that layout fits as well as denser packing.
+Smaller cards separate neighboring tall tiles in portrait and wide tiles in landscape. An upward
+swipe closes a task.
 
 ### Digital Wellbeing
 
