@@ -1010,6 +1010,7 @@ cached in `files/dock/cache/` and refreshed from the live snapshot or `PackageMa
 is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
+Dock launches `com.iflytek.student.hd` through its homework deep link without query parameters.
 
 On Android 9, the task and app menus offer split screen. Dragging an app icon to either side
 chooses the first pane. A center drop opens a floating window when Status reports that

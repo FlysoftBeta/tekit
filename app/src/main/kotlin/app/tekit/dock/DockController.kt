@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.UserManager
 import android.provider.Settings
@@ -54,6 +55,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private const val TAG = "Dock"
+private const val STUDENT_HOMEWORK_PACKAGE = "com.iflytek.student.hd"
 
 /** What the recent-task area of the dock shows. */
 internal sealed interface DockTasks {
@@ -240,8 +242,9 @@ internal object DockController {
     fun open(card: DockCard, onDone: () -> Unit) {
         if (blocked()) return
         scope.launch {
-            when (val state = card.state) {
-                is DockCardState.Task -> try {
+            val state = card.state
+            if (state is DockCardState.Task && (state.running || card.packageName != STUDENT_HOMEWORK_PACKAGE)) {
+                try {
                     runtime.daemonClient.taskStart(state.taskIds.first())
                 } catch (failure: RpcException) {
                     if (failure.code != ErrorCode.NOT_FOUND) {
@@ -251,7 +254,8 @@ internal object DockController {
                     }
                     app.launchPackage(card.packageName)
                 }
-                DockCardState.Recent -> app.launchPackage(card.packageName)
+            } else {
+                app.launchPackage(card.packageName)
             }
             onDone()
         }
@@ -720,13 +724,15 @@ private fun unregister(application: Application, receiver: BroadcastReceiver) {
 }
 
 /**
- * Opens an app's launcher entry in a new task; tekit's own entry is its console and
- * [BLUETOOTH_SHORTCUT] opens the system Bluetooth settings.
+ * Opens an app in a new task. Dock exposes dedicated entry points for the console, Bluetooth
+ * settings and the student app's homework screen.
  */
 internal fun Context.launchPackage(packageName: String) {
     val intent = when (packageName) {
         this.packageName -> Intent(this, SettingsActivity::class.java)
         BLUETOOTH_SHORTCUT -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        STUDENT_HOMEWORK_PACKAGE -> Intent(Intent.ACTION_VIEW, Uri.parse("com.iflytek.student://homework/homework_desktop_hd"))
+            .setPackage(packageName)
         else -> packageManager.getLaunchIntentForPackage(packageName) ?: return
     }
     try {
