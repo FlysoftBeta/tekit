@@ -1034,6 +1034,10 @@ physical display and forwards each touch stream to the virtual display. Dock hid
 it is open or the screen is locked.
 
 Moves and resizes track screen coordinates and update the live overlay during the gesture.
+Dock reserves the host bounds during a move and translates the live content, frame and shadow
+together. The resting window supplies a touch region for the visible content and caption so taps
+through the surrounding shadow reach the windows below. A non-touchable frame window supplies the
+resting shadow when the host cannot set its touch region.
 Resizing scales the current frame while dragging. On release, Dock resizes the virtual display
 and switches to its new output surface when the first frame arrives. New windows begin with a
 square content area so applications can choose their orientation. After a resize the host fits the

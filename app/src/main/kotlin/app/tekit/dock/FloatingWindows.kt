@@ -36,6 +36,7 @@ import app.tekit.protocol.FloatingAvailability
 import app.tekit.protocol.Methods
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -70,6 +71,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val gesture: Gesture,
         val origin: FloatingBounds,
         val area: FloatingBounds,
+        val scene: FloatingBounds,
         val downOnScreen: Offset,
         val storedBounds: FloatingBounds,
         val zones: FloatingDropZones,
@@ -165,7 +167,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         if (entries.isEmpty() || refresh?.isActive == true) return
         refresh = scope.launch {
             delay(75)
-            if (operations.isLocked || dragging != null || animation != null) return@launch
+            if (operations.isLocked || dragging != null || animation != null || settling?.isActive == true) return@launch
             val host = overlay ?: return@launch
             val area = host.workArea()
             val top = visibleKeyboardTop(area)
@@ -185,7 +187,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             if (entries.values.none { it.live != null }) return@launch
             try {
                 val alive = daemon.call(Methods.DockDisplayTasks, Unit).associateBy { it.taskId }
-                if (operations.isLocked || dragging != null) return@launch
+                if (operations.isLocked || dragging != null || settling?.isActive == true) return@launch
                 for (entry in entries.values.toList()) {
                     if (entry.live == null) continue
                     val task = alive[entry.app.taskId]
@@ -255,7 +257,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
         val host = overlay ?: return
         for (entry in entries.values) {
-            entry.live?.setVisible(visible && (keyboardTop == null || placement(host, entry).exposed))
+            val moving = dragging?.let { it.entry === entry && it.gesture == Gesture.MOVE } == true
+            entry.live?.setVisible(visible && (moving || keyboardTop == null || placement(host, entry).exposed))
             entry.frame?.view?.visibility = visibility
             entry.card?.view?.visibility = visibility
         }
@@ -299,8 +302,9 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         return area.copy(bottom = top.coerceIn(minOf(area.top + host.dp(140), area.bottom), area.bottom))
     }
 
-    private fun placement(host: FloatingOverlay, entry: Entry, bounds: FloatingBounds = entry.bounds): FloatingPlacement =
-        bounds.placeWithKeyboard(host.workArea(), keyboardTop, imeEditor?.takeIf { it.entry === entry }?.bottom,
+    private fun placement(host: FloatingOverlay, entry: Entry, bounds: FloatingBounds = entry.bounds,
+                          area: FloatingBounds = host.workArea()): FloatingPlacement =
+        bounds.placeWithKeyboard(area, keyboardTop, imeEditor?.takeIf { it.entry === entry }?.bottom,
             host.captionHeight(), host.dp(12))
 
     private fun position(host: FloatingOverlay, entry: Entry) =
@@ -318,7 +322,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         updateFrames(host)
     }
 
-    private fun updateFrames(host: FloatingOverlay, resizing: Drag? = null) {
+    private fun updateFrames(host: FloatingOverlay, resizing: Drag? = null, moving: Entry? = null) {
         val area = host.workArea()
         val pad = host.shadowPadding()
         val windows = drawingOrder.map { entry ->
@@ -326,7 +330,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
         for ((index, entry) in drawingOrder.withIndex()) {
             val current = windows[index]
-            if (!current.exposed) {
+            if (!current.exposed || entry === moving || entry.live?.hasIntegratedFrame == true) {
                 removeFrame(host, entry)
                 continue
             }
@@ -516,7 +520,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val zones = FloatingDropZones(area, host.dp(20), minOf(host.dp(220), area.height * 2 / 5),
             host.dp(32).toFloat(), (area.height * 0.19f).coerceIn(host.dp(92).toFloat(), host.dp(142).toFloat()),
             host.dp(86).toFloat())
-        val drag = Drag(entry, kind, origin, area, pointer, entry.bounds, zones)
+        val drag = Drag(entry, kind, origin, area, presentationArea(host), pointer, entry.bounds, zones)
         host.hidePreview()
         dragging = drag
         return true
@@ -556,20 +560,25 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             drag.posted = false
             if (dragging !== drag) return@postOnAnimation
             if (drag.gesture == Gesture.RESIZE) {
-                live.previewResize(previewPlacement(host, drag), presentationArea(host))
+                live.previewResize(previewPlacement(host, drag), drag.scene)
                 updateFrames(host, resizing = drag)
             } else {
-                applyLiveMove(host, drag)
+                updateMoveBounds(drag)
+                previewMovement(host, drag.entry, drag.area, drag.scene)
             }
         }
     }
 
-    private fun applyLiveMove(host: FloatingOverlay, drag: Drag) {
+    private fun updateMoveBounds(drag: Drag) {
         val dx = drag.bounds.left - drag.origin.left
         val dy = drag.bounds.top - drag.origin.top
-        drag.entry.bounds = drag.storedBounds.offsetBy(dx, dy).fitInside(host.workArea())
-        position(host, drag.entry)
-        updateFrames(host)
+        drag.entry.bounds = drag.storedBounds.offsetBy(dx, dy).fitInside(drag.area)
+    }
+
+    private fun previewMovement(host: FloatingOverlay, entry: Entry, area: FloatingBounds, scene: FloatingBounds) {
+        val live = entry.live ?: return
+        live.previewMove(placement(host, entry, area = area), scene)
+        if (drawingOrder.size > 1) updateFrames(host, moving = entry) else removeFrame(host, entry)
     }
 
     private fun paintDrag(drag: Drag) {
@@ -609,14 +618,20 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         dragging = null
         val host = overlay ?: return
         val entry = drag.entry
+        if (operations.isLocked) {
+            restoreDrag(host, drag)
+            host.hidePreview()
+            return
+        }
         perform {
+            var moving = false
             try {
                 val area = host.workArea()
                 if (area != drag.area) {
                     restoreDrag(host, drag)
                     return@perform
                 }
-                if (drag.gesture == Gesture.MOVE) applyLiveMove(host, drag)
+                if (drag.gesture == Gesture.MOVE) updateMoveBounds(drag)
                 val target = if (drag.gesture == Gesture.MOVE) {
                     drag.zones.intention(drag.downOnScreen, drag.pointer, velocity)?.takeIf { it.armed }?.target
                 } else null
@@ -641,8 +656,11 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                     animate(host, drag.bounds, to, entry)
                     layoutCards(host)
                 } else if (drag.gesture == Gesture.MOVE) {
-                    if (drag.bounds != drag.origin && keyboardTop == null) raise(host, entry)
-                    if (keyboardTop == null) settleMove(host, entry, area, velocity)
+                    if (keyboardTop == null) {
+                        val bringForward = drag.bounds != drag.origin
+                        moving = settleMove(host, entry, area, velocity, bringForward)
+                        if (!moving && bringForward) raise(host, entry)
+                    }
                 } else {
                     if (drag.bounds != drag.origin) {
                         entry.bounds = drag.bounds.offsetBy(0, drag.storedBounds.top - drag.origin.top).fitInside(area)
@@ -653,7 +671,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                     updateFrames(host)
                 }
             } finally {
-                if (entries[entry.key] === entry && entry.presentation == Presentation.EXPANDED) {
+                if (!moving && entries[entry.key] === entry && entry.presentation == Presentation.EXPANDED) {
                     position(host, entry)
                     updateFrames(host)
                 }
@@ -662,27 +680,41 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
     }
 
-    private fun settleMove(host: FloatingOverlay, entry: Entry, area: FloatingBounds, velocity: Offset) {
+    private fun settleMove(host: FloatingOverlay, entry: Entry, area: FloatingBounds, velocity: Offset,
+                           bringForward: Boolean): Boolean {
         val from = entry.bounds
         val maxTravel = host.dp(144).toFloat()
         val projected = velocity * FLOATING_PROJECTION_SECONDS
         val to = from.offsetBy(projected.x.coerceIn(-maxTravel, maxTravel).roundToInt(),
             projected.y.coerceIn(-maxTravel, maxTravel).roundToInt()).fitInside(area)
-        if (Offset((to.left - from.left).toFloat(), (to.top - from.top).toFloat()).getDistance() < host.dp(8)) return
+        if (Offset((to.left - from.left).toFloat(), (to.top - from.top).toFloat()).getDistance() < host.dp(8)) return false
+        val union = FloatingBounds(minOf(from.left, to.left), minOf(from.top, to.top),
+            maxOf(from.right, to.right), maxOf(from.bottom, to.bottom)).outset(host.shadowPadding())
+        val scene = FloatingBounds(maxOf(union.left, area.left), maxOf(union.top, area.top),
+            minOf(union.right, area.right), minOf(union.bottom, area.bottom))
         val offset = Animatable(Offset(from.left.toFloat(), from.top.toFloat()), Offset.VectorConverter)
         val startVelocity = Offset(
             (to.left - from.left) / FLOATING_PROJECTION_SECONDS,
             (to.top - from.top) / FLOATING_PROJECTION_SECONDS,
         )
-        settling = scope.launch(AndroidUiDispatcher.Main) {
-            offset.animateTo(Offset(to.left.toFloat(), to.top.toFloat()), spring(dampingRatio = 1f, stiffness = 480f),
-                initialVelocity = startVelocity) {
-                if (host.workArea() != area || entries[entry.key] !== entry) return@animateTo
-                entry.bounds = from.offsetBy(value.x.roundToInt() - from.left, value.y.roundToInt() - from.top).fitInside(area)
-                position(host, entry)
-                updateFrames(host)
+        settling = scope.launch(AndroidUiDispatcher.Main, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                offset.animateTo(Offset(to.left.toFloat(), to.top.toFloat()), spring(dampingRatio = 1f, stiffness = 480f),
+                    initialVelocity = startVelocity) {
+                    if (host.workArea() != area || entries[entry.key] !== entry) return@animateTo
+                    entry.bounds = from.offsetBy(value.x.roundToInt() - from.left, value.y.roundToInt() - from.top).fitInside(area)
+                    previewMovement(host, entry, area, scene)
+                }
+                if (bringForward && entries[entry.key] === entry && host.workArea() == area) raise(host, entry)
+            } finally {
+                if (entries[entry.key] === entry && entry.presentation == Presentation.EXPANDED && dragging?.entry !== entry) {
+                    position(host, entry)
+                    updateFrames(host, moving = dragging?.takeIf { it.gesture == Gesture.MOVE }?.entry)
+                    windowsChanged()
+                }
             }
         }
+        return true
     }
 
     private suspend fun animateDrop(host: FloatingOverlay, drag: Drag, target: FloatingDrop, velocity: Offset): Boolean {
@@ -714,6 +746,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             drag?.let { restoreDrag(host, it) }
             host.hidePreview()
         }
+        windowsChanged()
     }
 
     private fun restoreDrag(host: FloatingOverlay, drag: Drag) {

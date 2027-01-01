@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -166,7 +168,8 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             y = bounds.top
             setTitle(title)
         }
-        val panel = Panel(view, params, owner, tapRegion?.let { PieTapExclusion(view, it) })
+        val touch = if (tapRegion != null) PieTouchableRegion.attach(view, bounds) else null
+        val panel = Panel(view, params, owner, tapRegion?.let { PieTapExclusion(view, it, touch?.localBounds) }, touch)
         try {
             wm.addView(view, params)
             panels += panel
@@ -177,8 +180,10 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         return panel
     }
 
-    fun move(panel: Panel, bounds: FloatingBounds) {
+    fun move(panel: Panel, bounds: FloatingBounds, touchBounds: FloatingBounds = bounds) {
         if (panel !in panels) return
+        panel.touchRegion?.update(touchBounds.left - bounds.left, touchBounds.top - bounds.top,
+            touchBounds.right - bounds.left, touchBounds.bottom - bounds.top)
         panel.params.apply {
             if (x == bounds.left && y == bounds.top && width == bounds.width && height == bounds.height) return
             x = bounds.left
@@ -193,6 +198,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         if (panel == null || !panels.remove(panel)) return
         try {
             panel.tapExclusion?.close()
+            panel.touchRegion?.close()
             wm.removeViewImmediate(panel.view)
         } finally {
             panel.owner.destroy()
@@ -206,7 +212,8 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     }
 
     class Panel internal constructor(val view: ComposeView, val params: WindowManager.LayoutParams,
-                                     val owner: OverlayOwner, val tapExclusion: PieTapExclusion?)
+                                     val owner: OverlayOwner, val tapExclusion: PieTapExclusion?,
+                                     val touchRegion: PieTouchableRegion?)
 
     class OverlayOwner : SavedStateRegistryOwner, LifecycleOwner {
         private val events = LifecycleRegistry(this)
@@ -412,10 +419,7 @@ internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
         }
         clipPath(visible) {
             if (state.shadow) {
-                clipPath(outline, ClipOp.Difference) {
-                    shadowPaint.setShadowLayer(10.dp.toPx(), 0f, 0f, 0x70000000)
-                    drawIntoCanvas { it.nativeCanvas.drawRoundRect(left, top, right, bottom, radius, radius, shadowPaint) }
-                }
+                drawFloatingShadow(Rect(left, top, right, bottom), radius, outline, shadowPaint)
             }
             val stroke = 1.dp.toPx()
             val inset = stroke / 2
@@ -424,6 +428,24 @@ internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
                     Size(bounds.width - stroke, bounds.height - stroke),
                     CornerRadius((radius - inset).coerceAtLeast(0f)), style = Stroke(stroke))
             }
+        }
+    }
+}
+
+internal fun Modifier.floatingShadow(padding: Int): Modifier = drawWithCache {
+    val inset = padding.toFloat()
+    val bounds = Rect(inset, inset, size.width - inset, size.height - inset)
+    val radius = FloatingWindowRadius.toPx()
+    val outline = Path().apply { addRoundRect(RoundRect(bounds, CornerRadius(radius))) }
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    onDrawBehind { drawFloatingShadow(bounds, radius, outline, paint) }
+}
+
+private fun DrawScope.drawFloatingShadow(bounds: Rect, radius: Float, outline: Path, paint: android.graphics.Paint) {
+    clipPath(outline, ClipOp.Difference) {
+        paint.setShadowLayer(10.dp.toPx(), 0f, 0f, 0x70000000)
+        drawIntoCanvas {
+            it.nativeCanvas.drawRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom, radius, radius, paint)
         }
     }
 }

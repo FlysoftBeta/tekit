@@ -8,7 +8,8 @@ import android.view.View
 import android.view.ViewTreeObserver
 
 /** Registers a host panel with Pie's task tap detector, as ActivityView does for embedded tasks. */
-internal class PieTapExclusion(private val view: View, private val publish: (IBinder, IBinder, Rect) -> Boolean) :
+internal class PieTapExclusion(private val view: View, private val publish: (IBinder, IBinder, Rect) -> Boolean,
+                               private val touchBounds: Rect?) :
     ViewTreeObserver.OnPreDrawListener {
     private val position = IntArray(2)
     private val registered = Rect()
@@ -21,7 +22,9 @@ internal class PieTapExclusion(private val view: View, private val publish: (IBi
     override fun onPreDraw(): Boolean {
         if (view.isShown) {
             view.getLocationOnScreen(position)
-            update(position[0], position[1], view.width, view.height)
+            val local = touchBounds
+            if (local == null) update(position[0], position[1], view.width, view.height)
+            else update(position[0] + local.left, position[1] + local.top, local.width(), local.height())
         }
         return true
     }

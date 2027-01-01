@@ -20,6 +20,9 @@ internal fun FloatingBounds.fitInside(area: FloatingBounds): FloatingBounds {
 
 internal fun FloatingBounds.offsetBy(x: Int, y: Int) = FloatingBounds(left + x, top + y, right + x, bottom + y)
 
+internal fun FloatingBounds.outset(padding: Int) =
+    FloatingBounds(left - padding, top - padding, right + padding, bottom + padding)
+
 internal data class FloatingPlacement(val viewport: FloatingBounds, val visibleBottom: Int, val bodyPan: Int) {
     val exposed: Boolean get() = visibleBottom > viewport.top
     val window: FloatingBounds get() = viewport.copy(bottom = visibleBottom.coerceAtLeast(viewport.top + 1))
