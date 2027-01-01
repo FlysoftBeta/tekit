@@ -14,7 +14,10 @@ internal enum class TileSize(val columns: Int, val rows: Int) {
 internal data class PlacedTile(val card: DockCard, val size: TileSize, val column: Int, val row: Int)
 
 /** Tiles in a grid of [rows] by [columns] blocks. */
-internal data class TileGrid(val rows: Int, val columns: Int, val tiles: List<PlacedTile>)
+internal data class TileGrid(val rows: Int, val columns: Int, val tiles: List<PlacedTile>) {
+    val usedIconColumns: Int get() = tiles.maxOfOrNull { it.column + it.size.columns } ?: 0
+    val usedIconRows: Int get() = tiles.maxOfOrNull { it.row + it.size.rows } ?: 0
+}
 
 /**
  * Packs tiles into a full rectangle of blocks. A block holds one medium tile or four small ones, a
@@ -31,9 +34,18 @@ internal object TileLayout {
             ?: error("${cards.size} medium tiles do not fill $rows rows")
     }
 
+    /** Uses the shortest board that fits. An overflowing board uses the full height budget. */
+    fun fitCompact(board: DockBoard, iconColumns: Int, maxIconRows: Int): TileGrid {
+        for (iconRows in TileSize.MEDIUM.rows until maxIconRows) {
+            val layout = arrangeCompact(board, iconRows)
+            if (layout.usedIconColumns <= iconColumns) return layout
+        }
+        return arrangeCompact(board, maxIconRows)
+    }
+
     /** Packs compact tiles from the leading column, keeping the previous task first. */
-    fun arrangeCompact(board: DockBoard, rows: Int): TileGrid {
-        require(rows > 0)
+    fun arrangeCompact(board: DockBoard, iconRows: Int): TileGrid {
+        require(iconRows >= TileSize.MEDIUM.rows)
         val bySize = rankedSizes(board.others)
         val occupied = mutableSetOf<Pair<Int, Int>>()
         val tiles = mutableListOf<PlacedTile>()
@@ -44,7 +56,7 @@ internal object TileLayout {
             // Labelled tiles start on a full-block boundary. Icons also fit between blocks.
             val step = if (size == TileSize.SMALL) 1 else 2
             return (0..(width + 1) step step).firstNotNullOfOrNull { column ->
-                (0..(rows * 2 - size.rows) step step).firstOrNull { row ->
+                (0..(iconRows - size.rows) step step).firstOrNull { row ->
                     !tiles.hasAdjacentTile(size, column, row) && cells(size, column, row).none(occupied::contains)
                 }?.let { row -> column to row }
             }
@@ -52,7 +64,7 @@ internal object TileLayout {
 
         for (card in board.cards) {
             val preferred = when (bySize[card.key]) {
-                TileSize.WIDE -> if (rows > 1) TileSize.TALL else TileSize.MEDIUM
+                TileSize.WIDE -> if (iconRows >= TileSize.TALL.rows) TileSize.TALL else TileSize.MEDIUM
                 TileSize.SMALL -> TileSize.SMALL
                 else -> TileSize.MEDIUM
             }

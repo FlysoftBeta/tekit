@@ -139,11 +139,12 @@ internal fun DockScreen(
     } else null
     var visible by remember { mutableStateOf(secondPanePicker) }
     var leaving by remember { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(secondPanePicker) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val splitDrag = remember { DockSplitDrag() }
     val drag = splitDrag.takeIf { canStartSplit && state.tasks is DockTasks.Ready }
-    val paneState = remember(state, inPane) {
-        if (inPane) state.withSplitApps() else state
+    val splitPane = inPane || secondPanePicker
+    val paneState = remember(state, splitPane) {
+        if (splitPane) state.withSplitApps() else state
     }
     val currentTasks by rememberUpdatedState(state.tasks)
     // The panel slides in at its final size; a slow daemon does not hold it back for long.
@@ -183,7 +184,7 @@ internal fun DockScreen(
         Modifier.fillMaxSize().background(background).clipToBounds().onSizeChanged { splitDrag.size = it },
     ) {
         val floating = !secondPanePicker && maxWidth >= FLOATING_MIN_WIDTH
-        val compact = inPane || maxHeight > maxWidth || !floating
+        val compact = splitPane || maxHeight > maxWidth || !floating
         val area = if (floating) {
             Modifier
                 .windowInsetsPadding(WindowInsets.systemBars)
@@ -198,9 +199,16 @@ internal fun DockScreen(
                 .then(area),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            // A narrow panel pads itself for the navigation bar.
-            val inset = if (floating) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset
+            // Floating panels receive their insets from the outer window. The picker has no handle.
+            val inset = when {
+                floating -> 0.dp
+                secondPanePicker -> WindowInsets.systemBars.asPaddingValues().let {
+                    it.calculateTopPadding() + it.calculateBottomPadding()
+                }
+                else -> WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            }
+            val handle = if (secondPanePicker) 0.dp else HANDLE_HEIGHT
+            val chrome = handle + PANEL_BOTTOM + inset
             val maxRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
                 .toInt().coerceIn(1, MAX_BLOCK_ROWS)
             val panelWidth = when {
@@ -216,14 +224,23 @@ internal fun DockScreen(
             }
             val board = (paneState.tasks as? DockTasks.Ready)?.board
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
-            val compactFraction = if (maxHeight < 400.dp) COLLAPSED_FRACTION else COMPACT_COLLAPSED_FRACTION
-            val compactHeight = maxHeight * compactFraction - chrome - COMPACT_TOOLBAR_HEIGHT - TILE_GAP
+            val compactChrome = chrome + COMPACT_TOOLBAR_HEIGHT + TILE_GAP
+            val usableHeight = (maxHeight - inset).coerceAtLeast(0.dp)
+            val threeMediumRows = compactChrome - inset +
+                COMPACT_BLOCK * COMPACT_CAP_ROWS + TILE_GAP * (COMPACT_CAP_ROWS - 1)
+            val compactLimit = if (secondPanePicker) {
+                maxHeight
+            } else {
+                minOf(maxOf(usableHeight * COMPACT_COLLAPSED_FRACTION, threeMediumRows), usableHeight) + inset
+            }
+            val compactHeight = compactLimit - compactChrome
             val compactBlock = compactHeight.coerceIn(64.dp, COMPACT_BLOCK)
-            val compactRows = ((compactHeight + TILE_GAP) / (compactBlock + TILE_GAP)).toInt().coerceAtLeast(1)
+            val iconStep = (compactBlock + TILE_GAP) / 2
+            val iconRows = ((compactHeight + TILE_GAP) / iconStep).toInt().coerceAtLeast(TileSize.MEDIUM.rows)
             val compactWidth = panelWidth - padding * 2
-            val layout = remember(board, contentWidth, maxRows, compact, compactWidth, compactRows, compactBlock) {
+            val layout = remember(board, contentWidth, maxRows, compact, compactWidth, iconRows, compactBlock) {
                 board?.let {
-                    if (compact) DockLayout.compact(it, compactWidth, compactRows, compactBlock)
+                    if (compact) DockLayout.compact(it, compactWidth, iconRows, compactBlock)
                     else DockLayout.of(it, contentWidth, maxRows)
                 }
             }
@@ -233,7 +250,8 @@ internal fun DockScreen(
                 else -> panelWidth - (contentWidth - layout.width).coerceAtLeast(0.dp)
             }
             val collapsedHeight = if (compact) {
-                minOf(maxHeight * compactFraction, chrome + COMPACT_TOOLBAR_HEIGHT + TILE_GAP + (layout?.height ?: compactBlock))
+                if (layout != null && layout.width > compactWidth) compactLimit
+                else minOf(compactLimit, compactChrome + (layout?.height ?: compactBlock))
             } else {
                 minOf(maxHeight, chrome + (layout?.height ?: BLOCK))
             }
@@ -278,7 +296,7 @@ internal fun DockScreen(
                                     focusControl = focusControl,
                                     onAllApps = { expanded = true },
                                     splitDrag = drag,
-                                    canCloseAll = !inPane,
+                                    canCloseAll = !splitPane,
                                 )
                             } else {
                                 RecentPanel(
@@ -289,7 +307,7 @@ internal fun DockScreen(
                                     focusControl = focusControl,
                                     onAllApps = { expanded = true },
                                     splitDrag = drag,
-                                    canCloseAll = !inPane,
+                                    canCloseAll = !splitPane,
                                 )
                             }
                         }
@@ -537,9 +555,9 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlo
     /** Where the grid of the others starts. */
     val gridStart: Dp get() = if (previous == null) 0.dp else previousWidth + TILE_GAP
 
-    val width: Dp get() = gridStart + span(grid.tiles.maxOfOrNull { it.column + it.size.columns } ?: 0)
+    val width: Dp get() = gridStart + span(grid.usedIconColumns)
     val height: Dp
-        get() = span(if (compact) grid.tiles.maxOfOrNull { it.row + it.size.rows } ?: 2 else grid.rows * 2)
+        get() = span(if (compact) grid.usedIconRows.coerceAtLeast(TileSize.MEDIUM.rows) else grid.rows * 2)
 
     companion object {
         /** The fewest rows whose tiles fit [width]; past [maxRows] the tiles scroll. */
@@ -555,19 +573,10 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlo
         private fun of(board: DockBoard, rows: Int): DockLayout =
             DockLayout(board.previous, TileLayout.arrange(board.others, rows, hasPrevious = board.previous != null))
 
-        fun compact(board: DockBoard, width: Dp, maxRows: Int, block: Dp): DockLayout {
-            val startRows = minOf(2, maxRows)
-            var layout = DockLayout(null, TileLayout.arrangeCompact(board, startRows), block)
-            if (startRows == 2 && layout.grid.tiles.none { it.size == TileSize.TALL }) {
-                val singleRow = DockLayout(null, TileLayout.arrangeCompact(board, 1), block)
-                if (singleRow.width <= width) return singleRow
-            }
-            for (rows in startRows + 1..maxRows) {
-                if (layout.width <= width) break
-                val candidate = DockLayout(null, TileLayout.arrangeCompact(board, rows), block)
-                if (candidate.width < layout.width) layout = candidate
-            }
-            return layout
+        fun compact(board: DockBoard, width: Dp, maxIconRows: Int, block: Dp): DockLayout {
+            val iconStep = (block + TILE_GAP) / 2
+            val iconColumns = ((width + TILE_GAP) / iconStep).toInt()
+            return DockLayout(null, TileLayout.fitCompact(board, iconColumns, maxIconRows), block)
         }
     }
 }
@@ -716,18 +725,22 @@ private fun TaskTile(
                 ),
         ) {
             if (form == TileForm.SMALL) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxSize()
-                        .padding(vertical = 2.dp)
                         .semantics { contentDescription = card.title },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.weight(1f, fill = false)) {
-                        AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
+                    AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp)
+                            .background(container, CircleShape)
+                            .padding(1.dp),
+                    ) {
+                        RunningDot(running)
                     }
-                    RunningDot(running)
                 }
             } else {
                 TileImage(card, running, icon?.image, image, showPlaceholder = !compact)
@@ -983,7 +996,8 @@ private val PANEL_BOTTOM = 16.dp
 
 /** The most of the height the collapsed dock takes. */
 private const val COLLAPSED_FRACTION = 0.85f
-private const val COMPACT_COLLAPSED_FRACTION = 0.62f
+private const val COMPACT_COLLAPSED_FRACTION = 0.40f
+private const val COMPACT_CAP_ROWS = 3
 
 /** The width of the previous task's tall tile beside two and three rows. */
 private val TALL_WIDTHS = mapOf(2 to 160.dp, 3 to 208.dp)

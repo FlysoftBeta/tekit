@@ -102,26 +102,26 @@ class TileLayoutTest {
         val icon = card("icon", 0.1)
         val board = DockBoard(previous, listOf(top, middle, icon))
 
-        val tiles = TileLayout.arrangeCompact(board, 2).tiles
+        val tiles = TileLayout.arrangeCompact(board, iconRows = 4).tiles
         assertEquals(PlacedTile(previous, TileSize.MEDIUM, 0, 0), tiles.first())
         assertEquals(listOf(TileSize.MEDIUM, TileSize.TALL, TileSize.MEDIUM, TileSize.SMALL), tiles.map { it.size })
-        assertEquals(TileSize.MEDIUM, TileLayout.arrangeCompact(board, 1).tiles[1].size)
+        assertEquals(TileSize.MEDIUM, TileLayout.arrangeCompact(board, iconRows = 2).tiles[1].size)
     }
 
     @Test
     fun `compact board fits mixed tile sizes without overlaps across five rows`() {
         val scores = listOf(10.0, 8.0, 1.0, 0.5, 7.0, 0.2, 6.0, 4.0, 0.0, 3.0, 2.0, 0.4)
         val board = DockBoard(card("previous"), scores.mapIndexed { index, score -> card("c$index", score) })
-        for (rows in 1..5) {
-            val grid = TileLayout.arrangeCompact(board, rows)
+        for (iconRows in 2..10) {
+            val grid = TileLayout.arrangeCompact(board, iconRows)
             assertEquals(board.cards, grid.tiles.map { it.card })
-            assertEquals(rows, grid.rows)
+            assertTrue(grid.rows <= (iconRows + 1) / 2)
             assertSeparated(grid, TileSize.TALL)
             val occupied = mutableSetOf<Pair<Int, Int>>()
             for (tile in grid.tiles) {
                 for (column in tile.column until tile.column + tile.size.columns) {
                     for (row in tile.row until tile.row + tile.size.rows) {
-                        assertTrue(column < grid.columns * 2 && row < rows * 2)
+                        assertTrue(column < grid.columns * 2 && row < iconRows)
                         assertTrue("overlap at $column,$row", occupied.add(column to row))
                     }
                 }
@@ -137,11 +137,11 @@ class TileLayoutTest {
         val other = card("other", 3.0)
         val icon = card("icon", 0.1)
 
-        val crowded = TileLayout.arrangeCompact(DockBoard(null, listOf(first, second, medium, other, icon)), 2)
+        val crowded = TileLayout.arrangeCompact(DockBoard(null, listOf(first, second, medium, other, icon)), iconRows = 4)
         assertEquals(PlacedTile(second, TileSize.MEDIUM, 2, 0), crowded.tiles[1])
         assertSeparated(crowded, TileSize.TALL)
 
-        val spaced = TileLayout.arrangeCompact(DockBoard(null, listOf(first, medium, other, second, icon)), 2)
+        val spaced = TileLayout.arrangeCompact(DockBoard(null, listOf(first, medium, other, second, icon)), iconRows = 4)
         assertEquals(listOf(0, 4), spaced.tiles.filter { it.size == TileSize.TALL }.map { it.column })
     }
 
@@ -149,10 +149,35 @@ class TileLayoutTest {
     fun `a tall tile leaves the fourth icon row available`() {
         val tall = card("tall", 10.0)
         val icon = card("icon", 0.1)
-        val grid = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, icon)), rows = 2)
+        val board = DockBoard(null, listOf(tall, icon))
+        val grid = TileLayout.arrangeCompact(board, iconRows = 4)
 
         assertEquals(3 * TileSize.SMALL.rows, TileSize.TALL.rows)
         assertEquals(listOf(PlacedTile(tall, TileSize.TALL, 0, 0), PlacedTile(icon, TileSize.SMALL, 0, 3)), grid.tiles)
+        assertEquals(
+            listOf(PlacedTile(tall, TileSize.TALL, 0, 0), PlacedTile(icon, TileSize.SMALL, 2, 0)),
+            TileLayout.arrangeCompact(board, iconRows = 3).tiles,
+        )
+    }
+
+    @Test
+    fun `compact board stops at the first height that fits the viewport`() {
+        val board = DockBoard(card("previous"), (1..5).map { card("c$it") })
+        val oneRow = TileLayout.fitCompact(board, iconColumns = 12, maxIconRows = 6)
+        val twoRows = TileLayout.fitCompact(board, iconColumns = 6, maxIconRows = 6)
+
+        assertEquals(2, oneRow.usedIconRows)
+        assertEquals(4, twoRows.usedIconRows)
+        assertEquals(6, twoRows.usedIconColumns)
+    }
+
+    @Test
+    fun `compact board uses the height limit when it must scroll`() {
+        val board = DockBoard(card("previous"), (1..5).map { card("c$it") })
+        val overflow = TileLayout.fitCompact(board, iconColumns = 4, maxIconRows = 4)
+
+        assertEquals(TileLayout.arrangeCompact(board, iconRows = 4), overflow)
+        assertTrue(overflow.usedIconColumns > 4)
     }
 
     @Test

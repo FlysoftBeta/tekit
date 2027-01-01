@@ -1013,18 +1013,22 @@ Bluetooth settings; it can be searched and pinned like an app and leaves no use 
 
 On Android 9, the task and app menus offer split screen. A long-press drag onto an edge chooses
 which pane receives the app. The daemon places the first app in the primary split and opens an
-edge-to-edge `SplitDockActivity` as the app picker in the other pane. The picker reuses Dock's app
-list, recents and Focus prompt. It closes when the selected app takes its pane. Back from the picker
+edge-to-edge `SplitDockActivity` as the app picker in the other pane. The picker opens on Dock's
+recents and also provides All Apps and the Focus prompt. It closes when the selected app takes
+its pane. Back from the picker
 can return the primary app to full screen. The Android task manager owns the divider and pane
 sizes. During an active split, the Action Key uses the focused stack when opening Dock, and the
 assistant entry uses the last focused app window's position from the accessibility service.
 
 In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
 medium, and tall tiles. Tall tiles span three icon rows, and available height determines how many
-rows fit. The previous task leads the grid. Thumbnail tiles place the app icon above the title
-and use a gradient with abbreviated last-use labels. All Apps and the task controls sit below
-the grid. Smaller cards separate neighboring tall tiles in portrait and wide tiles in landscape.
-An upward swipe closes a task.
+rows fit. Dock starts with a medium row and adds icon rows until the board fits its width or
+reaches the height limit. The edge-to-edge picker can use its entire pane. The standalone compact
+Dock limits its height to the greater of 40 percent of the available height or three medium rows
+with the controls, up to the available height. The previous task leads the grid. Thumbnail tiles
+place the app icon above the title and use a gradient with abbreviated last-use labels. All Apps
+and the task controls sit below the grid. Smaller cards separate neighboring tall tiles in portrait
+and wide tiles in landscape. An upward swipe closes a task.
 
 ### Digital Wellbeing
 
