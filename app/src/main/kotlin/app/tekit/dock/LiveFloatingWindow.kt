@@ -16,15 +16,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,9 +55,10 @@ internal class LiveFloatingWindow(
 ) {
     private data class Output(val surface: Surface, val width: Int, val height: Int, val dpi: Int)
 
-    private class Mount(var width: Int, var height: Int, val onTouchFinished: () -> Unit) {
+    private class Mount(var width: Int, var height: Int, val onTouchStarted: (Int) -> Unit, val onTouchFinished: () -> Unit) {
         val ready = CompletableDeferred<Output>()
         var viewport by mutableStateOf(IntSize.Zero)
+        var bodyPan by mutableStateOf(0)
         var panel: FloatingOverlay.Panel? = null
         var content: FrameLayout? = null
         var visible: DisplayTexture? = null
@@ -66,6 +71,11 @@ internal class LiveFloatingWindow(
         fun sizeBuffer(texture: SurfaceTexture) = texture.setDefaultBufferSize(bufferWidth, bufferHeight)
     }
 
+    private class TouchStream(val texture: DisplayTexture, val target: Output,
+                              val screenX: Float, val screenY: Float, val scaleX: Float, val scaleY: Float) {
+        var lastEvent: MotionEvent? = null
+    }
+
     private val owner = Binder()
     private val transport = Mutex()
     private var mount: Mount? = null
@@ -74,36 +84,45 @@ internal class LiveFloatingWindow(
     private var update: Job? = null
     private var taskId: Int? = null
     private var closing = false
+    private var touch: TouchStream? = null
     val view: View? get() = mount?.panel?.view
 
     fun mount(
-        bounds: FloatingBounds,
+        placement: FloatingPlacement,
         taskBounds: FloatingBounds,
         label: String,
         move: FloatingDrag,
         resize: FloatingDrag,
         actions: FloatingActions,
+        onTouchStarted: (Int) -> Unit,
         onTouchFinished: () -> Unit,
     ) {
         if (mount != null) {
-            move(bounds, taskBounds)
+            move(placement, taskBounds)
             return
         }
-        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight(), onTouchFinished)
-        newMount.viewport = IntSize(bounds.width, bounds.height)
+        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight(), onTouchStarted, onTouchFinished)
+        newMount.viewport = IntSize(placement.viewport.width, placement.viewport.height)
+        newMount.bodyPan = placement.bodyPan
         mount = newMount
         try {
-            newMount.panel = overlay.add(bounds, "Tekit floating application") {
-                Box(Modifier.fillMaxSize()) {
+            newMount.panel = overlay.add(placement.window, "Tekit floating application", tapRegion = { session, window, region ->
+                taskId != null && daemon.updateFloatingTapRegion(owner, session, window,
+                    region.left, region.top, region.width(), region.height())
+            }) {
+                Box(Modifier.fillMaxSize().clipToBounds()) {
                     val density = LocalDensity.current
                     val viewport = newMount.viewport
                     val caption = with(density) { overlay.captionHeight().toDp() }
-                    val size = with(density) { Modifier.size(viewport.width.toDp(), viewport.height.toDp()) }
+                    val size = with(density) {
+                        Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
+                            .size(viewport.width.toDp(), viewport.height.toDp())
+                    }
                     Column(size.clip(FloatingWindowShape)) {
                         Box(Modifier.fillMaxWidth().height(caption)) { FloatingCaption(label, move, actions) }
-                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                             AndroidView(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().offset { IntOffset(0, -newMount.bodyPan) },
                                 factory = { context ->
                                     FrameLayout(context).also { content ->
                                         newMount.content = content
@@ -144,14 +163,20 @@ internal class LiveFloatingWindow(
     }
 
     fun setVisible(visible: Boolean) {
-        mount?.panel?.view?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        val panel = mount?.panel ?: return
+        if (!visible && panel.view.visibility == View.VISIBLE) {
+            endTouch(cancel = true)
+            panel.tapExclusion?.clear()
+        }
+        panel.view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
 
-    fun move(bounds: FloatingBounds, taskBounds: FloatingBounds) {
+    fun move(placement: FloatingPlacement, taskBounds: FloatingBounds) {
         val current = mount ?: return
         val panel = current.panel ?: return
-        current.viewport = IntSize(bounds.width, bounds.height)
-        overlay.move(panel, bounds)
+        current.viewport = IntSize(placement.viewport.width, placement.viewport.height)
+        current.bodyPan = placement.bodyPan
+        overlay.move(panel, placement.window)
         val height = taskBounds.height - overlay.captionHeight()
         if (current.width != taskBounds.width || current.height != height) {
             current.width = taskBounds.width
@@ -160,16 +185,18 @@ internal class LiveFloatingWindow(
         }
     }
 
-    fun previewResize(bounds: FloatingBounds, space: FloatingBounds) {
+    fun previewResize(placement: FloatingPlacement, space: FloatingBounds) {
         val current = mount ?: return
         val panel = current.panel ?: return
-        current.viewport = IntSize(bounds.width, bounds.height)
+        current.viewport = IntSize(placement.viewport.width, placement.viewport.height)
+        current.bodyPan = placement.bodyPan
         // Reserve room for the gesture while the TextureView scales within the same host window.
-        overlay.move(panel, bounds.copy(right = space.right, bottom = space.bottom))
+        overlay.move(panel, placement.window.copy(right = space.right, bottom = space.bottom))
     }
 
     private fun prepareTexture(current: Mount, content: FrameLayout) {
         if (current.width <= 0 || current.height <= 0) return
+        endTouch(cancel = true)
         val next = DisplayTexture(content.context, current.width, current.height)
         val superseded = current.pending
         current.pending = next
@@ -191,6 +218,7 @@ internal class LiveFloatingWindow(
             }
 
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                if (touch?.texture === next) endTouch(cancel = true)
                 val surface = next.producer
                 if (mount === current && current.pending == null && output?.surface === surface) {
                     output = null
@@ -212,39 +240,72 @@ internal class LiveFloatingWindow(
                 }
             }
         }
-        next.setOnTouchListener { view, event ->
-            val target = attached
-            if (!closing && taskId != null && current.visible === next && target != null &&
-                target.surface === next.producer && output == target) {
-                forwardTouch(view, event, target)
-                if (event.actionMasked == MotionEvent.ACTION_UP) current.onTouchFinished()
-            }
+        next.setOnTouchListener { _, event ->
+            handleTouch(current, next, event)
             true
         }
         // Pie sizes the compositor's output from a new buffer queue. Keep the last frame in front until it draws.
         content.addView(next, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
-    private fun forwardTouch(view: View, event: MotionEvent, target: Output) {
-        if (view.width == target.width && view.height == target.height) {
-            daemon.forwardLiveFloatTouch(owner, event)
-            return
+    private fun handleTouch(current: Mount, view: DisplayTexture, event: MotionEvent) {
+        val action = event.actionMasked
+        val screenX = event.rawX - event.x
+        val screenY = event.rawY - event.y
+        if (action == MotionEvent.ACTION_DOWN) {
+            endTouch(cancel = true)
+            val target = attached ?: return
+            if (closing || taskId == null || current.visible !== view || target.surface !== view.producer ||
+                output != target || view.width <= 0 || view.height <= 0) return
+            val scaleX = target.width.toFloat() / view.width
+            val scaleY = target.height.toFloat() / view.height
+            touch = TouchStream(view, target, screenX, screenY, scaleX, scaleY)
+            current.onTouchStarted((event.y * scaleY).toInt())
         }
-        if (view.width <= 0 || view.height <= 0) return
-        val scaled = MotionEvent.obtain(event)
+        val active = touch ?: return
+        if (active.texture !== view || active.target != attached || mount !== current) return
+        val dx = screenX - active.screenX
+        val dy = screenY - active.screenY
+        val transformed = if (dx == 0f && dy == 0f && active.scaleX == 1f && active.scaleY == 1f) null
+        else MotionEvent.obtain(event)
         try {
-            val matrix = Matrix().apply {
-                setScale(target.width.toFloat() / view.width, target.height.toFloat() / view.height)
+            transformed?.apply {
+                offsetLocation(dx, dy)
+                if (active.scaleX != 1f || active.scaleY != 1f) {
+                    transform(Matrix().apply { setScale(active.scaleX, active.scaleY) })
+                }
             }
-            scaled.transform(matrix)
-            daemon.forwardLiveFloatTouch(owner, scaled)
+            val forwarded = transformed ?: event
+            daemon.forwardLiveFloatTouch(owner, forwarded)
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                endTouch(cancel = false)
+                if (action == MotionEvent.ACTION_UP) current.onTouchFinished()
+            } else {
+                active.lastEvent?.recycle()
+                active.lastEvent = MotionEvent.obtainNoHistory(forwarded)
+            }
         } finally {
-            scaled.recycle()
+            transformed?.recycle()
+        }
+    }
+
+    private fun endTouch(cancel: Boolean) {
+        val active = touch ?: return
+        touch = null
+        val last = active.lastEvent ?: return
+        try {
+            if (cancel && taskId != null && attached == active.target) {
+                last.action = MotionEvent.ACTION_CANCEL
+                daemon.forwardLiveFloatTouch(owner, last)
+            }
+        } finally {
+            last.recycle()
         }
     }
 
     fun unmount() {
         val current = mount ?: return
+        endTouch(cancel = true)
         mount = null
         output = null
         overlay.remove(current.panel)
@@ -254,6 +315,7 @@ internal class LiveFloatingWindow(
     suspend fun close(dismiss: Boolean = false) {
         transport.withLock {
             if (taskId == null) return@withLock
+            endTouch(cancel = true)
             closing = true
             try {
                 if (dismiss) daemon.dismissFloatingDisplay(owner) else daemon.closeLiveFloat(owner)

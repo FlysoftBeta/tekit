@@ -185,6 +185,18 @@ class DaemonClient(
         }
     }
 
+    fun updateFloatingTapRegion(owner: IBinder, session: IBinder, window: IBinder,
+                                left: Int, top: Int, width: Int, height: Int): Boolean {
+        val service = daemon() ?: return false
+        return try {
+            service.updateFloatingTapRegion(owner, session, window, left, top, width, height)
+            true
+        } catch (failure: RemoteException) {
+            Log.w(TAG, "Could not update the floating task's touch region", failure)
+            false
+        }
+    }
+
     suspend fun dockFollowFocus(position: app.tekit.protocol.DockPanePosition): Boolean =
         call(Methods.DockFollowFocus, position)
 

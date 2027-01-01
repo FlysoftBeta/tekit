@@ -4,6 +4,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.IBinder
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
@@ -30,6 +31,12 @@ internal class LiveFloatingDisplay private constructor(
         if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) forwardEvent.invoke(input, event)
     }
 
+    fun updateTapRegion(session: IBinder, window: IBinder, left: Int, top: Int, width: Int, height: Int) {
+        val (sessionFromBinder, windowFromBinder, update) = tapRegionMethods
+        update.invoke(sessionFromBinder.invoke(null, session), windowFromBinder.invoke(null, window),
+            0, left, top, width, height)
+    }
+
     fun configure(surface: Surface?, width: Int, height: Int, densityDpi: Int) {
         if (surface != null && (this.width != width || this.height != height || this.densityDpi != densityDpi)) {
             display.resize(width, height, densityDpi)
@@ -54,6 +61,16 @@ internal class LiveFloatingDisplay private constructor(
     }
 
     companion object {
+        private val tapRegionMethods by lazy {
+            val session = Class.forName("android.view.IWindowSession")
+            val window = Class.forName("android.view.IWindow")
+            Triple(
+                Class.forName("${session.name}\$Stub").getMethod("asInterface", IBinder::class.java),
+                Class.forName("${window.name}\$Stub").getMethod("asInterface", IBinder::class.java),
+                session.getMethod("updateTapExcludeRegion", window, *Array(5) { Int::class.javaPrimitiveType }),
+            )
+        }
+
         fun create(manager: DisplayManager, target: Surface, size: LiveFloatOpen): LiveFloatingDisplay {
             val callbacks = HandlerThread("tekit-live-display").apply { start() }
             val stopped = CountDownLatch(1)

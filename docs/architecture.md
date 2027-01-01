@@ -1025,9 +1025,11 @@ When Status reports that floating windows are ready, the task and app menus offe
 launch. Each window hosts a task on its own daemon-owned virtual display. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
 that display's input forwarder. The texture, caption, and frame share a rounded outline.
-Dock fits the overlay above the on-screen keyboard while preserving the task's virtual display
-size and maps touch to the task's coordinates. Dock hides overlays while it is open or the screen
-is locked.
+On Android 9, the physical keyboard overlaps the floating window. Dock clips the covered part of
+the host window and pans the content to keep an obscured editor visible. The task keeps its virtual
+display size and density. Dock registers the visible host rectangle as a tap exclusion for the
+physical display and forwards each touch stream to the virtual display. Dock hides overlays while
+it is open or the screen is locked.
 
 Moves and resizes track screen coordinates and update the live overlay during the gesture.
 Resizing scales the current frame while dragging. On release, Dock resizes the virtual display

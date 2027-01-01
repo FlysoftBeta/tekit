@@ -73,7 +73,8 @@ internal class FocusObserver(private val host: AccessibilityService) {
                 if (!observeFocus) leaveForeground()
                 host.serviceInfo = host.serviceInfo.apply {
                     eventTypes = if (observeFocus || observeDock) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
-                    if (observeDock) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                    if (observeDock) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED or
+                        AccessibilityEvent.TYPE_VIEW_FOCUSED
                 }
             }
         }

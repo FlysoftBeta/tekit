@@ -2,6 +2,7 @@ package app.tekit.dock
 
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
@@ -145,7 +146,9 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = null
     }
 
-    fun add(bounds: FloatingBounds, title: String, touchable: Boolean = true, content: @Composable () -> Unit): Panel {
+    fun add(bounds: FloatingBounds, title: String, touchable: Boolean = true,
+            tapRegion: ((IBinder, IBinder, android.graphics.Rect) -> Boolean)? = null,
+            content: @Composable () -> Unit): Panel {
         val owner = OverlayOwner()
         val view = ComposeView(service).apply {
             setViewTreeLifecycleOwner(owner)
@@ -165,7 +168,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             y = bounds.top
             setTitle(title)
         }
-        val panel = Panel(view, params, owner)
+        val panel = Panel(view, params, owner, tapRegion?.let { PieTapExclusion(view, it) })
         try {
             wm.addView(view, params)
             panels += panel
@@ -191,6 +194,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     fun remove(panel: Panel?) {
         if (panel == null || !panels.remove(panel)) return
         try {
+            panel.tapExclusion?.close()
             wm.removeViewImmediate(panel.view)
         } finally {
             panel.owner.destroy()
@@ -203,7 +207,8 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = null
     }
 
-    class Panel internal constructor(val view: ComposeView, val params: WindowManager.LayoutParams, val owner: OverlayOwner)
+    class Panel internal constructor(val view: ComposeView, val params: WindowManager.LayoutParams,
+                                     val owner: OverlayOwner, val tapExclusion: PieTapExclusion?)
 
     class OverlayOwner : SavedStateRegistryOwner, LifecycleOwner {
         private val events = LifecycleRegistry(this)

@@ -75,6 +75,20 @@ class FloatingGeometryTest {
     }
 
     @Test
+    fun keyboardClipsTheOverlayAtOneToOneScaleAndPansAnOccludedEditor() {
+        val bounds = FloatingBounds(400, 190, 1_200, 1_040)
+        val passive = bounds.placeWithKeyboard(display, 640, null, 72, 20)
+        assertEquals(bounds, passive.viewport)
+        assertEquals(bounds.copy(bottom = 640), passive.window)
+        assertEquals(0, passive.bodyPan)
+
+        val editing = bounds.placeWithKeyboard(display, 640, 540, 72, 20)
+        assertEquals(passive.window, editing.window)
+        assertEquals(182, editing.bodyPan)
+        assertEquals(bounds, bounds.placeWithKeyboard(display, null, 540, 72, 20).window)
+    }
+
+    @Test
     fun stalePortraitSnapshotDoesNotFitALandscapeTask() {
         assertFalse(snapshotMatchesTask(746, 1113, 1113, 674))
         assertTrue(snapshotMatchesTask(557, 337, 1113, 674))

@@ -140,6 +140,12 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         liveFloats[owner]?.display?.forward(event)
     }
 
+    fun updateFloatingTapRegion(owner: IBinder, session: IBinder, window: IBinder,
+                                left: Int, top: Int, width: Int, height: Int) {
+        if (width < 0 || height < 0) return
+        liveFloats[owner]?.display?.updateTapRegion(session, window, left, top, width, height)
+    }
+
     fun floatingAvailability(): FloatingAvailability? = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
         runCatching { ResizableActivitiesSettings.availability(runtime.settings::global) }.getOrNull()
     } else {

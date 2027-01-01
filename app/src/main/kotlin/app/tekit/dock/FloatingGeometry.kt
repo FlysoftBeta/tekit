@@ -18,6 +18,23 @@ internal fun FloatingBounds.fitInside(area: FloatingBounds): FloatingBounds {
 
 internal fun FloatingBounds.offsetBy(x: Int, y: Int) = FloatingBounds(left + x, top + y, right + x, bottom + y)
 
+internal data class FloatingPlacement(val viewport: FloatingBounds, val visibleBottom: Int, val bodyPan: Int) {
+    val exposed: Boolean get() = visibleBottom > viewport.top
+    val window: FloatingBounds get() = viewport.copy(bottom = visibleBottom.coerceAtLeast(viewport.top + 1))
+}
+
+internal fun FloatingBounds.placeWithKeyboard(
+    area: FloatingBounds, keyboardTop: Int?, editorBottom: Int?, caption: Int, margin: Int,
+): FloatingPlacement {
+    if (keyboardTop == null || bottom <= keyboardTop) return FloatingPlacement(this, bottom, 0)
+    val overlap = editorBottom?.let { (top + caption + it + margin - keyboardTop).coerceAtLeast(0) } ?: 0
+    val revealBody = (top + caption + margin - keyboardTop).coerceAtLeast(0)
+    val shift = minOf(overlap, revealBody, (top - area.top).coerceAtLeast(0))
+    val viewport = offsetBy(0, -shift)
+    val pan = minOf(overlap - shift, (viewport.bottom - keyboardTop).coerceAtLeast(0))
+    return FloatingPlacement(viewport, minOf(viewport.bottom, keyboardTop), pan)
+}
+
 internal fun FloatingBounds.resizeInside(
     area: FloatingBounds,
     dx: Int,

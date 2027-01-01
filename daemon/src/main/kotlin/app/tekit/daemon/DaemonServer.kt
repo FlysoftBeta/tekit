@@ -189,6 +189,19 @@ internal class DaemonServer(
         }
     }
 
+    override fun updateFloatingTapRegion(owner: IBinder?, windowSession: IBinder?, window: IBinder?,
+                                         left: Int, top: Int, width: Int, height: Int) {
+        if (owner == null || windowSession == null || window == null || aidlAccessFailure("floating focus") != null) return
+        val identity = Binder.clearCallingIdentity()
+        try {
+            tasks.dockSplit.updateFloatingTapRegion(owner, windowSession, window, left, top, width, height)
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not update the floating task's touch region", failure)
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
+
     private fun <R> liveFloatCall(method: Method<*, R>, callback: IDaemonCallback?, operation: () -> R): Job? {
         if (callback == null) return null
         aidlAccessFailure(method.name)?.let {

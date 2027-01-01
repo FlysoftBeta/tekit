@@ -120,12 +120,15 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P &&
-            (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-        ) {
-            rememberDockPane(event)
-            (application as TekitApplication).runtime.floatingWindows.windowsChanged()
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            val floating = (application as TekitApplication).runtime.floatingWindows
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    rememberDockPane(event)
+                    floating.windowsChanged()
+                }
+                AccessibilityEvent.TYPE_VIEW_FOCUSED -> floating.editorFocused(event)
+            }
         }
         focus.onEvent(event)
     }
