@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,6 +75,9 @@ import app.tekit.ui.TekitIcons
 import app.tekit.ui.TekitTheme
 import kotlin.math.roundToInt
 
+private val FloatingWindowRadius = 14.dp
+internal val FloatingWindowShape = RoundedCornerShape(FloatingWindowRadius)
+
 /** Separate windows keep the drag preview out of the application's crop and input region. */
 internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     private val wm = service.getSystemService(WindowManager::class.java)
@@ -91,6 +93,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         val target: FloatingDrop? = null,
         val targetBounds: FloatingBounds? = null,
         val caption: PreviewCaption? = null,
+        val showWindow: Boolean = true,
     )
 
     data class PreviewCaption(val label: String, val height: Int)
@@ -159,6 +162,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         val params = WindowManager.LayoutParams(
             bounds.width, bounds.height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -387,6 +391,10 @@ internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
         val top = bounds.top.toFloat()
         val right = bounds.right.toFloat()
         val bottom = bounds.bottom.toFloat()
+        val radius = FloatingWindowRadius.toPx()
+        val outline = Path().apply {
+            addRoundRect(RoundRect(Rect(left, top, right, bottom), CornerRadius(radius)))
+        }
         val visible = Path().apply {
             state.visible.forEach { rect ->
                 addRect(Rect((rect.left + x).toFloat(), (rect.top + y).toFloat(),
@@ -395,16 +403,17 @@ internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
         }
         clipPath(visible) {
             if (state.shadow) {
-                clipRect(left, top, right, bottom, ClipOp.Difference) {
+                clipPath(outline, ClipOp.Difference) {
                     shadowPaint.setShadowLayer(10.dp.toPx(), 0f, 0f, 0x70000000)
-                    drawIntoCanvas { it.nativeCanvas.drawRect(left, top, right, bottom, shadowPaint) }
+                    drawIntoCanvas { it.nativeCanvas.drawRoundRect(left, top, right, bottom, radius, radius, shadowPaint) }
                 }
             }
             val stroke = 1.dp.toPx()
             val inset = stroke / 2
             if (bounds.width > stroke && bounds.height > stroke) {
-                drawRect(border, Offset(left + inset, top + inset),
-                    Size(bounds.width - stroke, bounds.height - stroke), style = Stroke(stroke))
+                drawRoundRect(border, Offset(left + inset, top + inset),
+                    Size(bounds.width - stroke, bounds.height - stroke),
+                    CornerRadius((radius - inset).coerceAtLeast(0f)), style = Stroke(stroke))
             }
         }
     }
@@ -430,10 +439,11 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
                 CornerRadius(16.dp.toPx()),
             )
         }
+        if (!frame.showWindow) return@Canvas
         val bounds = frame.bounds.offsetBy(x, y)
         val position = Offset(bounds.left.toFloat(), bounds.top.toFloat())
         val extent = Size(bounds.width.toFloat(), bounds.height.toFloat())
-        val radius = if (frame.caption == null) 12.dp.toPx() else 0f
+        val radius = FloatingWindowRadius.toPx()
         val corner = CornerRadius(radius)
         val outline = Path().apply {
             addRoundRect(RoundRect(Rect(position, extent), corner))
@@ -455,7 +465,9 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
             }
         }
         frame.caption?.let { caption ->
-            drawRect(colors.surfaceContainerHigh, position, Size(extent.width, caption.height.toFloat()))
+            clipPath(outline) {
+                drawRect(colors.surfaceContainerHigh, position, Size(extent.width, caption.height.toFloat()))
+            }
             val padding = 12.dp.roundToPx()
             val text = textMeasurer.measure(caption.label, captionStyle, overflow = TextOverflow.Ellipsis,
                 maxLines = 1, constraints = Constraints(maxWidth = (bounds.width - 2 * padding).coerceAtLeast(1)))

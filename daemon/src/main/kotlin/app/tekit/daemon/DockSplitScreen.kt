@@ -112,8 +112,12 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
                 else reparentToFullscreen(am, taskId)
             }
         }
-        check(stacks(am, active.display.id).none { it.taskIds.isNotEmpty() }) {
-            "Android did not empty the floating display"
+        val deadline = SystemClock.uptimeMillis() + 2500L
+        while (stacks(am, active.display.id).any { it.taskIds.isNotEmpty() }) {
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "Android is still closing the floating task")
+            }
+            SystemClock.sleep(50)
         }
         liveFloats.remove(owner)
         runCatching { owner.unlinkToDeath(active.death, 0) }

@@ -1024,21 +1024,25 @@ assistant entry uses the last focused app window's position from the accessibili
 When Status reports that floating windows are ready, the task and app menus offer floating
 launch. Each window hosts a task on its own daemon-owned virtual display. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
-that display's input forwarder. The caption, resize grip, frame, and shadow follow the overlay's
-bounds and stacking order. The App hides overlays while Dock is open or the screen is locked.
+that display's input forwarder. The texture, caption, and frame share a rounded outline.
+Dock fits the overlay above the on-screen keyboard while preserving the task's virtual display
+size and maps touch to the task's coordinates. Dock hides overlays while it is open or the screen
+is locked.
 
-Moves and resizes track screen coordinates and commit the preview bounds on release. The live
-preview draws snapshot pixels at their original size and clips them to the content area below
-the caption. New windows begin with a square content area so applications can choose their
-orientation. After a resize the host fits the application's reported orientation when Android
-rotates the virtual display. Caption actions return the task to fullscreen, compact it to a card, minimize it to
-an edge tab, or close it. Dragging the caption up requests fullscreen, the side targets request
-split, and dragging down compacts the window. Compacting detaches the surface while keeping the
+Moves track screen coordinates and reposition the live overlay during the gesture. Resizes
+commit the preview bounds on release. The resize preview draws snapshot pixels at their original
+size and clips them to the content area below the caption. New windows begin with a square
+content area so applications can choose their orientation. After a resize the host fits the
+application's reported orientation when Android rotates the virtual display. Caption actions
+return the task to fullscreen, compact it to a card, minimize it to an edge tab, or close it.
+Dragging the caption up requests fullscreen, the side targets request split, and dragging down
+compacts the window. Compacting detaches the surface while keeping the
 task on its display. A center icon drop creates a compact card without starting the task.
 
 Returning to fullscreen reparents the same task to the primary display, releases the virtual
 display, and removes the overlay. A side drop returns the task to the primary display before
-starting native split.
+starting native split. Closing a window waits for Android to finish removing its task before
+releasing the display.
 
 Android 9 bootstrap and permission repair enable `force_resizable_activities`. Status reports
 when enabling it requires a reboot. The system teardown step disables forced activity resizing.

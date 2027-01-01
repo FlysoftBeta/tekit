@@ -1,18 +1,24 @@
 package app.tekit.dock
 
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.os.Binder
 import android.util.Log
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.tekit.DaemonClient
@@ -38,9 +44,10 @@ internal class LiveFloatingWindow(
 ) {
     private data class Output(val surface: Surface, val width: Int, val height: Int, val dpi: Int)
 
-    private class Mount {
+    private class Mount(var width: Int, var height: Int) {
         val ready = CompletableDeferred<Output>()
         var panel: FloatingOverlay.Panel? = null
+        var producer: Surface? = null
     }
 
     private val owner = Binder()
@@ -51,57 +58,68 @@ internal class LiveFloatingWindow(
     private var update: Job? = null
     private var taskId: Int? = null
     private var closing = false
+    val view: View? get() = mount?.panel?.view
 
     fun mount(
         bounds: FloatingBounds,
+        taskBounds: FloatingBounds,
+        label: String,
+        move: FloatingDrag,
         resize: FloatingDrag,
+        actions: FloatingActions,
         onTouchFinished: () -> Unit,
     ) {
-        val existing = mount
-        if (existing != null) {
-            existing.panel?.let { overlay.move(it, bounds) }
+        if (mount != null) {
+            move(bounds, taskBounds)
             return
         }
-        val newMount = Mount()
+        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight())
         mount = newMount
         try {
             newMount.panel = overlay.add(bounds, "Tekit floating application") {
-                Box(Modifier.fillMaxSize()) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { context ->
-                            SurfaceView(context).apply {
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                        if (mount !== newMount || width <= 0 || height <= 0) return
-                                        val next = Output(holder.surface, width, height,
-                                            context.resources.displayMetrics.densityDpi)
-                                        output = next
-                                        newMount.ready.complete(next)
-                                        scheduleOutput()
-                                    }
-
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        if (mount === newMount) {
-                                            output = null
-                                            scheduleOutput()
+                val caption = with(LocalDensity.current) { overlay.captionHeight().toDp() }
+                Column(Modifier.fillMaxSize().clip(FloatingWindowShape)) {
+                    Box(Modifier.fillMaxWidth().height(caption)) { FloatingCaption(label, move, actions) }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { context ->
+                                TextureView(context).apply {
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                                            if (mount !== newMount) return
+                                            newMount.producer = Surface(texture)
+                                            publishOutput(newMount, context.resources.displayMetrics.densityDpi)
                                         }
+
+                                        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+
+                                        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                                            if (mount === newMount) {
+                                                output = null
+                                                scheduleOutput()
+                                            }
+                                            newMount.producer?.release()
+                                            newMount.producer = null
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
                                     }
-                                })
-                                setOnTouchListener { _, event ->
-                                    if (!closing && taskId != null && output != null && output == attached) {
-                                        daemon.forwardLiveFloatTouch(owner, event)
-                                        if (event.actionMasked == MotionEvent.ACTION_UP) onTouchFinished()
+                                    setOnTouchListener { view, event ->
+                                        val target = attached
+                                        if (!closing && taskId != null && target != null && output == target) {
+                                            forwardTouch(view, event, target)
+                                            if (event.actionMasked == MotionEvent.ACTION_UP) onTouchFinished()
+                                        }
+                                        true
                                     }
-                                    true
                                 }
-                            }
-                        },
-                    )
-                    Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(38.dp)) {
-                        FloatingGrip(resize)
+                            },
+                        )
+                        Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(38.dp)) {
+                            FloatingGrip(resize)
+                        }
                     }
                 }
             }
@@ -134,8 +152,43 @@ internal class LiveFloatingWindow(
         mount?.panel?.view?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
 
-    fun move(bounds: FloatingBounds) {
-        mount?.panel?.let { overlay.move(it, bounds) }
+    fun move(bounds: FloatingBounds, taskBounds: FloatingBounds) {
+        val current = mount ?: return
+        val panel = current.panel ?: return
+        overlay.move(panel, bounds)
+        val height = taskBounds.height - overlay.captionHeight()
+        if (current.width != taskBounds.width || current.height != height) {
+            current.width = taskBounds.width
+            current.height = height
+            publishOutput(current, panel.view.resources.displayMetrics.densityDpi)
+        }
+    }
+
+    private fun publishOutput(current: Mount, dpi: Int) {
+        val surface = current.producer ?: return
+        if (current.width <= 0 || current.height <= 0) return
+        val next = Output(surface, current.width, current.height, dpi)
+        output = next
+        current.ready.complete(next)
+        scheduleOutput()
+    }
+
+    private fun forwardTouch(view: View, event: MotionEvent, target: Output) {
+        if (view.width == target.width && view.height == target.height) {
+            daemon.forwardLiveFloatTouch(owner, event)
+            return
+        }
+        if (view.width <= 0 || view.height <= 0) return
+        val scaled = MotionEvent.obtain(event)
+        try {
+            val matrix = Matrix().apply {
+                setScale(target.width.toFloat() / view.width, target.height.toFloat() / view.height)
+            }
+            scaled.transform(matrix)
+            daemon.forwardLiveFloatTouch(owner, scaled)
+        } finally {
+            scaled.recycle()
+        }
     }
 
     fun unmount() {
