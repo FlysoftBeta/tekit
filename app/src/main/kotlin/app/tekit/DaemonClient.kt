@@ -168,9 +168,9 @@ class DaemonClient(
             service.configureFloatingDisplay(owner, surface, width, height, densityDpi, callback)
         }
 
-    suspend fun dismissFloatingDisplay(owner: IBinder) =
+    suspend fun returnFloatingDisplayToBackground(owner: IBinder) =
         exchange(Methods.DockDisplayDismiss, Unit, TIMEOUT_MS) { service, _, callback ->
-            service.dismissFloatingDisplay(owner, callback)
+            service.returnFloatingDisplayToBackground(owner, callback)
         }
 
     suspend fun closeLiveFloat(owner: IBinder) = exchange(Methods.DockLiveClose, Unit, TIMEOUT_MS) { service, _, callback ->

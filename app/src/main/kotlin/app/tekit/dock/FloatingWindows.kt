@@ -1,10 +1,8 @@
 package app.tekit.dock
 
-import android.animation.ValueAnimator
 import android.app.KeyguardManager
-import android.graphics.BitmapFactory
+import android.content.Context
 import android.graphics.Rect
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -50,20 +48,32 @@ import kotlin.math.roundToInt
 
 /** Dock owns the overlays and presentation of tasks hosted on independent Android displays. */
 internal class FloatingWindows(private val runtime: ProductRuntime, private val scope: CoroutineScope) {
-    private enum class Presentation { EXPANDED, COMPACT, EDGE }
-    private enum class Gesture { MOVE, RESIZE, CARD }
+    private enum class Gesture { MOVE, RESIZE }
+
+    private data class EdgeIcon(val image: ImageBitmap, val seed: Int)
 
     private class Entry(var app: DockSplitApp, val label: String, var bounds: FloatingBounds, var key: Int) {
-        var image by mutableStateOf<ImageBitmap?>(null)
-        var appIcon by mutableStateOf<ImageBitmap?>(null)
-        var snapshotJob: Job? = null
-        var corner = FloatingCorner.BOTTOM_RIGHT
-        var presentation = Presentation.COMPACT
+        var icon by mutableStateOf<EdgeIcon?>(null)
+        var iconJob: Job? = null
+        var edge: FloatingEdge? = null
         var fitResizedOrientation = false
+        var aspectLockedActivity by mutableStateOf<String?>(null)
+        var freeResize by mutableStateOf(false)
         var live: LiveFloatingWindow? = null
         var frame: FloatingOverlay.Panel? = null
         var frameStyle by mutableStateOf<FloatingOverlay.Frame?>(null)
-        var card: FloatingOverlay.Panel? = null
+    }
+
+    private class EdgeShelf(val edge: FloatingEdge) {
+        var entries by mutableStateOf<List<Entry>>(emptyList())
+        var scroll by mutableStateOf(false)
+        var shadow by mutableStateOf(false)
+        var fraction = 0.5f
+        var panel: FloatingOverlay.Panel? = null
+    }
+
+    private class ShelfDrag(val shelf: EdgeShelf, val downY: Float, val centerY: Float, val originalFraction: Float) {
+        var posted = false
     }
 
     private class Drag(
@@ -75,6 +85,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val downOnScreen: Offset,
         val storedBounds: FloatingBounds,
         val zones: FloatingDropZones,
+        val fixedAspect: Boolean,
     ) {
         var bounds = origin
         var pointer = downOnScreen
@@ -86,14 +97,16 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private data class EditorAnchor(val entry: Entry, val bottom: Int, val touchedAt: Long)
 
     private val daemon get() = runtime.daemonClient
+    private val resizePreferences by lazy { runtime.appContext.getSharedPreferences("dock_floating_resize", Context.MODE_PRIVATE) }
     private val entries = linkedMapOf<Int, Entry>()
     private var draftKey = -1
     private val operations = Mutex()
     private var service: TekitAccessibilityService? = null
     private var overlay: FloatingOverlay? = null
     private val drawingOrder = mutableListOf<Entry>()
+    private val shelves = FloatingEdge.entries.associateWith(::EdgeShelf)
     private var dragging: Drag? = null
-    private var animation: ValueAnimator? = null
+    private var shelfDrag: ShelfDrag? = null
     private var settling: Job? = null
     private var refresh: Job? = null
     private var dockOwner: Any? = null
@@ -122,7 +135,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         service = null
     }
 
-    suspend fun open(app: DockSplitApp, label: String, compact: Boolean) = withContext(NonCancellable) {
+    suspend fun open(app: DockSplitApp, label: String) = withContext(NonCancellable) {
         operations.withLock {
             val host = checkNotNull(overlay) { runtime.appContext.getString(R.string.floating_overlay_off) }
             check(runtime.snapshot.floating == FloatingAvailability.READY && runtime.snapshot.daemonConnected) {
@@ -130,15 +143,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             }
             val old = entries.values.firstOrNull { it.matches(app) }
             if (old != null) {
-                when {
-                    !compact -> restore(old, host)
-                    old.presentation == Presentation.EXPANDED -> minimize(old, Presentation.COMPACT)
-                    old.presentation == Presentation.EDGE -> {
-                        removeCard(host, old)
-                        old.presentation = Presentation.COMPACT
-                        layoutCards(host)
-                    }
-                }
+                restore(old, host)
                 return@withLock
             }
             val area = host.workArea()
@@ -148,16 +153,11 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             val bounds = area.centered(side, side + caption).offsetBy(shift, shift).fitInside(area)
             val entry = Entry(app, label, bounds, app.taskId ?: draftKey--)
             entries[entry.key] = entry
-            if (compact) {
-                layoutCards(host)
-                refreshSnapshot(entry)
-            } else {
-                try {
-                    restore(entry, host)
-                } catch (failure: Exception) {
-                    forget(host, entry)
-                    throw failure
-                }
+            try {
+                restore(entry, host)
+            } catch (failure: Exception) {
+                forget(host, entry)
+                throw failure
             }
         }
         windowsChanged()
@@ -167,7 +167,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         if (entries.isEmpty() || refresh?.isActive == true) return
         refresh = scope.launch {
             delay(75)
-            if (operations.isLocked || dragging != null || animation != null || settling?.isActive == true) return@launch
+            if (operations.isLocked || dragging != null || shelfDrag != null || settling?.isActive == true) return@launch
             val host = overlay ?: return@launch
             val area = host.workArea()
             val top = visibleKeyboardTop(area)
@@ -182,18 +182,25 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 position(host, entry)
             }
             updateFrames(host)
-            layoutCards(host)
+            layoutShelves(host)
             syncVisibility()
             if (entries.values.none { it.live != null }) return@launch
             try {
                 val alive = daemon.call(Methods.DockDisplayTasks, Unit).associateBy { it.taskId }
-                if (operations.isLocked || dragging != null || settling?.isActive == true) return@launch
+                if (operations.isLocked || dragging != null || shelfDrag != null || settling?.isActive == true) return@launch
                 for (entry in entries.values.toList()) {
                     if (entry.live == null) continue
                     val task = alive[entry.app.taskId]
                     if (task == null) {
                         forget(host, entry)
-                    } else if (keyboardTop == null && entry.fitResizedOrientation && entry.presentation == Presentation.EXPANDED) {
+                        continue
+                    }
+                    val activity = task.activity?.takeIf { task.resizable == false }
+                    if (activity != entry.aspectLockedActivity) {
+                        entry.freeResize = activity != null && resizePreferences.getBoolean(activity, false)
+                        entry.aspectLockedActivity = activity
+                    }
+                    if (keyboardTop == null && entry.fitResizedOrientation && entry.edge == null) {
                         val bounds = entry.bounds.fitDisplayOrientation(area, task.width, task.height, host.captionHeight())
                         val caption = host.captionHeight()
                         if (entry.bounds.width == task.width && entry.bounds.height - caption == task.height) {
@@ -207,6 +214,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                     }
                 }
                 updateFrames(host)
+                layoutShelves(host)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -260,8 +268,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             val moving = dragging?.let { it.entry === entry && it.gesture == Gesture.MOVE } == true
             entry.live?.setVisible(visible && (moving || keyboardTop == null || placement(host, entry).exposed))
             entry.frame?.view?.visibility = visibility
-            entry.card?.view?.visibility = visibility
         }
+        shelves.values.forEach { it.panel?.view?.visibility = visibility }
     }
 
     private fun mount(host: FloatingOverlay, entry: Entry) {
@@ -274,9 +282,15 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             resize = gesture(entry, Gesture.RESIZE),
             actions = FloatingActions(
                 maximize = { perform { maximize(entry) } },
-                compact = { perform { minimize(entry, Presentation.COMPACT) } },
-                minimize = { perform { minimize(entry, Presentation.EDGE) } },
+                minimize = { perform { minimize(entry) } },
                 close = { perform { close(entry) } },
+                freeResize = { entry.freeResize.takeIf { entry.aspectLockedActivity != null } },
+                setFreeResize = { enabled ->
+                    entry.aspectLockedActivity?.let { activity ->
+                        resizePreferences.edit().putBoolean(activity, enabled).apply()
+                        entries.values.filter { it.aspectLockedActivity == activity }.forEach { it.freeResize = enabled }
+                    }
+                },
             ), onTouchStarted = { y ->
                 settling?.cancel()
                 lastTouch = EditorAnchor(entry, y + host.dp(12), SystemClock.uptimeMillis())
@@ -364,68 +378,110 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         syncVisibility()
     }
 
-    private fun showCard(host: FloatingOverlay, entry: Entry) {
-        if (entry.presentation == Presentation.EXPANDED) return
-        val edge = entry.presentation == Presentation.EDGE
-        val bounds = cardBounds(host, entry, entry.presentation)
-        if (entry.card != null) {
-            host.move(requireNotNull(entry.card), bounds)
-            return
-        }
-        entry.card = host.add(bounds, "Tekit floating card") {
-            FloatingCompact(entry.label, entry.image, entry.appIcon, edge, restore = {
-                perform {
-                    restore(entry, host)
-                }
-            }, drag = gesture(entry, Gesture.CARD))
-        }
-    }
-
-    private fun cardBounds(host: FloatingOverlay, entry: Entry, presentation: Presentation,
-                           corner: FloatingCorner = entry.corner): FloatingBounds {
-        val area = presentationArea(host)
-        fun size(item: Entry, state: Presentation): Pair<Int, Int> =
-            if (state == Presentation.EDGE) host.dp(36) to host.dp(58) else {
-                compactSize(item.bounds.width, item.bounds.height - host.captionHeight(),
-                    host.dp(232), host.dp(146))
+    private fun layoutShelves(host: FloatingOverlay) {
+        for (shelf in shelves.values) {
+            shelf.entries = entries.values.filter { it.edge == shelf.edge }
+            if (shelf.entries.isEmpty()) {
+                host.remove(shelf.panel)
+                shelf.panel = null
+                continue
             }
-        val (w, h) = size(entry, presentation)
-        val margin = if (presentation == Presentation.EDGE) 0 else host.dp(12)
-        val base = area.anchored(corner, w, h, margin)
-        val offset = entries.values.takeWhile { it !== entry }
-            .filter { it.presentation != Presentation.EXPANDED && it.corner == corner }
-            .sumOf { size(it, it.presentation).second + host.dp(14) }
-        return base.offsetBy(0, if (corner.bottom) -offset else offset).fitInside(area)
-    }
-
-    private fun layoutCards(host: FloatingOverlay) {
-        for (entry in entries.values) {
-            if (entry.presentation != Presentation.EXPANDED) showCard(host, entry)
+            if (shelf.panel == null) {
+                val drag = shelfGesture(host, shelf)
+                val panel = host.add(shelfBounds(host, shelf), "Tekit floating edge", clipTouch = true) {
+                    val items = shelf.entries.map { entry ->
+                        FloatingEdgeItem(entry.key, entry.label, entry.icon?.image, entry.icon?.seed) {
+                            perform { restore(entry, host) }
+                        }
+                    }
+                    FloatingEdgeShelf(shelf.edge, items, shelf.scroll, shelf.shadow, drag)
+                }
+                shelf.panel = panel
+                shelf.shadow = panel.touchRegion != null
+            }
+            positionShelf(host, shelf)
         }
+        syncVisibility()
     }
 
+    private fun shelfBounds(host: FloatingOverlay, shelf: EdgeShelf, count: Int = shelf.entries.size): FloatingBounds {
+        val work = host.workArea()
+        val centerY = work.top + work.height * shelf.fraction
+        return presentationArea(host).edgeShelf(shelf.edge, centerY, host.dp(EDGE_TAB_SIZE_DP), count)
+    }
 
-    private suspend fun minimize(entry: Entry, presentation: Presentation, liveAnimated: Boolean = false) {
+    private fun positionShelf(host: FloatingOverlay, shelf: EdgeShelf) {
+        val panel = shelf.panel ?: return
+        val touch = shelfBounds(host, shelf)
+        shelf.scroll = touch.height < host.dp(EDGE_TAB_SIZE_DP) * shelf.entries.size
+        val margin = if (shelf.shadow) host.dp(EDGE_SHADOW_DP) else 0
+        val outer = if (shelf.edge == FloatingEdge.LEFT) touch.copy(right = touch.right + margin)
+            else touch.copy(left = touch.left - margin)
+        host.move(panel, outer.copy(top = outer.top - margin, bottom = outer.bottom + margin), touch)
+    }
+
+    private fun shelfGesture(host: FloatingOverlay, shelf: EdgeShelf) = FloatingDrag(
+        start = { pointer ->
+            if (operations.isLocked || dragging != null || shelfDrag != null) false else {
+                val bounds = shelfBounds(host, shelf)
+                shelfDrag = ShelfDrag(shelf, pointer.y, bounds.top + bounds.height / 2f, shelf.fraction)
+                true
+            }
+        },
+        move = { pointer, _ ->
+            val drag = shelfDrag?.takeIf { it.shelf === shelf }
+            if (drag != null) {
+                val area = host.workArea()
+                shelf.fraction = ((drag.centerY + pointer.y - drag.downY - area.top) / area.height).coerceIn(0f, 1f)
+                if (!drag.posted) {
+                    drag.posted = true
+                    shelf.panel?.view?.postOnAnimation {
+                        drag.posted = false
+                        if (shelfDrag === drag) positionShelf(host, shelf)
+                    }
+                }
+            }
+        },
+        finish = { finishShelfDrag(host, shelf, cancelled = false) },
+        cancel = { finishShelfDrag(host, shelf, cancelled = true) },
+    )
+
+    private fun finishShelfDrag(host: FloatingOverlay, shelf: EdgeShelf, cancelled: Boolean) {
+        val drag = shelfDrag?.takeIf { it.shelf === shelf } ?: return
+        shelfDrag = null
+        if (cancelled) shelf.fraction = drag.originalFraction
+        positionShelf(host, shelf)
+        windowsChanged()
+    }
+
+    private suspend fun minimize(entry: Entry) {
         val host = overlay ?: return
-        if (entry.presentation != Presentation.EXPANDED) return
-        entry.corner = compactCorner(host, entry)
-        entry.presentation = presentation
+        if (entry !in drawingOrder) return
+        val area = host.workArea()
+        val centerX = entry.bounds.left + entry.bounds.width / 2f
+        val edge = if (centerX < area.left + area.width / 2f) FloatingEdge.LEFT else FloatingEdge.RIGHT
+        val shelf = shelves.getValue(edge)
+        if (shelf.entries.isEmpty()) {
+            shelf.fraction = ((entry.bounds.top + entry.bounds.height / 2f - area.top) / area.height).coerceIn(0f, 1f)
+        }
+        loadIcon(entry)
+        if (keyboardTop == null) {
+            val target = shelfBounds(host, shelf, shelf.entries.size + 1)
+            val side = host.dp(EDGE_TAB_SIZE_DP).coerceAtMost(target.height)
+            val index = entries.values.takeWhile { it !== entry }.count { it.edge == edge }
+            val top = (target.top + side * index).coerceAtMost(target.bottom - side)
+            animateWindow(host, entry, target.copy(top = top, bottom = top + side), Offset.Zero)
+        }
+        entry.edge = edge
         entry.live?.unmount()
         drawingOrder.remove(entry)
         removeFrame(host, entry)
         updateFrames(host)
-        refreshSnapshot(entry)
-        if (!liveAnimated) animate(host, entry.bounds, cardBounds(host, entry, presentation), entry, shield = true)
-        layoutCards(host)
-        syncVisibility()
+        layoutShelves(host)
     }
 
-    private fun compactCorner(host: FloatingOverlay, entry: Entry) = host.workArea().cornerAt(
-        entry.bounds.left + entry.bounds.width / 2f, entry.bounds.top + entry.bounds.height / 2f,
-    )
-
     private suspend fun restore(entry: Entry, host: FloatingOverlay) {
-        if (entry.presentation == Presentation.EXPANDED) {
+        if (entry in drawingOrder) {
             raise(host, entry)
             return
         }
@@ -442,24 +498,26 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 entries[taskId] = entry
             }
         } catch (failure: Exception) {
-            entry.live?.dispose()
-            entry.live = null
+            if (existing == null) {
+                entry.live?.dispose()
+                entry.live = null
+            } else {
+                existing.unmount()
+            }
             throw failure
         }
-        entry.presentation = Presentation.EXPANDED
+        entry.edge = null
         drawingOrder.add(entry)
-        removeCard(host, entry)
         updateFrames(host)
         animatePresence(entry, entering = true)
-        layoutCards(host)
-        refreshSnapshot(entry)
+        layoutShelves(host)
     }
 
     private suspend fun close(entry: Entry) {
         val host = overlay ?: return
         val live = entry.live
         if (live != null) {
-            if (entry.presentation == Presentation.EXPANDED) {
+            if (entry.edge == null) {
                 animatePresence(entry, entering = false)
                 delay(PRESENCE_MS)
             }
@@ -469,10 +527,10 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 animatePresence(entry, entering = true)
                 throw failure
             }
-        } else entry.app.taskId?.let { daemon.taskRemove(it) }
+        }
         forget(host, entry)
         updateFrames(host)
-        layoutCards(host)
+        layoutShelves(host)
     }
 
     private suspend fun maximize(entry: Entry) {
@@ -481,6 +539,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         entry.live?.close()
         forget(host, entry)
         updateFrames(host)
+        layoutShelves(host)
     }
 
     private suspend fun split(entry: Entry, side: DockSplitSide) {
@@ -513,14 +572,15 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
 
     private fun beginDrag(entry: Entry, kind: Gesture, pointer: Offset): Boolean {
         val host = overlay ?: return false
-        if (operations.isLocked || dragging != null || entries[entry.key] !== entry) return false
+        if (operations.isLocked || dragging != null || shelfDrag != null || entries[entry.key] !== entry) return false
         settling?.cancel()
-        val origin = if (kind == Gesture.CARD) cardBounds(host, entry, entry.presentation) else placement(host, entry).viewport
+        val origin = placement(host, entry).viewport
         val area = host.workArea()
         val zones = FloatingDropZones(area, host.dp(20), minOf(host.dp(220), area.height * 2 / 5),
             host.dp(32).toFloat(), (area.height * 0.19f).coerceIn(host.dp(92).toFloat(), host.dp(142).toFloat()),
             host.dp(86).toFloat())
-        val drag = Drag(entry, kind, origin, area, presentationArea(host), pointer, entry.bounds, zones)
+        val drag = Drag(entry, kind, origin, area, presentationArea(host), pointer, entry.bounds, zones,
+            fixedAspect = kind == Gesture.RESIZE && entry.aspectLockedActivity != null && !entry.freeResize)
         host.hidePreview()
         dragging = drag
         return true
@@ -535,12 +595,13 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val dy = delta.y.roundToInt()
         val area = drag.area
         drag.bounds = if (drag.gesture == Gesture.RESIZE) {
-            drag.origin.fitInside(area).resizeInside(area, dx, dy, host.dp(250), host.dp(224))
+            drag.origin.fitInside(area).resizeInside(area, dx, dy, host.dp(250), host.dp(224),
+                fixedAspectCaption = host.captionHeight().takeIf { drag.fixedAspect })
         } else {
             drag.origin.offsetBy(dx, dy).fitInside(area)
         }
         if (drag.gesture == Gesture.MOVE) {
-            val intent = drag.zones.intention(drag.downOnScreen, pointer, velocity)?.let {
+            val intent = drag.zones.intention(drag.downOnScreen, pointer, velocity, drag.bounds)?.let {
                 it.copy(progress = (it.progress * 24).toInt() / 24f)
             }
             if (!drag.previewShown || intent != drag.intent) {
@@ -548,9 +609,6 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 drag.previewShown = true
                 paintDrag(drag)
             }
-        } else if (drag.gesture == Gesture.CARD) {
-            paintDrag(drag)
-            return
         }
         if (drag.posted) return
         val live = drag.entry.live ?: return
@@ -585,16 +643,9 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val host = overlay ?: return
         val intent = drag.intent
         val target = intent?.target
-        val moving = drag.gesture == Gesture.MOVE
-        val image = when {
-            moving -> null
-            drag.entry.presentation == Presentation.EDGE -> drag.entry.appIcon
-            else -> drag.entry.image
-        }
-        host.showPreview(FloatingOverlay.Preview(if (moving) drag.origin else drag.bounds, image,
+        host.showPreview(FloatingOverlay.Preview(
             target = target, targetBounds = target?.let { dropBounds(host, drag, it) },
-            targetProgress = intent?.progress ?: 0f, splitStrips = if (moving) listOf(drag.zones.start, drag.zones.end) else emptyList(),
-            showWindow = !moving))
+            targetProgress = intent?.progress ?: 0f, splitStrips = listOf(drag.zones.start, drag.zones.end)))
     }
 
     private fun dropBounds(host: FloatingOverlay, drag: Drag, target: FloatingDrop): FloatingBounds {
@@ -608,8 +659,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 if (start) area.copy(bottom = area.top + area.height / 2) else area.copy(top = area.top + area.height / 2)
             }
         } else {
-            if (target == FloatingDrop.COMPACT) cardBounds(host, drag.entry, Presentation.COMPACT, compactCorner(host, drag.entry))
-            else drag.area
+            drag.area
         }
     }
 
@@ -633,10 +683,10 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 }
                 if (drag.gesture == Gesture.MOVE) updateMoveBounds(drag)
                 val target = if (drag.gesture == Gesture.MOVE) {
-                    drag.zones.intention(drag.downOnScreen, drag.pointer, velocity)?.takeIf { it.armed }?.target
+                    drag.zones.intention(drag.downOnScreen, drag.pointer, velocity, drag.bounds)?.takeIf { it.armed }?.target
                 } else null
                 val side = target?.splitSide
-                val animated = target != null && keyboardTop == null && animateDrop(host, drag, target, velocity)
+                if (target != null && keyboardTop == null) animateWindow(host, entry, dropBounds(host, drag, target), velocity)
                 if (host.workArea() != area) {
                     restoreDrag(host, drag)
                     return@perform
@@ -645,16 +695,6 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                     split(entry, side)
                 } else if (target == FloatingDrop.MAXIMIZE) {
                     maximize(entry)
-                } else if (target == FloatingDrop.COMPACT) {
-                    minimize(entry, Presentation.COMPACT, liveAnimated = animated)
-                } else if (drag.gesture == Gesture.CARD) {
-                    val area = host.workArea()
-                    val prediction = velocity * 0.16f
-                    entry.corner = area.cornerAt(drag.bounds.left + drag.bounds.width / 2f + prediction.x,
-                        drag.bounds.top + drag.bounds.height / 2f + prediction.y)
-                    val to = cardBounds(host, entry, entry.presentation)
-                    animate(host, drag.bounds, to, entry)
-                    layoutCards(host)
                 } else if (drag.gesture == Gesture.MOVE) {
                     if (keyboardTop == null) {
                         val bringForward = drag.bounds != drag.origin
@@ -664,14 +704,14 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 } else {
                     if (drag.bounds != drag.origin) {
                         entry.bounds = drag.bounds.offsetBy(0, drag.storedBounds.top - drag.origin.top).fitInside(area)
-                        entry.fitResizedOrientation = true
+                        entry.fitResizedOrientation = !drag.fixedAspect
                         if (keyboardTop == null) raise(host, entry)
                     }
                     position(host, entry)
                     updateFrames(host)
                 }
             } finally {
-                if (!moving && entries[entry.key] === entry && entry.presentation == Presentation.EXPANDED) {
+                if (!moving && entries[entry.key] === entry && entry.edge == null) {
                     position(host, entry)
                     updateFrames(host)
                 }
@@ -707,7 +747,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 }
                 if (bringForward && entries[entry.key] === entry && host.workArea() == area) raise(host, entry)
             } finally {
-                if (entries[entry.key] === entry && entry.presentation == Presentation.EXPANDED && dragging?.entry !== entry) {
+                if (entries[entry.key] === entry && entry.edge == null && dragging?.entry !== entry) {
                     position(host, entry)
                     updateFrames(host, moving = dragging?.takeIf { it.gesture == Gesture.MOVE }?.entry)
                     windowsChanged()
@@ -717,11 +757,10 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         return true
     }
 
-    private suspend fun animateDrop(host: FloatingOverlay, drag: Drag, target: FloatingDrop, velocity: Offset): Boolean {
-        val entry = drag.entry
-        val live = entry.live ?: return false
+    private suspend fun animateWindow(host: FloatingOverlay, entry: Entry, to: FloatingBounds, velocity: Offset) {
+        val live = entry.live ?: return
+        val area = host.workArea()
         val from = placement(host, entry).viewport
-        val to = dropBounds(host, drag, target)
         val scene = FloatingBounds(minOf(from.left, to.left), minOf(from.top, to.top),
             maxOf(from.right, to.right), maxOf(from.bottom, to.bottom))
         val travel = Offset((to.left + to.right - from.left - from.right) / 2f,
@@ -733,10 +772,9 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         withContext(AndroidUiDispatcher.Main) {
             animateFloat(initialValue = 0f, targetValue = 1f, initialVelocity = speed,
                 animationSpec = spring(dampingRatio = 1f, stiffness = 770f)) { value, _ ->
-                if (host.workArea() == drag.area) live.previewTransition(from.interpolate(to, value.coerceIn(0f, 1f)), scene)
+                if (host.workArea() == area) live.previewTransition(from.interpolate(to, value.coerceIn(0f, 1f)), scene)
             }
         }
-        return true
     }
 
     private fun cancelDrag() {
@@ -750,7 +788,6 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     }
 
     private fun restoreDrag(host: FloatingOverlay, drag: Drag) {
-        if (drag.gesture == Gesture.CARD) return
         drag.entry.bounds = drag.storedBounds
         position(host, drag.entry)
         updateFrames(host)
@@ -770,67 +807,16 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
     }
 
-    private suspend fun animate(host: FloatingOverlay, from: FloatingBounds, to: FloatingBounds, entry: Entry,
-                                shield: Boolean = false) {
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 180
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { tick ->
-                val bounds = from.interpolate(to, tick.animatedFraction)
-                host.showPreview(FloatingOverlay.Preview(bounds, entry.image, shield))
+    private fun loadIcon(entry: Entry) {
+        if (entry.icon != null || entry.iconJob?.isActive == true) return
+        entry.iconJob = scope.launch {
+            entry.icon = withContext(Dispatchers.IO) {
+                runCatching {
+                    val image = runtime.appContext.packageManager.getApplicationIcon(entry.app.packageName)
+                        .toBitmap(64, 64).asImageBitmap()
+                    EdgeIcon(image, TileColor.seed(image))
+                }.getOrNull()
             }
-        }
-        animation = animator
-        animator.start()
-        try {
-            while (animator.isRunning) delay(16)
-        } finally {
-            animator.cancel()
-            if (animation === animator) animation = null
-        }
-    }
-
-    private suspend fun readSnapshot(entry: Entry, width: Int, contentHeight: Int): ImageBitmap? =
-        withContext(Dispatchers.IO) {
-            val taskId = entry.app.taskId ?: return@withContext null
-            try {
-                val descriptor = daemon.openTaskSnapshot(taskId) ?: return@withContext null
-                val bitmap = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use(BitmapFactory::decodeStream)
-                    ?: return@withContext null
-                if (!snapshotMatchesTask(bitmap.width, bitmap.height, width, contentHeight)) {
-                    bitmap.recycle()
-                    return@withContext null
-                }
-                bitmap.asImageBitmap()
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                Log.w(TAG, "could not load floating task snapshot $taskId", failure)
-                null
-            }
-        }
-
-    private fun refreshSnapshot(entry: Entry) {
-        if (entry.snapshotJob?.isActive == true) return
-        entry.snapshotJob = scope.launch {
-            if (entry.appIcon == null) {
-                entry.appIcon = withContext(Dispatchers.IO) {
-                    runCatching {
-                        runtime.appContext.packageManager.getApplicationIcon(entry.app.packageName)
-                            .toBitmap(64, 64).asImageBitmap()
-                    }.getOrNull()
-                }
-            }
-            val width = entry.bounds.width
-            val height = entry.bounds.height - (overlay?.captionHeight() ?: 0)
-            val image = readSnapshot(entry, width, height)
-            if (image != null || entry.image?.let { !snapshotMatchesTask(it.width, it.height, width, height) } == true) {
-                entry.image = image
-            }
-            if (entry.presentation == Presentation.COMPACT && animation == null && dragging == null) {
-                overlay?.let(::layoutCards)
-            }
-            dragging?.takeIf { it.entry === entry && it.gesture == Gesture.CARD }?.let(::paintDrag)
         }
     }
 
@@ -861,33 +847,27 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         entry.frameStyle = null
     }
 
-    private fun removeCard(host: FloatingOverlay, entry: Entry) {
-        host.remove(entry.card)
-        entry.card = null
-    }
-
     private fun forget(host: FloatingOverlay, entry: Entry) {
         entry.live?.dispose()
         entry.live = null
         removeFrame(host, entry)
-        removeCard(host, entry)
         drawingOrder.remove(entry)
         entries.remove(entry.key)
-        entry.snapshotJob?.cancel()
-        entry.image = null
+        entry.iconJob?.cancel()
         if (entries.isEmpty()) host.hidePreview()
     }
 
     private fun clear() {
         settling?.cancel()
         refresh?.cancel()
-        animation?.cancel()
         dragging = null
+        shelfDrag = null
         keyboardTop = null
         lastTouch = null
         imeEditor = null
         overlay?.let { host ->
             entries.values.toList().forEach { forget(host, it) }
+            layoutShelves(host)
             host.hidePreview()
         }
         drawingOrder.clear()

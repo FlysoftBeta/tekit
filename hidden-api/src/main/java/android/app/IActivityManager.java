@@ -35,6 +35,7 @@ public interface IActivityManager extends IInterface {
     boolean setTaskWindowingModeSplitScreenPrimary(int taskId, int createMode, boolean toTop,
             boolean animate, Rect initialBounds, boolean showRecents) throws RemoteException;
     void dismissSplitScreenMode(boolean toTop) throws RemoteException;
+    void moveTasksToFullscreenStack(int fromStackId, boolean onTop) throws RemoteException;
     void resizeDockedStack(Rect dockedBounds, Rect tempDockedTaskBounds, Rect tempDockedTaskInsetBounds,
             Rect tempOtherTaskBounds, Rect tempOtherTaskInsetBounds) throws RemoteException;
 

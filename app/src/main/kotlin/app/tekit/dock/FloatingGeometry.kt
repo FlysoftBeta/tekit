@@ -6,9 +6,7 @@ import app.tekit.protocol.FloatingBounds
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class FloatingCorner(val right: Boolean, val bottom: Boolean) {
-    TOP_LEFT(false, false), TOP_RIGHT(true, false), BOTTOM_LEFT(false, true), BOTTOM_RIGHT(true, true),
-}
+internal enum class FloatingEdge { LEFT, RIGHT }
 
 internal fun FloatingBounds.fitInside(area: FloatingBounds): FloatingBounds {
     val w = width.coerceIn(1, area.width)
@@ -46,24 +44,29 @@ internal fun FloatingBounds.resizeInside(
     dy: Int,
     minWidth: Int,
     minHeight: Int,
+    fixedAspectCaption: Int? = null,
 ): FloatingBounds {
+    if (fixedAspectCaption != null && height > fixedAspectCaption && area.bottom - top > fixedAspectCaption) {
+        val bodyHeight = (height - fixedAspectCaption).toDouble()
+        val bodyWidth = width.toDouble()
+        val maxScale = minOf((area.right - left) / bodyWidth, (area.bottom - top - fixedAspectCaption) / bodyHeight)
+        val minScale = maxOf(minWidth / bodyWidth, (minHeight - fixedAspectCaption) / bodyHeight).coerceAtMost(maxScale)
+        val scale = (1.0 + (dx * bodyWidth + dy * bodyHeight) / (bodyWidth * bodyWidth + bodyHeight * bodyHeight))
+            .coerceIn(minScale, maxScale)
+        return copy(right = left + (bodyWidth * scale).roundToInt(),
+            bottom = top + fixedAspectCaption + (bodyHeight * scale).roundToInt())
+    }
     val x = (right + dx).coerceIn((left + minWidth).coerceAtMost(area.right), area.right)
     val y = (bottom + dy).coerceIn((top + minHeight).coerceAtMost(area.bottom), area.bottom)
     return copy(right = x, bottom = y)
 }
 
-internal fun FloatingBounds.cornerAt(x: Float, y: Float): FloatingCorner {
-    val rightSide = x >= left + width / 2f
-    val bottomSide = y >= top + height / 2f
-    return FloatingCorner.entries.first { it.right == rightSide && it.bottom == bottomSide }
+internal fun FloatingBounds.edgeShelf(edge: FloatingEdge, centerY: Float, side: Int, count: Int): FloatingBounds {
+    val x = if (edge == FloatingEdge.LEFT) left else right - side
+    val height = (side * count).coerceAtMost(this.height)
+    val y = (centerY - height / 2f).roundToInt().coerceIn(top, bottom - height)
+    return FloatingBounds(x, y, x + side, y + height)
 }
-
-internal fun FloatingBounds.anchored(corner: FloatingCorner, width: Int, height: Int, margin: Int): FloatingBounds {
-    val x = if (corner.right) right - margin - width else left + margin
-    val y = if (corner.bottom) bottom - margin - height else top + margin
-    return FloatingBounds(x, y, x + width, y + height).fitInside(this)
-}
-
 internal fun FloatingBounds.centered(width: Int, height: Int): FloatingBounds {
     val x = left + (this.width - width) / 2
     val y = top + (this.height - height) / 2
@@ -90,7 +93,7 @@ internal fun dockDrop(x: Float, y: Float, area: FloatingBounds, canFloat: Boolea
 }
 
 internal enum class FloatingDrop(val splitSide: DockSplitSide? = null) {
-    SPLIT_START(DockSplitSide.START), SPLIT_END(DockSplitSide.END), MAXIMIZE, COMPACT,
+    SPLIT_START(DockSplitSide.START), SPLIT_END(DockSplitSide.END), MAXIMIZE,
 }
 
 internal data class FloatingDropIntent(val target: FloatingDrop, val progress: Float) {
@@ -106,26 +109,32 @@ internal class FloatingDropZones(private val area: FloatingBounds, stripWidth: I
     val start = FloatingBounds(area.left, top, area.left + width, top + height)
     val end = FloatingBounds(area.right - width, top, area.right, top + height)
 
-    fun intention(origin: Offset, pointer: Offset, velocity: Offset): FloatingDropIntent? {
+    fun intention(origin: Offset, pointer: Offset, velocity: Offset, window: FloatingBounds? = null): FloatingDropIntent? {
         val delta = pointer - origin
         val x = abs(delta.x)
         val y = abs(delta.y)
-        if (x >= minimumTravel && x >= y * DIRECTION_RATIO && pointer.y in top.toFloat()..(top + height).toFloat()) {
+        if (x >= minimumTravel && x >= y * DIRECTION_RATIO) {
             val left = delta.x < 0f
-            val distance = if (left) pointer.x - area.left else area.right - pointer.x
+            val strip = if (left) start else end
+            val pointerDistance = if (pointer.y in strip.top.toFloat()..strip.bottom.toFloat()) {
+                if (left) pointer.x - area.left else area.right - pointer.x
+            } else Float.POSITIVE_INFINITY
+            val windowDistance = if (window != null && window.top < strip.bottom && window.bottom > strip.top) {
+                (if (left) window.left - area.left else area.right - window.right).toFloat()
+            } else Float.POSITIVE_INFINITY
+            val distance = minOf(pointerDistance, windowDistance)
             val approach = width * 2f
             val progress = ((approach + width - distance) / approach).coerceIn(0f, 1f)
             if (progress > 0f) return FloatingDropIntent(if (left) FloatingDrop.SPLIT_START else FloatingDrop.SPLIT_END, progress)
         }
-        if (y < minimumTravel / 2f || y < x * DIRECTION_RATIO) return null
-        val up = delta.y < 0f
-        val available = if (up) origin.y - area.top else area.bottom - origin.y
+        if (delta.y >= 0f || y < minimumTravel / 2f || y < x * DIRECTION_RATIO) return null
+        val available = origin.y - area.top
         val threshold = minOf(verticalTravel, (available * 0.9f).coerceAtLeast(minimumTravel * 1.5f))
         val projected = if (velocity.y * delta.y > 0f && abs(velocity.y) >= abs(velocity.x) * DIRECTION_RATIO) {
             (abs(velocity.y) * FLOATING_PROJECTION_SECONDS).coerceAtMost(maxProjection)
         } else 0f
         val progress = ((y + projected) / threshold).coerceIn(0f, if (y >= minimumTravel) 1f else 0.85f)
-        return FloatingDropIntent(if (up) FloatingDrop.MAXIMIZE else FloatingDrop.COMPACT, progress)
+        return FloatingDropIntent(FloatingDrop.MAXIMIZE, progress)
     }
 
     private companion object { const val DIRECTION_RATIO = 1.2f }
@@ -166,21 +175,3 @@ internal fun FloatingBounds.visiblePieces(covered: List<FloatingBounds>): List<F
             ).filter { it.width > 0 && it.height > 0 }
         }
     }
-
-internal fun compactSize(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxHeight: Int): Pair<Int, Int> {
-    val scale = minOf(maxWidth.toFloat() / sourceWidth.coerceAtLeast(1),
-        maxHeight.toFloat() / sourceHeight.coerceAtLeast(1))
-    return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to
-        (sourceHeight * scale).roundToInt().coerceAtLeast(1)
-}
-
-internal fun FloatingBounds.previewImageBounds(sourceWidth: Int, sourceHeight: Int): FloatingBounds {
-    val (w, h) = compactSize(sourceWidth, sourceHeight, width, height)
-    return centered(w, h)
-}
-
-internal fun snapshotMatchesTask(width: Int, height: Int, taskWidth: Int, taskContentHeight: Int): Boolean {
-    if (width <= 0 || height <= 0 || taskWidth <= 0 || taskContentHeight <= 0) return false
-    val ratio = (width.toDouble() * taskContentHeight) / (height.toDouble() * taskWidth)
-    return ratio in 0.82..1.22
-}

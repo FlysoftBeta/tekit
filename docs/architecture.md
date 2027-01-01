@@ -1012,7 +1012,7 @@ While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that 
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
 On Android 9, the task and app menus offer split screen. Dragging an app icon to either side
-chooses the first pane. A center drop opens a compact floating card when Status reports that
+chooses the first pane. A center drop opens a floating window when Status reports that
 floating windows are ready. The daemon places the first split app in the primary split and opens an
 edge-to-edge `SplitDockActivity` as the app picker in the other pane. The picker opens on Dock's
 recents and also provides All Apps and the Focus prompt. Dock shortcuts keep the visible picker
@@ -1040,14 +1040,19 @@ through the surrounding shadow reach the windows below. A non-touchable frame wi
 resting shadow when the host cannot set its touch region.
 Resizing scales the current frame while dragging. On release, Dock resizes the virtual display
 and switches to its new output surface when the first frame arrives. New windows begin with a
-square content area so applications can choose their orientation. After a resize the host fits the
-application's reported orientation when Android rotates the virtual display. Caption actions
-return the task to fullscreen, compact it to a card, minimize it to an edge tab, or close it.
-The caption tracks the pointer during a drag. The short targets centered on the left and right
-edges start split screen. An upward drag opens fullscreen and a downward drag compacts the window.
-Vertical drops use the drag distance and release velocity. The live surface animates into its
-destination when a drop commits. Compacting detaches the surface while keeping the
-task on its display. A center icon drop creates a compact card without starting the task.
+square content area so applications can choose their orientation. An activity declared non-resizable
+keeps its content aspect ratio during a resize by default. Its caption toggle enables free resizing,
+and Dock stores that choice per Activity. After a free resize the host fits the application's reported
+orientation when Android rotates the virtual display.
+
+The caption tracks the pointer during a drag. A lateral drag can bring the pointer or the window
+against the left or right split target. An upward drag opens fullscreen using the drag distance
+and release velocity. A committed drop animates the live surface into its destination.
+Minimize detaches the surface and groups the app on the nearest edge at the window's height.
+Each edge group can move vertically. One icon uses its Material palette and a group of icons shares
+a neutral surface. Tapping an icon restores the floating task. Close returns the task to the primary
+display in the background and preserves its Recents entry. The fullscreen caption action brings the
+task to the foreground.
 
 Returning to fullscreen reparents the same task to the primary display, releases the virtual
 display, and removes the overlay. A side drop returns the task to the primary display before

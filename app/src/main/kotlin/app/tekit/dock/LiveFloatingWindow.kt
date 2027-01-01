@@ -378,7 +378,7 @@ internal class LiveFloatingWindow(
             endTouch(cancel = true)
             closing = true
             try {
-                if (dismiss) daemon.dismissFloatingDisplay(owner) else daemon.closeLiveFloat(owner)
+                if (dismiss) daemon.returnFloatingDisplayToBackground(owner) else daemon.closeLiveFloat(owner)
                 taskId = null
                 attached = null
             } finally {

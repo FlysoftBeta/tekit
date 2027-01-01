@@ -49,4 +49,5 @@ interface IDaemonService {
     oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback);
     oneway void updateFloatingTapRegion(IBinder owner, IBinder windowSession, IBinder window,
             int left, int top, int width, int height);
+    oneway void returnFloatingDisplayToBackground(IBinder owner, IDaemonCallback callback);
 }

@@ -183,7 +183,9 @@ order, which is the transaction order. New methods go at the end only.
 | 9 | `oneway void forwardLiveFloatTouch(IBinder owner, in MotionEvent event)` | Forwards touchscreen input to that session's virtual display |
 | 10 | `oneway void openFloatingDisplay(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback)` | Opens a task or launcher activity on its own virtual display and returns its task ID |
 | 11 | `oneway void configureFloatingDisplay(IBinder owner, in @nullable Surface surface, int width, int height, int densityDpi, IDaemonCallback callback)` | Changes the target surface and viewport. A null surface detaches output |
-| 12 | `oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback)` | Removes the hosted task and releases its virtual display |
+| 12 | `oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback)` | Returns hosted tasks to the primary display in the background and releases the virtual display |
+| 13 | `oneway void updateFloatingTapRegion(IBinder owner, IBinder windowSession, IBinder window, int left, int top, int width, int height)` | Updates the overlay's tap exclusion |
+| 14 | `oneway void returnFloatingDisplayToBackground(IBinder owner, IDaemonCallback callback)` | Returns hosted tasks to the primary display in the background and releases the virtual display |
 
 The standalone AIDL methods require `HYDRATED`. Methods with a callback answer `UNAVAILABLE`
 in the other hydration states. The always-on-top methods require the Main App session and the
@@ -327,8 +329,8 @@ refused with `UNAVAILABLE` while another exclusive holds the instance or the ins
 starting/stopping. Read-only methods bypass the gate.
 
 `tasks.dockFloatAvailability` reports Android 9 floating-window readiness from the forced
-activity resize setting. `tasks.dockDisplayTasks` reports the tasks and viewport dimensions on
-Dock's virtual displays.
+activity resize setting. `tasks.dockDisplayTasks` reports the tasks, viewport dimensions and
+available top Activity resize metadata on Dock's virtual displays.
 
 ## Hydration lifecycle
 

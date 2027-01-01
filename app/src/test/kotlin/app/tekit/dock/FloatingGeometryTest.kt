@@ -23,15 +23,24 @@ class FloatingGeometryTest {
     }
 
     @Test
-    fun compactCardsCanAnchorAtEveryCorner() {
-        assertEquals(FloatingBounds(12, 53, 212, 153), display.anchored(FloatingCorner.TOP_LEFT, 200, 100, 12))
-        assertEquals(FloatingBounds(1708, 53, 1908, 153), display.anchored(FloatingCorner.TOP_RIGHT, 200, 100, 12))
-        assertEquals(FloatingBounds(12, 1027, 212, 1127), display.anchored(FloatingCorner.BOTTOM_LEFT, 200, 100, 12))
-        assertEquals(FloatingBounds(1708, 1027, 1908, 1127), display.anchored(FloatingCorner.BOTTOM_RIGHT, 200, 100, 12))
+    fun proportionalResizeKeepsTheContentRatioAtTheDisplayEdgeAndMinimumSize() {
+        val window = FloatingBounds(300, 150, 1100, 622)
+        val resized = window.resizeInside(display, 2000, 0, 250, 224, fixedAspectCaption = 72)
+        assertEquals(FloatingBounds(300, 150, 1920, 1032), resized)
+        val smaller = window.resizeInside(display, -2000, -2000, 250, 224, fixedAspectCaption = 72)
+        assertEquals(FloatingBounds(300, 150, 604, 374), smaller)
     }
 
     @Test
-    fun dockIconsSplitAtTheSidesAndOpenCompactInTheCenter() {
+    fun edgeShelvesKeepTheirVerticalPositionAndFitWithinTheWorkArea() {
+        assertEquals(FloatingBounds(0, 456, 96, 552), display.edgeShelf(FloatingEdge.LEFT, 504f, 96, 1))
+        assertEquals(FloatingBounds(1824, 408, 1920, 600), display.edgeShelf(FloatingEdge.RIGHT, 504f, 96, 2))
+        assertEquals(FloatingBounds(1824, 947, 1920, 1139), display.edgeShelf(FloatingEdge.RIGHT, 1139f, 96, 2))
+        assertEquals(FloatingBounds(0, 41, 96, 1139), display.edgeShelf(FloatingEdge.LEFT, 504f, 96, 20))
+    }
+
+    @Test
+    fun dockIconsSplitAtTheSidesAndOpenAFloatInTheCenter() {
         assertEquals(DockDrop.SPLIT_START, dockDrop(300f, 500f, display, canFloat = true))
         assertEquals(DockDrop.SPLIT_END, dockDrop(1700f, 500f, display, canFloat = true))
         assertEquals(DockDrop.FLOAT, dockDrop(900f, 500f, display, canFloat = true))
@@ -47,11 +56,23 @@ class FloatingGeometryTest {
         assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_START, 1f), zones.intention(start, Offset(12f, 500f), Offset.Zero))
         assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_END, 1f), zones.intention(start, Offset(1901f, 500f), Offset.Zero))
         assertEquals(FloatingDropIntent(FloatingDrop.MAXIMIZE, 1f), zones.intention(start, Offset(900f, 300f), Offset.Zero))
-        assertEquals(FloatingDropIntent(FloatingDrop.COMPACT, 1f), zones.intention(start, Offset(900f, 800f), Offset.Zero))
+        assertNull(zones.intention(start, Offset(900f, 800f), Offset.Zero))
         assertFalse(zones.intention(start, Offset(900f, 470f), Offset.Zero)!!.armed)
         assertTrue(zones.intention(start, Offset(900f, 470f), Offset(0f, -1_200f))!!.armed)
         assertFalse(zones.intention(start, Offset(900f, 470f), Offset(0f, 1_200f))!!.armed)
         assertFalse(zones.intention(start, Offset(900f, 513f), Offset(0f, -1_200f))!!.armed)
+    }
+
+    @Test
+    fun aLargeWindowCanUseItsEdgeToSplitWhileItsCaptionStaysAwayFromTheTarget() {
+        val zones = FloatingDropZones(display, 34, 370, 54f, 208f, 145f)
+        val start = Offset(800f, 200f)
+        val left = FloatingBounds(0, 180, 1260, 1000)
+        val right = FloatingBounds(660, 180, 1920, 1000)
+        assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_START, 1f), zones.intention(start, Offset(550f, 215f), Offset.Zero, left))
+        assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_END, 1f), zones.intention(start, Offset(1000f, 215f), Offset.Zero, right))
+        assertNull(zones.intention(start, Offset(785f, 215f), Offset.Zero, left))
+        assertNull(zones.intention(start, Offset(550f, 215f), Offset.Zero, left.copy(bottom = 340)))
     }
 
     @Test
@@ -64,22 +85,10 @@ class FloatingGeometryTest {
     }
 
     @Test
-    fun compactCardPreservesTheTaskAspectRatio() {
-        assertEquals(234 to 132, compactSize(1920, 1080, 234, 146))
-        assertEquals(82 to 146, compactSize(1080, 1920, 234, 146))
-    }
-
-    @Test
     fun aPortraitDisplayReorientsItsLandscapeHostInsideTheWorkArea() {
         val window = FloatingBounds(403, 217, 1516, 963)
         assertEquals(FloatingBounds(403, 41, 1024, 1139),
             window.fitDisplayOrientation(display, displayWidth = 674, displayHeight = 1113, captionHeight = 72))
-    }
-
-    @Test
-    fun aCardPreviewCentersItsImageWithoutStretching() {
-        val card = FloatingBounds(100, 120, 334, 266)
-        assertEquals(FloatingBounds(100, 127, 334, 259), card.previewImageBounds(1920, 1080))
     }
 
     @Test
@@ -96,9 +105,4 @@ class FloatingGeometryTest {
         assertEquals(bounds, bounds.placeWithKeyboard(display, null, 540, 72, 20).window)
     }
 
-    @Test
-    fun stalePortraitSnapshotDoesNotFitALandscapeTask() {
-        assertFalse(snapshotMatchesTask(746, 1113, 1113, 674))
-        assertTrue(snapshotMatchesTask(557, 337, 1113, 674))
-    }
 }

@@ -18,9 +18,9 @@
     <string name="floating_failed">浮窗操作失败：%1$s</string>
     <string name="floating_move">移动浮窗</string>
     <string name="floating_resize">调整浮窗大小</string>
-    <string name="floating_compact">缩为小窗</string>
+    <string name="floating_free_resize">自由调整浮窗比例</string>
     <string name="floating_minimize">贴边隐藏</string>
-    <string name="floating_maximize">放大浮窗</string>
+    <string name="floating_maximize">全屏打开</string>
     <string name="floating_close">关闭浮窗</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>

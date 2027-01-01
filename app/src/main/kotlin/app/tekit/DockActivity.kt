@@ -72,8 +72,8 @@ open class DockActivity : ComponentActivity() {
         override fun split(app: LauncherApp, side: DockSplitSide) = startSplit(DockSplitApp(app.packageName), side)
         override fun canFloat(packageName: String): Boolean = floatingAvailable && !inPane &&
             !requesting && packageName.canSplit() && packageName != Endpoints.ENGINEER_MODE_PACKAGE
-        override fun openFloating(card: DockCard, compact: Boolean) = startFloating(card.splitApp(), card.title, compact)
-        override fun openFloating(app: LauncherApp, compact: Boolean) = startFloating(DockSplitApp(app.packageName), app.label, compact)
+        override fun openFloating(card: DockCard) = startFloating(card.splitApp(), card.title)
+        override fun openFloating(app: LauncherApp) = startFloating(DockSplitApp(app.packageName), app.label)
         override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
         override fun reorderPinned(order: List<String>) = DockController.reorderPinned(order)
         override fun dismiss() {
@@ -177,10 +177,10 @@ open class DockActivity : ComponentActivity() {
         if (fromDrawer) DockController.launchedFromDrawer(app.packageName)
     }
 
-    private fun startFloating(app: DockSplitApp, label: String, compact: Boolean) {
+    private fun startFloating(app: DockSplitApp, label: String) {
         if (!actions.canFloat(app.packageName)) return
         openWithFocus(app.packageName) {
-            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label, compact) }
+            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label) }
         }
     }
 

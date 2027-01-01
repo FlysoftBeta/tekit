@@ -157,9 +157,12 @@ internal class DaemonServer(
         }
     }
 
-    override fun dismissFloatingDisplay(owner: IBinder?, callback: IDaemonCallback?) {
+    override fun dismissFloatingDisplay(owner: IBinder?, callback: IDaemonCallback?) =
+        returnFloatingDisplayToBackground(owner, callback)
+
+    override fun returnFloatingDisplayToBackground(owner: IBinder?, callback: IDaemonCallback?) {
         liveFloatCall(Methods.DockDisplayDismiss, callback) {
-            if (owner != null) tasks.dockSplit.finishLiveFloat(owner, dismiss = true)
+            if (owner != null) tasks.dockSplit.finishLiveFloat(owner, foreground = false)
         }
     }
 

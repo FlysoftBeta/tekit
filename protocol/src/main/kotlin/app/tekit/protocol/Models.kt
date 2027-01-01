@@ -414,7 +414,13 @@ data class LiveFloatOpen(
 )
 
 @Serializable
-data class FloatingDisplayTask(val taskId: Int, val width: Int, val height: Int)
+data class FloatingDisplayTask(
+    val taskId: Int,
+    val width: Int,
+    val height: Int,
+    val activity: String? = null,
+    val resizable: Boolean? = null,
+)
 
 @Serializable data class DockPanePosition(val x: Int, val y: Int, val dockTaskId: Int)
 

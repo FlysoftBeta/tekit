@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.app.IActivityManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -35,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class DockSplitScreen(private val runtime: DaemonRuntime, private val tasks: SystemTasks) {
     private val displayManager get() = runtime.system.getSystemService(DisplayManager::class.java)
     private val liveFloats = ConcurrentHashMap<IBinder, LiveFloat>()
+    private val activityResizeMode by lazy { runCatching { ActivityInfo::class.java.getField("resizeMode") }.getOrNull() }
 
     fun usesFullSnapshot(taskId: Int): Boolean = liveFloats.values.any { it.taskId == taskId }
 
@@ -106,14 +108,16 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
     }
 
     @Synchronized
-    fun finishLiveFloat(owner: IBinder, dismiss: Boolean = false) {
+    fun finishLiveFloat(owner: IBinder, foreground: Boolean = true) {
         val active = liveFloats[owner] ?: return
         val am = tasks.activityManager()
-        for (stack in stacks(am, active.display.id)) {
-            for (taskId in stack.taskIds.filter(stack::contains)) {
-                if (dismiss && taskId == active.taskId) am.removeTask(taskId)
-                else reparentToFullscreen(am, taskId)
-            }
+        val hosted = stacks(am, active.display.id).filter { it.taskIds.isNotEmpty() }
+        val taskIds = hosted.flatMap { stack -> stack.taskIds.filter(stack::contains) }
+        if (foreground) {
+            taskIds.forEach { reparentToFullscreen(am, it) }
+        } else {
+            if (hosted.any { stack -> !stack.taskIds.all(stack::contains) }) reject("The floating display contains another user's task")
+            hosted.forEach { am.moveTasksToFullscreenStack(it.id, false) }
         }
         val deadline = SystemClock.uptimeMillis() + 2500L
         while (stacks(am, active.display.id).any { it.taskIds.isNotEmpty() }) {
@@ -121,6 +125,10 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
                 throw RpcException(ErrorCode.UNAVAILABLE, "Android is still closing the floating task")
             }
             SystemClock.sleep(50)
+        }
+        val main = stacks(am)
+        if (taskIds.any { id -> main.none { it.contains(id) } }) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "Android did not return the floating task to the main display")
         }
         liveFloats.remove(owner)
         runCatching { owner.unlinkToDeath(active.death, 0) }
@@ -135,9 +143,16 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
             val stack = all.firstOrNull { it.displayId == active.display.id && it.contains(id) }
                 ?: return@mapNotNull null
             val bounds = stack.taskRect(id)
-            FloatingDisplayTask(id, bounds.width(), bounds.height())
+            val foreground = all.firstOrNull { it.displayId == active.display.id && it.visible && it.topTaskUser == Endpoints.USER_ID }
+            val activity = (foreground ?: stack).topActivity
+            FloatingDisplayTask(id, bounds.width(), bounds.height(), activity?.flattenToString(), activity?.let(::isActivityResizable))
         }
     }
+
+    private fun isActivityResizable(activity: ComponentName): Boolean? = runCatching {
+        val info = runtime.system.packageManager.getActivityInfo(activity, 0)
+        activityResizeMode?.getInt(info)?.let { it != RESIZE_MODE_UNRESIZEABLE }
+    }.getOrNull()
 
     fun forwardLiveTouch(owner: IBinder, event: MotionEvent) {
         liveFloats[owner]?.display?.forward(event)
@@ -369,6 +384,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         val taskUsers = type.getField("taskUserIds").get(info) as? IntArray
         val taskBounds = type.getField("taskBounds").get(info) as? Array<*>
         return Stack(
+            id = type.getField("stackId").getInt(info),
             mode = mode,
             bounds = type.getField("bounds").get(info) as Rect,
             displayId = type.getField("displayId").getInt(info),
@@ -409,6 +425,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
     )
 
     private data class Stack(
+        val id: Int,
         val mode: Int,
         val bounds: Rect,
         val displayId: Int,
@@ -442,6 +459,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
     private companion object {
         const val TAG = "DockSplitScreen"
         const val FULLSCREEN = 1
+        const val RESIZE_MODE_UNRESIZEABLE = 0
         const val PRIMARY = 3
         const val SECONDARY = 4
         const val FREEFORM = 5

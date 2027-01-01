@@ -401,8 +401,8 @@ internal interface DockActions {
     fun split(card: DockCard, side: DockSplitSide)
     fun split(app: LauncherApp, side: DockSplitSide)
     fun canFloat(packageName: String): Boolean
-    fun openFloating(card: DockCard, compact: Boolean = false)
-    fun openFloating(app: LauncherApp, compact: Boolean = false)
+    fun openFloating(card: DockCard)
+    fun openFloating(app: LauncherApp)
     fun setPinned(app: LauncherApp, pinned: Boolean)
     /** Gives the pinned apps the given order. */
     fun reorderPinned(order: List<String>)
@@ -693,7 +693,7 @@ private fun TaskTile(
     val split = splitDrag?.takeIf { card.packageName.isDockSplitApp() }
     val splitGesture = if (split == null) Modifier else dockSplitGesture(
         split, icon?.image, { menu = true }, { actions.split(card, it) },
-        onFloat = if (actions.canFloat(card.packageName)) { { actions.openFloating(card, compact = true) } } else null,
+        onFloat = if (actions.canFloat(card.packageName)) { { actions.openFloating(card) } } else null,
     )
     val thumbnail = state.thumbnails[card.key]
     // A small tile is icon-only even when the card has a screen; only a shown screen tints it.

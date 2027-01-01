@@ -7,24 +7,30 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -32,12 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.ImageBitmap
@@ -50,7 +56,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
@@ -58,8 +63,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -87,14 +90,10 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         private set
 
     data class Preview(
-        val bounds: FloatingBounds,
-        val image: ImageBitmap?,
-        val shield: Boolean = false,
         val target: FloatingDrop? = null,
         val targetBounds: FloatingBounds? = null,
         val targetProgress: Float = 1f,
         val splitStrips: List<FloatingBounds> = emptyList(),
-        val showWindow: Boolean = true,
     )
 
     data class Frame(val bounds: FloatingBounds, val visible: List<FloatingBounds>, val shadow: Boolean)
@@ -148,6 +147,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
 
     fun add(bounds: FloatingBounds, title: String, touchable: Boolean = true,
             tapRegion: ((IBinder, IBinder, android.graphics.Rect) -> Boolean)? = null,
+            clipTouch: Boolean = tapRegion != null,
             content: @Composable () -> Unit): Panel {
         val owner = OverlayOwner()
         val view = ComposeView(service).apply {
@@ -168,7 +168,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             y = bounds.top
             setTitle(title)
         }
-        val touch = if (tapRegion != null) PieTouchableRegion.attach(view, bounds) else null
+        val touch = if (clipTouch) PieTouchableRegion.attach(view, bounds) else null
         val panel = Panel(view, params, owner, tapRegion?.let { PieTapExclusion(view, it, touch?.localBounds) }, touch)
         try {
             wm.addView(view, params)
@@ -317,8 +317,12 @@ internal fun FloatingCaption(label: String, move: FloatingDrag, actions: Floatin
                 Icon(TekitIcons.Drag, stringResource(R.string.floating_move), Modifier.size(18.dp))
                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
             }
+            actions.freeResize()?.let { enabled ->
+                FilledTonalIconToggleButton(enabled, actions.setFreeResize, Modifier.size(36.dp)) {
+                    Icon(TekitIcons.Density, stringResource(R.string.floating_free_resize), Modifier.size(19.dp))
+                }
+            }
             Control(TekitIcons.MaximizeWindow, R.string.floating_maximize, actions.maximize)
-            Control(TekitIcons.Floating, R.string.floating_compact, actions.compact)
             Control(TekitIcons.Remove, R.string.floating_minimize, actions.minimize)
             Control(TekitIcons.Close, R.string.floating_close, actions.close)
         }
@@ -327,9 +331,10 @@ internal fun FloatingCaption(label: String, move: FloatingDrag, actions: Floatin
 
 internal data class FloatingActions(
     val maximize: () -> Unit,
-    val compact: () -> Unit,
     val minimize: () -> Unit,
     val close: () -> Unit,
+    val freeResize: () -> Boolean?,
+    val setFreeResize: (Boolean) -> Unit,
 )
 
 @Composable
@@ -353,38 +358,39 @@ internal fun FloatingGrip(resize: FloatingDrag) {
     }
 }
 
+internal data class FloatingEdgeItem(val id: Int, val label: String, val icon: ImageBitmap?, val seed: Int?, val open: () -> Unit)
+
+internal const val EDGE_TAB_SIZE_DP = 56
+internal const val EDGE_SHADOW_DP = 14
+
 @Composable
-internal fun FloatingCompact(
-    label: String,
-    image: ImageBitmap?,
-    appIcon: ImageBitmap?,
-    edge: Boolean,
-    restore: () -> Unit,
-    drag: FloatingDrag,
-) {
+internal fun FloatingEdgeShelf(edge: FloatingEdge, items: List<FloatingEdgeItem>, scroll: Boolean, shadow: Boolean,
+                              drag: FloatingDrag) {
+    val left = edge == FloatingEdge.LEFT
+    val radius = 14.dp
+    val shape = if (left) RoundedCornerShape(topEnd = radius, bottomEnd = radius)
+        else RoundedCornerShape(topStart = radius, bottomStart = radius)
+    val margin = if (shadow) EDGE_SHADOW_DP.dp else 0.dp
+    val tint = items.singleOrNull()?.seed?.let { TileColor.colors(it, isSystemInDarkTheme()) }
+    val viewport = Modifier.fillMaxSize().padding(start = if (left) 0.dp else margin, top = margin,
+        end = if (left) margin else 0.dp, bottom = margin)
+    val interaction = if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier.floatingDrag(drag)
     Surface(
-        onClick = restore,
-        modifier = Modifier.fillMaxSize().floatingDrag(drag),
-        shape = RoundedCornerShape(if (edge) 14.dp else 18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 5.dp,
+        modifier = viewport.then(if (shadow) Modifier.shadow(8.dp, shape, clip = false) else Modifier),
+        shape = shape,
+        color = tint?.container ?: MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = tint?.content ?: MaterialTheme.colorScheme.onSurface,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (!edge && image != null) {
-                Image(image, label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            } else if (appIcon != null) {
-                Image(appIcon, label, Modifier.size(if (edge) 22.dp else 38.dp))
-            } else {
-                Icon(TekitIcons.Floating, label, Modifier.size(22.dp))
-            }
-            if (!edge) {
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
-                    shape = RoundedCornerShape(9.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        Column(interaction, horizontalAlignment = Alignment.CenterHorizontally) {
+            items.forEach { item ->
+                key(item.id) {
+                    Surface(onClick = item.open, modifier = Modifier.size(EDGE_TAB_SIZE_DP.dp), color = Color.Transparent) {
+                        Box(contentAlignment = Alignment.Center) {
+                            val icon = item.icon
+                            if (icon != null) Image(icon, item.label, Modifier.size(32.dp))
+                            else Icon(TekitIcons.Floating, item.label, Modifier.size(26.dp))
+                        }
+                    }
                 }
             }
         }
@@ -478,36 +484,6 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
                 Size(target.width.toFloat(), target.height.toFloat()),
                 CornerRadius(16.dp.toPx()),
             )
-        }
-        if (!frame.showWindow) return@Canvas
-        val bounds = frame.bounds.offsetBy(x, y)
-        val position = Offset(bounds.left.toFloat(), bounds.top.toFloat())
-        val extent = Size(bounds.width.toFloat(), bounds.height.toFloat())
-        val radius = FloatingWindowRadius.toPx()
-        val corner = CornerRadius(radius)
-        val outline = Path().apply {
-            addRoundRect(RoundRect(Rect(position, extent), corner))
-        }
-        val fill = if (frame.shield || frame.image != null) colors.surfaceContainerHigh
-            else colors.primaryContainer.copy(alpha = 0.18f)
-        drawRoundRect(fill, position, extent, corner)
-        frame.image?.let { image ->
-            val body = bounds.previewImageBounds(image.width, image.height)
-            clipPath(outline) {
-                drawImage(
-                    image,
-                    srcSize = IntSize(image.width, image.height),
-                    dstOffset = IntOffset(body.left, body.top),
-                    dstSize = IntSize(body.width, body.height),
-                    filterQuality = FilterQuality.Medium,
-                )
-            }
-        }
-        val stroke = if (frame.target == null) 2.dp.toPx() else 3.dp.toPx()
-        val inset = stroke / 2
-        if (extent.width > stroke && extent.height > stroke) {
-            drawRoundRect(colors.primary, position + Offset(inset, inset),
-                Size(extent.width - stroke, extent.height - stroke), corner, style = Stroke(stroke))
         }
     }
 }

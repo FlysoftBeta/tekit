@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -138,14 +141,19 @@ internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
         }
     }
     if (item.canFloat) {
-        Text(
-            stringResource(R.string.floating_compact),
-            Modifier.align(Alignment.Center)
-                .background(if (selected == DockDrop.FLOAT) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
-                .padding(horizontal = 22.dp, vertical = 12.dp),
-            style = MaterialTheme.typography.titleMedium,
-        )
+        val center = 1f - DROP_ZONE_FRACTION * 2
+        val size = if (drag.landscape) Modifier.fillMaxWidth(center).fillMaxHeight()
+            else Modifier.fillMaxWidth().fillMaxHeight(center)
+        val background = if (selected == DockDrop.FLOAT) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+        Column(
+            Modifier.align(Alignment.Center).then(size).padding(12.dp).background(background, RoundedCornerShape(24.dp)),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(TekitIcons.Floating, contentDescription = null, modifier = Modifier.size(40.dp))
+            Text(stringResource(R.string.floating_title), style = MaterialTheme.typography.titleLarge)
+        }
     }
     val radiusPx = with(LocalDensity.current) { 26.dp.toPx() }
     item.icon?.let {
