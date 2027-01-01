@@ -1,7 +1,11 @@
 package app.tekit
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.MainThread
@@ -11,39 +15,68 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
+import app.tekit.dock.DockCardState
+import app.tekit.dock.BLUETOOTH_SHORTCUT
 import app.tekit.dock.launchPackage
 import app.tekit.focus.FocusPrompt
 import app.tekit.focus.focusAppLabel
+import app.tekit.protocol.DockPanePosition
+import app.tekit.protocol.DockSplitApp
+import app.tekit.protocol.DockSplitPick
+import app.tekit.protocol.DockSplitSide
+import app.tekit.protocol.DockSplitStart
+import app.tekit.protocol.Endpoints
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
 import app.tekit.ui.TekitTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * The dock over whatever app is in front. Long-press Home launches it because tekit-daemon
  * registered it as the system assistant, and exported entry points open it explicitly too.
  */
-class DockActivity : ComponentActivity() {
+open class DockActivity : ComponentActivity() {
+    protected open val secondPanePicker = false
     private val window = DockWindowGate()
     private var pendingLaunch by mutableStateOf<PendingLaunch?>(null)
+    private var inPane by mutableStateOf(false)
+    private var routing by mutableStateOf(false)
+    private var requesting by mutableStateOf(false)
+    private val runtime get() = (application as TekitApplication).runtime
 
     private val actions = object : DockActions {
         override fun open(card: DockCard) = openWithFocus(card.packageName) {
-            DockController.open(card) { leave() }
+            if (inPane && card.packageName.canSplit()) pick(card.splitApp())
+            else if (!inPane) DockController.open(card) { leave() }
         }
         override fun close(card: DockCard) = DockController.close(card)
         override fun forget(card: DockCard) = DockController.forgetCard(card)
         override fun closeAll() = DockController.closeAll()
         override fun launch(app: LauncherApp) = openWithFocus(app.packageName) {
-            DockController.launchedFromDrawer(app.packageName)
-            launchPackage(app.packageName)
-            leave()
+            if (inPane) {
+                if (app.packageName.canSplit()) pick(DockSplitApp(app.packageName), fromDrawer = true)
+            } else {
+                DockController.launchedFromDrawer(app.packageName)
+                launchPackage(app.packageName)
+                leave()
+            }
         }
+        override fun split(card: DockCard, side: DockSplitSide) = startSplit(card.splitApp(), side)
+        override fun split(app: LauncherApp, side: DockSplitSide) = startSplit(DockSplitApp(app.packageName), side)
         override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
         override fun reorderPinned(order: List<String>) = DockController.reorderPinned(order)
-        override fun dismiss() = leave()
+        override fun dismiss() {
+            if (secondPanePicker && inPane) {
+                request { runtime.daemonClient.dockSplitCancel(taskId) }
+            } else {
+                leave()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,13 +86,23 @@ class DockActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
+        inPane = supportsDockSplit && isInMultiWindowMode
         val app = application as TekitApplication
         val runtime = app.runtime
         if (runtime.configLoaded && !runtime.state.notHydrated) DockController.beginOpening()
+        routeToFocusedPane(intent)
         setProductContent(runtime) {
             TekitTheme {
+                if (routing) return@TekitTheme
                 val state by DockController.state.collectAsStateWithLifecycle()
-                DockScreen(state, actions, app.focus)
+                DockScreen(
+                    state = state,
+                    actions = actions,
+                    focus = app.focus,
+                    inPane = inPane,
+                    secondPanePicker = secondPanePicker,
+                    canStartSplit = supportsDockSplit && !inPane && !requesting,
+                )
                 pendingLaunch?.let { pending ->
                     val record by app.focus.records.collectAsStateWithLifecycle()
                     Dialog(
@@ -79,6 +122,59 @@ class DockActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    private fun routeToFocusedPane(intent: Intent) {
+        if (!inPane || secondPanePicker || intent.getBooleanExtra(Endpoints.EXTRA_DOCK_PANE_ROUTED, false)) return
+        val position = TekitAccessibilityService.lastDockPaneCenter() ?: return
+        routing = true
+        lifecycleScope.launch {
+            try {
+                if (runtime.daemonClient.dockFollowFocus(DockPanePosition(position.x, position.y, taskId))) leave()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "could not follow split-screen focus", failure)
+            } finally {
+                routing = false
+            }
+        }
+    }
+
+    private fun DockCard.splitApp(): DockSplitApp =
+        DockSplitApp(packageName, (state as? DockCardState.Task)?.taskIds?.firstOrNull())
+
+    private fun String.canSplit(): Boolean = this != packageName && this != BLUETOOTH_SHORTCUT
+
+    private fun startSplit(app: DockSplitApp, side: DockSplitSide) {
+        if (inPane || !supportsDockSplit || !app.packageName.canSplit()) return
+        openWithFocus(app.packageName) {
+            request { runtime.daemonClient.dockSplitStart(DockSplitStart(app, side)) }
+        }
+    }
+
+    private fun pick(app: DockSplitApp, fromDrawer: Boolean = false) = request {
+        runtime.daemonClient.dockSplitPick(DockSplitPick(app, taskId))
+        if (fromDrawer) DockController.launchedFromDrawer(app.packageName)
+    }
+
+    private fun request(block: suspend () -> Unit) {
+        if (requesting) return
+        requesting = true
+        lifecycleScope.launch {
+            try {
+                block()
+                leave()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "Dock split-screen request failed", failure)
+                Toast.makeText(this@DockActivity, getString(R.string.dock_split_failed, failure.message.orEmpty()),
+                    Toast.LENGTH_LONG).show()
+            } finally {
+                requesting = false
             }
         }
     }
@@ -116,6 +212,12 @@ class DockActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        inPane = supportsDockSplit && isInMultiWindowMode
+        if (secondPanePicker && !inPane && !requesting) leave()
+    }
+
     /**
      * A second ASSIST reaches the singleTop activity instead of creating a window. While the dock
      * is already the visible window the board stays as it is; a window that was covered or paused
@@ -130,6 +232,7 @@ class DockActivity : ComponentActivity() {
             return
         }
         setIntent(intent)
+        routeToFocusedPane(intent)
         if (window.resetOnNewIntent() && snapshot.stateLoaded) {
             DockController.beginOpening()
         }
@@ -138,20 +241,30 @@ class DockActivity : ComponentActivity() {
     /** The dock animates itself; the window leaves without the default activity transition. */
     @Suppress("DEPRECATION")
     private fun leave() {
+        if (isFinishing) return
         finish()
         overridePendingTransition(0, 0)
     }
 
     companion object {
+        private const val TAG = "tekit-dock"
         private var resumedDock: DockActivity? = null
+
+        private val supportsDockSplit get() = Build.VERSION.SDK_INT == Build.VERSION_CODES.P
 
         @MainThread
         internal fun closeFromActionKey(): Boolean {
             val dock = resumedDock ?: return false
-            if (!dock.isFinishing) dock.leave()
+            if (!dock.isFinishing) dock.actions.dismiss()
             return true
         }
     }
+}
+
+class PaneDockActivity : DockActivity()
+
+class SplitDockActivity : DockActivity() {
+    override val secondPanePicker = true
 }
 
 /**

@@ -302,6 +302,10 @@ and a failed post-install row correction keeps it.
 | `tasks.recent` | `Unit` | `RecentTasks` | — | no |
 | `tasks.start` | `TaskParams` | `Unit` | — | no |
 | `tasks.remove` | `TaskParams` | `Unit` | — | no |
+| `tasks.dockSplitStart` | `DockSplitStart` | `Unit` | Android 9 | yes |
+| `tasks.dockSplitPick` | `DockSplitPick` | `Unit` | Android 9 | yes |
+| `tasks.dockSplitCancel` | `TaskParams` | `Unit` | Android 9 | yes |
+| `tasks.dockFollowFocus` | `DockPanePosition` | `Boolean` | Android 9 | yes |
 | `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | — | no |
 
 The param and result shapes are the serializers in

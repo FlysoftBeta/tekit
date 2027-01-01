@@ -390,6 +390,16 @@ data class TeardownResult(val failures: List<TeardownFailure>)
 
 @Serializable data class TaskParams(val taskId: Int)
 
+@Serializable enum class DockSplitSide { START, END }
+
+@Serializable data class DockSplitApp(val packageName: String, val taskId: Int? = null)
+
+@Serializable data class DockSplitStart(val app: DockSplitApp, val side: DockSplitSide)
+
+@Serializable data class DockSplitPick(val app: DockSplitApp, val dockTaskId: Int)
+
+@Serializable data class DockPanePosition(val x: Int, val y: Int, val dockTaskId: Int)
+
 /** One entry of the system recents list. */
 @Serializable
 data class RecentTask(

@@ -32,6 +32,8 @@ import java.lang.reflect.InvocationTargetException
  * the task, because a stale recents row is better than dropping a live one.
  */
 internal class SystemTasks(private val runtime: DaemonRuntime) {
+    val dockSplit = DockSplitScreen(runtime, this)
+
     fun recentTasks(max: Int = MAX_TASKS): RecentTasks {
         val slice = call("read the recent tasks") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -224,7 +226,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
     }
 
     /** A dead system service is UNAVAILABLE; a refused call PERMISSION_DENIED; an unknown task NOT_FOUND. */
-    private inline fun <T> call(what: String, block: () -> T): T = try {
+    internal inline fun <T> call(what: String, block: () -> T): T = try {
         block()
     } catch (failure: InvocationTargetException) {
         val cause = failure.targetException ?: failure
@@ -247,9 +249,11 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
             "the task service binder changed shape while trying to $what: ${failure.describe()}",
             failure,
         )
+    } catch (failure: ReflectiveOperationException) {
+        throw RpcException(ErrorCode.UNAVAILABLE, "the task service cannot $what: ${failure.describe()}", failure)
     }
 
-    private fun activityManager(): IActivityManager =
+    internal fun activityManager(): IActivityManager =
         IActivityManager.Stub.asInterface(ServiceManager.getService(ACTIVITY_SERVICE))
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
 

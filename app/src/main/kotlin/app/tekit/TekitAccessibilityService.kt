@@ -10,6 +10,9 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,6 +20,7 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import app.tekit.activation.AccessibilityNode
 import app.tekit.activation.EngineerModeAutomator
@@ -42,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class TekitAccessibilityService : android.accessibilityservice.AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
     private val focus = FocusObserver(this)
+    private var lastPaneCenter: Point? = null
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -99,8 +104,11 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         instance = this
         connected.value = true
         val info = serviceInfo
-        if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
+        if (info != null) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
             serviceInfo = info
         }
         focus.start()
@@ -108,7 +116,31 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null) focus.onEvent(event)
+        if (event == null) return
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P &&
+            (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        ) {
+            rememberDockPane(event)
+        }
+        focus.onEvent(event)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun rememberDockPane(event: AccessibilityEvent) {
+        val name = event.className?.toString()
+        if (name == Endpoints.DOCK_ACTIVITY || name == Endpoints.SPLIT_DOCK_ACTIVITY ||
+            name == Endpoints.PANE_DOCK_ACTIVITY
+        ) return
+        val focused = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
+            ?: return
+        if (focused.title?.toString() == getString(R.string.dock_label)) return
+        val bounds = Rect().also(focused::getBoundsInScreen)
+        val size = Point()
+        getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(size)
+        lastPaneCenter = Point(bounds.centerX(), bounds.centerY()).takeIf {
+            bounds.width() < size.x * 0.9 || bounds.height() < size.y * 0.85
+        }
     }
 
     override fun onInterrupt() {
@@ -422,6 +454,8 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         fun isConnected(): Boolean = instance != null
 
         fun current(): TekitAccessibilityService? = instance
+
+        internal fun lastDockPaneCenter(): Point? = instance?.lastPaneCenter
 
         /** Whether the service is connected for the main user; Digital Wellbeing observes this. */
         internal val connected = MutableStateFlow(false)

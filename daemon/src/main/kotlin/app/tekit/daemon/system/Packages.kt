@@ -6,6 +6,7 @@ import android.content.pm.IPackageDeleteObserver2
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.content.pm.VersionedPackage
 import android.os.Build
 import android.os.RemoteException
@@ -61,6 +62,18 @@ internal class Packages(private val manager: IPackageManager) {
     }
 
     fun versionCode(packageName: String): Int = getPackageInfo(packageName).longVersionCode.toInt()
+
+    fun launcherIntentOnPie(packageName: String): Intent {
+        requirePackageName(packageName)
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageName)
+        val activity = binderCall("find the launcher activity for $packageName") {
+            manager.queryIntentActivities(intent, null, 0, Endpoints.USER_ID)?.list.orEmpty()
+                .filterIsInstance<ResolveInfo>()
+                .mapNotNull { it.activityInfo }
+                .firstOrNull { it.exported && it.enabled && it.packageName == packageName && it.permission.isNullOrEmpty() }
+        } ?: throw RpcException(ErrorCode.NOT_FOUND, "$packageName has no available launcher activity")
+        return intent.setComponent(ComponentName(packageName, activity.name))
+    }
 
     /**
      * Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED.

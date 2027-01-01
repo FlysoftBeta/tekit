@@ -1011,6 +1011,14 @@ is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
+On Android 9, the task and app menus offer split screen. A long-press drag onto an edge chooses
+which pane receives the app. The daemon places the first app in the primary split and opens an
+opaque `SplitDockActivity` as the app picker in the other pane. The picker reuses Dock's app list,
+recents and Focus prompt. It closes when the selected app takes its pane. Back from the picker
+can return the primary app to full screen. The Android task manager owns the divider and pane
+sizes. During an active split, the Action Key uses the focused stack when opening Dock, and the
+assistant entry uses the last focused app window's position from the accessibility service.
+
 ### Digital Wellbeing
 
 The Main App stores the Digital Wellbeing opt-in, selected packages, focus sessions, and

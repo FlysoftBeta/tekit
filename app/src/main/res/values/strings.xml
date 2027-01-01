@@ -4,6 +4,9 @@
     <string name="runtime_notification_channel">tekit 后台运行</string>
     <string name="runtime_notification_title">tekit 正在运行</string>
     <string name="dock_label">tekit Dock</string>
+    <string name="dock_split">分屏</string>
+    <string name="dock_split_choose">选择另一侧的应用</string>
+    <string name="dock_split_failed">无法分屏：%1$s</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>
     <string name="dock_pin">固定</string>

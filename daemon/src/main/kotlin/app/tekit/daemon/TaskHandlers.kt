@@ -17,6 +17,10 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.TasksRecent) { runtime.tasks.recentTasks() }
         on(Methods.TasksStart) { params -> runtime.tasks.startTask(params.taskId) }
+        on(Methods.DockSplitStart) { params -> runtime.tasks.dockSplit.start(params) }
+        on(Methods.DockSplitPick) { params -> runtime.tasks.dockSplit.pick(params) }
+        on(Methods.DockSplitCancel) { params -> runtime.tasks.dockSplit.cancel(params.taskId) }
+        on(Methods.DockFollowFocus) { params -> runtime.tasks.dockSplit.followFocus(params) }
         on(Methods.TasksRemove) { params -> runtime.tasks.removeTask(params.taskId) }
         on(Methods.UsageForeground) { params ->
             val manager = runtime.session?.usageStatsManager

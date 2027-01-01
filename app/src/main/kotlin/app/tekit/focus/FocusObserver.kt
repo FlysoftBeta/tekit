@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -16,6 +17,8 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import app.tekit.DockActivity
+import app.tekit.PaneDockActivity
+import app.tekit.SplitDockActivity
 import app.tekit.TekitApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,11 +67,13 @@ internal class FocusObserver(private val host: AccessibilityService) {
         receiving = true
         scope.launch {
             combine(app.focus.records, app.runtime.snapshotFlow) { record, snapshot ->
-                record.enabled && snapshot.stateLoaded && !snapshot.state.notHydrated
-            }.distinctUntilChanged().collect { enabled ->
-                if (!enabled) leaveForeground()
+                val hydrated = snapshot.stateLoaded && !snapshot.state.notHydrated
+                (record.enabled && hydrated) to (hydrated && Build.VERSION.SDK_INT == Build.VERSION_CODES.P)
+            }.distinctUntilChanged().collect { (observeFocus, observeDock) ->
+                if (!observeFocus) leaveForeground()
                 host.serviceInfo = host.serviceInfo.apply {
-                    eventTypes = if (enabled) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
+                    eventTypes = if (observeFocus || observeDock) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
+                    if (observeDock) eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
                 }
             }
         }
@@ -90,7 +95,9 @@ internal class FocusObserver(private val host: AccessibilityService) {
             flush()
             handler.removeCallbacks(checkpoint)
             // Keep the underlying package across the focus prompt and Dock.
-            if (className != FocusPromptActivity::class.java.name && className != DockActivity::class.java.name) {
+            if (className != FocusPromptActivity::class.java.name && className != DockActivity::class.java.name &&
+                className != SplitDockActivity::class.java.name && className != PaneDockActivity::class.java.name
+            ) {
                 foreground = null
             }
             startElapsed = 0L

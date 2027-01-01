@@ -1,6 +1,7 @@
 package android.content.pm;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -17,6 +18,8 @@ public interface IPackageManager extends IInterface {
     PackageInfo getPackageInfo(String packageName, int flags, int userId) throws RemoteException;
 
     PackageInfo getPackageInfo(String packageName, long flags, int userId) throws RemoteException;
+    ParceledListSlice queryIntentActivities(Intent intent, String resolvedType, int flags, int userId)
+            throws RemoteException;
 
     void deletePackageVersioned(VersionedPackage versionedPackage, IPackageDeleteObserver2 observer,
             int userId, int flags) throws RemoteException;

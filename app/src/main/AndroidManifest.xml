@@ -39,6 +39,25 @@
         </activity>
 
         <activity
+            android:name=".PaneDockActivity"
+            android:exported="false"
+            android:label="@string/dock_label"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Tekit.Dock" />
+
+        <activity
+            android:name=".SplitDockActivity"
+            android:exported="false"
+            android:label="@string/dock_label"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".HydrationActivity"
             android:exported="true"
             android:excludeFromRecents="true"

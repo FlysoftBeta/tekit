@@ -71,6 +71,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -91,6 +93,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.R
 import app.tekit.dock.AppGrid
+import app.tekit.dock.BLUETOOTH_SHORTCUT
 import app.tekit.dock.DockBoard
 import app.tekit.dock.DockCard
 import app.tekit.dock.DockCardState
@@ -104,6 +107,8 @@ import app.tekit.dock.TileSize
 import app.tekit.dock.iconKey
 import app.tekit.focus.FocusDockControl
 import app.tekit.focus.FocusStore
+import app.tekit.protocol.DockSplitSide
+import app.tekit.protocol.Endpoints
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -116,14 +121,25 @@ import kotlinx.coroutines.withTimeoutOrNull
  * sheet.
  */
 @Composable
-internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusStore) {
+internal fun DockScreen(
+    state: DockUiState,
+    actions: DockActions,
+    focus: FocusStore,
+    inPane: Boolean,
+    secondPanePicker: Boolean,
+    canStartSplit: Boolean,
+) {
     val focusRecord by focus.records.collectAsStateWithLifecycle()
     val focusControl: (@Composable () -> Unit)? = if (focusRecord.enabled) {
         { FocusDockControl(focusRecord, focus) }
     } else null
     var visible by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(secondPanePicker) }
+    val drag = remember { DockSplitDrag() }.takeIf { canStartSplit && state.tasks is DockTasks.Ready }
+    val paneState = remember(state, inPane) {
+        if (inPane) state.withSplitApps() else state
+    }
     val currentTasks by rememberUpdatedState(state.tasks)
     // The panel slides in at its final size; a slow daemon does not hold it back for long.
     LaunchedEffect(Unit) {
@@ -153,7 +169,7 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                 leaving = true
             },
     )
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().onSizeChanged { drag?.size = it }) {
         val floating = maxWidth >= FLOATING_MIN_WIDTH
         val area = if (floating) {
             Modifier
@@ -180,7 +196,7 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                 floating -> 88.dp
                 else -> 76.dp
             }
-            val board = (state.tasks as? DockTasks.Ready)?.board
+            val board = (paneState.tasks as? DockTasks.Ready)?.board
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
             val layout = remember(board, contentWidth, maxRows) {
                 board?.let { DockLayout.of(it, contentWidth, maxRows) }
@@ -213,20 +229,24 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                         ) { showAll ->
                             if (showAll) {
                                 AllAppsPanel(
-                                    apps = state.apps,
+                                    apps = paneState.apps,
                                     onBack = { expanded = false },
                                     canPin = state.canPin,
                                     actions = actions,
                                     focusControl = focusControl,
+                                    splitDrag = drag,
+                                    title = if (secondPanePicker) R.string.dock_split_choose else R.string.dock_all_apps,
                                 )
                             } else {
                                 RecentPanel(
-                                    state = state,
+                                    state = paneState,
                                     actions = actions,
                                     layout = layout,
                                     sideWidth = sideWidth,
                                     focusControl = focusControl,
                                     onAllApps = { expanded = true },
+                                    splitDrag = drag,
+                                    canCloseAll = !inPane,
                                 )
                             }
                         }
@@ -234,7 +254,23 @@ internal fun DockScreen(state: DockUiState, actions: DockActions, focus: FocusSt
                 }
             }
         }
+        drag?.let { DockSplitTargets(it) }
     }
+}
+
+internal fun String.isDockSplitApp(): Boolean =
+    this != Endpoints.APP_PACKAGE && this != BLUETOOTH_SHORTCUT && this != Endpoints.ENGINEER_MODE_PACKAGE
+
+private fun DockUiState.withSplitApps(): DockUiState {
+    val ready = tasks as? DockTasks.Ready
+    return copy(
+        tasks = if (ready == null) tasks else DockTasks.Ready(
+            DockBoard(ready.board.previous?.takeIf { it.packageName.isDockSplitApp() },
+                ready.board.others.filter { it.packageName.isDockSplitApp() }),
+        ),
+        apps = apps?.let { AppGrid(it.pinned.filter { app -> app.packageName.isDockSplitApp() },
+            it.others.filter { app -> app.packageName.isDockSplitApp() }) },
+    )
 }
 
 /**
@@ -285,6 +321,8 @@ internal interface DockActions {
     /** Closes every task the dock shows; recent cards stay. */
     fun closeAll()
     fun launch(app: LauncherApp)
+    fun split(card: DockCard, side: DockSplitSide)
+    fun split(app: LauncherApp, side: DockSplitSide)
     fun setPinned(app: LauncherApp, pinned: Boolean)
     /** Gives the pinned apps the given order. */
     fun reorderPinned(order: List<String>)
@@ -316,6 +354,8 @@ private fun RecentPanel(
     sideWidth: Dp,
     focusControl: (@Composable () -> Unit)?,
     onAllApps: () -> Unit,
+    splitDrag: DockSplitDrag?,
+    canCloseAll: Boolean,
 ) {
     val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
     val now = remember(state.tasks) { System.currentTimeMillis() }
@@ -337,7 +377,7 @@ private fun RecentPanel(
                 is DockTasks.Ready -> if (cards.isEmpty()) {
                     Placeholder(stringResource(R.string.dock_empty))
                 } else if (layout != null) {
-                    TileBoard(layout, state, now, actions)
+                    TileBoard(layout, state, now, actions, splitDrag)
                 }
             }
         }
@@ -354,7 +394,7 @@ private fun RecentPanel(
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 focusControl?.invoke()
-                TextButton(
+                if (canCloseAll) TextButton(
                     onClick = actions::closeAll,
                     enabled = cards.any { it.state is DockCardState.Task },
                     modifier = Modifier.weight(1f).height(if (focusControl == null) 32.dp else 48.dp),
@@ -403,7 +443,13 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid) {
  * or changes size glides to its new place.
  */
 @Composable
-private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions: DockActions) {
+private fun TileBoard(
+    layout: DockLayout,
+    state: DockUiState,
+    now: Long,
+    actions: DockActions,
+    splitDrag: DockSplitDrag?,
+) {
     val grid = layout.grid
     Box(
         Modifier
@@ -420,6 +466,7 @@ private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions
                         state = state,
                         now = now,
                         actions = actions,
+                        splitDrag = splitDrag,
                         modifier = Modifier
                             .width(width)
                             .fillMaxHeight(),
@@ -442,6 +489,7 @@ private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions
                         state = state,
                         now = now,
                         actions = actions,
+                        splitDrag = splitDrag,
                         modifier = Modifier
                             .offset(x, y)
                             .size(width, height),
@@ -471,6 +519,7 @@ private fun TaskTile(
     state: DockUiState,
     now: Long,
     actions: DockActions,
+    splitDrag: DockSplitDrag?,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -478,6 +527,10 @@ private fun TaskTile(
     var menu by remember { mutableStateOf(false) }
     val dismissDistance = with(LocalDensity.current) { 48.dp.toPx() }
     val icon = state.icons[iconKey(card)]
+    val split = splitDrag?.takeIf { card.packageName.isDockSplitApp() }
+    val splitGesture = if (split == null) Modifier else dockSplitGesture(
+        split, icon?.image, { menu = true }, { actions.split(card, it) },
+    )
     val thumbnail = state.thumbnails[card.key]
     // A small tile is icon-only even when the card has a screen; only a shown screen tints it.
     val thumbnailTint = if (form == TileForm.SMALL) null else thumbnail?.tint
@@ -524,7 +577,11 @@ private fun TaskTile(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .combinedClickable(onClick = { actions.open(card) }, onLongClick = { menu = true }),
+                .then(splitGesture)
+                .combinedClickable(
+                    onClick = { actions.open(card) },
+                    onLongClick = if (split == null) ({ menu = true }) else null,
+                ),
         ) {
             if (form == TileForm.SMALL) {
                 Box(
@@ -566,7 +623,7 @@ private fun TaskTile(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
-            CardMenu(card, expanded = menu, actions = actions, onDismiss = { menu = false })
+            CardMenu(card, expanded = menu, actions = actions, canSplit = split != null, onDismiss = { menu = false })
         }
     }
 }
@@ -675,8 +732,23 @@ private fun RunningDot(running: Boolean, modifier: Modifier = Modifier) {
 private fun thumbnailAlpha(running: Boolean): Float = if (running) 1f else 0.45f
 
 @Composable
-private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, onDismiss: () -> Unit) {
+private fun CardMenu(
+    card: DockCard,
+    expanded: Boolean,
+    actions: DockActions,
+    canSplit: Boolean,
+    onDismiss: () -> Unit,
+) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (canSplit) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.dock_split)) },
+                onClick = {
+                    onDismiss()
+                    actions.split(card, DockSplitSide.START)
+                },
+            )
+        }
         if (card.state is DockCardState.Task) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.dock_close_task)) },

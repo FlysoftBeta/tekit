@@ -8,6 +8,10 @@ object Endpoints {
     const val PROTOCOL_VERSION = 1
     const val APP_PACKAGE = "app.tekit"
     const val USER_ID = 0
+    const val DOCK_ACTIVITY = "app.tekit.DockActivity"
+    const val PANE_DOCK_ACTIVITY = "app.tekit.PaneDockActivity"
+    const val SPLIT_DOCK_ACTIVITY = "app.tekit.SplitDockActivity"
+    const val EXTRA_DOCK_PANE_ROUTED = "app.tekit.dock.PANE_ROUTED"
     const val SYSTEM_APP_ID = 1000
     const val SYSTEM_UID = SYSTEM_APP_ID
     const val SHELL_UID = 2000

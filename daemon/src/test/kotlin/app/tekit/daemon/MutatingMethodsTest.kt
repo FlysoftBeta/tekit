@@ -44,6 +44,10 @@ class MutatingMethodsTest {
             Methods.TeardownExecute.name to true,
             Methods.TasksRecent.name to false,
             Methods.TasksStart.name to false,
+            Methods.DockSplitStart.name to true,
+            Methods.DockSplitPick.name to true,
+            Methods.DockSplitCancel.name to true,
+            Methods.DockFollowFocus.name to true,
             Methods.TasksRemove.name to false,
             Methods.UsageForeground.name to false,
         )

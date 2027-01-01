@@ -7,6 +7,7 @@ import android.util.Log
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.RpcException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,7 +144,13 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
                 when (gesture.actionIn(runtime.hydration.state) ?: return@launch) {
                     ActionKeyAction.TOGGLE_DOCK -> {
                         if (!runtime.bridge.closeDockFromActionKey()) {
-                            startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
+                            val openedInPane = try {
+                                runtime.tasks.dockSplit.openInFocusedPane()
+                            } catch (failure: RpcException) {
+                                Log.w(TAG, "could not open Dock in the focused pane", failure)
+                                false
+                            }
+                            if (!openedInPane) startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
                         }
                     }
                     ActionKeyAction.DEHYDRATE ->

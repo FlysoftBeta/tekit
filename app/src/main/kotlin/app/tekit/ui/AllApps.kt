@@ -65,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import app.tekit.R
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.DockSplitSide
 import app.tekit.dock.AppGrid
 import app.tekit.dock.BLUETOOTH_SHORTCUT
 
@@ -128,6 +129,8 @@ internal fun AllAppsPanel(
     canPin: Boolean,
     actions: DockActions,
     focusControl: (@Composable () -> Unit)?,
+    splitDrag: DockSplitDrag?,
+    @StringRes title: Int,
     onBack: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -151,7 +154,7 @@ internal fun AllAppsPanel(
                 Icon(TekitIcons.Back, contentDescription = stringResource(R.string.dock_back))
             }
             Text(
-                stringResource(R.string.dock_all_apps),
+                stringResource(title),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
@@ -236,8 +239,8 @@ internal fun AllAppsPanel(
                         .fillMaxSize()
                         .onGloballyPositioned { gridCoordinates = it },
                 ) {
-                    section(R.string.dock_pinned, pinned, pinned = true, canPin, actions, drag)
-                    section(R.string.dock_all_apps, filtered.others, pinned = false, canPin, actions)
+                    section(R.string.dock_pinned, pinned, pinned = true, canPin, actions, splitDrag, drag)
+                    section(R.string.dock_all_apps, filtered.others, pinned = false, canPin, actions, splitDrag)
                 }
             }
         }
@@ -250,6 +253,7 @@ private fun LazyGridScope.section(
     pinned: Boolean,
     canPin: Boolean,
     actions: DockActions,
+    splitDrag: DockSplitDrag?,
     drag: PinnedDrag? = null,
 ) {
     if (apps.isEmpty()) return
@@ -264,7 +268,7 @@ private fun LazyGridScope.section(
         )
     }
     items(apps, key = { it.packageName }) { app ->
-        AppEntry(app, pinned, canPin, actions, drag, Modifier.animateItem())
+        AppEntry(app, pinned, canPin, actions, splitDrag, drag, Modifier.animateItem())
     }
 }
 
@@ -295,11 +299,16 @@ private fun AppEntry(
     pinned: Boolean,
     canPin: Boolean,
     actions: DockActions,
+    splitDrag: DockSplitDrag?,
     drag: PinnedDrag?,
     modifier: Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
     val dragging = drag?.dragging == app.packageName
+    val split = splitDrag?.takeIf { app.packageName.isDockSplitApp() }
+    val splitGesture = if (split == null) Modifier else dockSplitGesture(
+        split, app.icon, { menu = true }, { actions.split(app, it) },
+    )
     Box(modifier) {
         Column(
             modifier = Modifier
@@ -312,9 +321,10 @@ private fun AppEntry(
                         Modifier
                     },
                 )
+                .then(splitGesture)
                 .combinedClickable(
                     onClick = { actions.launch(app) },
-                    onLongClick = if (canPin) {
+                    onLongClick = if (canPin && split == null) {
                         { menu = true }
                     } else {
                         null
@@ -345,7 +355,14 @@ private fun AppEntry(
             )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
+            if (split != null) DropdownMenuItem(
+                text = { Text(stringResource(R.string.dock_split)) },
+                onClick = {
+                    menu = false
+                    actions.split(app, DockSplitSide.START)
+                },
+            )
+            if (canPin) DropdownMenuItem(
                 text = { Text(stringResource(if (pinned) R.string.dock_unpin else R.string.dock_pin)) },
                 onClick = {
                     menu = false

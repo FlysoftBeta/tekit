@@ -105,7 +105,9 @@ internal object DockController {
 
     /** The dock's own window is never a card, and its resumes are not app switches. */
     private val HIDDEN_ACTIVITIES = setOf(
-        "${Endpoints.APP_PACKAGE}/app.tekit.DockActivity",
+        "${Endpoints.APP_PACKAGE}/${Endpoints.DOCK_ACTIVITY}",
+        "${Endpoints.APP_PACKAGE}/${Endpoints.PANE_DOCK_ACTIVITY}",
+        "${Endpoints.APP_PACKAGE}/${Endpoints.SPLIT_DOCK_ACTIVITY}",
     )
 
     /** The vendor engineering mode is the page the activation drives; it never gets a card. */

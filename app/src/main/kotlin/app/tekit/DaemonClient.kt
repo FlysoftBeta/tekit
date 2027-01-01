@@ -149,6 +149,15 @@ class DaemonClient(
     /** Brings a recent task to the front the way the system recents screen does. */
     suspend fun taskStart(taskId: Int) = call(Methods.TasksStart, TaskParams(taskId))
 
+    suspend fun dockSplitStart(params: app.tekit.protocol.DockSplitStart) = call(Methods.DockSplitStart, params)
+
+    suspend fun dockSplitPick(params: app.tekit.protocol.DockSplitPick) = call(Methods.DockSplitPick, params)
+
+    suspend fun dockSplitCancel(taskId: Int) = call(Methods.DockSplitCancel, TaskParams(taskId))
+
+    suspend fun dockFollowFocus(position: app.tekit.protocol.DockPanePosition): Boolean =
+        call(Methods.DockFollowFocus, position)
+
     /** Removes a recent task (and finishes its activities) like swiping its card away; idempotent. */
     suspend fun taskRemove(taskId: Int) = call(Methods.TasksRemove, TaskParams(taskId))
 

@@ -1,6 +1,7 @@
 package android.app;
 
 import android.content.pm.ParceledListSlice;
+import android.graphics.Rect;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -31,6 +32,11 @@ public interface IActivityManager extends IInterface {
     ParceledListSlice getRecentTasks(int maxNum, int flags, int userId) throws RemoteException;
 
     int startActivityFromRecents(int taskId, Bundle options) throws RemoteException;
+    boolean setTaskWindowingModeSplitScreenPrimary(int taskId, int createMode, boolean toTop,
+            boolean animate, Rect initialBounds, boolean showRecents) throws RemoteException;
+    void dismissSplitScreenMode(boolean toTop) throws RemoteException;
+    void resizeDockedStack(Rect dockedBounds, Rect tempDockedTaskBounds, Rect tempDockedTaskInsetBounds,
+            Rect tempOtherTaskBounds, Rect tempOtherTaskInsetBounds) throws RemoteException;
 
     boolean removeTask(int taskId) throws RemoteException;
 

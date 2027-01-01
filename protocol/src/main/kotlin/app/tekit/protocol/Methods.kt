@@ -91,6 +91,10 @@ object Methods {
 
     /** Brings a recent task to the front the way the system recents screen does. */
     val TasksStart = Method("tasks.start", TaskParams.serializer(), Unit.serializer())
+    val DockSplitStart = Method("tasks.dockSplitStart", app.tekit.protocol.DockSplitStart.serializer(), Unit.serializer())
+    val DockSplitPick = Method("tasks.dockSplitPick", app.tekit.protocol.DockSplitPick.serializer(), Unit.serializer())
+    val DockSplitCancel = Method("tasks.dockSplitCancel", TaskParams.serializer(), Unit.serializer())
+    val DockFollowFocus = Method("tasks.dockFollowFocus", DockPanePosition.serializer(), Boolean.serializer())
 
     /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
     val TasksRemove = Method("tasks.remove", TaskParams.serializer(), Unit.serializer())
