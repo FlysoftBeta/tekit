@@ -140,28 +140,13 @@ internal class DaemonServer(
         return FrameCodec.encode(frame)
     }
 
-    override fun openLiveFloat(paramsJson: String?, surface: Surface?, owner: IBinder?, callback: IDaemonCallback?) {
-        openDisplay(Methods.DockLiveOpen, paramsJson, surface, owner, callback) { Unit }
-    }
-
     override fun openFloatingDisplay(paramsJson: String?, surface: Surface?, owner: IBinder?, callback: IDaemonCallback?) {
-        openDisplay(Methods.DockDisplayOpen, paramsJson, surface, owner, callback) { it }
-    }
-
-    private fun <R> openDisplay(
-        method: Method<app.tekit.protocol.LiveFloatOpen, R>,
-        paramsJson: String?,
-        surface: Surface?,
-        owner: IBinder?,
-        callback: IDaemonCallback?,
-        result: (Int) -> R,
-    ) {
-        val job = liveFloatCall(method, callback) {
+        val job = liveFloatCall(Methods.DockDisplayOpen, callback) {
             if (surface == null || owner == null) {
                 throw RpcException(ErrorCode.BAD_REQUEST, "A floating display surface and owner are required")
             }
-            val params = method.decodeParams(parseParams(paramsJson))
-            result(tasks.dockSplit.openLiveFloat(params, surface, owner))
+            val params = Methods.DockDisplayOpen.decodeParams(parseParams(paramsJson))
+            tasks.dockSplit.openLiveFloat(params, surface, owner)
         }
         if (job == null) surface?.release() else job.invokeOnCompletion { surface?.release() }
     }

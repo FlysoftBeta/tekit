@@ -7,7 +7,7 @@ import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.FreeformSettings
+import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.describe
@@ -103,8 +103,8 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     /** Applies the current policy now; used by `system.repair`. */
     fun repair(): PermissionSnapshot = passLock.withLock {
         if (hydrated() && Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
-            runCatching { FreeformSettings.enable(runtime.settings::global, runtime.settings::putGlobal) }
-                .onFailure { Log.w(TAG, "could not enable the floating window settings", it) }
+            runCatching { ResizableActivitiesSettings.enable(runtime.settings::global, runtime.settings::putGlobal) }
+                .onFailure { Log.w(TAG, "could not enable forced activity resizing", it) }
         }
         reconcileAndReadSnapshotLocked()
     }

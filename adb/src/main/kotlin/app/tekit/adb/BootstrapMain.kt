@@ -8,7 +8,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.FreeformSettings
+import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
@@ -197,8 +197,8 @@ private object Bootstrap {
         installApk(apkPath)
         grantStoragePermissions()
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
-            runCatching { FreeformSettings.enable(ShellSettings::getGlobal, ShellSettings::putGlobal) }
-                .onFailure { Log.w(TAG, "could not enable the floating window settings", it) }
+            runCatching { ResizableActivitiesSettings.enable(ShellSettings::getGlobal, ShellSettings::putGlobal) }
+                .onFailure { Log.w(TAG, "could not enable forced activity resizing", it) }
         }
         configureSprdStartup()
         ManagedProfileProvisioner.provision(shellContext)

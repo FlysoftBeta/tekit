@@ -1038,13 +1038,10 @@ task on its display. A center icon drop creates a compact card without starting 
 
 Returning to fullscreen reparents the same task to the primary display, releases the virtual
 display, and removes the overlay. A side drop returns the task to the primary display before
-starting native split. When Dock adopts a task in a native Pie freeform stack, the daemon clears
-the task's bounds override and waits for two display stop callbacks before reparenting. The
-transition checks that native dragging is idle and the task inherits its parent's bounds.
+starting native split.
 
-Android 9 bootstrap and permission repair enable `enable_freeform_support` and
-`force_resizable_activities`. Status reports when enabling the settings requires a reboot.
-The system teardown step disables both settings. A pause leaves the settings in place.
+Android 9 bootstrap and permission repair enable `force_resizable_activities`. Status reports
+when enabling it requires a reboot. The system teardown step disables forced activity resizing.
 
 In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
 medium, and tall tiles. Tall tiles span three icon rows, and available height determines how many

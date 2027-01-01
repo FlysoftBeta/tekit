@@ -100,12 +100,6 @@ internal fun FloatingBounds.fitDisplayOrientation(
         bottom = top + (width * factor).roundToInt() + captionHeight).fitInside(area)
 }
 
-internal fun FloatingBounds.captionInside(area: FloatingBounds, height: Int): FloatingBounds {
-    val captionTop = maxOf(top, area.top)
-    return FloatingBounds(maxOf(left, area.left), captionTop, minOf(right, area.right),
-        minOf(captionTop + height, area.bottom))
-}
-
 internal fun FloatingBounds.visiblePieces(covered: List<FloatingBounds>): List<FloatingBounds> =
     covered.fold(listOf(this)) { pieces, cover ->
         pieces.flatMap { piece ->

@@ -56,14 +56,6 @@ class FloatingGeometryTest {
     }
 
     @Test
-    fun captionStartsAtTheUsableTopWhenTheTaskBoundsAreAboveIt() {
-        assertEquals(
-            FloatingBounds(217, 41, 963, 113),
-            FloatingBounds(217, -316, 963, 797).captionInside(display, height = 72),
-        )
-    }
-
-    @Test
     fun compactCardPreservesTheTaskAspectRatio() {
         assertEquals(234 to 132, compactSize(1920, 1080, 234, 146))
         assertEquals(82 to 146, compactSize(1080, 1920, 234, 146))

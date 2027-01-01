@@ -165,25 +165,10 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
                 cause,
             )
         }
-        val full = bitmap ?: throw RpcException(
+        return bitmap ?: throw RpcException(
             ErrorCode.UNAVAILABLE,
             "could not read the snapshot buffer of task $taskId",
         )
-        if (!floating) return full
-        val top = runCatching {
-            val mode = snapshot.javaClass.getMethod("getWindowingMode").invoke(snapshot) as Int
-            if (mode != 5) return@runCatching 0
-            val scale = snapshot.javaClass.getMethod("getScale").invoke(snapshot) as Float
-            val density = runtime.system.resources.displayMetrics.density
-            val caption = Math.round(32 * density) + 2 * Math.round(5 * density)
-            Math.round(caption * scale).coerceIn(0, full.height - 1)
-        }.getOrDefault(0)
-        if (top == 0) return full
-        return try {
-            Bitmap.createBitmap(full, 0, top, full.width, full.height - top)
-        } finally {
-            full.recycle()
-        }
     }
 
     @Suppress("DEPRECATION")

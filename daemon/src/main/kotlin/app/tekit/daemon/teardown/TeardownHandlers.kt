@@ -16,7 +16,7 @@ import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.FreeformSettings
+import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
@@ -398,8 +398,8 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             attempt(TeardownStep.SYSTEM, "return floating tasks to full screen", report) {
                 runtime.tasks.dockSplit.finishFloating()
             }
-            attempt(TeardownStep.SYSTEM, "disable the floating window settings", report) {
-                FreeformSettings.reset(runtime.settings::global, runtime.settings::putGlobal)
+            attempt(TeardownStep.SYSTEM, "disable forced activity resizing", report) {
+                ResizableActivitiesSettings.reset(runtime.settings::global, runtime.settings::putGlobal)
             }
         }
         SystemAssociationRestore(runtime.settings, runtime.packages).restore(

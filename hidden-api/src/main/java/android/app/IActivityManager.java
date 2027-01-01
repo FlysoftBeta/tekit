@@ -32,12 +32,6 @@ public interface IActivityManager extends IInterface {
     ParceledListSlice getRecentTasks(int maxNum, int flags, int userId) throws RemoteException;
 
     int startActivityFromRecents(int taskId, Bundle options) throws RemoteException;
-    void setTaskWindowingMode(int taskId, int windowingMode, boolean toTop) throws RemoteException;
-    void resizeTask(int taskId, Rect bounds, int resizeMode) throws RemoteException;
-    void resizeStack(int stackId, Rect bounds, boolean allowResizeInDockedMode,
-            boolean preserveWindows, boolean animate, int animationDuration) throws RemoteException;
-    void moveTaskToStack(int taskId, int stackId, boolean toTop) throws RemoteException;
-    void moveTaskToFront(int taskId, int flags, Bundle options) throws RemoteException;
     boolean setTaskWindowingModeSplitScreenPrimary(int taskId, int createMode, boolean toTop,
             boolean animate, Rect initialBounds, boolean showRecents) throws RemoteException;
     void dismissSplitScreenMode(boolean toTop) throws RemoteException;

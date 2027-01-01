@@ -28,7 +28,7 @@ import app.tekit.protocol.DockPanePosition
 import app.tekit.protocol.DockSplitApp
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.FreeformAvailability
+import app.tekit.protocol.FloatingAvailability
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -105,7 +105,7 @@ open class DockActivity : ComponentActivity() {
                 val status by runtime.snapshotFlow.collectAsStateWithLifecycle()
                 val overlayConnected by TekitAccessibilityService.connected.collectAsStateWithLifecycle()
                 SideEffect {
-                    floatingAvailable = status.daemonConnected && status.freeform == FreeformAvailability.READY && overlayConnected
+                    floatingAvailable = status.daemonConnected && status.floating == FloatingAvailability.READY && overlayConnected
                 }
                 DockScreen(
                     state = state,

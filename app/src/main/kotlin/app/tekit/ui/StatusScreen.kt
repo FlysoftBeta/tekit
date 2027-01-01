@@ -15,7 +15,7 @@ import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.bridge.SprdStartupSettings
 import app.tekit.protocol.SprdStartupStatus
-import app.tekit.protocol.FreeformAvailability
+import app.tekit.protocol.FloatingAvailability
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
@@ -64,10 +64,10 @@ internal fun StatusScreen(
             val floatingStatus = when {
                 Build.VERSION.SDK_INT != Build.VERSION_CODES.P -> R.string.floating_unsupported
                 !connected || snapshot.state.notHydrated -> R.string.floating_unavailable
-                snapshot.freeform == FreeformAvailability.RESTART_REQUIRED -> R.string.floating_restart_required
-                snapshot.freeform == FreeformAvailability.DISABLED -> R.string.floating_disabled
-                snapshot.freeform == FreeformAvailability.READY && !activation.serviceConnected -> R.string.floating_overlay_off
-                snapshot.freeform == FreeformAvailability.READY -> R.string.floating_ready
+                snapshot.floating == FloatingAvailability.RESTART_REQUIRED -> R.string.floating_restart_required
+                snapshot.floating == FloatingAvailability.DISABLED -> R.string.floating_disabled
+                snapshot.floating == FloatingAvailability.READY && !activation.serviceConnected -> R.string.floating_overlay_off
+                snapshot.floating == FloatingAvailability.READY -> R.string.floating_ready
                 else -> R.string.floating_unavailable
             }
             SettingsSection(stringResource(R.string.floating_title)) {

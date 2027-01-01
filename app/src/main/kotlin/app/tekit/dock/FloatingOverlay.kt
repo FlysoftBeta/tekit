@@ -38,7 +38,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -367,19 +366,6 @@ internal fun FloatingCompact(
                     Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun FloatingCoveredCaption(label: String, showLabel: Boolean, dimmed: Boolean, activate: () -> Unit) {
-    val color = MaterialTheme.colorScheme.surfaceContainerHigh
-    val background = if (dimmed) lerp(color, Color.Black, 0.36f) else color
-    Surface(onClick = activate, modifier = Modifier.fillMaxSize(), color = background) {
-        if (showLabel) {
-            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

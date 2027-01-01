@@ -33,7 +33,7 @@ import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
-import app.tekit.protocol.FreeformAvailability
+import app.tekit.protocol.FloatingAvailability
 import app.tekit.dock.FloatingWindows
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SprdStartupStatus
@@ -98,7 +98,7 @@ class ProductRuntime(
         /** The daemon's read-only hydration state observed while the App reports itself not hydrated. */
         val hydration: HydrationStatus? = null,
         val hydrationError: String? = null,
-        val freeform: FreeformAvailability? = null,
+        val floating: FloatingAvailability? = null,
     )
 
     fun interface Listener {
@@ -566,9 +566,9 @@ class ProductRuntime(
             try {
                 if (isBlockedForNormal()) return@launch
                 val repaired = daemonClient.call(Methods.SystemRepair, Unit, expectedDaemon = daemon)
-                val freeform = readFreeformAvailability(daemon)
+                val floating = readFloatingAvailability(daemon)
                 publish(currentDaemon = daemon) {
-                    it.copy(permissions = repaired, freeform = freeform, lastError = null)
+                    it.copy(permissions = repaired, floating = floating, lastError = null)
                 }
             } catch (failure: RpcException) {
                 if (isCurrent(daemon)) {
@@ -1094,7 +1094,7 @@ class ProductRuntime(
             return true
         }
         val recoveryFailure = displayOperations.recover(daemon)
-        val freeform = readFreeformAvailability(daemon)
+        val floating = readFloatingAvailability(daemon)
         currentCoroutineContext().ensureActive()
         if (!isCurrentAndNormal(daemon)) return false
         publish(currentDaemon = daemon) {
@@ -1102,7 +1102,7 @@ class ProductRuntime(
                 daemonConnected = true,
                 daemonStatus = status,
                 permissions = permissions,
-                freeform = freeform,
+                floating = floating,
                 statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
                 lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
             )
@@ -1110,7 +1110,7 @@ class ProductRuntime(
         return false
     }
 
-    private suspend fun readFreeformAvailability(daemon: IDaemonService): FreeformAvailability? = try {
+    private suspend fun readFloatingAvailability(daemon: IDaemonService): FloatingAvailability? = try {
         daemonClient.call(Methods.DockFloatAvailability, Unit, expectedDaemon = daemon)
     } catch (_: RpcException) {
         null

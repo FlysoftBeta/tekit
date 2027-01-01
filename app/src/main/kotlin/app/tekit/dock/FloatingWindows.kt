@@ -23,7 +23,7 @@ import app.tekit.protocol.DockSplitPick
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.DockSplitStart
 import app.tekit.protocol.FloatingBounds
-import app.tekit.protocol.FreeformAvailability
+import app.tekit.protocol.FloatingAvailability
 import app.tekit.protocol.Methods
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -80,7 +80,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private var refresh: Job? = null
     private var dockOwner: Any? = null
     private val listener = ProductRuntime.Listener { snapshot ->
-        if (!snapshot.daemonConnected || snapshot.state.notHydrated || snapshot.freeform != FreeformAvailability.READY) {
+        if (!snapshot.daemonConnected || snapshot.state.notHydrated || snapshot.floating != FloatingAvailability.READY) {
             scope.launch { clear() }
         }
     }
@@ -104,7 +104,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     suspend fun open(app: DockSplitApp, label: String, compact: Boolean) = withContext(NonCancellable) {
         operations.withLock {
             val host = checkNotNull(overlay) { runtime.appContext.getString(R.string.floating_overlay_off) }
-            check(runtime.snapshot.freeform == FreeformAvailability.READY && runtime.snapshot.daemonConnected) {
+            check(runtime.snapshot.floating == FloatingAvailability.READY && runtime.snapshot.daemonConnected) {
                 runtime.appContext.getString(R.string.floating_unavailable)
             }
             val old = entries.values.firstOrNull { it.matches(app) }

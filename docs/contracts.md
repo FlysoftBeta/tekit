@@ -179,17 +179,16 @@ order, which is the transaction order. New methods go at the end only.
 | 5 | `oneway void startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Streams logcat until the reader closes |
 | 6 | `oneway void startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies one `dmesg -r` snapshot, then closes |
 | 7 | `oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies the whole logcat buffer, then closes |
-| 8 | `oneway void openLiveFloat(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback)` | Opens a recent task on a daemon-owned virtual display |
-| 9 | `oneway void closeLiveFloat(IBinder owner, IDaemonCallback callback)` | Returns the original task to the primary display and releases the virtual display |
-| 10 | `oneway void forwardLiveFloatTouch(IBinder owner, in MotionEvent event)` | Forwards touchscreen input to that session's virtual display |
-| 11 | `oneway void openFloatingDisplay(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback)` | Opens a task or launcher activity on its own virtual display and returns its task ID |
-| 12 | `oneway void configureFloatingDisplay(IBinder owner, in @nullable Surface surface, int width, int height, int densityDpi, IDaemonCallback callback)` | Changes the target surface and viewport. A null surface detaches output |
-| 13 | `oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback)` | Removes the hosted task and releases its virtual display |
+| 8 | `oneway void closeLiveFloat(IBinder owner, IDaemonCallback callback)` | Returns the original task to the primary display and releases the virtual display |
+| 9 | `oneway void forwardLiveFloatTouch(IBinder owner, in MotionEvent event)` | Forwards touchscreen input to that session's virtual display |
+| 10 | `oneway void openFloatingDisplay(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback)` | Opens a task or launcher activity on its own virtual display and returns its task ID |
+| 11 | `oneway void configureFloatingDisplay(IBinder owner, in @nullable Surface surface, int width, int height, int densityDpi, IDaemonCallback callback)` | Changes the target surface and viewport. A null surface detaches output |
+| 12 | `oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback)` | Removes the hosted task and releases its virtual display |
 
 The standalone AIDL methods require `HYDRATED`. Methods with a callback answer `UNAVAILABLE`
 in the other hydration states. The always-on-top methods require the Main App session and the
-owner Binder identifies one display. Both open transactions take `LiveFloatOpen`.
-`openLiveFloat` replies with `Unit`; `openFloatingDisplay` replies with the Android task ID.
+owner Binder identifies one display. `openFloatingDisplay` takes `LiveFloatOpen` and replies
+with the Android task ID.
 Configuration, close, and dismiss reply with `Unit`. The display operations with callbacks
 acquire the exclusive lifecycle gate.
 
@@ -316,14 +315,8 @@ and a failed post-install row correction keeps it.
 | `tasks.dockSplitPick` | `DockSplitPick` | `Unit` | Android 9 | yes |
 | `tasks.dockSplitCancel` | `TaskParams` | `Unit` | Android 9 | yes |
 | `tasks.dockFollowFocus` | `DockPanePosition` | `Boolean` | Android 9 | yes |
-| `tasks.dockFloatAvailability` | `Unit` | `FreeformAvailability?` | — | no |
-| `tasks.dockFloatOpen` | `DockFloatOpen` | `DockFloatingTask` | Android 9 | yes |
-| `tasks.dockFloatResize` | `DockFloatResize` | `DockFloatingTask` | Android 9 | yes |
-| `tasks.dockFloatCurrent` | `TaskParams` | `DockFloatingTask?` | Android 9 | yes |
-| `tasks.dockFloatAppearance` | `TaskParams` | `DockFloatingAppearance?` | Android 9 | yes |
+| `tasks.dockFloatAvailability` | `Unit` | `FloatingAvailability?` | — | no |
 | `tasks.dockDisplayTasks` | `Unit` | `List<FloatingDisplayTask>` | Android 9 | no |
-| `tasks.dockFloatMinimize` | `TaskParams` | `Unit` | Android 9 | yes |
-| `tasks.dockFloatFullscreen` | `TaskParams` | `Unit` | Android 9 | yes |
 | `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | — | no |
 
 The param and result shapes are the serializers in
@@ -333,8 +326,9 @@ A mutating method waits up to 5 s (`EXCLUSIVE_TIMEOUT_MS`) for a running exclusi
 refused with `UNAVAILABLE` while another exclusive holds the instance or the instance is
 starting/stopping. Read-only methods bypass the gate.
 
-`tasks.dockFloatAppearance` reports the managed task and whether its visible stack is
-cropped to the task bounds. Dock uses that flag to decide when to draw its own shadow.
+`tasks.dockFloatAvailability` reports Android 9 floating-window readiness from the forced
+activity resize setting. `tasks.dockDisplayTasks` reports the tasks and viewport dimensions on
+Dock's virtual displays.
 
 ## Hydration lifecycle
 

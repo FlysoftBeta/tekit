@@ -37,8 +37,6 @@ interface IDaemonService {
     /** Copies the whole logcat buffer into [sink], closes it, and reports the end through [callback]. */
     oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback);
 
-    oneway void openLiveFloat(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback);
-
     oneway void closeLiveFloat(IBinder owner, IDaemonCallback callback);
 
     oneway void forwardLiveFloatTouch(IBinder owner, in MotionEvent event);
