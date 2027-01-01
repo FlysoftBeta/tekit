@@ -71,6 +71,9 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun cleanup(packages: Packages, targets: List<String>, report: LifecycleReport): Boolean {
+        attempt(report, "floating_tasks", "return floating tasks to full screen") {
+            runtime.tasks.dockSplit.finishFloating()
+        }
         val engine = runtime.ensureEngine
         val oldPolicy = try {
             engine?.pause()

@@ -112,6 +112,9 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
             serviceInfo = info
         }
         focus.start()
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            (application as TekitApplication).runtime.floatingWindows.attach(this)
+        }
         ActivationController.autoActivate()
     }
 
@@ -122,6 +125,7 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
                 event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
         ) {
             rememberDockPane(event)
+            (application as TekitApplication).runtime.floatingWindows.windowsChanged()
         }
         focus.onEvent(event)
     }
@@ -161,6 +165,9 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         main.removeCallbacks(waitForExit)
         unregisterReceiver(userPresent)
         focus.destroy()
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            (application as TekitApplication).runtime.floatingWindows.detach(this)
+        }
         removeOverlay()
         if (instance === this) {
             instance = null

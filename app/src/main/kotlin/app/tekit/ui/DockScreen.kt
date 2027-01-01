@@ -390,6 +390,9 @@ internal interface DockActions {
     fun launch(app: LauncherApp)
     fun split(card: DockCard, side: DockSplitSide)
     fun split(app: LauncherApp, side: DockSplitSide)
+    fun canFloat(packageName: String): Boolean
+    fun openFloating(card: DockCard)
+    fun openFloating(app: LauncherApp)
     fun setPinned(app: LauncherApp, pinned: Boolean)
     /** Gives the pinned apps the given order. */
     fun reorderPinned(order: List<String>)
@@ -908,6 +911,15 @@ private fun CardMenu(
     onDismiss: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (actions.canFloat(card.packageName)) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.floating_title)) },
+                onClick = {
+                    onDismiss()
+                    actions.openFloating(card)
+                },
+            )
+        }
         if (canSplit) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.dock_split)) },

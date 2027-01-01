@@ -1,5 +1,6 @@
 package app.tekit.daemon.teardown
 
+import android.os.Build
 import android.os.UserManager
 import android.util.Log
 import app.tekit.daemon.AppSession
@@ -15,6 +16,7 @@ import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.FreeformSettings
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Methods
@@ -392,6 +394,14 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * shared [VpnRestore], which reports every failed item on its own.
      */
     private fun restoreSystem(params: TeardownParams, report: TeardownReport) {
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            attempt(TeardownStep.SYSTEM, "return floating tasks to full screen", report) {
+                runtime.tasks.dockSplit.finishFloating()
+            }
+            attempt(TeardownStep.SYSTEM, "disable the floating window settings", report) {
+                FreeformSettings.reset(runtime.settings::global, runtime.settings::putGlobal)
+            }
+        }
         SystemAssociationRestore(runtime.settings, runtime.packages).restore(
             managedApps = params.managedApps,
             alwaysRunApps = { runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty() },

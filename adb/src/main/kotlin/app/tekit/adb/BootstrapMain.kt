@@ -1,5 +1,6 @@
 package app.tekit.adb
 
+import android.os.Build
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -7,6 +8,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.FreeformSettings
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
@@ -194,6 +196,10 @@ private object Bootstrap {
         InstallWhitelist.ensure()
         installApk(apkPath)
         grantStoragePermissions()
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            runCatching { FreeformSettings.enable(ShellSettings::getGlobal, ShellSettings::putGlobal) }
+                .onFailure { Log.w(TAG, "could not enable the floating window settings", it) }
+        }
         configureSprdStartup()
         ManagedProfileProvisioner.provision(shellContext)
         replaceDaemon(systemContext)

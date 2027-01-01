@@ -1,5 +1,6 @@
 package app.tekit.protocol
 
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 
 /**
@@ -95,6 +96,12 @@ object Methods {
     val DockSplitPick = Method("tasks.dockSplitPick", app.tekit.protocol.DockSplitPick.serializer(), Unit.serializer())
     val DockSplitCancel = Method("tasks.dockSplitCancel", TaskParams.serializer(), Unit.serializer())
     val DockFollowFocus = Method("tasks.dockFollowFocus", DockPanePosition.serializer(), Boolean.serializer())
+    val DockFloatAvailability = Method("tasks.dockFloatAvailability", Unit.serializer(), FreeformAvailability.serializer().nullable)
+    val DockFloatOpen = Method("tasks.dockFloatOpen", app.tekit.protocol.DockFloatOpen.serializer(), DockFloatingTask.serializer())
+    val DockFloatResize = Method("tasks.dockFloatResize", app.tekit.protocol.DockFloatResize.serializer(), DockFloatingTask.serializer())
+    val DockFloatCurrent = Method("tasks.dockFloatCurrent", TaskParams.serializer(), DockFloatingTask.serializer().nullable)
+    val DockFloatMinimize = Method("tasks.dockFloatMinimize", TaskParams.serializer(), Unit.serializer())
+    val DockFloatFullscreen = Method("tasks.dockFloatFullscreen", TaskParams.serializer(), Unit.serializer())
 
     /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
     val TasksRemove = Method("tasks.remove", TaskParams.serializer(), Unit.serializer())

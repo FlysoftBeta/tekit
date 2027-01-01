@@ -21,6 +21,12 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
         on(Methods.DockSplitPick) { params -> runtime.tasks.dockSplit.pick(params) }
         on(Methods.DockSplitCancel) { params -> runtime.tasks.dockSplit.cancel(params.taskId) }
         on(Methods.DockFollowFocus) { params -> runtime.tasks.dockSplit.followFocus(params) }
+        on(Methods.DockFloatAvailability) { runtime.tasks.dockSplit.freeformAvailability() }
+        on(Methods.DockFloatOpen) { params -> runtime.tasks.dockSplit.openFloating(params) }
+        on(Methods.DockFloatResize) { params -> runtime.tasks.dockSplit.resizeFloating(params) }
+        on(Methods.DockFloatCurrent) { params -> runtime.tasks.dockSplit.currentFloating(params.taskId) }
+        on(Methods.DockFloatMinimize) { params -> runtime.tasks.dockSplit.minimizeFloating(params.taskId) }
+        on(Methods.DockFloatFullscreen) { params -> runtime.tasks.dockSplit.fullscreenFloating(params.taskId) }
         on(Methods.TasksRemove) { params -> runtime.tasks.removeTask(params.taskId) }
         on(Methods.UsageForeground) { params ->
             val manager = runtime.session?.usageStatsManager

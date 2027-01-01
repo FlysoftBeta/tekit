@@ -1011,14 +1011,27 @@ is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
-On Android 9, the task and app menus offer split screen. A long-press drag onto an edge chooses
-which pane receives the app. The daemon places the first app in the primary split and opens an
+On Android 9, the task and app menus offer split screen. A long-press drag onto the center or an
+edge opens split screen, with the drop position choosing the first pane. The daemon places the
+first app in the primary split and opens an
 edge-to-edge `SplitDockActivity` as the app picker in the other pane. The picker opens on Dock's
 recents and also provides All Apps and the Focus prompt. Dock shortcuts keep the visible picker
 open. The picker closes when the selected app takes its pane. Back can return the primary app to
 full screen. The Android task manager owns the divider and pane sizes. During an active split,
 the Action Key uses the focused stack when opening Dock, and the
 assistant entry uses the last focused app window's position from the accessibility service.
+
+When Status reports that floating windows are ready, the task and app menus also offer floating
+launch. The daemon serializes freeform and split transitions and returns Android's task bounds.
+The App owns the Material caption and resize grip through its accessibility overlay. Moves and
+resizes render a per-task snapshot or outline in a display-sized preview and commit the bounds
+on release. Dropping a floating caption in a split target hands the task to the split picker.
+Compact cards keep a snapshot in memory and snap to a screen corner. An edge tab toggles a
+task between its minimized state and its previous floating bounds.
+
+Android 9 bootstrap and permission repair enable `enable_freeform_support` and
+`force_resizable_activities`. Status reports when enabling the settings requires a reboot.
+The system teardown step disables both settings. A pause leaves the settings in place.
 
 In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
 medium, and tall tiles. Tall tiles span three icon rows, and available height determines how many

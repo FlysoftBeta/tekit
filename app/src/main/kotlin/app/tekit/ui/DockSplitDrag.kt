@@ -38,7 +38,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.tekit.R
+import app.tekit.dock.splitTarget
 import app.tekit.protocol.DockSplitSide
+import app.tekit.protocol.FloatingBounds
 import kotlin.math.roundToInt
 
 private const val DROP_ZONE_FRACTION = 0.24f
@@ -50,14 +52,12 @@ internal class DockSplitDrag {
 
     data class Item(val position: Offset, val icon: ImageBitmap?)
 
-    fun target(position: Offset): DockSplitSide? {
-        if (position.x !in 0f..size.width.toFloat() || position.y !in 0f..size.height.toFloat()) return null
+    fun target(position: Offset): DockSplitSide? =
+        splitTarget(position.x, position.y, FloatingBounds(0, 0, size.width, size.height), includeCenter = true)
+
+    fun isCenter(position: Offset): Boolean {
         val ratio = if (landscape) position.x / size.width else position.y / size.height
-        return when {
-            ratio <= DROP_ZONE_FRACTION -> DockSplitSide.START
-            ratio >= 1f - DROP_ZONE_FRACTION -> DockSplitSide.END
-            else -> null
-        }
+        return ratio in DROP_ZONE_FRACTION..(1f - DROP_ZONE_FRACTION)
     }
 }
 
@@ -107,6 +107,7 @@ internal fun dockSplitGesture(
 internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
     val item = drag.item ?: return
     val selected = drag.target(item.position)
+    val center = drag.isCenter(item.position)
     for (side in DockSplitSide.entries) {
         val start = side == DockSplitSide.START
         val alignment = when {
@@ -114,7 +115,7 @@ internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
             else -> if (start) Alignment.TopCenter else Alignment.BottomCenter
         }
         val shape = RoundedCornerShape(24.dp)
-        val background = if (side == selected) MaterialTheme.colorScheme.primaryContainer
+        val background = if (side == selected && !center) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
         Box(
             Modifier
@@ -130,6 +131,15 @@ internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
         ) {
             Text(stringResource(R.string.dock_split), style = MaterialTheme.typography.titleMedium)
         }
+    }
+    if (center && selected != null) {
+        Text(
+            stringResource(R.string.dock_split),
+            Modifier.align(Alignment.Center)
+                .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(20.dp))
+                .padding(horizontal = 22.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.titleMedium,
+        )
     }
     val radiusPx = with(LocalDensity.current) { 26.dp.toPx() }
     item.icon?.let {

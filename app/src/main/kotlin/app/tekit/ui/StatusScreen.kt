@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import android.os.Build
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -14,6 +15,7 @@ import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.bridge.SprdStartupSettings
 import app.tekit.protocol.SprdStartupStatus
+import app.tekit.protocol.FreeformAvailability
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
@@ -59,6 +61,22 @@ internal fun StatusScreen(
                 }
             }
             PermissionsSection(snapshot, onRepair)
+            val floatingStatus = when {
+                Build.VERSION.SDK_INT != Build.VERSION_CODES.P -> R.string.floating_unsupported
+                !connected || snapshot.state.notHydrated -> R.string.floating_unavailable
+                snapshot.freeform == FreeformAvailability.RESTART_REQUIRED -> R.string.floating_restart_required
+                snapshot.freeform == FreeformAvailability.DISABLED -> R.string.floating_disabled
+                snapshot.freeform == FreeformAvailability.READY && !activation.serviceConnected -> R.string.floating_overlay_off
+                snapshot.freeform == FreeformAvailability.READY -> R.string.floating_ready
+                else -> R.string.floating_unavailable
+            }
+            SettingsSection(stringResource(R.string.floating_title)) {
+                SettingsItem(
+                    title = stringResource(R.string.floating_status),
+                    summary = stringResource(floatingStatus),
+                    icon = TekitIcons.Floating,
+                )
+            }
             if (SprdStartupSettings.supported) {
                 SprdStartupSection(sprdStartup, onOpenBatterySettings)
             }

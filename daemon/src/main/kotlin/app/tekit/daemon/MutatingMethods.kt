@@ -45,6 +45,10 @@ internal object MutatingMethods {
         Methods.DockSplitPick.name,
         Methods.DockSplitCancel.name,
         Methods.DockFollowFocus.name,
+        Methods.DockFloatOpen.name,
+        Methods.DockFloatResize.name,
+        Methods.DockFloatMinimize.name,
+        Methods.DockFloatFullscreen.name,
     )
 
     fun requiresExclusive(method: String): Boolean = method in names

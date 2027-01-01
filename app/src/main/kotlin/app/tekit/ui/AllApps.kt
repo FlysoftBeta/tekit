@@ -306,6 +306,7 @@ private fun AppEntry(
     var menu by remember { mutableStateOf(false) }
     val dragging = drag?.dragging == app.packageName
     val split = splitDrag?.takeIf { app.packageName.isDockSplitApp() }
+    val canFloat = actions.canFloat(app.packageName)
     val splitGesture = if (split == null) Modifier else dockSplitGesture(
         split, app.icon, { menu = true }, { actions.split(app, it) },
     )
@@ -324,7 +325,7 @@ private fun AppEntry(
                 .then(splitGesture)
                 .combinedClickable(
                     onClick = { actions.launch(app) },
-                    onLongClick = if (canPin && split == null) {
+                    onLongClick = if ((canPin || canFloat) && split == null) {
                         { menu = true }
                     } else {
                         null
@@ -355,6 +356,13 @@ private fun AppEntry(
             )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (canFloat) DropdownMenuItem(
+                text = { Text(stringResource(R.string.floating_title)) },
+                onClick = {
+                    menu = false
+                    actions.openFloating(app)
+                },
+            )
             if (split != null) DropdownMenuItem(
                 text = { Text(stringResource(R.string.dock_split)) },
                 onClick = {

@@ -252,6 +252,7 @@ internal class DaemonRuntime {
         val mainRecovery = MainRecovery(this)
         lifecycle.onExit("Main recovery") { mainRecovery.close() }
         lifecycle.onExit("Action Key") { actionKey.close() }
+        lifecycle.onExit("floating tasks") { tasks.dockSplit.finishFloating() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion bridge") { companionBridge?.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
@@ -511,6 +512,8 @@ internal class DaemonRuntime {
         session = null
         packages = null
         installer = null
+        runCatching { tasks.dockSplit.finishFloating() }
+            .onFailure { Log.w(TAG, "could not release floating tasks", it) }
     }
 
     private fun onCompanionAttached(session: AppSession) {

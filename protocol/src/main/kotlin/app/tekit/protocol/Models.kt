@@ -398,6 +398,23 @@ data class TeardownResult(val failures: List<TeardownFailure>)
 
 @Serializable data class DockSplitPick(val app: DockSplitApp, val dockTaskId: Int)
 
+@Serializable
+data class FloatingBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+@Serializable data class DockFloatOpen(val app: DockSplitApp, val bounds: FloatingBounds)
+
+@Serializable data class DockFloatResize(val taskId: Int, val bounds: FloatingBounds)
+
+@Serializable
+data class DockFloatingTask(
+    val taskId: Int,
+    val bounds: FloatingBounds,
+    val visible: Boolean,
+)
+
 @Serializable data class DockPanePosition(val x: Int, val y: Int, val dockTaskId: Int)
 
 /** One entry of the system recents list. */

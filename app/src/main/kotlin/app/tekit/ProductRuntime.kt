@@ -33,6 +33,8 @@ import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.FreeformAvailability
+import app.tekit.dock.FloatingWindows
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SprdStartupStatus
 import app.tekit.protocol.StartActivityParams
@@ -96,6 +98,7 @@ class ProductRuntime(
         /** The daemon's read-only hydration state observed while the App reports itself not hydrated. */
         val hydration: HydrationStatus? = null,
         val hydrationError: String? = null,
+        val freeform: FreeformAvailability? = null,
     )
 
     fun interface Listener {
@@ -109,6 +112,7 @@ class ProductRuntime(
     internal val daemonClient = DaemonClient()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operationScope = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
+    internal val floatingWindows by lazy { FloatingWindows(this, operationScope) }
     internal val installOperations by lazy {
         InstallOperations(appContext.applicationContext, this, operationScope)
     }
@@ -561,9 +565,10 @@ class ProductRuntime(
         scope.launch {
             try {
                 if (isBlockedForNormal()) return@launch
-                val repaired = daemonClient.call(Methods.SystemRepair, Unit)
+                val repaired = daemonClient.call(Methods.SystemRepair, Unit, expectedDaemon = daemon)
+                val freeform = readFreeformAvailability(daemon)
                 publish(currentDaemon = daemon) {
-                    it.copy(permissions = repaired, lastError = null)
+                    it.copy(permissions = repaired, freeform = freeform, lastError = null)
                 }
             } catch (failure: RpcException) {
                 if (isCurrent(daemon)) {
@@ -1089,6 +1094,7 @@ class ProductRuntime(
             return true
         }
         val recoveryFailure = displayOperations.recover(daemon)
+        val freeform = readFreeformAvailability(daemon)
         currentCoroutineContext().ensureActive()
         if (!isCurrentAndNormal(daemon)) return false
         publish(currentDaemon = daemon) {
@@ -1096,11 +1102,18 @@ class ProductRuntime(
                 daemonConnected = true,
                 daemonStatus = status,
                 permissions = permissions,
+                freeform = freeform,
                 statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
                 lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
             )
         }
         return false
+    }
+
+    private suspend fun readFreeformAvailability(daemon: IDaemonService): FreeformAvailability? = try {
+        daemonClient.call(Methods.DockFloatAvailability, Unit, expectedDaemon = daemon)
+    } catch (_: RpcException) {
+        null
     }
 
     /**

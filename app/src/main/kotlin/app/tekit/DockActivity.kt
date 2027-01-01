@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
@@ -29,6 +30,7 @@ import app.tekit.protocol.DockSplitPick
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.DockSplitStart
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.FreeformAvailability
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -47,6 +49,7 @@ open class DockActivity : ComponentActivity() {
     private var inPane by mutableStateOf(false)
     private var routing by mutableStateOf(false)
     private var requesting by mutableStateOf(false)
+    private var floatingAvailable by mutableStateOf(false)
     private val runtime get() = (application as TekitApplication).runtime
 
     private val actions = object : DockActions {
@@ -68,6 +71,10 @@ open class DockActivity : ComponentActivity() {
         }
         override fun split(card: DockCard, side: DockSplitSide) = startSplit(card.splitApp(), side)
         override fun split(app: LauncherApp, side: DockSplitSide) = startSplit(DockSplitApp(app.packageName), side)
+        override fun canFloat(packageName: String): Boolean = floatingAvailable && !inPane &&
+            !requesting && packageName.canSplit() && packageName != Endpoints.ENGINEER_MODE_PACKAGE
+        override fun openFloating(card: DockCard) = startFloating(card.splitApp(), card.title)
+        override fun openFloating(app: LauncherApp) = startFloating(DockSplitApp(app.packageName), app.label)
         override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
         override fun reorderPinned(order: List<String>) = DockController.reorderPinned(order)
         override fun dismiss() {
@@ -96,13 +103,18 @@ open class DockActivity : ComponentActivity() {
             TekitTheme {
                 if (routing) return@TekitTheme
                 val state by DockController.state.collectAsStateWithLifecycle()
+                val status by runtime.snapshotFlow.collectAsStateWithLifecycle()
+                val overlayConnected by TekitAccessibilityService.connected.collectAsStateWithLifecycle()
+                SideEffect {
+                    floatingAvailable = status.daemonConnected && status.freeform == FreeformAvailability.READY && overlayConnected
+                }
                 DockScreen(
                     state = state,
                     actions = actions,
                     focus = app.focus,
                     inPane = inPane,
                     secondPanePicker = secondPanePicker,
-                    canStartSplit = supportsDockSplit && !inPane && !requesting,
+                    canStartSplit = supportsDockSplit && status.daemonConnected && !inPane && !requesting,
                 )
                 pendingLaunch?.let { pending ->
                     val record by app.focus.records.collectAsStateWithLifecycle()
@@ -161,7 +173,14 @@ open class DockActivity : ComponentActivity() {
         if (fromDrawer) DockController.launchedFromDrawer(app.packageName)
     }
 
-    private fun request(block: suspend () -> Unit) {
+    private fun startFloating(app: DockSplitApp, label: String) {
+        if (!actions.canFloat(app.packageName)) return
+        openWithFocus(app.packageName) {
+            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label) }
+        }
+    }
+
+    private fun request(errorMessage: Int = R.string.dock_split_failed, block: suspend () -> Unit) {
         if (requesting) return
         requesting = true
         lifecycleScope.launch {
@@ -171,8 +190,8 @@ open class DockActivity : ComponentActivity() {
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                Log.w(TAG, "Dock split-screen request failed", failure)
-                Toast.makeText(this@DockActivity, getString(R.string.dock_split_failed, failure.message.orEmpty()),
+                Log.w(TAG, "Dock task request failed", failure)
+                Toast.makeText(this@DockActivity, getString(errorMessage, failure.message.orEmpty()),
                     Toast.LENGTH_LONG).show()
             } finally {
                 requesting = false
