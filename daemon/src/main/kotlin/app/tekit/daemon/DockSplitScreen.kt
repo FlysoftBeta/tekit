@@ -30,6 +30,10 @@ import app.tekit.protocol.HydrationState
 import app.tekit.protocol.LiveFloatOpen
 import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.RpcException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /** Android 9's task manager owns the split and divider. Dock temporarily occupies a task in it. */
@@ -37,6 +41,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
     private val displayManager get() = runtime.system.getSystemService(DisplayManager::class.java)
     private val liveFloats = ConcurrentHashMap<IBinder, LiveFloat>()
     private val activityResizeMode by lazy { runCatching { ActivityInfo::class.java.getField("resizeMode") }.getOrNull() }
+    private var primaryFocusHandoff: Job? = null
 
     fun usesFullSnapshot(taskId: Int): Boolean = liveFloats.values.any { it.taskId == taskId }
 
@@ -55,13 +60,21 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         }
         val target = DockSplitApp(packageName, requested?.taskId ?: source?.topTaskId)
         val targetId = target.taskId
+        val primaryTask = primaryTaskAfterFloating(main, targetId)
         val launchIntent = launcherIntent(target)
+        val rootActivity = launchIntent?.component
+            ?: requested?.baseActivity?.let(ComponentName::unflattenFromString)
+            ?: source?.rootActivity(targetId)
+        if (rootActivity == studentHomeDispatcher || source?.isHome == true) {
+            reject("Home activities cannot open on a floating display")
+        }
         if (liveFloats.values.any { active ->
                 if (targetId != null) active.taskId == targetId else active.packageName == packageName
             }) reject("This task already has a floating window")
         if (source != null && source.mode != FULLSCREEN) {
             reject("Open the selected task in fullscreen first")
         }
+        primaryFocusHandoff?.cancel()
         val manager = displayManager ?: reject("The display service is unavailable")
         val windowManager = runtime.session?.windowManager ?: reject("The window service is unavailable")
         val display = LiveFloatingDisplay.create(manager, surface, params)
@@ -87,10 +100,53 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
             }
             val opened = waitForStack(am, display.id) { it.topTaskUser == Endpoints.USER_ID && it.shows(target) }
                 ?: reject("Android could not open the selected task on the floating display")
-            opened.topTaskIdFor(target).also { active.taskId = it }
+            val taskId = opened.topTaskIdFor(target)
+            active.taskId = taskId
+            if (primaryTask != null && primaryTask != taskId) restorePrimaryFocus(owner, active, primaryTask)
+            taskId
         } catch (failure: Exception) {
             runCatching { finishLiveFloat(owner) }.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure
+        }
+    }
+
+    private fun primaryTaskAfterFloating(stacks: List<Stack>, floatingTask: Int?): Int? {
+        // Pie reports stacks from front to back. Walk each app stack from its top task down.
+        val front = stacks.firstOrNull { (it.isHome && it.visible) || it.appTasks().any() } ?: return null
+        if (front.isHome) return null
+        return stacks.asSequence().flatMap { it.appTasks() }.firstOrNull { it != floatingTask }
+    }
+
+    private fun restorePrimaryFocus(owner: IBinder, active: LiveFloat, taskId: Int) {
+        primaryFocusHandoff = runtime.scope.launch {
+            val deadline = SystemClock.uptimeMillis() + PRIMARY_HANDOFF_MS
+            var homeObserved = false
+            try {
+                while (SystemClock.uptimeMillis() < deadline) {
+                    delay(PRIMARY_HANDOFF_POLL_MS)
+                    synchronized(this@DockSplitScreen) {
+                        if (liveFloats[owner] !== active) return@launch
+                        withManager { am ->
+                            val main = stacks(am)
+                            if (main.none { taskId in it.appTasks() }) return@launch
+                            val front = main.firstOrNull { it.visible && it.topActivity != null }
+                            if (front?.isHome == true && front.topTaskUser == Endpoints.USER_ID && homeObserved) {
+                                val manager = runtime.system.getSystemService(ActivityManager::class.java)
+                                manager?.moveTaskToFront(taskId, ActivityManager.MOVE_TASK_NO_USER_ACTION)
+                                return@launch
+                            }
+                            if (front != null && !front.isHome && !front.isDock && !front.isToolbarRedirect &&
+                                front.topTaskId != taskId) return@launch
+                            // Let a transient toolbar activity finish before recovering the main display.
+                            homeObserved = front?.isHome == true
+                        }
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "Could not restore primary display focus behind the floating window", failure)
+            }
         }
     }
 
@@ -380,17 +436,20 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         val configuration = type.getField("configuration").get(info) as Configuration
         val window = Configuration::class.java.getField("windowConfiguration").get(configuration)!!
         val mode = window.javaClass.getMethod("getWindowingMode").invoke(window) as Int
+        val activityType = window.javaClass.getMethod("getActivityType").invoke(window) as Int
         val taskIds = type.getField("taskIds").get(info) as IntArray
         val taskUsers = type.getField("taskUserIds").get(info) as? IntArray
         val taskBounds = type.getField("taskBounds").get(info) as? Array<*>
         return Stack(
             id = type.getField("stackId").getInt(info),
             mode = mode,
+            activityType = activityType,
             bounds = type.getField("bounds").get(info) as Rect,
             displayId = type.getField("displayId").getInt(info),
             visible = type.getField("visible").getBoolean(info),
             taskIds = taskIds,
             taskUsers = taskUsers ?: IntArray(0),
+            taskNames = (type.getField("taskNames").get(info) as? Array<*>) ?: emptyArray<String>(),
             taskBounds = taskBounds ?: emptyArray<Rect>(),
             topActivity = type.getField("topActivity").get(info) as? ComponentName,
         )
@@ -427,11 +486,13 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
     private data class Stack(
         val id: Int,
         val mode: Int,
+        val activityType: Int,
         val bounds: Rect,
         val displayId: Int,
         val visible: Boolean,
         val taskIds: IntArray,
         val taskUsers: IntArray,
+        val taskNames: Array<*>,
         val taskBounds: Array<*>,
         val topActivity: ComponentName?,
     ) {
@@ -439,8 +500,25 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         val topTaskUser get() = taskUsers.lastOrNull() ?: -1
         val topTaskBounds = taskBounds.lastOrNull() as? Rect
         val isDock: Boolean get() = topActivity == dockActivity || topActivity == paneDock || topActivity == picker
+        val isHome: Boolean get() = activityType == ACTIVITY_TYPE_HOME
+        val isToolbarRedirect: Boolean get() = topActivity.isToolbarRedirect()
+
+        fun appTasks(): Sequence<Int> {
+            if (mode != FULLSCREEN || activityType !in ACTIVITY_TYPE_UNDEFINED..ACTIVITY_TYPE_STANDARD) return emptySequence()
+            return taskIds.indices.reversed().asSequence().mapNotNull { index ->
+                val activity = if (index == taskIds.lastIndex) topActivity
+                    else (taskNames.getOrNull(index) as? String)?.let(ComponentName::unflattenFromString)
+                taskIds[index].takeIf {
+                    taskUsers.getOrNull(index) == Endpoints.USER_ID && activity != null &&
+                        activity != dockActivity && activity != paneDock && activity != picker && !activity.isToolbarRedirect()
+                }
+            }
+        }
 
         fun contains(taskId: Int): Boolean = taskUsers.getOrNull(taskIds.indexOf(taskId)) == Endpoints.USER_ID
+
+        fun rootActivity(taskId: Int?): ComponentName? =
+            (taskNames.getOrNull(taskIds.indexOf(taskId ?: -1)) as? String)?.let(ComponentName::unflattenFromString)
 
         fun taskRect(taskId: Int): Rect = taskBounds.getOrNull(taskIds.indexOf(taskId)) as? Rect ?: bounds
 
@@ -463,8 +541,17 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         const val PRIMARY = 3
         const val SECONDARY = 4
         const val FREEFORM = 5
+        const val ACTIVITY_TYPE_UNDEFINED = 0
+        const val ACTIVITY_TYPE_STANDARD = 1
+        const val ACTIVITY_TYPE_HOME = 2
+        const val PRIMARY_HANDOFF_MS = 2_000L
+        const val PRIMARY_HANDOFF_POLL_MS = 100L
         val picker = ComponentName(Endpoints.APP_PACKAGE, Endpoints.SPLIT_DOCK_ACTIVITY)
         val dockActivity = ComponentName(Endpoints.APP_PACKAGE, Endpoints.DOCK_ACTIVITY)
         val paneDock = ComponentName(Endpoints.APP_PACKAGE, Endpoints.PANE_DOCK_ACTIVITY)
+        val studentHomeDispatcher = ComponentName("com.iflytek.student.hd", "com.iflytek.elpmobile.student.ui.HDDispatcherActivity")
+
+        fun ComponentName?.isToolbarRedirect(): Boolean = this != null && className.endsWith(".EmptyActivity") &&
+            (packageName == "com.iflytek.globaltoolbar.student" || packageName == "com.iflytek.iflylogin")
     }
 }

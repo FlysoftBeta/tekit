@@ -1027,6 +1027,9 @@ initializes the display's parent surfaces at the primary display's extent before
 size and starting the task. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
 that display's input forwarder. The texture, caption, and frame share a rounded outline.
+When a floating launch leaves the primary display on Home, the daemon restores the app that was
+behind Dock. If that task is the one moved to the virtual display, the daemon uses the next app
+task on the primary display. A launch from Home keeps Home visible.
 On Android 9, the physical keyboard overlaps the floating window. Dock clips the covered part of
 the host window and pans the content to keep an obscured editor visible. The task keeps its virtual
 display size and density. Dock registers the visible host rectangle as a tap exclusion for the
