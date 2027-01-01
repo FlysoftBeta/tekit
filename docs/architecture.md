@@ -1019,10 +1019,10 @@ can return the primary app to full screen. The Android task manager owns the div
 sizes. During an active split, the Action Key uses the focused stack when opening Dock, and the
 assistant entry uses the last focused app window's position from the accessibility service.
 
-In portrait and split panes, recent tasks use a vertically scrolling grid of equal-size cards,
-with the previous task first and up to two full rows visible. All Apps and the task controls sit
-below the grid. A leftward swipe closes a task in the vertical grid, and an upward swipe closes
-a task in the horizontal board.
+In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
+medium, and tall tiles. Available height determines how many rows fit. The previous task leads
+the grid, and thumbnail tiles use a gradient and abbreviated last-use labels. All Apps and the
+task controls sit below the grid. An upward swipe closes a task.
 
 ### Digital Wellbeing
 

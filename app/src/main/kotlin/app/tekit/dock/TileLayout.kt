@@ -7,12 +7,13 @@ internal enum class TileSize(val columns: Int, val rows: Int) {
     SMALL(1, 1),
     MEDIUM(2, 2),
     WIDE(4, 2),
+    TALL(2, 4),
 }
 
 /** A tile and its top left corner in half blocks. */
 internal data class PlacedTile(val card: DockCard, val size: TileSize, val column: Int, val row: Int)
 
-/** Tiles that fill a grid of [rows] by [columns] blocks without a hole. */
+/** Tiles in a grid of [rows] by [columns] blocks. */
 internal data class TileGrid(val rows: Int, val columns: Int, val tiles: List<PlacedTile>)
 
 /**
@@ -30,6 +31,37 @@ internal object TileLayout {
             ?: error("${cards.size} medium tiles do not fill $rows rows")
     }
 
+    /** Packs compact tiles from the leading column, keeping the previous task first. */
+    fun arrangeCompact(board: DockBoard, rows: Int): TileGrid {
+        require(rows > 0)
+        val bySize = rankedSizes(board.others)
+        val occupied = mutableSetOf<Pair<Int, Int>>()
+        var width = 0
+        var height = 0
+        val tiles = board.cards.map { card ->
+            val size = when (bySize[card.key]) {
+                TileSize.WIDE -> if (rows > 1) TileSize.TALL else TileSize.MEDIUM
+                TileSize.SMALL -> TileSize.SMALL
+                else -> TileSize.MEDIUM
+            }
+            // A labelled tile starts on a full-block boundary. Icons also fit between blocks.
+            val step = if (size == TileSize.SMALL) 1 else 2
+            val (column, row) = (0..(width + 1) step step).firstNotNullOf { column ->
+                (0..(rows * 2 - size.rows) step step).firstOrNull { row ->
+                    cells(size, column, row).none(occupied::contains)
+                }?.let { row -> column to row }
+            }
+            occupied.addAll(cells(size, column, row))
+            width = maxOf(width, column + size.columns)
+            height = maxOf(height, row + size.rows)
+            PlacedTile(card, size, column, row)
+        }
+        return TileGrid(maxOf(1, (height + 1) / 2), (width + 1) / 2, tiles)
+    }
+
+    private fun cells(size: TileSize, column: Int, row: Int) =
+        (column until column + size.columns).flatMap { x -> (row until row + size.rows).map { y -> x to y } }
+
     /** Something that takes whole blocks: one medium or wide tile, or four small ones. */
     private data class Piece(val cards: List<DockCard>, val size: TileSize, val share: Double) {
         val blocks: Int get() = if (size == TileSize.WIDE) 2 else 1
@@ -38,7 +70,9 @@ internal object TileLayout {
     }
 
     private fun pieces(cards: List<DockCard>): List<Piece> {
-        val sizes = sizes(cards)
+        val sizes = rankedSizes(cards)
+        val smallTiles = cards.filter { sizes[it.key] == TileSize.SMALL }.sortedByDescending { it.score }
+        for (card in smallTiles.take(smallTiles.size % SMALL_PER_BLOCK)) sizes[card.key] = TileSize.MEDIUM
         val top = cards.maxOf { it.score }
         val pieces = mutableListOf<Piece>()
         val small = mutableListOf<DockCard>()
@@ -59,13 +93,9 @@ internal object TileLayout {
         return pieces
     }
 
-    /**
-     * Sizes relative to the most used package. Cards of a package that has several stay readable:
-     * only their titles tell them apart. Small tiles come in fours; the most used of the odd ones
-     * are medium.
-     */
-    private fun sizes(cards: List<DockCard>): Map<String, TileSize> {
-        val top = cards.maxOf { it.score }
+    /** Sizes relative to the most used package. Multiple tasks of one app keep their titles. */
+    private fun rankedSizes(cards: List<DockCard>): MutableMap<String, TileSize> {
+        val top = cards.maxOfOrNull { it.score } ?: return mutableMapOf()
         val perPackage = cards.groupingBy { it.packageName }.eachCount()
         val wideLimit = 1 + cards.size / CARDS_PER_WIDE
         val sizes = mutableMapOf<String, TileSize>()
@@ -80,8 +110,6 @@ internal object TileLayout {
                 else -> TileSize.SMALL
             }
         }
-        val small = byScore.filter { sizes[it.key] == TileSize.SMALL }
-        for (card in small.take(small.size % SMALL_PER_BLOCK)) sizes[card.key] = TileSize.MEDIUM
         return sizes
     }
 

@@ -80,4 +80,38 @@ class TileLayoutTest {
         assertEquals(TileSize.MEDIUM, sizes["d1"])
         assertEquals(TileSize.MEDIUM, sizes["d2"])
     }
+
+    @Test
+    fun `compact board uses narrow tall titles and keeps the previous task first`() {
+        val previous = card("previous")
+        val top = card("top", 10.0)
+        val middle = card("medium", 4.0)
+        val icon = card("icon", 0.1)
+        val board = DockBoard(previous, listOf(top, middle, icon))
+
+        val tiles = TileLayout.arrangeCompact(board, 2).tiles
+        assertEquals(PlacedTile(previous, TileSize.MEDIUM, 0, 0), tiles.first())
+        assertEquals(listOf(TileSize.MEDIUM, TileSize.TALL, TileSize.MEDIUM, TileSize.SMALL), tiles.map { it.size })
+        assertEquals(TileSize.MEDIUM, TileLayout.arrangeCompact(board, 1).tiles[1].size)
+    }
+
+    @Test
+    fun `compact board fits mixed tile sizes without overlaps across five rows`() {
+        val scores = listOf(10.0, 8.0, 1.0, 0.5, 7.0, 0.2, 6.0, 4.0, 0.0, 3.0, 2.0, 0.4)
+        val board = DockBoard(card("previous"), scores.mapIndexed { index, score -> card("c$index", score) })
+        for (rows in 1..5) {
+            val grid = TileLayout.arrangeCompact(board, rows)
+            assertEquals(board.cards, grid.tiles.map { it.card })
+            assertEquals(rows, grid.rows)
+            val occupied = mutableSetOf<Pair<Int, Int>>()
+            for (tile in grid.tiles) {
+                for (column in tile.column until tile.column + tile.size.columns) {
+                    for (row in tile.row until tile.row + tile.size.rows) {
+                        assertTrue(column < grid.columns * 2 && row < rows * 2)
+                        assertTrue("overlap at $column,$row", occupied.add(column to row))
+                    }
+                }
+            }
+        }
+    }
 }

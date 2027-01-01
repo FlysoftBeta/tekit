@@ -21,7 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -50,9 +49,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,7 +84,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -126,8 +121,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Wide windows use the horizontal board. Compact windows use a vertical task grid and
- * bottom controls. The second-app picker fills its split pane with the launcher surface.
+ * Wide windows use the horizontal board. Compact windows use narrower tiles and bottom
+ * controls. The second-app picker fills its split pane with the launcher surface.
  */
 @Composable
 internal fun DockScreen(
@@ -221,22 +216,26 @@ internal fun DockScreen(
             }
             val board = (paneState.tasks as? DockTasks.Ready)?.board
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
-            val layout = remember(board, contentWidth, maxRows, compact) {
-                if (compact) null else board?.let { DockLayout.of(it, contentWidth, maxRows) }
+            val compactFraction = if (maxHeight < 400.dp) COLLAPSED_FRACTION else COMPACT_COLLAPSED_FRACTION
+            val compactHeight = maxHeight * compactFraction - chrome - COMPACT_TOOLBAR_HEIGHT - TILE_GAP
+            val compactBlock = compactHeight.coerceIn(64.dp, COMPACT_BLOCK)
+            val compactRows = ((compactHeight + TILE_GAP) / (compactBlock + TILE_GAP)).toInt().coerceAtLeast(1)
+            val compactWidth = panelWidth - padding * 2
+            val layout = remember(board, contentWidth, maxRows, compact, compactWidth, compactRows, compactBlock) {
+                board?.let {
+                    if (compact) DockLayout.compact(it, compactWidth, compactRows, compactBlock)
+                    else DockLayout.of(it, contentWidth, maxRows)
+                }
             }
-            val compactLayout = if (compact) {
-                CompactDockLayout.measure(panelWidth - padding * 2, board?.cards?.size ?: 0)
-            } else null
             val collapsedWidth = when {
                 compact -> panelWidth
                 layout == null || board?.cards.isNullOrEmpty() -> minOf(panelWidth, MESSAGE_PANEL_WIDTH)
                 else -> panelWidth - (contentWidth - layout.width).coerceAtLeast(0.dp)
             }
-            val collapsedHeight = if (compactLayout != null) {
-                val heightFraction = if (maxHeight < 400.dp) COLLAPSED_FRACTION else COMPACT_COLLAPSED_FRACTION
-                minOf(maxHeight * heightFraction, chrome + compactLayout.height)
+            val collapsedHeight = if (compact) {
+                minOf(maxHeight * compactFraction, chrome + COMPACT_TOOLBAR_HEIGHT + TILE_GAP + (layout?.height ?: compactBlock))
             } else {
-                minOf(maxHeight, chrome + blockSpan((layout?.grid?.rows ?: 1) * 2))
+                minOf(maxHeight, chrome + (layout?.height ?: BLOCK))
             }
             AnimatedVisibility(
                 visible = visible,
@@ -271,11 +270,11 @@ internal fun DockScreen(
                                     splitDrag = drag,
                                     title = if (secondPanePicker) R.string.dock_split_choose else R.string.dock_all_apps,
                                 )
-                            } else if (compactLayout != null) {
+                            } else if (compact) {
                                 CompactRecentPanel(
                                     state = paneState,
                                     actions = actions,
-                                    layout = compactLayout,
+                                    layout = layout,
                                     focusControl = focusControl,
                                     onAllApps = { expanded = true },
                                     splitDrag = drag,
@@ -399,7 +398,7 @@ private fun Handle() {
 private fun CompactRecentPanel(
     state: DockUiState,
     actions: DockActions,
-    layout: CompactDockLayout,
+    layout: DockLayout?,
     focusControl: (@Composable () -> Unit)?,
     onAllApps: () -> Unit,
     splitDrag: DockSplitDrag?,
@@ -413,25 +412,7 @@ private fun CompactRecentPanel(
     ) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             RecentTasksContent(state.tasks) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(layout.columns),
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
-                    verticalArrangement = Arrangement.spacedBy(TILE_GAP),
-                ) {
-                    items(cards, key = { it.key }) { card ->
-                        TaskTile(
-                            card = card,
-                            form = TileForm.COMPACT,
-                            state = state,
-                            now = now,
-                            actions = actions,
-                            splitDrag = splitDrag,
-                            modifier = Modifier.fillMaxWidth().height(layout.cardHeight),
-                            horizontalDismiss = true,
-                        )
-                    }
-                }
+                if (layout != null) TileBoard(layout, state, now, actions, splitDrag)
             }
         }
         Row(
@@ -457,20 +438,6 @@ private fun CompactRecentPanel(
                     modifier = Modifier.heightIn(min = COMPACT_TOOLBAR_HEIGHT),
                 )
             }
-        }
-    }
-}
-
-private data class CompactDockLayout(val columns: Int, val cardHeight: Dp, val height: Dp) {
-    companion object {
-        fun measure(width: Dp, cards: Int): CompactDockLayout {
-            val columns = ((width + TILE_GAP) / (COMPACT_MIN_CARD_WIDTH + TILE_GAP)).toInt().coerceIn(1, 5)
-            val cardWidth = (width - TILE_GAP * (columns - 1)) / columns
-            val cardHeight = (cardWidth * 1.15f).coerceIn(112.dp, 148.dp)
-            val rows = ((cards + columns - 1) / columns).coerceIn(1, 2)
-            val nextRow = if (cards > rows * columns) COMPACT_SCROLL_PREVIEW + TILE_GAP else 0.dp
-            val height = (cardHeight + TILE_GAP) * rows + COMPACT_TOOLBAR_HEIGHT + nextRow
-            return CompactDockLayout(columns, cardHeight, height)
         }
     }
 }
@@ -553,19 +520,25 @@ private fun CloseAllButton(cards: List<DockCard>, onClick: () -> Unit, modifier:
 }
 
 /**
- * The collapsed dock's measures: the previous task's tile leads the grid of the others. Beside
- * one row it is a wide tile, beside more it is tall and as high as the grid.
+ * The collapsed dock's measures. Wide boards give the previous task a separate leading card.
+ * Compact boards place it in the grid alongside the other tasks.
  */
-private class DockLayout(val previous: DockCard?, val grid: TileGrid) {
+private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlock: Dp? = null) {
+    val compact = compactBlock != null
+    val step = ((compactBlock ?: BLOCK) + TILE_GAP) / 2
+
+    fun span(halves: Int): Dp = (step * halves - TILE_GAP).coerceAtLeast(0.dp)
+
     val previousForm: TileForm get() = if (grid.rows == 1) TileForm.WIDE else TileForm.TALL
 
     val previousWidth: Dp
-        get() = if (grid.rows == 1) blockSpan(TileSize.WIDE.columns) else TALL_WIDTHS.getValue(grid.rows)
+        get() = if (grid.rows == 1) span(TileSize.WIDE.columns) else TALL_WIDTHS.getValue(grid.rows)
 
     /** Where the grid of the others starts. */
     val gridStart: Dp get() = if (previous == null) 0.dp else previousWidth + TILE_GAP
 
-    val width: Dp get() = gridStart + blockSpan(grid.columns * 2).coerceAtLeast(0.dp)
+    val width: Dp get() = gridStart + span(grid.tiles.maxOfOrNull { it.column + it.size.columns } ?: 0)
+    val height: Dp get() = span(grid.rows * 2)
 
     companion object {
         /** The fewest rows whose tiles fit [width]; past [maxRows] the tiles scroll. */
@@ -580,6 +553,21 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid) {
 
         private fun of(board: DockBoard, rows: Int): DockLayout =
             DockLayout(board.previous, TileLayout.arrange(board.others, rows))
+
+        fun compact(board: DockBoard, width: Dp, maxRows: Int, block: Dp): DockLayout {
+            val startRows = minOf(2, maxRows)
+            var layout = DockLayout(null, TileLayout.arrangeCompact(board, startRows), block)
+            if (startRows == 2 && layout.grid.tiles.none { it.size == TileSize.TALL }) {
+                val singleRow = DockLayout(null, TileLayout.arrangeCompact(board, 1), block)
+                if (singleRow.width <= width) return singleRow
+            }
+            for (rows in startRows + 1..maxRows) {
+                if (layout.width <= width) break
+                val candidate = DockLayout(null, TileLayout.arrangeCompact(board, rows), block)
+                if (candidate.width < layout.width) layout = candidate
+            }
+            return layout
+        }
     }
 }
 
@@ -601,7 +589,7 @@ private fun TileBoard(
             .fillMaxSize()
             .horizontalScroll(rememberScrollState()),
     ) {
-        Box(Modifier.size(layout.width.coerceAtLeast(0.dp), blockSpan(grid.rows * 2))) {
+        Box(Modifier.size(layout.width, layout.height)) {
             layout.previous?.let { previous ->
                 key(previous.key) {
                     val width by animateDpAsState(layout.previousWidth, label = "previous-width")
@@ -620,21 +608,23 @@ private fun TileBoard(
             }
             for (tile in grid.tiles) {
                 key(tile.card.key) {
-                    val x by animateDpAsState(layout.gridStart + HALF_STEP * tile.column, label = "tile-x")
-                    val y by animateDpAsState(HALF_STEP * tile.row, label = "tile-y")
-                    val width by animateDpAsState(blockSpan(tile.size.columns), label = "tile-width")
-                    val height by animateDpAsState(blockSpan(tile.size.rows), label = "tile-height")
+                    val x by animateDpAsState(layout.gridStart + layout.step * tile.column, label = "tile-x")
+                    val y by animateDpAsState(layout.step * tile.row, label = "tile-y")
+                    val width by animateDpAsState(layout.span(tile.size.columns), label = "tile-width")
+                    val height by animateDpAsState(layout.span(tile.size.rows), label = "tile-height")
                     TaskTile(
                         card = tile.card,
                         form = when (tile.size) {
                             TileSize.SMALL -> TileForm.SMALL
                             TileSize.MEDIUM -> TileForm.MEDIUM
                             TileSize.WIDE -> TileForm.WIDE
+                            TileSize.TALL -> TileForm.TALL
                         },
                         state = state,
                         now = now,
                         actions = actions,
                         splitDrag = splitDrag,
+                        compact = layout.compact,
                         modifier = Modifier
                             .offset(x, y)
                             .size(width, height),
@@ -645,11 +635,7 @@ private fun TileBoard(
     }
 }
 
-/** How a tile draws itself; only the previous task's is tall, beside more than one row. */
-private enum class TileForm { SMALL, MEDIUM, WIDE, TALL, COMPACT }
-
-/** The extent of [halves] half blocks, without the gap after the last one. */
-private fun blockSpan(halves: Int): Dp = HALF_STEP * halves - TILE_GAP
+private enum class TileForm { SMALL, MEDIUM, WIDE, TALL }
 
 /**
  * A tile: the cropped screen fills it, and the icon, title and last use sit on a gradient of the
@@ -666,7 +652,7 @@ private fun TaskTile(
     actions: DockActions,
     splitDrag: DockSplitDrag?,
     modifier: Modifier = Modifier,
-    horizontalDismiss: Boolean = false,
+    compact: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
@@ -689,32 +675,28 @@ private fun TaskTile(
     Surface(
         modifier = modifier
             .graphicsLayer {
-                if (horizontalDismiss) translationX = offset.value else translationY = offset.value
+                translationY = offset.value
                 alpha = 1f + (offset.value / (dismissDistance * 2)).coerceIn(-0.9f, 0f)
             }
-            .pointerInput(card.key, horizontalDismiss) {
-                val finishDrag: () -> Unit = {
-                    scope.launch {
-                        if (offset.value < -dismissDistance) {
-                            offset.animateTo(-dismissDistance * 3, tween(160))
-                            actions.close(card)
-                            // A grid-launched app retains its recent card.
-                            offset.snapTo(0f)
-                        } else {
-                            offset.animateTo(0f, spring(dampingRatio = 0.7f))
+            .pointerInput(card.key) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            if (offset.value < -dismissDistance) {
+                                offset.animateTo(-dismissDistance * 3, tween(160))
+                                actions.close(card)
+                                // A grid-launched app retains its recent card.
+                                offset.snapTo(0f)
+                            } else {
+                                offset.animateTo(0f, spring(dampingRatio = 0.7f))
+                            }
                         }
-                    }
-                }
-                val cancelDrag: () -> Unit = { scope.launch { offset.animateTo(0f) } }
-                val drag: (PointerInputChange, Float) -> Unit = { change, dragAmount ->
+                    },
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                ) { change, dragAmount ->
                     change.consume()
                     val next = offset.value + if (dragAmount > 0) dragAmount * 0.3f else dragAmount
                     scope.launch { offset.snapTo(next.coerceAtMost(dismissDistance)) }
-                }
-                if (horizontalDismiss) {
-                    detectHorizontalDragGestures(onDragEnd = finishDrag, onDragCancel = cancelDrag, onHorizontalDrag = drag)
-                } else {
-                    detectVerticalDragGestures(onDragEnd = finishDrag, onDragCancel = cancelDrag, onVerticalDrag = drag)
                 }
             },
         shape = RoundedCornerShape(if (form == TileForm.SMALL) 14.dp else 18.dp),
@@ -732,28 +714,14 @@ private fun TaskTile(
                     onLongClick = if (split == null) ({ menu = true }) else null,
                 ),
         ) {
-            if (form == TileForm.COMPACT) {
-                Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        TileImage(card, running, icon?.image, image, compact = true)
-                        if (image != null && icon != null) {
-                            Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
-                                AppIcon(icon.image, card.title, size = 22)
-                            }
-                        }
-                    }
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                        LabelText(card, running, Elapsed.between(now, card.lastActiveAt), MaterialTheme.typography.labelLarge)
-                    }
-                }
-            } else if (form == TileForm.SMALL) {
+            if (form == TileForm.SMALL) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .semantics { contentDescription = card.title },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppIcon(icon?.image, card.title, size = 34)
+                    AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
                     RunningDot(
                         running,
                         Modifier
@@ -762,7 +730,7 @@ private fun TaskTile(
                     )
                 }
             } else {
-                TileImage(card, running, icon?.image, image)
+                TileImage(card, running, icon?.image, image, compact)
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -774,16 +742,22 @@ private fun TaskTile(
                             ),
                         ),
                 )
+                if (compact && image != null && icon != null) {
+                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                        AppIcon(icon.image, card.title, size = 20)
+                    }
+                }
                 TileLabel(
                     card = card,
                     running = running,
                     icon = icon?.image.takeIf { image != null },
                     elapsed = Elapsed.between(now, card.lastActiveAt),
                     form = form,
+                    compact = compact,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = if (compact) 6.dp else 8.dp),
                 )
             }
             CardMenu(card, expanded = menu, actions = actions, canSplit = split != null, onDismiss = { menu = false })
@@ -820,7 +794,7 @@ private fun TileImage(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(bottom = if (compact) 0.dp else 36.dp),
+                    .padding(bottom = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 AppIcon(icon, card.title, size = if (compact) 32 else 40)
@@ -836,9 +810,14 @@ private fun TileLabel(
     icon: ImageBitmap?,
     elapsed: Elapsed,
     form: TileForm,
+    compact: Boolean,
     modifier: Modifier,
 ) {
-    if (form == TileForm.TALL) {
+    if (compact) {
+        Box(modifier) {
+            LabelText(card, running, elapsed, MaterialTheme.typography.labelMedium, compact = true)
+        }
+    } else if (form == TileForm.TALL) {
         Column(modifier) {
             if (icon != null) {
                 AppIcon(icon, card.title, size = 28)
@@ -859,7 +838,7 @@ private fun TileLabel(
 }
 
 @Composable
-private fun LabelText(card: DockCard, running: Boolean, elapsed: Elapsed, title: TextStyle) {
+private fun LabelText(card: DockCard, running: Boolean, elapsed: Elapsed, title: TextStyle, compact: Boolean = false) {
     Column {
         Text(
             card.title,
@@ -871,7 +850,7 @@ private fun LabelText(card: DockCard, running: Boolean, elapsed: Elapsed, title:
         Row(verticalAlignment = Alignment.CenterVertically) {
             RunningDot(running)
             Spacer(Modifier.width(5.dp))
-            val lastUse = elapsedText(elapsed)
+            val lastUse = elapsedText(elapsed, compact)
             Text(
                 // The time comes first: a long application name is what gets cut off.
                 card.subtitle?.let { stringResource(R.string.dock_last_use_app, lastUse, it) } ?: lastUse,
@@ -980,18 +959,24 @@ private fun AllAppsTile(apps: AppGrid?, modifier: Modifier, compact: Boolean, on
 }
 
 @Composable
-private fun elapsedText(elapsed: Elapsed): String = when (elapsed) {
+private fun elapsedText(elapsed: Elapsed, compact: Boolean): String = when (elapsed) {
     Elapsed.JustNow -> stringResource(R.string.dock_time_just_now)
-    is Elapsed.Minutes -> stringResource(R.string.dock_time_minutes, elapsed.count)
-    is Elapsed.Hours -> stringResource(R.string.dock_time_hours, elapsed.count)
-    Elapsed.Yesterday -> stringResource(R.string.dock_time_yesterday)
-    is Elapsed.Days -> stringResource(R.string.dock_time_days, elapsed.count)
+    is Elapsed.Minutes -> stringResource(
+        if (compact) R.string.dock_time_minutes_short else R.string.dock_time_minutes, elapsed.count,
+    )
+    is Elapsed.Hours -> stringResource(
+        if (compact) R.string.dock_time_hours_short else R.string.dock_time_hours, elapsed.count,
+    )
+    Elapsed.Yesterday -> if (compact) stringResource(R.string.dock_time_days_short, 1)
+        else stringResource(R.string.dock_time_yesterday)
+    is Elapsed.Days -> stringResource(
+        if (compact) R.string.dock_time_days_short else R.string.dock_time_days, elapsed.count,
+    )
 }
 
 /** A block is a medium tile; half a block plus its gap is the grid step. */
 private val BLOCK = 120.dp
 private val TILE_GAP = 8.dp
-private val HALF_STEP = (BLOCK + TILE_GAP) / 2
 private const val MAX_BLOCK_ROWS = 3
 
 private val HANDLE_HEIGHT = 20.dp
@@ -1013,9 +998,8 @@ private val MESSAGE_PANEL_WIDTH = 480.dp
 /** From this width on (tablets) the dock floats with margins instead of spanning the screen. */
 private val FLOATING_MIN_WIDTH = 600.dp
 private val MAX_COMPACT_PANEL_WIDTH = 704.dp
-private val COMPACT_MIN_CARD_WIDTH = 104.dp
+private val COMPACT_BLOCK = 96.dp
 private val COMPACT_TOOLBAR_HEIGHT = 48.dp
-private val COMPACT_SCROLL_PREVIEW = 18.dp
 private val MAX_PANEL_WIDTH = 1280.dp
 private const val EXIT_MS = 200
 private const val PREPARE_MS = 250L
