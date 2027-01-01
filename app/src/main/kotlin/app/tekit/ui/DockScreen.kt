@@ -538,7 +538,8 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlo
     val gridStart: Dp get() = if (previous == null) 0.dp else previousWidth + TILE_GAP
 
     val width: Dp get() = gridStart + span(grid.tiles.maxOfOrNull { it.column + it.size.columns } ?: 0)
-    val height: Dp get() = span(grid.rows * 2)
+    val height: Dp
+        get() = span(if (compact) grid.tiles.maxOfOrNull { it.row + it.size.rows } ?: 2 else grid.rows * 2)
 
     companion object {
         /** The fewest rows whose tiles fit [width]; past [maxRows] the tiles scroll. */
@@ -729,7 +730,7 @@ private fun TaskTile(
                     RunningDot(running)
                 }
             } else {
-                TileImage(card, running, icon?.image, image, compact)
+                TileImage(card, running, icon?.image, image, showPlaceholder = !compact)
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -741,22 +742,17 @@ private fun TaskTile(
                             ),
                         ),
                 )
-                if (compact && image != null && icon != null) {
-                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
-                        AppIcon(icon.image, card.title, size = 20)
-                    }
-                }
                 TileLabel(
                     card = card,
                     running = running,
-                    icon = icon?.image.takeIf { image != null },
+                    icon = icon?.image.takeIf { compact || image != null },
                     elapsed = Elapsed.between(now, card.lastActiveAt),
                     form = form,
                     compact = compact,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = if (compact) 6.dp else 8.dp),
+                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().then(
+                        if (compact) Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                        else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    ),
                 )
             }
             CardMenu(card, expanded = menu, actions = actions, canSplit = split != null, onDismiss = { menu = false })
@@ -771,11 +767,12 @@ private fun TileImage(
     running: Boolean,
     icon: ImageBitmap?,
     thumbnail: ImageBitmap?,
-    compact: Boolean = false,
+    showPlaceholder: Boolean,
 ) {
     // A cached screen is there from the first frame; only a new one fades in.
     AnimatedContent(
         targetState = thumbnail,
+        modifier = Modifier.fillMaxSize(),
         transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(160)) },
         label = "thumbnail",
     ) { image ->
@@ -789,14 +786,14 @@ private fun TileImage(
                     .fillMaxSize()
                     .graphicsLayer { alpha = thumbnailAlpha(running) },
             )
-        } else {
+        } else if (showPlaceholder) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .padding(bottom = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                AppIcon(icon, card.title, size = if (compact) 32 else 40)
+                AppIcon(icon, card.title, size = 40)
             }
         }
     }
@@ -813,7 +810,10 @@ private fun TileLabel(
     modifier: Modifier,
 ) {
     if (compact) {
-        Box(modifier) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Box(Modifier.weight(1f, fill = false)) {
+                AppIcon(icon, card.title, size = 20)
+            }
             LabelText(card, running, elapsed, MaterialTheme.typography.labelMedium, compact = true)
         }
     } else if (form == TileForm.TALL) {
@@ -848,7 +848,7 @@ private fun LabelText(card: DockCard, running: Boolean, elapsed: Elapsed, title:
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             RunningDot(running)
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(if (compact) 3.dp else 5.dp))
             val lastUse = elapsedText(elapsed, compact)
             Text(
                 // The time comes first: a long application name is what gets cut off.

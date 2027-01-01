@@ -146,6 +146,16 @@ class TileLayoutTest {
     }
 
     @Test
+    fun `a tall tile leaves the fourth icon row available`() {
+        val tall = card("tall", 10.0)
+        val icon = card("icon", 0.1)
+        val grid = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, icon)), rows = 2)
+
+        assertEquals(3 * TileSize.SMALL.rows, TileSize.TALL.rows)
+        assertEquals(listOf(PlacedTile(tall, TileSize.TALL, 0, 0), PlacedTile(icon, TileSize.SMALL, 0, 3)), grid.tiles)
+    }
+
+    @Test
     fun `wide tiles have a smaller tile between them and after a wide previous card`() {
         val cards = listOf(card("first", 10.0), card("second", 9.0), card("m", 4.0), card("n", 3.0), card("o", 2.0))
         val grid = TileLayout.arrange(cards, 1, hasPrevious = true)

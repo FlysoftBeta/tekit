@@ -1020,10 +1020,11 @@ sizes. During an active split, the Action Key uses the focused stack when openin
 assistant entry uses the last focused app window's position from the accessibility service.
 
 In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
-medium, and tall tiles. Available height determines how many rows fit. The previous task leads
-the grid, and thumbnail tiles use a gradient and abbreviated last-use labels. All Apps and the
-task controls sit below the grid. Smaller cards separate neighboring tall tiles in portrait and
-wide tiles in landscape. An upward swipe closes a task.
+medium, and tall tiles. Tall tiles span three icon rows, and available height determines how many
+rows fit. The previous task leads the grid. Thumbnail tiles place the app icon above the title
+and use a gradient with abbreviated last-use labels. All Apps and the task controls sit below
+the grid. Smaller cards separate neighboring tall tiles in portrait and wide tiles in landscape.
+An upward swipe closes a task.
 
 ### Digital Wellbeing
 

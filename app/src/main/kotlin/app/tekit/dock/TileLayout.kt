@@ -7,7 +7,7 @@ internal enum class TileSize(val columns: Int, val rows: Int) {
     SMALL(1, 1),
     MEDIUM(2, 2),
     WIDE(4, 2),
-    TALL(2, 4),
+    TALL(2, 3),
 }
 
 /** A tile and its top left corner in half blocks. */
