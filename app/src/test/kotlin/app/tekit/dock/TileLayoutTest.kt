@@ -181,6 +181,32 @@ class TileLayoutTest {
     }
 
     @Test
+    fun `a partial icon group leaves the full blocks together`() {
+        val previous = card("previous")
+        val top = card("top", 10.0)
+        val icon = card("icon", 0.1)
+        val medium = card("medium", 4.0)
+        val board = DockBoard(previous, listOf(top, icon, medium))
+        val grid = TileLayout.arrangeCompact(board, iconRows = 2)
+
+        assertEquals(listOf(0, 2, 6, 4), grid.tiles.map { it.column })
+    }
+
+    @Test
+    fun `icons fill a whole interior gap and put an incomplete pair on the edge`() {
+        val tall = card("tall", 10.0)
+        val medium = card("medium", 4.0)
+        val first = card("first icon", 0.1)
+        val second = card("second icon", 0.2)
+        val complete = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, first, medium, second)), iconRows = 6)
+        val incomplete = TileLayout.arrangeCompact(DockBoard(null, listOf(tall, first, medium)), iconRows = 6)
+
+        assertEquals(PlacedTile(first, TileSize.SMALL, 0, 3), complete.tiles[1])
+        assertEquals(PlacedTile(second, TileSize.SMALL, 1, 3), complete.tiles[3])
+        assertEquals(PlacedTile(first, TileSize.SMALL, 2, 0), incomplete.tiles[1])
+    }
+
+    @Test
     fun `wide tiles have a smaller tile between them and after a wide previous card`() {
         val cards = listOf(card("first", 10.0), card("second", 9.0), card("m", 4.0), card("n", 3.0), card("o", 2.0))
         val grid = TileLayout.arrange(cards, 1, hasPrevious = true)

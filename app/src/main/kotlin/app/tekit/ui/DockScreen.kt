@@ -297,6 +297,7 @@ internal fun DockScreen(
                                     onAllApps = { expanded = true },
                                     splitDrag = drag,
                                     canCloseAll = !splitPane,
+                                    alignBottom = secondPanePicker,
                                 )
                             } else {
                                 RecentPanel(
@@ -421,6 +422,7 @@ private fun CompactRecentPanel(
     onAllApps: () -> Unit,
     splitDrag: DockSplitDrag?,
     canCloseAll: Boolean,
+    alignBottom: Boolean,
 ) {
     val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
     val now = remember(state.tasks) { System.currentTimeMillis() }
@@ -428,9 +430,15 @@ private fun CompactRecentPanel(
         Modifier.fillMaxSize().padding(bottom = PANEL_BOTTOM),
         verticalArrangement = Arrangement.spacedBy(TILE_GAP),
     ) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentAlignment = if (alignBottom) Alignment.BottomStart else Alignment.TopStart,
+        ) {
             RecentTasksContent(state.tasks) {
-                if (layout != null) TileBoard(layout, state, now, actions, splitDrag)
+                if (layout != null) {
+                    val board = if (alignBottom) Modifier.fillMaxWidth().height(layout.height) else Modifier.fillMaxSize()
+                    TileBoard(layout, state, now, actions, splitDrag, modifier = board)
+                }
             }
         }
         Row(
@@ -592,12 +600,11 @@ private fun TileBoard(
     now: Long,
     actions: DockActions,
     splitDrag: DockSplitDrag?,
+    modifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val grid = layout.grid
     Box(
-        Modifier
-            .fillMaxSize()
-            .horizontalScroll(rememberScrollState()),
+        modifier.horizontalScroll(rememberScrollState()),
     ) {
         Box(Modifier.size(layout.width, layout.height)) {
             layout.previous?.let { previous ->
