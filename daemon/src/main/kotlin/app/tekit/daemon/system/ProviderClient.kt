@@ -340,6 +340,18 @@ internal class ProviderClient {
         killUid(activityManager(), uid, reason)
     }
 
+    /** Kills every process of [packageName]'s UID; an uninstalled package is a no-op. */
+    fun killPackageUid(packages: Packages, packageName: String, reason: String) =
+        mapped("kill $packageName") {
+            val uid = try {
+                packages.getPackageUid(packageName)
+            } catch (failure: RpcException) {
+                if (failure.code == ErrorCode.NOT_FOUND) return@mapped
+                throw failure
+            }
+            killUid(activityManager(), uid, reason)
+        }
+
     private fun killUid(activityManager: IActivityManager, uid: Int, reason: String) {
         activityManager.killUid(uid % PER_USER_RANGE, uid / PER_USER_RANGE, reason)
     }

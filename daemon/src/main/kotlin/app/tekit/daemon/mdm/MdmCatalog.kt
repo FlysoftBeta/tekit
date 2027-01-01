@@ -1,12 +1,10 @@
 package app.tekit.daemon.mdm
 
-import android.content.ComponentName
 import android.content.ContentValues
-import android.content.Context
 import android.content.IContentProvider
-import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -23,7 +21,10 @@ import app.tekit.protocol.describe
  * `Uri` returned by `insert` is the self-incrementing `_id`, not tekit's `appId`, so it is ignored.
  * Every write is one provider call: a sequence of row changes is not a transaction.
  */
-internal class MdmCatalog(private val providers: ProviderClient) {
+internal class MdmCatalog(
+    private val providers: ProviderClient,
+    private val packageService: () -> Packages?,
+) {
     /** Every row of the catalogue, in the provider's order. */
     fun queryAll(): List<MdmRow> = providers.withProvider(AUTHORITY) { provider ->
         query(provider, selection = null, selectionArgs = null).use { rows ->
@@ -80,24 +81,17 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     }
 
     /**
-     * Asks mdmservice to re-read the catalogue after a write. Returns after dispatching the
-     * broadcast. Callers read the provider to verify catalogue rows.
+     * Kills every process of mdmservice's UID so the service reloads the catalogue after a write.
+     * An uninstalled mdmservice is a no-op. Callers read the provider to verify catalogue rows.
      */
-    fun sendRefreshBroadcast(context: Context) {
-        val intent = Intent(ACTION_REFRESH_SERVICE_DATA)
-            .setComponent(ComponentName(Endpoints.MDM_SERVICE_PACKAGE, REFRESH_RECEIVER))
-            .putExtra(EXTRA_ONLY_WHITELIST, true)
-            .putExtra(EXTRA_SYNC_APPLIST, 1)
-            .putExtra(EXTRA_SYNC_WHITE_URL, true)
-        try {
-            context.sendBroadcast(intent)
-        } catch (failure: RuntimeException) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "could not send the MDM refresh broadcast: ${failure.describe()}",
-                failure,
-            )
-        }
+    fun refresh() {
+        val packages = packageService()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
+        providers.killPackageUid(
+            packages,
+            Endpoints.MDM_SERVICE_PACKAGE,
+            "tekit: refresh MDM catalogue",
+        )
     }
 
     private fun query(
@@ -206,11 +200,5 @@ internal class MdmCatalog(private val providers: ProviderClient) {
         const val COLUMN_APP_SIGNATURE = "APP_SIGNATURE"
         const val COLUMN_MD5 = "MD5"
         const val COLUMN_RATING = "RATING"
-
-        const val REFRESH_RECEIVER = "com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
-        const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
-        const val EXTRA_ONLY_WHITELIST = "isOnlyWhiteList"
-        const val EXTRA_SYNC_APPLIST = "syncApplist"
-        const val EXTRA_SYNC_WHITE_URL = "serviceSyncWhiteUrl"
     }
 }

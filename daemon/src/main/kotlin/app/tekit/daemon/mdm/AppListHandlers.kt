@@ -1,6 +1,5 @@
 package app.tekit.daemon.mdm
 
-import android.content.Context
 import android.os.ParcelFileDescriptor
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
@@ -36,9 +35,9 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun plan(files: List<ParcelFileDescriptor>): AppListPlan {
-        val services = attachedServices()
+        val catalog = attachedCatalog()
         val payload = AppListCodec.decode(singleFile(files))
-        val current = services.catalog.queryAll()
+        val current = catalog.queryAll()
         return AppListPlanner.compute(current, payload)
     }
 
@@ -46,9 +45,9 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         params: AppListApply,
         files: List<ParcelFileDescriptor>,
     ): AppListSyncResult = mutex.withLock {
-        val services = attachedServices()
+        val catalog = attachedCatalog()
         val payload = AppListCodec.decode(singleFile(files))
-        val current = services.catalog.queryAll()
+        val current = catalog.queryAll()
         val plan = AppListPlanner.compute(current, payload)
         val selected = params.selected.toHashSet()
         val desired = payload.dataList.associateBy { it.packageName }
@@ -62,34 +61,31 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
             when (entry.change) {
                 AppListChange.INSERT -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    catalog.upsert(row.toRow())
                     inserted += 1
                 }
                 AppListChange.UPDATE -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    catalog.upsert(row.toRow())
                     updated += 1
                 }
-                AppListChange.DELETE -> deleted += services.catalog.delete(entry.packageName)
+                AppListChange.DELETE -> deleted += catalog.delete(entry.packageName)
             }
         }
-        services.catalog.sendRefreshBroadcast(services.context)
+        catalog.refresh()
         AppListSyncResult(
             synced = plan.synced,
             inserted = inserted,
             updated = updated,
             deleted = deleted,
-            rows = services.catalog.queryAll().size,
+            rows = catalog.queryAll().size,
         )
     }
 
     /** Only an attached App may drive the catalogue sync. */
-    private fun attachedServices(): Services {
+    private fun attachedCatalog(): MdmCatalog {
         runtime.requireMainSession()
-        return Services(
-            catalog = runtime.mdmCatalog,
-            context = runtime.system,
-        )
+        return runtime.mdmCatalog
     }
 
     private fun singleFile(files: List<ParcelFileDescriptor>): ParcelFileDescriptor {
@@ -101,9 +97,4 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         }
         return files.single()
     }
-
-    private class Services(
-        val catalog: MdmCatalog,
-        val context: Context,
-    )
 }

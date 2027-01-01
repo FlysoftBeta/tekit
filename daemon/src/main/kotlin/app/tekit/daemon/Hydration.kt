@@ -370,7 +370,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         if (refreshFailure != null) {
             return refreshFailure
         }
-        val networkKill = NetworkKillLoop(runtime.settings, packages)
+        val networkKill = NetworkKillLoop(runtime.settings, packages, runtime.providers)
         val networkKillJob = networkKill.start(runtime.scope)
         try {
             try {
@@ -387,7 +387,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     }
 
     private fun refreshMdm(): String? = try {
-        runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+        runtime.mdmCatalog.refresh()
         null
     } catch (failure: Exception) {
         "could not refresh the MDM catalogue: ${failure.describe()}"

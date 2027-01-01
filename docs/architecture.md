@@ -627,10 +627,10 @@ VPN snapshot is refreshed so the rewriter hides it.
 `mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–64 read descriptors and only the target
 package name, version, size and timeout, never the row itself. The App writes the row first. The
 daemon then checks that the row exists with the requested version, adds the package to the install
-whitelist, sends the OEM refresh broadcast, then runs one PackageInstaller session owned by
-uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
-wait for the local `IIntentSender` success result, and confirm that PackageManager reports at
-least the target version. If it reports the installed package only in a lookup that includes hidden
+whitelist, refreshes mdmservice through `IActivityManager.killUid`, then runs one PackageInstaller
+session owned by uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`,
+`fsync`, commit, wait for the local `IIntentSender` success result, and confirm that PackageManager
+reports at least the target version. If it reports the installed package only in a lookup that includes hidden
 packages, the daemon verifies the target version for user 0, restores visibility and confirms the
 visible version. It returns the version PackageManager actually reports; when that differs from the
 requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
@@ -774,8 +774,9 @@ provider's camelCase keys, reads/selects use uppercase columns; a row is updated
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
 `mdm.ownedWrite` refreshes when its caller asks, as do `mdm.install`, `update.install`,
-`mdm.appListApply` and teardown. The refresh call returns after dispatching the broadcast. The
-provider remains authoritative for catalogue reads.
+`mdm.appListApply` and teardown. Refreshing kills every process of mdmservice's UID through
+`IActivityManager.killUid`; the call returns after the kill request, and an uninstalled mdmservice
+is a no-op. The provider remains authoritative for catalogue reads.
 
 `app.tekit` and every managed/scope package are the same kind of owner on the App side
 ([`OwnedApps`](../app/src/main/kotlin/app/tekit/catalog/OwnedApps.kt)). Each owner has a base row (self from

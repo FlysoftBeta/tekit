@@ -75,7 +75,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         }
         runtime.writeOwnedCatalogueRows(params.rows)
         if (params.refresh) {
-            runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+            runtime.mdmCatalog.refresh()
         }
     }
 
@@ -106,7 +106,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
             )
         }
         if (runtime.mdmCatalog.delete(packageName) > 0) {
-            runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+            runtime.mdmCatalog.refresh()
         }
     }
 }

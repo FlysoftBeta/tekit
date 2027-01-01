@@ -55,10 +55,8 @@ table:
 The private paths and the status body are mirrored in
 [`boot/rewriter/private.js`](../boot/rewriter/private.js).
 
-Two OEM component names are not in `Endpoints`: `com.iflytek.mdmservice.receiver.MdmRefeshServiceData`
-with action `com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA` for the catalogue refresh broadcast
-sent by [`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt), and
-`com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry opened by
+One OEM component name is not in `Endpoints`: `com.iflytek.mdmadmin/.ui.LoginActivity` for the
+local-admin entry opened by
 [`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).
 
 ## Instance lock requests

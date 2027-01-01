@@ -141,7 +141,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
         if (mdmInstalled) {
             attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
-                runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+                runtime.mdmCatalog.refresh()
             }
             deleteCatalogue(hidden, report)
         }
@@ -173,7 +173,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             }
         }
         attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
-            runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+            runtime.mdmCatalog.refresh()
         }
     }
 

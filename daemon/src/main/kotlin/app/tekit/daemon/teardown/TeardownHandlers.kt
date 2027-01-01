@@ -217,7 +217,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 "refresh the MDM catalogue",
                 report,
             ) {
-                runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+                runtime.mdmCatalog.refresh()
             } && removed
         }
         // A failure recorded while checking the package service also keeps tekit.
@@ -383,7 +383,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
         if (mdmInstalled) {
             attempt(TeardownStep.MDM_POLICY, "refresh the MDM catalogue", report) {
-                runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+                runtime.mdmCatalog.refresh()
             }
         }
     }

@@ -180,7 +180,7 @@ internal class DaemonRuntime {
         toast = DaemonToast(system)
         providers = ProviderClient()
         settings = SettingsStore(providers)
-        mdmCatalog = MdmCatalog(providers)
+        mdmCatalog = MdmCatalog(providers) { packages }
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity { session?.windowManager }

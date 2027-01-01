@@ -1,11 +1,7 @@
 package app.tekit.daemon.system
 
-import android.app.IActivityManager
-import android.os.ServiceManager
 import android.util.Log
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,12 +31,14 @@ internal class NetworkKillLoop(
         Log.w(TAG, "$what failed: ${failure.describe()}", failure)
     },
 ) {
-    constructor(settings: SettingsStore, packages: Packages) : this(
+    constructor(settings: SettingsStore, packages: Packages, providers: ProviderClient) : this(
         setPrivateDns = {
             settings.putGlobal(PRIVATE_DNS_SPECIFIER, PRIVATE_DNS_HOSTNAME)
             settings.putGlobal(PRIVATE_DNS_MODE, PRIVATE_DNS_MODE_HOSTNAME)
         },
-        killMdmService = { killMdmServiceUid(packages) },
+        killMdmService = {
+            providers.killPackageUid(packages, Endpoints.MDM_SERVICE_PACKAGE, KILL_REASON)
+        },
         resetPrivateDns = { resetDefaultPrivateDns(settings) },
     )
 
@@ -81,28 +79,10 @@ internal class NetworkKillLoop(
 private const val PRIVATE_DNS_SPECIFIER = "private_dns_specifier"
 private const val PRIVATE_DNS_MODE = "private_dns_mode"
 private const val PRIVATE_DNS_MODE_DEFAULT = "opportunistic"
-private const val PER_USER_RANGE = 100_000
 private const val KILL_REASON = "tekit: network kill loop"
 
 /** Returns private DNS to automatic mode and removes the manual provider hostname. */
 private fun resetDefaultPrivateDns(settings: SettingsStore) {
     settings.putGlobal(PRIVATE_DNS_MODE, PRIVATE_DNS_MODE_DEFAULT)
     settings.putGlobal(PRIVATE_DNS_SPECIFIER, null)
-}
-
-/** Kills every process of [packages]'s mdmservice user id; a missing package is a no-op. */
-private fun killMdmServiceUid(packages: Packages) {
-    val uid = try {
-        packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
-    } catch (failure: RpcException) {
-        if (failure.code == ErrorCode.NOT_FOUND) return
-        throw failure
-    }
-    val activityManager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
-    activityManager.killUid(
-        uid % PER_USER_RANGE,
-        uid / PER_USER_RANGE,
-        KILL_REASON,
-    )
 }

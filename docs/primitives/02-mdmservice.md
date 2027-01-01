@@ -39,21 +39,14 @@ uid 1000 执行（见 [06](06-engineer-mode.md)）。
 - `projection` 与 `sortOrder` 会被 provider 丢弃；selection 用列名，如 `PACKAGE_NAME=?`。
 - `INSTALL_TIME` / `UNINSTALL_TIME` 不写（保留原值）；`SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写 key。
 - 更新 0 行命中就改走 insert，重试幂等。
-- Catalogue writers request a refresh through the broadcast below. The broadcast call returns
-  after dispatch. The receiver provides no completion signal. Read the provider to verify a row.
+- 目录写入方通过 `IActivityManager.killUid` 结束 mdmservice 的进程来刷新目录。调用在 kill 请求
+  返回后返回，没有完成信号；`com.iflytek.mdmservice` 未安装时跳过。随后读 provider 校验行。
 
-refresh 广播形状：
+refresh 调用形状：
 
 ```kotlin
-context.sendBroadcast(Intent("com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA")
-    .setComponent(ComponentName(
-        "com.iflytek.mdmservice",
-        "com.iflytek.mdmservice.receiver.MdmRefeshServiceData",
-    ))
-    .putExtra("isOnlyWhiteList", true)
-    .putExtra("syncApplist", 1)
-    .putExtra("serviceSyncWhiteUrl", true))
-SystemClock.sleep(2_000)
+val uid = packageManager.getPackageUid("com.iflytek.mdmservice", 0, 0)
+activityManager.killUid(uid % 100_000, uid / 100_000, "tekit: refresh MDM catalogue")
 ```
 
 ## 2.2 应用目录的 CRUD
