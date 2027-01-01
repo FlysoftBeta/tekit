@@ -139,10 +139,6 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     }
 
     fun hidePreview() {
-        preview = null
-    }
-
-    fun releasePreview() {
         remove(previewPanel)
         previewPanel = null
         preview = null

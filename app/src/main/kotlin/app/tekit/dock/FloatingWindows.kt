@@ -517,7 +517,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             host.dp(32).toFloat(), (area.height * 0.19f).coerceIn(host.dp(92).toFloat(), host.dp(142).toFloat()),
             host.dp(86).toFloat())
         val drag = Drag(entry, kind, origin, area, pointer, entry.bounds, zones)
-        host.releasePreview()
+        host.hidePreview()
         dragging = drag
         return true
     }
@@ -842,7 +842,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         entries.remove(entry.key)
         entry.snapshotJob?.cancel()
         entry.image = null
-        if (entries.isEmpty()) host.releasePreview()
+        if (entries.isEmpty()) host.hidePreview()
     }
 
     private fun clear() {
@@ -855,7 +855,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         imeEditor = null
         overlay?.let { host ->
             entries.values.toList().forEach { forget(host, it) }
-            host.releasePreview()
+            host.hidePreview()
         }
         drawingOrder.clear()
         entries.clear()
