@@ -1059,9 +1059,10 @@ orientation when Android rotates the virtual display.
 The caption tracks the pointer during a drag. A lateral drag can bring the pointer or the window
 against the left or right split target. An upward drag opens fullscreen using the drag distance
 and release velocity. A committed drop animates the live surface into its destination.
-Minimize detaches the surface and groups the app on the nearest edge at the window's height.
-Each edge group can move vertically. One icon uses its Material palette and a group of icons shares
-a neutral surface. Tapping an icon restores the floating task. Close returns the task to the primary
+Minimize detaches the surface and adds the app to a single edge shelf. The shelf starts at the right
+edge. The whole group moves together and docks to the nearest side when released. One icon uses its
+Material palette and a group of icons shares a neutral surface. Tapping an icon restores the floating task.
+Close returns the task to the primary
 display in the background and preserves its Recents entry. The fullscreen caption action brings the
 task to the foreground.
 

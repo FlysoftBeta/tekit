@@ -10,16 +10,19 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalIconButton
@@ -54,6 +57,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -239,10 +243,10 @@ internal class FloatingDrag(
 )
 
 @Composable
-private fun Modifier.floatingDrag(drag: FloatingDrag): Modifier {
+private fun Modifier.floatingDrag(drag: FloatingDrag, horizontalOnly: Boolean = false): Modifier {
     val callbacks by rememberUpdatedState(drag)
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    return onGloballyPositioned { coordinates = it }.pointerInput(Unit) {
+    return onGloballyPositioned { coordinates = it }.pointerInput(horizontalOnly) {
         fun screenPosition(position: Offset): Offset? =
             coordinates?.takeIf { it.isAttached }?.localToScreen(position)
                 ?.takeIf { it.x.isFinite() && it.y.isFinite() }
@@ -251,10 +255,15 @@ private fun Modifier.floatingDrag(drag: FloatingDrag): Modifier {
             val down = awaitFirstDown(requireUnconsumed = false)
             val downOnScreen = screenPosition(down.position) ?: return@awaitEachGesture
             var accepted = false
-            val start = awaitTouchSlopOrCancellation(down.id) { change, _ ->
+            fun acceptDrag(change: PointerInputChange) {
                 accepted = screenPosition(change.position) != null && callbacks.start(downOnScreen)
                 if (accepted) change.consume()
-            } ?: return@awaitEachGesture
+            }
+            val start = (if (horizontalOnly) {
+                awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> acceptDrag(change) }
+            } else {
+                awaitTouchSlopOrCancellation(down.id) { change, _ -> acceptDrag(change) }
+            }) ?: return@awaitEachGesture
             if (!accepted) return@awaitEachGesture
             val velocity = VelocityTracker()
             velocity.addPosition(down.uptimeMillis, downOnScreen)
@@ -368,20 +377,21 @@ internal fun FloatingEdgeShelf(edge: FloatingEdge, items: List<FloatingEdgeItem>
                               drag: FloatingDrag) {
     val left = edge == FloatingEdge.LEFT
     val radius = 14.dp
-    val shape = if (left) RoundedCornerShape(topEnd = radius, bottomEnd = radius)
-        else RoundedCornerShape(topStart = radius, bottomStart = radius)
+    val shape = if (left) AbsoluteRoundedCornerShape(topRight = radius, bottomRight = radius)
+        else AbsoluteRoundedCornerShape(topLeft = radius, bottomLeft = radius)
     val margin = if (shadow) EDGE_SHADOW_DP.dp else 0.dp
     val tint = items.singleOrNull()?.seed?.let { TileColor.colors(it, isSystemInDarkTheme()) }
-    val viewport = Modifier.fillMaxSize().padding(start = if (left) 0.dp else margin, top = margin,
-        end = if (left) margin else 0.dp, bottom = margin)
-    val interaction = if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier.floatingDrag(drag)
+    val viewport = Modifier.fillMaxSize().absolutePadding(left = if (left) 0.dp else margin, top = margin,
+        right = if (left) margin else 0.dp, bottom = margin)
+    val scrollModifier = if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier
     Surface(
         modifier = viewport.then(if (shadow) Modifier.shadow(8.dp, shape, clip = false) else Modifier),
         shape = shape,
         color = tint?.container ?: MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = tint?.content ?: MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(interaction, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.floatingDrag(drag, horizontalOnly = scroll).then(scrollModifier),
+            horizontalAlignment = Alignment.CenterHorizontally) {
             items.forEach { item ->
                 key(item.id) {
                     Surface(onClick = item.open, modifier = Modifier.size(EDGE_TAB_SIZE_DP.dp), color = Color.Transparent) {
