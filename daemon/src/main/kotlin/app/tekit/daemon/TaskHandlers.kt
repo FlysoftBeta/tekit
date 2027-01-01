@@ -22,6 +22,7 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
         on(Methods.DockSplitCancel) { params -> runtime.tasks.dockSplit.cancel(params.taskId) }
         on(Methods.DockFollowFocus) { params -> runtime.tasks.dockSplit.followFocus(params) }
         on(Methods.DockFloatAvailability) { runtime.tasks.dockSplit.floatingAvailability() }
+        on(Methods.DockFloatLaunchLayout) { runtime.tasks.dockSplit.launchLayout(it) }
         on(Methods.DockDisplayTasks) { runtime.tasks.dockSplit.liveTasks() }
         on(Methods.TasksRemove) { params -> runtime.tasks.removeTask(params.taskId) }
         on(Methods.UsageForeground) { params ->

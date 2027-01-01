@@ -4,6 +4,7 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.os.IBinder
 import android.view.Gravity
+import android.view.Surface
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -112,6 +113,14 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     fun display(): FloatingBounds {
         val size = Point().also(wm.defaultDisplay::getRealSize)
         return FloatingBounds(0, 0, size.x, size.y)
+    }
+
+    @Suppress("DEPRECATION")
+    fun naturalLandscape(): Boolean {
+        val bounds = display()
+        val rotation = wm.defaultDisplay.rotation
+        val transposed = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        return if (transposed) bounds.height > bounds.width else bounds.width > bounds.height
     }
 
     @Suppress("DEPRECATION")

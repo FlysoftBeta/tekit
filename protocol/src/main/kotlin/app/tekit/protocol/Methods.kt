@@ -99,6 +99,7 @@ object Methods {
     val DockSplitCancel = Method("tasks.dockSplitCancel", TaskParams.serializer(), Unit.serializer())
     val DockFollowFocus = Method("tasks.dockFollowFocus", DockPanePosition.serializer(), Boolean.serializer())
     val DockFloatAvailability = Method("tasks.dockFloatAvailability", Unit.serializer(), FloatingAvailability.serializer().nullable)
+    val DockFloatLaunchLayout = Method("tasks.dockFloatLaunchLayout", DockSplitApp.serializer(), FloatingLaunchLayout.serializer())
     val DockLiveClose = Method("tasks.dockLiveClose", Unit.serializer(), Unit.serializer())
     val DockDisplayOpen = Method("tasks.dockDisplayOpen", LiveFloatOpen.serializer(), Int.serializer())
     val DockDisplayConfigure = Method("tasks.dockDisplayConfigure", Unit.serializer(), Unit.serializer())

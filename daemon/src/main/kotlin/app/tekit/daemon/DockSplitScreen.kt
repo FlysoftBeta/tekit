@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -26,11 +27,14 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.FloatingAvailability
 import app.tekit.protocol.FloatingDisplayTask
+import app.tekit.protocol.FloatingLaunchLayout
+import app.tekit.protocol.FloatingOrientation
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.LiveFloatOpen
 import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.RpcException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,8 +92,13 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         liveFloats[owner] = active
         try {
             owner.linkToDeath(death, 0)
-            // Create DisplayContent at the bootstrap size before launching any task on the display.
-            windowManager.dontOverrideDisplayInfo(display.id)
+            val initialSize = Point()
+            val readyAt = SystemClock.uptimeMillis() + 1_000L
+            do {
+                windowManager.getInitialDisplaySize(display.id, initialSize)
+                if (initialSize.x > 0 && initialSize.y > 0) break
+                SystemClock.sleep(20)
+            } while (SystemClock.uptimeMillis() < readyAt)
             display.configure(surface, params.width, params.height, params.densityDpi)
             val launch = launchOptions(FULLSCREEN).setLaunchDisplayId(display.id)
             if (targetId != null) {
@@ -188,7 +197,33 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         }
         liveFloats.remove(owner)
         runCatching { owner.unlinkToDeath(active.death, 0) }
-        active.display.release()
+        if (taskIds.isEmpty()) {
+            active.display.release()
+        } else {
+            // Pie clients can still look up the source display while applying the move.
+            runtime.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    delay(DISPLAY_RELEASE_GRACE_MS)
+                } finally {
+                    runCatching { active.display.release() }
+                        .onFailure { Log.w(TAG, "Could not release the migrated floating display", it) }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun launchLayout(app: DockSplitApp): FloatingLaunchLayout = withManager { am ->
+        val requestedId = app.taskId
+        val stack = stacks(am).firstOrNull {
+            if (requestedId != null) it.contains(requestedId)
+            else it.topTaskUser == Endpoints.USER_ID && it.topActivity?.packageName == app.packageName
+        }
+        val taskId = requestedId ?: stack?.topTaskId
+        val bounds = taskId?.let { stack?.taskRect(it) }
+        val activity = stack?.topActivity?.takeIf { stack.topTaskId == taskId }
+            ?: runCatching { launcherIntent(DockSplitApp(app.packageName))?.component }.getOrNull()
+        FloatingLaunchLayout(bounds?.width() ?: 0, bounds?.height() ?: 0, activity?.let(::activityInfo)?.fixedOrientation())
     }
 
     @Synchronized
@@ -201,14 +236,27 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
             val bounds = stack.taskRect(id)
             val foreground = all.firstOrNull { it.displayId == active.display.id && it.visible && it.topTaskUser == Endpoints.USER_ID }
             val activity = (foreground ?: stack).topActivity
-            FloatingDisplayTask(id, bounds.width(), bounds.height(), activity?.flattenToString(), activity?.let(::isActivityResizable))
+            val info = activity?.let(::activityInfo)
+            FloatingDisplayTask(id, bounds.width(), bounds.height(), activity?.flattenToString(), info?.let(::isActivityResizable),
+                info.fixedOrientation(), active.display.projection())
         }
     }
 
-    private fun isActivityResizable(activity: ComponentName): Boolean? = runCatching {
-        val info = runtime.system.packageManager.getActivityInfo(activity, 0)
+    private fun activityInfo(activity: ComponentName): ActivityInfo? = runCatching {
+        runtime.system.packageManager.getActivityInfo(activity, 0)
+    }.getOrNull()
+
+    private fun isActivityResizable(info: ActivityInfo): Boolean? = runCatching {
         activityResizeMode?.getInt(info)?.let { it != RESIZE_MODE_UNRESIZEABLE }
     }.getOrNull()
+
+    private fun ActivityInfo?.fixedOrientation(): FloatingOrientation? = when (this?.screenOrientation) {
+        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE -> FloatingOrientation.LANDSCAPE
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT -> FloatingOrientation.PORTRAIT
+        else -> null
+    }
 
     fun forwardLiveTouch(owner: IBinder, event: MotionEvent) {
         liveFloats[owner]?.display?.forward(event)
@@ -546,6 +594,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         const val ACTIVITY_TYPE_HOME = 2
         const val PRIMARY_HANDOFF_MS = 2_000L
         const val PRIMARY_HANDOFF_POLL_MS = 100L
+        const val DISPLAY_RELEASE_GRACE_MS = 1_500L
         val picker = ComponentName(Endpoints.APP_PACKAGE, Endpoints.SPLIT_DOCK_ACTIVITY)
         val dockActivity = ComponentName(Endpoints.APP_PACKAGE, Endpoints.DOCK_ACTIVITY)
         val paneDock = ComponentName(Endpoints.APP_PACKAGE, Endpoints.PANE_DOCK_ACTIVITY)

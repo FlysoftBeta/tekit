@@ -420,12 +420,30 @@ data class LiveFloatOpen(
 )
 
 @Serializable
+enum class FloatingOrientation { PORTRAIT, LANDSCAPE }
+
+@Serializable
+data class FloatingLaunchLayout(val width: Int = 0, val height: Int = 0, val orientation: FloatingOrientation? = null)
+
+/** Logical app coordinates and the physical dimensions of the surface receiving the projection. */
+@Serializable
+data class FloatingDisplayProjection(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val bufferWidth: Int,
+    val bufferHeight: Int,
+)
+
+@Serializable
 data class FloatingDisplayTask(
     val taskId: Int,
     val width: Int,
     val height: Int,
     val activity: String? = null,
     val resizable: Boolean? = null,
+    val orientation: FloatingOrientation? = null,
+    val projection: FloatingDisplayProjection? = null,
 )
 
 @Serializable data class DockPanePosition(val x: Int, val y: Int, val dockTaskId: Int)

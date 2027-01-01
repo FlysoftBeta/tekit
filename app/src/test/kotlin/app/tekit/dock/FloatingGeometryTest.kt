@@ -2,6 +2,8 @@ package app.tekit.dock
 
 import androidx.compose.ui.geometry.Offset
 import app.tekit.protocol.FloatingBounds
+import app.tekit.protocol.FloatingLaunchLayout
+import app.tekit.protocol.FloatingOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -89,6 +91,31 @@ class FloatingGeometryTest {
         val window = FloatingBounds(403, 217, 1516, 963)
         assertEquals(FloatingBounds(403, 41, 1024, 1139),
             window.fitDisplayOrientation(display, displayWidth = 674, displayHeight = 1113, captionHeight = 72))
+    }
+
+    @Test
+    fun aLandscapeTaskReorientsItsPortraitHostWithoutCuttingOffContent() {
+        val window = FloatingBounds(782, 41, 1385, 1139)
+        assertEquals(FloatingBounds(782, 41, 1808, 716),
+            window.fitDisplayOrientation(display, displayWidth = 1026, displayHeight = 603, captionHeight = 72))
+    }
+
+    @Test
+    fun initialFloatUsesTheTaskRatioWithinTheWorkArea() {
+        val bounds = display.initialFloat(FloatingLaunchLayout(1920, 1080), caption = 72)
+        assertEquals(1239, bounds.width)
+        assertEquals(697, bounds.height - 72)
+        assertTrue(display.contains(bounds))
+    }
+
+    @Test
+    fun initialFloatUsesTheDeclaredAxisWhenTheTaskRatioDisagrees() {
+        val bounds = display.initialFloat(FloatingLaunchLayout(1920, 1080, FloatingOrientation.PORTRAIT), caption = 72)
+        assertEquals(392, bounds.width)
+        assertEquals(697, bounds.height - 72)
+        val fallback = display.initialFloat(FloatingLaunchLayout(), caption = 72)
+        assertEquals(929, fallback.width)
+        assertEquals(697, fallback.height - 72)
     }
 
     @Test

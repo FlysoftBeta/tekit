@@ -16,7 +16,7 @@ public interface IWindowManager extends IInterface {
 
     void clearForcedDisplayDensityForUser(int displayId, int userId) throws RemoteException;
 
-    void dontOverrideDisplayInfo(int displayId) throws RemoteException;
+    void getInitialDisplaySize(int displayId, android.graphics.Point size) throws RemoteException;
 
     abstract class Stub extends Binder implements IWindowManager {
         public Stub() {

@@ -3,8 +3,13 @@ package app.tekit.dock
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
+import android.view.Surface
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.accessibility.AccessibilityEvent
@@ -21,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.drawable.toBitmap
 import app.tekit.ProductRuntime
 import app.tekit.R
@@ -31,6 +37,9 @@ import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.DockSplitStart
 import app.tekit.protocol.FloatingBounds
 import app.tekit.protocol.FloatingAvailability
+import app.tekit.protocol.FloatingDisplayTask
+import app.tekit.protocol.FloatingLaunchLayout
+import app.tekit.protocol.FloatingOrientation
 import app.tekit.protocol.Methods
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +65,12 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         var icon by mutableStateOf<EdgeIcon?>(null)
         var iconJob: Job? = null
         var minimized = false
-        var fitResizedOrientation = false
+        var orientation: FloatingOrientation? = null
+        var rotation: Int? = null
+        var bufferSize = IntSize.Zero
+        var projectionRefresh: Job? = null
+        var inconsistentProjections = 0
+        var useSquareDisplay = false
         var aspectLockedActivity by mutableStateOf<String?>(null)
         var freeResize by mutableStateOf(false)
         var live: LiveFloatingWindow? = null
@@ -115,6 +129,13 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private var keyboardTop: Int? = null
     private var lastTouch: EditorAnchor? = null
     private var imeEditor: EditorAnchor? = null
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) windowsChanged()
+        }
+    }
     private val listener = ProductRuntime.Listener { snapshot ->
         if (!snapshot.daemonConnected || snapshot.state.notHydrated || snapshot.floating != FloatingAvailability.READY) {
             scope.launch { clear() }
@@ -125,11 +146,13 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         if (service === owner) return
         service = owner
         overlay = FloatingOverlay(owner)
+        owner.getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         runtime.addListener(listener)
     }
 
     fun detach(owner: TekitAccessibilityService) {
         if (service !== owner) return
+        owner.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
         runtime.removeListener(listener)
         clear()
         overlay?.close()
@@ -151,9 +174,18 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             val area = host.workArea()
             val shift = host.dp(34) * (drawingOrder.size % 5)
             val caption = host.captionHeight()
-            val side = minOf(area.width, area.height - caption) * 68 / 100
-            val bounds = area.centered(side, side + caption).offsetBy(shift, shift).fitInside(area)
+            val hint = try {
+                daemon.call(Methods.DockFloatLaunchLayout, app)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w(TAG, "Could not read the floating app's initial layout", failure)
+                FloatingLaunchLayout()
+            }
+            val bounds = area.initialFloat(hint, caption).offsetBy(shift, shift).fitInside(area)
             val entry = Entry(app, label, bounds, app.taskId ?: draftKey--)
+            entry.orientation = hint.orientation
+            entry.bufferSize = bufferSize(host, entry)
             entries[entry.key] = entry
             try {
                 restore(entry, host)
@@ -202,18 +234,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                         entry.freeResize = activity != null && resizePreferences.getBoolean(activity, false)
                         entry.aspectLockedActivity = activity
                     }
-                    if (keyboardTop == null && entry.fitResizedOrientation && !entry.minimized) {
-                        val bounds = entry.bounds.fitDisplayOrientation(area, task.width, task.height, host.captionHeight())
-                        val caption = host.captionHeight()
-                        if (entry.bounds.width == task.width && entry.bounds.height - caption == task.height) {
-                            entry.fitResizedOrientation = false
-                        } else if (entry.bounds.width == task.height && entry.bounds.height - caption == task.width &&
-                            entry.bounds != bounds) {
-                            entry.fitResizedOrientation = false
-                            entry.bounds = bounds
-                            position(host, entry)
-                        }
-                    }
+                    entry.orientation = task.orientation
+                    syncProjection(host, entry, task)
                 }
                 updateFrames(host)
                 layoutShelf(host)
@@ -235,8 +257,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             if (!node.isEditable) return
             val body = touch.entry.bounds.height - host.captionHeight()
             val bounds = Rect().also(node::getBoundsInScreen)
-            if (bounds.bottom !in 1..body || bounds.right !in 1..touch.entry.bounds.width) return
-            lastTouch = touch.copy(bottom = bounds.bottom)
+            val bottom = touch.entry.live?.editorBottom(bounds.right, bounds.bottom) ?: return
+            lastTouch = touch.copy(bottom = bottom.coerceIn(0, body))
             if (keyboardTop != null) {
                 imeEditor = lastTouch
                 windowsChanged()
@@ -278,7 +300,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val live = checkNotNull(entry.live)
         live.mount(
             placement = placement(host, entry),
-            taskBounds = entry.bounds,
+            bufferSize = entry.bufferSize,
             label = entry.label,
             move = gesture(entry, Gesture.MOVE),
             resize = gesture(entry, Gesture.RESIZE),
@@ -324,7 +346,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             host.captionHeight(), host.dp(12))
 
     private fun position(host: FloatingOverlay, entry: Entry) =
-        entry.live?.move(placement(host, entry), entry.bounds)
+        entry.live?.move(placement(host, entry), entry.bufferSize)
 
     private fun previewPlacement(host: FloatingOverlay, drag: Drag): FloatingPlacement =
         placement(host, drag.entry, drag.bounds.offsetBy(0, drag.storedBounds.top - drag.origin.top))
@@ -469,6 +491,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private suspend fun minimize(entry: Entry) {
         val host = overlay ?: return
         if (entry !in drawingOrder) return
+        entry.projectionRefresh?.cancel()
         val area = host.workArea()
         if (shelf.entries.isEmpty()) {
             shelf.fraction = ((entry.bounds.top + entry.bounds.height / 2f - area.top) / area.height).coerceIn(0f, 1f)
@@ -496,11 +519,14 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
         entry.bounds = entry.bounds.fitInside(host.workArea())
         val existing = entry.live
-        if (existing == null) entry.live = LiveFloatingWindow(host, daemon, scope)
+        if (existing == null) entry.live = LiveFloatingWindow(host, daemon, scope) {
+            refreshProjection(entry)
+        }
         try {
             mount(host, entry)
             if (existing == null) {
                 val taskId = checkNotNull(entry.live).open(entry.app)
+                refreshProjection(entry)
                 entries.remove(entry.key)
                 entry.app = entry.app.copy(taskId = taskId)
                 entry.key = taskId
@@ -606,6 +632,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         drag.bounds = if (drag.gesture == Gesture.RESIZE) {
             drag.origin.fitInside(area).resizeInside(area, dx, dy, host.dp(250), host.dp(224),
                 fixedAspectCaption = host.captionHeight().takeIf { drag.fixedAspect })
+                .keepFloatOrientation(drag.entry.orientation, host.captionHeight())
         } else {
             drag.origin.offsetBy(dx, dy).fitInside(area)
         }
@@ -713,7 +740,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 } else {
                     if (drag.bounds != drag.origin) {
                         entry.bounds = drag.bounds.offsetBy(0, drag.storedBounds.top - drag.origin.top).fitInside(area)
-                        entry.fitResizedOrientation = !drag.fixedAspect
+                        entry.bufferSize = bufferSize(host, entry)
+                        entry.inconsistentProjections = 0
                         if (keyboardTop == null) raise(host, entry)
                     }
                     position(host, entry)
@@ -726,6 +754,64 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 }
                 host.hidePreview()
             }
+        }
+    }
+
+    private fun bufferSize(host: FloatingOverlay, entry: Entry): IntSize {
+        val width = entry.bounds.width
+        val height = entry.bounds.height - host.captionHeight()
+        if (entry.useSquareDisplay) {
+            val side = minOf(width, height)
+            return IntSize(side, side)
+        }
+        val transpose = when (entry.rotation) {
+            Surface.ROTATION_90, Surface.ROTATION_270 -> true
+            null -> entry.orientation != null && (width > height) != host.naturalLandscape()
+            else -> false
+        }
+        return if (transpose) IntSize(height, width) else IntSize(width, height)
+    }
+
+    private fun refreshProjection(entry: Entry) {
+        entry.projectionRefresh?.cancel()
+        entry.projectionRefresh = scope.launch {
+            for (pause in PROJECTION_REFRESH_MS) {
+                delay(pause)
+                if (entries[entry.key] !== entry || entry.minimized) break
+                windowsChanged()
+            }
+        }
+    }
+
+    private fun syncProjection(host: FloatingOverlay, entry: Entry, task: FloatingDisplayTask) {
+        val live = entry.live ?: return
+        val projection = task.projection ?: return
+        if (entry.minimized || projection.bufferWidth != entry.bufferSize.width ||
+            projection.bufferHeight != entry.bufferSize.height || !live.projection(projection)) return
+        entry.rotation = projection.rotation
+
+        // An OEM that leaves the projection unrotated can otherwise crop an entire axis.
+        val transposed = projection.width != projection.height &&
+            task.width == projection.height && task.height == projection.width
+        if (transposed) {
+            if (++entry.inconsistentProjections >= 2 && !entry.useSquareDisplay) {
+                entry.useSquareDisplay = true
+                entry.bufferSize = bufferSize(host, entry)
+                position(host, entry)
+            }
+            return
+        }
+        entry.inconsistentProjections = 0
+        if (keyboardTop != null || projection.width != task.width || projection.height != task.height) return
+        val area = host.workArea()
+        val previous = entry.bounds
+        val rotated = previous.fitDisplayOrientation(area, projection.width, projection.height, host.captionHeight())
+        if (rotated != previous) {
+            entry.bounds = rotated.offsetBy(
+                previous.left - rotated.left + (previous.width - rotated.width) / 2,
+                previous.top - rotated.top + (previous.height - rotated.height) / 2,
+            ).fitInside(area)
+            position(host, entry)
         }
     }
 
@@ -857,6 +943,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     }
 
     private fun forget(host: FloatingOverlay, entry: Entry) {
+        entry.projectionRefresh?.cancel()
         entry.live?.dispose()
         entry.live = null
         removeFrame(host, entry)
@@ -888,5 +975,6 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         const val TAG = "TekitFloatingWindows"
         const val PRESENCE_MS = 150L
         const val EDITOR_FOCUS_MS = 1_500L
+        val PROJECTION_REFRESH_MS = longArrayOf(100, 160, 320, 600)
     }
 }

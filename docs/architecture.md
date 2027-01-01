@@ -1050,11 +1050,17 @@ together. The resting window supplies a touch region for the visible content and
 through the surrounding shadow reach the windows below. A non-touchable frame window supplies the
 resting shadow when the host cannot set its touch region.
 Resizing scales the current frame while dragging. On release, Dock resizes the virtual display
-and switches to its new output surface when the first frame arrives. New windows begin with a
-square content area so applications can choose their orientation. An activity declared non-resizable
+and switches to its new output surface when the first frame arrives. The daemon publishes the
+virtual display's logical bounds and projection rotation. The host fits and rotates the texture
+into its content area and maps touches to the same logical coordinates. A display with inconsistent
+task and projection bounds uses a square output with a proportional viewport.
+New windows use the running task's aspect ratio when it matches the Activity's orientation.
+A locked Activity defaults to 16:9 in landscape or 9:16 in portrait. An unknown orientation with
+no task bounds uses 4:3. The initial window fits within 65% of the work area's width and 70% of
+its height. An activity declared non-resizable
 keeps its content aspect ratio during a resize by default. Its caption toggle enables free resizing,
-and Dock stores that choice per Activity. After a free resize the host fits the application's reported
-orientation when Android rotates the virtual display.
+and Dock stores that choice per Activity. The host follows the application orientation without
+resizing the output again just to transpose the window.
 
 The caption tracks the pointer during a drag. A lateral drag can bring the pointer or the window
 against the left or right split target. An upward drag opens fullscreen using the drag distance
@@ -1066,10 +1072,10 @@ Close returns the task to the primary
 display in the background and preserves its Recents entry. The fullscreen caption action brings the
 task to the foreground.
 
-Returning to fullscreen reparents the same task to the primary display, releases the virtual
-display, and removes the overlay. A side drop returns the task to the primary display before
-starting native split. Closing a window waits for Android to finish removing its task before
-releasing the display.
+Returning to fullscreen reparents the same task to the primary display and removes the overlay.
+A side drop returns the task to the primary display before starting native split. The daemon
+keeps the emptied virtual display briefly available while Pie apps apply the migration, then
+releases it.
 
 Android 9 bootstrap and permission repair enable `force_resizable_activities`. Status reports
 when enabling it requires a reboot. The system teardown step disables forced activity resizing.

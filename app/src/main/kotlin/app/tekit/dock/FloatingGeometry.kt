@@ -3,6 +3,8 @@ package app.tekit.dock
 import androidx.compose.ui.geometry.Offset
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.FloatingBounds
+import app.tekit.protocol.FloatingLaunchLayout
+import app.tekit.protocol.FloatingOrientation
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -71,6 +73,29 @@ internal fun FloatingBounds.centered(width: Int, height: Int): FloatingBounds {
     val x = left + (this.width - width) / 2
     val y = top + (this.height - height) / 2
     return FloatingBounds(x, y, x + width, y + height).fitInside(this)
+}
+
+internal fun FloatingBounds.initialFloat(layout: FloatingLaunchLayout, caption: Int): FloatingBounds {
+    val matchesAxis = when (layout.orientation) {
+        FloatingOrientation.LANDSCAPE -> layout.width > layout.height
+        FloatingOrientation.PORTRAIT -> layout.height > layout.width
+        null -> true
+    }
+    val ratio = if (layout.width > 0 && layout.height > 0 && matchesAxis) layout.width.toDouble() / layout.height
+        else if (layout.orientation == FloatingOrientation.LANDSCAPE) 16.0 / 9
+        else if (layout.orientation == FloatingOrientation.PORTRAIT) 9.0 / 16
+        else 4.0 / 3
+    val limitWidth = (width * 0.65f).roundToInt().coerceAtLeast(1)
+    val limitHeight = ((height * 0.70f).roundToInt() - caption).coerceAtLeast(1)
+    val bodyWidth = minOf(limitWidth, (limitHeight * ratio).roundToInt().coerceAtLeast(1))
+    val bodyHeight = (bodyWidth / ratio).roundToInt().coerceIn(1, limitHeight)
+    return centered(bodyWidth, bodyHeight + caption)
+}
+
+internal fun FloatingBounds.keepFloatOrientation(orientation: FloatingOrientation?, caption: Int): FloatingBounds = when (orientation) {
+    FloatingOrientation.LANDSCAPE -> copy(bottom = top + minOf(height - caption, width) + caption)
+    FloatingOrientation.PORTRAIT -> copy(right = left + minOf(width, (height - caption).coerceAtLeast(1)))
+    null -> this
 }
 
 internal fun FloatingBounds.interpolate(to: FloatingBounds, progress: Float): FloatingBounds {

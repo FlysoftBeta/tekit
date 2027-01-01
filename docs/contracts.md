@@ -317,6 +317,7 @@ and a failed post-install row correction keeps it.
 | `tasks.dockSplitCancel` | `TaskParams` | `Unit` | Android 9 | yes |
 | `tasks.dockFollowFocus` | `DockPanePosition` | `Boolean` | Android 9 | yes |
 | `tasks.dockFloatAvailability` | `Unit` | `FloatingAvailability?` | — | no |
+| `tasks.dockFloatLaunchLayout` | `DockSplitApp` | `FloatingLaunchLayout` | Android 9 | no |
 | `tasks.dockDisplayTasks` | `Unit` | `List<FloatingDisplayTask>` | Android 9 | no |
 | `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | — | no |
 
@@ -328,8 +329,9 @@ refused with `UNAVAILABLE` while another exclusive holds the instance or the ins
 starting/stopping. Read-only methods bypass the gate.
 
 `tasks.dockFloatAvailability` reports Android 9 floating-window readiness from the forced
-activity resize setting. `tasks.dockDisplayTasks` reports the tasks, viewport dimensions and
-available top Activity resize metadata on Dock's virtual displays.
+activity resize setting. `tasks.dockFloatLaunchLayout` reports the available task bounds and
+declared Activity orientation for the initial window. `tasks.dockDisplayTasks` reports logical
+app coordinates, projection rotation and physical buffer dimensions with the Activity resize metadata.
 
 ## Hydration lifecycle
 

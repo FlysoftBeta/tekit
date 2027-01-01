@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Binder
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -38,6 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.tekit.DaemonClient
 import app.tekit.protocol.DockSplitApp
 import app.tekit.protocol.FloatingBounds
+import app.tekit.protocol.FloatingDisplayProjection
 import app.tekit.protocol.LiveFloatOpen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -49,12 +51,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.math.roundToInt
 
 /** A task keeps its display while the host surface is hidden or replaced. */
 internal class LiveFloatingWindow(
     private val overlay: FloatingOverlay,
     private val daemon: DaemonClient,
     private val scope: CoroutineScope,
+    private val onOutputConfigured: () -> Unit,
 ) {
     private data class Output(val surface: Surface, val width: Int, val height: Int, val dpi: Int)
 
@@ -81,8 +85,46 @@ internal class LiveFloatingWindow(
 
     private class DisplayTexture(context: Context, val bufferWidth: Int, val bufferHeight: Int) : TextureView(context) {
         var producer: Surface? = null
+        private var projection: FloatingDisplayProjection? = null
+        val logicalWidth get() = projection?.width ?: bufferWidth
+        val logicalHeight get() = projection?.height ?: bufferHeight
 
         fun sizeBuffer(texture: SurfaceTexture) = texture.setDefaultBufferSize(bufferWidth, bufferHeight)
+
+        fun setProjection(value: FloatingDisplayProjection) {
+            if (projection == value) return
+            projection = value
+            requestLayout()
+            updateTransform()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            val height = MeasureSpec.getSize(heightMeasureSpec)
+            val scale = minOf(width.toFloat() / logicalWidth, height.toFloat() / logicalHeight)
+            setMeasuredDimension((logicalWidth * scale).roundToInt(), (logicalHeight * scale).roundToInt())
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            updateTransform()
+        }
+
+        private fun updateTransform() {
+            if (width == 0 || height == 0) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val mapping = when (projection?.rotation) {
+                Surface.ROTATION_90 -> floatArrayOf(0f, h, 0f, 0f, w, h)
+                Surface.ROTATION_180 -> floatArrayOf(w, h, 0f, h, w, 0f)
+                Surface.ROTATION_270 -> floatArrayOf(w, 0f, w, h, 0f, 0f)
+                else -> null
+            }
+            // Undo the compositor's rotation inside the fitted content rectangle.
+            val matrix = Matrix()
+            if (mapping != null) matrix.setPolyToPoly(floatArrayOf(0f, 0f, w, 0f, 0f, h), 0, mapping, 0, 3)
+            setTransform(matrix)
+        }
     }
 
     private class TouchStream(val texture: DisplayTexture, val target: Output,
@@ -98,13 +140,33 @@ internal class LiveFloatingWindow(
     private var update: Job? = null
     private var taskId: Int? = null
     private var closing = false
+    private var projection: FloatingDisplayProjection? = null
     private var touch: TouchStream? = null
     val view: View? get() = mount?.panel?.view
     val hasIntegratedFrame: Boolean get() = mount?.integratedFrame == true
 
+    fun projection(value: FloatingDisplayProjection): Boolean {
+        val target = attached ?: return false
+        if (output !== target || target.width != value.bufferWidth || target.height != value.bufferHeight) return false
+        if (projection == value) return true
+        endTouch(cancel = true)
+        projection = value
+        mount?.let { current ->
+            listOfNotNull(current.visible, current.pending).forEach { texture ->
+                if (texture.producer === target.surface) texture.setProjection(value)
+            }
+        }
+        return true
+    }
+
+    fun editorBottom(logicalRight: Int, logicalBottom: Int): Int? = mount?.visible?.let { view ->
+        if (view.height <= 0 || logicalRight !in 1..view.logicalWidth || logicalBottom !in 1..view.logicalHeight) null
+        else view.top + (logicalBottom.toFloat() * view.height / view.logicalHeight).roundToInt()
+    }
+
     fun mount(
         placement: FloatingPlacement,
-        taskBounds: FloatingBounds,
+        bufferSize: IntSize,
         label: String,
         move: FloatingDrag,
         resize: FloatingDrag,
@@ -113,10 +175,10 @@ internal class LiveFloatingWindow(
         onTouchFinished: () -> Unit,
     ) {
         if (mount != null) {
-            move(placement, taskBounds)
+            move(placement, bufferSize)
             return
         }
-        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight(), overlay.shadowPadding(),
+        val newMount = Mount(bufferSize.width, bufferSize.height, overlay.shadowPadding(),
             onTouchStarted, onTouchFinished)
         newMount.viewport = IntSize(placement.viewport.width, placement.viewport.height)
         newMount.bodyPan = placement.bodyPan
@@ -164,7 +226,7 @@ internal class LiveFloatingWindow(
                 }
             }
             newMount.integratedFrame = newMount.panel?.touchRegion != null
-            move(placement, taskBounds)
+            move(placement, bufferSize)
         } catch (failure: Exception) {
             mount = null
             throw failure
@@ -199,7 +261,7 @@ internal class LiveFloatingWindow(
         panel.view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
 
-    fun move(placement: FloatingPlacement, taskBounds: FloatingBounds) {
+    fun move(placement: FloatingPlacement, bufferSize: IntSize) {
         val current = mount ?: return
         current.moving = false
         current.transitioning = false
@@ -211,10 +273,9 @@ internal class LiveFloatingWindow(
             else -> padded
         }
         placeViewport(current, placement, scene, shadow, placement.window)
-        val height = taskBounds.height - overlay.captionHeight()
-        if (current.width != taskBounds.width || current.height != height) {
-            current.width = taskBounds.width
-            current.height = height
+        if (current.width != bufferSize.width || current.height != bufferSize.height) {
+            current.width = bufferSize.width
+            current.height = bufferSize.height
             current.content?.let { prepareTexture(current, it) }
         }
     }
@@ -301,6 +362,10 @@ internal class LiveFloatingWindow(
                 if (current.pending !== next || texture.timestamp == 0L) return
                 next.post {
                     if (mount !== current || current.pending !== next || next.producer == null) return@post
+                    val geometry = projection
+                    if (geometry != null && geometry.bufferWidth == next.bufferWidth && geometry.bufferHeight == next.bufferHeight) {
+                        next.setProjection(geometry)
+                    }
                     val previous = current.visible
                     current.visible = next
                     current.pending = null
@@ -313,7 +378,7 @@ internal class LiveFloatingWindow(
             true
         }
         // Pie sizes the compositor's output from a new buffer queue. Keep the last frame in front until it draws.
-        content.addView(next, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        content.addView(next, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
     }
 
     private fun handleTouch(current: Mount, view: DisplayTexture, event: MotionEvent) {
@@ -325,10 +390,10 @@ internal class LiveFloatingWindow(
             val target = attached ?: return
             if (closing || current.moving || current.transitioning || taskId == null || current.visible !== view || target.surface !== view.producer ||
                 output != target || view.width <= 0 || view.height <= 0) return
-            val scaleX = target.width.toFloat() / view.width
-            val scaleY = target.height.toFloat() / view.height
+            val scaleX = view.logicalWidth.toFloat() / view.width
+            val scaleY = view.logicalHeight.toFloat() / view.height
             touch = TouchStream(view, target, screenX, screenY, scaleX, scaleY)
-            current.onTouchStarted((event.y * scaleY).toInt())
+            current.onTouchStarted(view.top + event.y.toInt())
         }
         val active = touch ?: return
         if (active.texture !== view || active.target != attached || mount !== current) return
@@ -415,6 +480,7 @@ internal class LiveFloatingWindow(
                         daemon.configureFloatingDisplay(owner, next?.surface, next?.width ?: 0, next?.height ?: 0,
                             next?.dpi ?: 0)
                         attached = next
+                        if (next != null && next === output) onOutputConfigured()
                     }
                 }
             } catch (failure: CancellationException) {

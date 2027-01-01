@@ -11,6 +11,7 @@ import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
 import android.view.Surface
+import app.tekit.protocol.FloatingDisplayProjection
 import app.tekit.protocol.LiveFloatOpen
 import java.lang.reflect.Method
 import java.util.concurrent.CountDownLatch
@@ -28,6 +29,13 @@ internal class LiveFloatingDisplay private constructor(
     private var densityDpi: Int,
 ) {
     val id: Int get() = display.display.displayId
+
+    fun projection(): FloatingDisplayProjection {
+        val screen = display.display
+        val logical = Point().also(screen::getRealSize)
+        val mode = screen.mode
+        return FloatingDisplayProjection(logical.x, logical.y, screen.rotation, mode.physicalWidth, mode.physicalHeight)
+    }
 
     fun forward(event: MotionEvent) {
         if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) forwardEvent.invoke(input, event)
@@ -63,6 +71,7 @@ internal class LiveFloatingDisplay private constructor(
     }
 
     companion object {
+        private const val ROTATES_WITH_CONTENT = 1 shl 7
         private val tapRegionMethods by lazy {
             val session = Class.forName("android.view.IWindowSession")
             val window = Class.forName("android.view.IWindow")
@@ -85,7 +94,8 @@ internal class LiveFloatingDisplay private constructor(
             try {
                 val display = checkNotNull(manager.createVirtualDisplay(
                     "Tekit floating display", bootstrapWidth, size.height, size.densityDpi, target,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                        ROTATES_WITH_CONTENT,
                     object : VirtualDisplay.Callback() {
                         override fun onStopped() = stopped.countDown()
                     }, Handler(callbacks.looper),
