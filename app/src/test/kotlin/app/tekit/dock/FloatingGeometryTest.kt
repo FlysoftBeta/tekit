@@ -62,18 +62,6 @@ class FloatingGeometryTest {
     }
 
     @Test
-    fun aLiveDragPreviewPreservesTheSnapshotPixelsBelowTheCaption() {
-        val moved = FloatingBounds(200, 150, 1313, 896).offsetBy(93, -21)
-        assertEquals(FloatingBounds(293, 201, 850, 538), moved.previewImageBounds(557, 337, captionHeight = 72))
-    }
-
-    @Test
-    fun aSmallerLiveResizePreviewClipsWithoutShrinkingThePixels() {
-        val resized = FloatingBounds(300, 200, 1100, 900)
-        assertEquals(FloatingBounds(300, 272, 1100, 900), resized.previewImageBounds(1600, 900, captionHeight = 72))
-    }
-
-    @Test
     fun aPortraitDisplayReorientsItsLandscapeHostInsideTheWorkArea() {
         val window = FloatingBounds(403, 217, 1516, 963)
         assertEquals(FloatingBounds(403, 41, 1024, 1139),
@@ -83,7 +71,7 @@ class FloatingGeometryTest {
     @Test
     fun aCardPreviewCentersItsImageWithoutStretching() {
         val card = FloatingBounds(100, 120, 334, 266)
-        assertEquals(FloatingBounds(100, 127, 334, 259), card.previewImageBounds(1920, 1080, captionHeight = 0))
+        assertEquals(FloatingBounds(100, 127, 334, 259), card.previewImageBounds(1920, 1080))
     }
 
     @Test

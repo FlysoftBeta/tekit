@@ -54,10 +54,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -92,11 +89,8 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         val shield: Boolean = false,
         val target: FloatingDrop? = null,
         val targetBounds: FloatingBounds? = null,
-        val caption: PreviewCaption? = null,
         val showWindow: Boolean = true,
     )
-
-    data class PreviewCaption(val label: String, val height: Int)
 
     data class Frame(val bounds: FloatingBounds, val visible: List<FloatingBounds>, val shadow: Boolean)
 
@@ -424,8 +418,6 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
     val colors = MaterialTheme.colorScheme
     val view = LocalView.current
     val viewPosition = remember { IntArray(2) }
-    val textMeasurer = rememberTextMeasurer()
-    val captionStyle = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface)
     Canvas(Modifier.fillMaxSize()) {
         val frame = preview() ?: return@Canvas
         view.getLocationOnScreen(viewPosition)
@@ -452,26 +444,16 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
             else colors.primaryContainer.copy(alpha = 0.18f)
         drawRoundRect(fill, position, extent, corner)
         frame.image?.let { image ->
-            val body = bounds.previewImageBounds(image.width, image.height, frame.caption?.height ?: 0)
+            val body = bounds.previewImageBounds(image.width, image.height)
             clipPath(outline) {
                 drawImage(
                     image,
-                    srcSize = if (frame.caption == null) IntSize(image.width, image.height)
-                        else IntSize(body.width, body.height),
+                    srcSize = IntSize(image.width, image.height),
                     dstOffset = IntOffset(body.left, body.top),
                     dstSize = IntSize(body.width, body.height),
-                    filterQuality = if (frame.caption == null) FilterQuality.Medium else FilterQuality.None,
+                    filterQuality = FilterQuality.Medium,
                 )
             }
-        }
-        frame.caption?.let { caption ->
-            clipPath(outline) {
-                drawRect(colors.surfaceContainerHigh, position, Size(extent.width, caption.height.toFloat()))
-            }
-            val padding = 12.dp.roundToPx()
-            val text = textMeasurer.measure(caption.label, captionStyle, overflow = TextOverflow.Ellipsis,
-                maxLines = 1, constraints = Constraints(maxWidth = (bounds.width - 2 * padding).coerceAtLeast(1)))
-            drawText(text, topLeft = position + Offset(padding.toFloat(), (caption.height - text.size.height) / 2f))
         }
         val stroke = if (frame.target == null) 2.dp.toPx() else 3.dp.toPx()
         val inset = stroke / 2

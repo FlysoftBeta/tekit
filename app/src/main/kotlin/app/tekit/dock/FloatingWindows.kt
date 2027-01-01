@@ -275,15 +275,24 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         updateFrames(host)
     }
 
-    private fun updateFrames(host: FloatingOverlay) {
+    private fun updateFrames(host: FloatingOverlay, resizing: Drag? = null) {
         val area = presentationArea(host)
         val pad = host.shadowPadding()
+        val windows = drawingOrder.map { entry ->
+            if (resizing?.entry === entry) resizing.bounds else presentedBounds(host, entry)
+        }
         for ((index, entry) in drawingOrder.withIndex()) {
-            val bounds = presentedBounds(host, entry)
+            val bounds = windows[index]
             val outer = FloatingBounds(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
             val shadow = area.contains(outer)
-            val panel = if (shadow) outer else bounds
-            val occlusion = drawingOrder.drop(index + 1).map { presentedBounds(host, it) }
+            val panel = when {
+                resizing?.entry === entry -> FloatingBounds(
+                    maxOf(area.left, outer.left), maxOf(area.top, outer.top), area.right, area.bottom,
+                )
+                shadow -> outer
+                else -> bounds
+            }
+            val occlusion = windows.subList(index + 1, windows.size)
             val visible = panel.visiblePieces(occlusion)
             if (visible.isEmpty()) {
                 removeFrame(host, entry)
@@ -453,7 +462,6 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val drag = Drag(entry, kind, origin, area, pointer, entry.bounds)
         host.releasePreview()
         dragging = drag
-        if (kind == Gesture.RESIZE) refreshSnapshot(entry)
         return true
     }
 
@@ -470,18 +478,31 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             drag.origin.offsetBy(dx, dy).fitInside(area)
         }
         if (drag.gesture == Gesture.MOVE) {
-            drag.target = if (host.dp(32) < delta.getDistance()) {
+            val target = if (host.dp(32) < delta.getDistance()) {
                 floatingDrop(pointer.x, pointer.y, area, strip = host.dp(20))
             } else null
-            if (!drag.posted) {
-                drag.posted = true
-                drag.entry.live?.view?.postOnAnimation {
-                    drag.posted = false
-                    if (dragging === drag) applyLiveMove(host, drag)
-                }
+            if (target != drag.target) {
+                drag.target = target
+                paintDrag(drag)
+            }
+        } else if (drag.gesture == Gesture.CARD) {
+            paintDrag(drag)
+            return
+        }
+        if (drag.posted) return
+        val live = drag.entry.live ?: return
+        val view = live.view ?: return
+        drag.posted = true
+        view.postOnAnimation {
+            drag.posted = false
+            if (dragging !== drag) return@postOnAnimation
+            if (drag.gesture == Gesture.RESIZE) {
+                live.previewResize(drag.bounds, drag.area)
+                updateFrames(host, resizing = drag)
+            } else {
+                applyLiveMove(host, drag)
             }
         }
-        paintDrag(drag)
     }
 
     private fun applyLiveMove(host: FloatingOverlay, drag: Drag) {
@@ -511,22 +532,15 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
         val image = when {
             drag.gesture == Gesture.MOVE -> null
-            drag.gesture == Gesture.RESIZE -> previewSnapshot(drag, host.captionHeight())
             drag.entry.presentation == Presentation.EDGE -> drag.entry.appIcon
             else -> drag.entry.image
         }
-        val caption = if (drag.gesture == Gesture.CARD) null
-            else FloatingOverlay.PreviewCaption(drag.entry.label, host.captionHeight())
         if (drag.gesture == Gesture.MOVE && dropBounds == null) {
             host.hidePreview()
         } else {
             host.showPreview(FloatingOverlay.Preview(drag.bounds, image, target = target,
-                targetBounds = dropBounds, caption = caption, showWindow = drag.gesture != Gesture.MOVE))
+                targetBounds = dropBounds, showWindow = drag.gesture != Gesture.MOVE))
         }
-    }
-
-    private fun previewSnapshot(drag: Drag, captionHeight: Int): ImageBitmap? = drag.entry.image?.takeIf { snapshot ->
-        snapshotMatchesTask(snapshot.width, snapshot.height, drag.origin.width, drag.origin.height - captionHeight)
     }
 
     private fun finishDrag(velocity: Offset) {
@@ -560,11 +574,13 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                     layoutCards(host)
                 } else if (drag.gesture == Gesture.MOVE) {
                     if (drag.bounds != drag.origin) raise(host, entry)
-                } else if (drag.bounds != drag.origin) {
-                    entry.bounds = drag.bounds
-                    entry.fitResizedOrientation = drag.gesture == Gesture.RESIZE
+                } else {
+                    if (drag.bounds != drag.origin) {
+                        entry.bounds = drag.bounds
+                        entry.fitResizedOrientation = true
+                        raise(host, entry)
+                    }
                     position(host, entry)
-                    raise(host, entry)
                     updateFrames(host)
                 }
             } finally {
@@ -583,7 +599,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     }
 
     private fun restoreDrag(host: FloatingOverlay, drag: Drag) {
-        if (drag.gesture != Gesture.MOVE) return
+        if (drag.gesture == Gesture.CARD) return
         drag.entry.bounds = drag.storedBounds
         position(host, drag.entry)
         updateFrames(host)
@@ -663,7 +679,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             if (entry.presentation == Presentation.COMPACT && animation == null && dragging == null) {
                 overlay?.let(::layoutCards)
             }
-            dragging?.takeIf { it.entry === entry }?.let(::paintDrag)
+            dragging?.takeIf { it.entry === entry && it.gesture == Gesture.CARD }?.let(::paintDrag)
         }
     }
 

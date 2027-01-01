@@ -1,5 +1,6 @@
 package app.tekit.dock
 
+import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Binder
@@ -8,6 +9,8 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,10 +18,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.tekit.DaemonClient
@@ -44,10 +51,19 @@ internal class LiveFloatingWindow(
 ) {
     private data class Output(val surface: Surface, val width: Int, val height: Int, val dpi: Int)
 
-    private class Mount(var width: Int, var height: Int) {
+    private class Mount(var width: Int, var height: Int, val onTouchFinished: () -> Unit) {
         val ready = CompletableDeferred<Output>()
+        var viewport by mutableStateOf(IntSize.Zero)
         var panel: FloatingOverlay.Panel? = null
+        var content: FrameLayout? = null
+        var visible: DisplayTexture? = null
+        var pending: DisplayTexture? = null
+    }
+
+    private class DisplayTexture(context: Context, val bufferWidth: Int, val bufferHeight: Int) : TextureView(context) {
         var producer: Surface? = null
+
+        fun sizeBuffer(texture: SurfaceTexture) = texture.setDefaultBufferSize(bufferWidth, bufferHeight)
     }
 
     private val owner = Binder()
@@ -73,52 +89,31 @@ internal class LiveFloatingWindow(
             move(bounds, taskBounds)
             return
         }
-        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight())
+        val newMount = Mount(taskBounds.width, taskBounds.height - overlay.captionHeight(), onTouchFinished)
+        newMount.viewport = IntSize(bounds.width, bounds.height)
         mount = newMount
         try {
             newMount.panel = overlay.add(bounds, "Tekit floating application") {
-                val caption = with(LocalDensity.current) { overlay.captionHeight().toDp() }
-                Column(Modifier.fillMaxSize().clip(FloatingWindowShape)) {
-                    Box(Modifier.fillMaxWidth().height(caption)) { FloatingCaption(label, move, actions) }
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { context ->
-                                TextureView(context).apply {
-                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                        override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                                            if (mount !== newMount) return
-                                            newMount.producer = Surface(texture)
-                                            publishOutput(newMount, context.resources.displayMetrics.densityDpi)
-                                        }
-
-                                        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
-
-                                        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                                            if (mount === newMount) {
-                                                output = null
-                                                scheduleOutput()
-                                            }
-                                            newMount.producer?.release()
-                                            newMount.producer = null
-                                            return true
-                                        }
-
-                                        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                Box(Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val viewport = newMount.viewport
+                    val caption = with(density) { overlay.captionHeight().toDp() }
+                    val size = with(density) { Modifier.size(viewport.width.toDp(), viewport.height.toDp()) }
+                    Column(size.clip(FloatingWindowShape)) {
+                        Box(Modifier.fillMaxWidth().height(caption)) { FloatingCaption(label, move, actions) }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { context ->
+                                    FrameLayout(context).also { content ->
+                                        newMount.content = content
+                                        prepareTexture(newMount, content)
                                     }
-                                    setOnTouchListener { view, event ->
-                                        val target = attached
-                                        if (!closing && taskId != null && target != null && output == target) {
-                                            forwardTouch(view, event, target)
-                                            if (event.actionMasked == MotionEvent.ACTION_UP) onTouchFinished()
-                                        }
-                                        true
-                                    }
-                                }
-                            },
-                        )
-                        Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(38.dp)) {
-                            FloatingGrip(resize)
+                                },
+                            )
+                            Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(38.dp)) {
+                                FloatingGrip(resize)
+                            }
                         }
                     }
                 }
@@ -155,22 +150,79 @@ internal class LiveFloatingWindow(
     fun move(bounds: FloatingBounds, taskBounds: FloatingBounds) {
         val current = mount ?: return
         val panel = current.panel ?: return
+        current.viewport = IntSize(bounds.width, bounds.height)
         overlay.move(panel, bounds)
         val height = taskBounds.height - overlay.captionHeight()
         if (current.width != taskBounds.width || current.height != height) {
             current.width = taskBounds.width
             current.height = height
-            publishOutput(current, panel.view.resources.displayMetrics.densityDpi)
+            current.content?.let { prepareTexture(current, it) }
         }
     }
 
-    private fun publishOutput(current: Mount, dpi: Int) {
-        val surface = current.producer ?: return
+    fun previewResize(bounds: FloatingBounds, space: FloatingBounds) {
+        val current = mount ?: return
+        val panel = current.panel ?: return
+        current.viewport = IntSize(bounds.width, bounds.height)
+        // Reserve room for the gesture while the TextureView scales within the same host window.
+        overlay.move(panel, bounds.copy(right = space.right, bottom = space.bottom))
+    }
+
+    private fun prepareTexture(current: Mount, content: FrameLayout) {
         if (current.width <= 0 || current.height <= 0) return
-        val next = Output(surface, current.width, current.height, dpi)
-        output = next
-        current.ready.complete(next)
-        scheduleOutput()
+        val next = DisplayTexture(content.context, current.width, current.height)
+        val superseded = current.pending
+        current.pending = next
+        if (superseded != null) content.removeView(superseded)
+        next.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                if (mount !== current || (current.pending !== next && current.visible !== next)) return
+                next.sizeBuffer(texture)
+                val surface = Surface(texture)
+                next.producer = surface
+                val target = Output(surface, next.bufferWidth, next.bufferHeight, content.resources.displayMetrics.densityDpi)
+                output = target
+                current.ready.complete(target)
+                scheduleOutput()
+            }
+
+            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                next.sizeBuffer(texture)
+            }
+
+            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                val surface = next.producer
+                if (mount === current && current.pending == null && output?.surface === surface) {
+                    output = null
+                    scheduleOutput()
+                }
+                surface?.release()
+                next.producer = null
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                if (current.pending !== next || texture.timestamp == 0L) return
+                next.post {
+                    if (mount !== current || current.pending !== next || next.producer == null) return@post
+                    val previous = current.visible
+                    current.visible = next
+                    current.pending = null
+                    if (previous != null) content.removeView(previous)
+                }
+            }
+        }
+        next.setOnTouchListener { view, event ->
+            val target = attached
+            if (!closing && taskId != null && current.visible === next && target != null &&
+                target.surface === next.producer && output == target) {
+                forwardTouch(view, event, target)
+                if (event.actionMasked == MotionEvent.ACTION_UP) current.onTouchFinished()
+            }
+            true
+        }
+        // Pie sizes the compositor's output from a new buffer queue. Keep the last frame in front until it draws.
+        content.addView(next, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun forwardTouch(view: View, event: MotionEvent, target: Output) {
@@ -228,6 +280,7 @@ internal class LiveFloatingWindow(
                 transport.withLock {
                     while (taskId != null && !closing) {
                         val next = output?.takeIf { it.surface.isValid }
+                        if (next == null && output != null && mount != null) break
                         if (attached == next) break
                         daemon.configureFloatingDisplay(owner, next?.surface, next?.width ?: 0, next?.height ?: 0,
                             next?.dpi ?: 0)

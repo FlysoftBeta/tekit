@@ -122,14 +122,9 @@ internal fun compactSize(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, max
         (sourceHeight * scale).roundToInt().coerceAtLeast(1)
 }
 
-internal fun FloatingBounds.previewImageBounds(sourceWidth: Int, sourceHeight: Int, captionHeight: Int): FloatingBounds {
-    if (captionHeight <= 0) {
-        val (w, h) = compactSize(sourceWidth, sourceHeight, width, height)
-        return centered(w, h)
-    }
-    val body = copy(top = (top + captionHeight).coerceAtMost(bottom - 1))
-    return body.copy(right = minOf(body.right, body.left + sourceWidth),
-        bottom = minOf(body.bottom, body.top + sourceHeight))
+internal fun FloatingBounds.previewImageBounds(sourceWidth: Int, sourceHeight: Int): FloatingBounds {
+    val (w, h) = compactSize(sourceWidth, sourceHeight, width, height)
+    return centered(w, h)
 }
 
 internal fun snapshotMatchesTask(width: Int, height: Int, taskWidth: Int, taskContentHeight: Int): Boolean {

@@ -1029,10 +1029,10 @@ Dock fits the overlay above the on-screen keyboard while preserving the task's v
 size and maps touch to the task's coordinates. Dock hides overlays while it is open or the screen
 is locked.
 
-Moves track screen coordinates and reposition the live overlay during the gesture. Resizes
-commit the preview bounds on release. The resize preview draws snapshot pixels at their original
-size and clips them to the content area below the caption. New windows begin with a square
-content area so applications can choose their orientation. After a resize the host fits the
+Moves and resizes track screen coordinates and update the live overlay during the gesture.
+Resizing scales the current frame while dragging. On release, Dock resizes the virtual display
+and switches to its new output surface when the first frame arrives. New windows begin with a
+square content area so applications can choose their orientation. After a resize the host fits the
 application's reported orientation when Android rotates the virtual display. Caption actions
 return the task to fullscreen, compact it to a card, minimize it to an edge tab, or close it.
 Dragging the caption up requests fullscreen, the side targets request split, and dragging down
