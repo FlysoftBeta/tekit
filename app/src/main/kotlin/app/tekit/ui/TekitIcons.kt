@@ -51,7 +51,7 @@ import androidx.compose.material.icons.twotone.Stop
 import androidx.compose.material.icons.twotone.SystemUpdate
 import androidx.compose.material.icons.twotone.TabletAndroid
 import androidx.compose.material.icons.twotone.PictureInPictureAlt
-import androidx.compose.material.icons.twotone.Splitscreen
+import androidx.compose.material.icons.twotone.OpenInFull
 import androidx.compose.material.icons.twotone.Terminal
 import androidx.compose.material.icons.twotone.Timer
 import androidx.compose.material.icons.twotone.Tune
@@ -141,5 +141,5 @@ internal object TekitIcons {
     val ChevronDown: ImageVector get() = Icons.TwoTone.KeyboardArrowDown
     val Drag: ImageVector get() = Icons.TwoTone.DragIndicator
     val Floating: ImageVector get() = Icons.TwoTone.PictureInPictureAlt
-    val SplitWindow: ImageVector get() = Icons.TwoTone.Splitscreen
+    val MaximizeWindow: ImageVector get() = Icons.TwoTone.OpenInFull
 }

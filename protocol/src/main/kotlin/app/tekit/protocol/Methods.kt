@@ -1,6 +1,7 @@
 package app.tekit.protocol
 
 import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
 /**
@@ -100,6 +101,13 @@ object Methods {
     val DockFloatOpen = Method("tasks.dockFloatOpen", app.tekit.protocol.DockFloatOpen.serializer(), DockFloatingTask.serializer())
     val DockFloatResize = Method("tasks.dockFloatResize", app.tekit.protocol.DockFloatResize.serializer(), DockFloatingTask.serializer())
     val DockFloatCurrent = Method("tasks.dockFloatCurrent", TaskParams.serializer(), DockFloatingTask.serializer().nullable)
+    val DockFloatAppearance = Method("tasks.dockFloatAppearance", TaskParams.serializer(), DockFloatingAppearance.serializer().nullable)
+    val DockLiveOpen = Method("tasks.dockLiveOpen", LiveFloatOpen.serializer(), Unit.serializer())
+    val DockLiveClose = Method("tasks.dockLiveClose", Unit.serializer(), Unit.serializer())
+    val DockDisplayOpen = Method("tasks.dockDisplayOpen", LiveFloatOpen.serializer(), Int.serializer())
+    val DockDisplayConfigure = Method("tasks.dockDisplayConfigure", Unit.serializer(), Unit.serializer())
+    val DockDisplayDismiss = Method("tasks.dockDisplayDismiss", Unit.serializer(), Unit.serializer())
+    val DockDisplayTasks = Method("tasks.dockDisplayTasks", Unit.serializer(), ListSerializer(FloatingDisplayTask.serializer()))
     val DockFloatMinimize = Method("tasks.dockFloatMinimize", TaskParams.serializer(), Unit.serializer())
     val DockFloatFullscreen = Method("tasks.dockFloatFullscreen", TaskParams.serializer(), Unit.serializer())
 

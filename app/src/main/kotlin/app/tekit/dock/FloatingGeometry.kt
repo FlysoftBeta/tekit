@@ -53,13 +53,93 @@ internal fun FloatingBounds.interpolate(to: FloatingBounds, progress: Float): Fl
     return FloatingBounds(mix(left, to.left), mix(top, to.top), mix(right, to.right), mix(bottom, to.bottom))
 }
 
-internal fun splitTarget(x: Float, y: Float, area: FloatingBounds, includeCenter: Boolean): DockSplitSide? {
-    if (x < area.left || x > area.right || y < area.top || y > area.bottom || area.width <= 0 || area.height <= 0) return null
+internal enum class DockDrop { SPLIT_START, FLOAT, SPLIT_END }
+
+internal fun dockDrop(x: Float, y: Float, area: FloatingBounds, canFloat: Boolean): DockDrop? {
+    if (x !in area.left.toFloat()..area.right.toFloat() || y !in area.top.toFloat()..area.bottom.toFloat() ||
+        area.width <= 0 || area.height <= 0) return null
     val along = if (area.width >= area.height) (x - area.left) / area.width else (y - area.top) / area.height
     return when {
-        along <= 0.24f -> DockSplitSide.START
-        along >= 0.76f -> DockSplitSide.END
-        includeCenter -> if (along < 0.5f) DockSplitSide.START else DockSplitSide.END
+        along <= 0.24f -> DockDrop.SPLIT_START
+        along >= 0.76f -> DockDrop.SPLIT_END
+        canFloat -> DockDrop.FLOAT
         else -> null
     }
+}
+
+internal enum class FloatingDrop(val splitSide: DockSplitSide? = null) {
+    SPLIT_START(DockSplitSide.START), SPLIT_END(DockSplitSide.END), MAXIMIZE, COMPACT,
+}
+
+internal fun floatingDrop(x: Float, y: Float, area: FloatingBounds, strip: Int): FloatingDrop? {
+    return when {
+        y <= area.top + strip -> FloatingDrop.MAXIMIZE
+        y >= area.bottom - strip -> FloatingDrop.COMPACT
+        x <= area.left + strip -> FloatingDrop.SPLIT_START
+        x >= area.right - strip -> FloatingDrop.SPLIT_END
+        else -> null
+    }
+}
+
+internal fun FloatingBounds.overlaps(other: FloatingBounds): Boolean =
+    left < other.right && right > other.left && top < other.bottom && bottom > other.top
+
+internal fun FloatingBounds.contains(other: FloatingBounds): Boolean =
+    other.left >= left && other.top >= top && other.right <= right && other.bottom <= bottom
+
+internal fun FloatingBounds.fitDisplayOrientation(
+    area: FloatingBounds, displayWidth: Int, displayHeight: Int, captionHeight: Int,
+): FloatingBounds {
+    val heightWithoutCaption = height - captionHeight
+    if (heightWithoutCaption <= 0 || area.height <= captionHeight || displayWidth <= 0 || displayHeight <= 0 ||
+        displayWidth == displayHeight || width == heightWithoutCaption ||
+        (displayWidth > displayHeight) == (width > heightWithoutCaption)) return this
+    val factor = minOf(1f, area.width.toFloat() / heightWithoutCaption,
+        (area.height - captionHeight).toFloat() / width)
+    return copy(right = left + (heightWithoutCaption * factor).roundToInt(),
+        bottom = top + (width * factor).roundToInt() + captionHeight).fitInside(area)
+}
+
+internal fun FloatingBounds.captionInside(area: FloatingBounds, height: Int): FloatingBounds {
+    val captionTop = maxOf(top, area.top)
+    return FloatingBounds(maxOf(left, area.left), captionTop, minOf(right, area.right),
+        minOf(captionTop + height, area.bottom))
+}
+
+internal fun FloatingBounds.visiblePieces(covered: List<FloatingBounds>): List<FloatingBounds> =
+    covered.fold(listOf(this)) { pieces, cover ->
+        pieces.flatMap { piece ->
+            if (!piece.overlaps(cover)) return@flatMap listOf(piece)
+            val innerTop = maxOf(piece.top, cover.top)
+            val innerBottom = minOf(piece.bottom, cover.bottom)
+            listOf(
+                piece.copy(bottom = innerTop),
+                piece.copy(top = innerBottom),
+                FloatingBounds(piece.left, innerTop, minOf(piece.right, cover.left), innerBottom),
+                FloatingBounds(maxOf(piece.left, cover.right), innerTop, piece.right, innerBottom),
+            ).filter { it.width > 0 && it.height > 0 }
+        }
+    }
+
+internal fun compactSize(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxHeight: Int): Pair<Int, Int> {
+    val scale = minOf(maxWidth.toFloat() / sourceWidth.coerceAtLeast(1),
+        maxHeight.toFloat() / sourceHeight.coerceAtLeast(1))
+    return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to
+        (sourceHeight * scale).roundToInt().coerceAtLeast(1)
+}
+
+internal fun FloatingBounds.previewImageBounds(sourceWidth: Int, sourceHeight: Int, captionHeight: Int): FloatingBounds {
+    if (captionHeight <= 0) {
+        val (w, h) = compactSize(sourceWidth, sourceHeight, width, height)
+        return centered(w, h)
+    }
+    val body = copy(top = (top + captionHeight).coerceAtMost(bottom - 1))
+    return body.copy(right = minOf(body.right, body.left + sourceWidth),
+        bottom = minOf(body.bottom, body.top + sourceHeight))
+}
+
+internal fun snapshotMatchesTask(width: Int, height: Int, taskWidth: Int, taskContentHeight: Int): Boolean {
+    if (width <= 0 || height <= 0 || taskWidth <= 0 || taskContentHeight <= 0) return false
+    val ratio = (width.toDouble() * taskContentHeight) / (height.toDouble() * taskWidth)
+    return ratio in 0.82..1.22
 }

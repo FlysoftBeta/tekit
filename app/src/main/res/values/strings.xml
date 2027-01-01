@@ -20,7 +20,8 @@
     <string name="floating_resize">调整浮窗大小</string>
     <string name="floating_compact">缩为小窗</string>
     <string name="floating_minimize">贴边隐藏</string>
-    <string name="floating_fullscreen">恢复全屏</string>
+    <string name="floating_maximize">放大浮窗</string>
+    <string name="floating_close">关闭浮窗</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>
     <string name="dock_pin">固定</string>

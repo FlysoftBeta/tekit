@@ -1,9 +1,12 @@
 package app.tekit.daemon
 
 import android.os.Binder
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
+import android.view.MotionEvent
+import android.view.Surface
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
@@ -13,6 +16,7 @@ import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.HydrationState
 import app.tekit.protocol.Method
+import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
@@ -134,6 +138,86 @@ internal class DaemonServer(
             )
         }
         return FrameCodec.encode(frame)
+    }
+
+    override fun openLiveFloat(paramsJson: String?, surface: Surface?, owner: IBinder?, callback: IDaemonCallback?) {
+        openDisplay(Methods.DockLiveOpen, paramsJson, surface, owner, callback) { Unit }
+    }
+
+    override fun openFloatingDisplay(paramsJson: String?, surface: Surface?, owner: IBinder?, callback: IDaemonCallback?) {
+        openDisplay(Methods.DockDisplayOpen, paramsJson, surface, owner, callback) { it }
+    }
+
+    private fun <R> openDisplay(
+        method: Method<app.tekit.protocol.LiveFloatOpen, R>,
+        paramsJson: String?,
+        surface: Surface?,
+        owner: IBinder?,
+        callback: IDaemonCallback?,
+        result: (Int) -> R,
+    ) {
+        val job = liveFloatCall(method, callback) {
+            if (surface == null || owner == null) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "A floating display surface and owner are required")
+            }
+            val params = method.decodeParams(parseParams(paramsJson))
+            result(tasks.dockSplit.openLiveFloat(params, surface, owner))
+        }
+        if (job == null) surface?.release() else job.invokeOnCompletion { surface?.release() }
+    }
+
+    override fun closeLiveFloat(owner: IBinder?, callback: IDaemonCallback?) {
+        liveFloatCall(Methods.DockLiveClose, callback) {
+            if (owner != null) tasks.dockSplit.finishLiveFloat(owner)
+        }
+    }
+
+    override fun dismissFloatingDisplay(owner: IBinder?, callback: IDaemonCallback?) {
+        liveFloatCall(Methods.DockDisplayDismiss, callback) {
+            if (owner != null) tasks.dockSplit.finishLiveFloat(owner, dismiss = true)
+        }
+    }
+
+    override fun configureFloatingDisplay(
+        owner: IBinder?, surface: Surface?, width: Int, height: Int, densityDpi: Int, callback: IDaemonCallback?,
+    ) {
+        val job = liveFloatCall(Methods.DockDisplayConfigure, callback) {
+            if (owner != null) tasks.dockSplit.configureLiveFloat(owner, surface, width, height, densityDpi)
+        }
+        if (job == null) surface?.release() else job.invokeOnCompletion { surface?.release() }
+    }
+
+    override fun forwardLiveFloatTouch(owner: IBinder?, event: MotionEvent?) {
+        if (event == null) return
+        try {
+            if (owner == null || aidlAccessFailure("floating input") != null) return
+            val identity = Binder.clearCallingIdentity()
+            try {
+                tasks.dockSplit.forwardLiveTouch(owner, event)
+            } catch (failure: Exception) {
+                Log.w(TAG, "Could not forward floating display input", failure)
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun <R> liveFloatCall(method: Method<*, R>, callback: IDaemonCallback?, operation: () -> R): Job? {
+        if (callback == null) return null
+        aidlAccessFailure(method.name)?.let {
+            reply(callback, it)
+            return null
+        }
+        return scope.launch {
+            val result = handlers.guard(0, method.name) {
+                exclusive(method.name).use {
+                    encodeJson(method.result, operation())
+                }
+            }
+            reply(callback, result)
+        }
     }
 
     /**

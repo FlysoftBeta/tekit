@@ -26,9 +26,7 @@ import app.tekit.focus.FocusPrompt
 import app.tekit.focus.focusAppLabel
 import app.tekit.protocol.DockPanePosition
 import app.tekit.protocol.DockSplitApp
-import app.tekit.protocol.DockSplitPick
 import app.tekit.protocol.DockSplitSide
-import app.tekit.protocol.DockSplitStart
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.FreeformAvailability
 import app.tekit.ui.DockActions
@@ -50,6 +48,7 @@ open class DockActivity : ComponentActivity() {
     private var routing by mutableStateOf(false)
     private var requesting by mutableStateOf(false)
     private var floatingAvailable by mutableStateOf(false)
+    private val sheetOwner = Any()
     private val runtime get() = (application as TekitApplication).runtime
 
     private val actions = object : DockActions {
@@ -73,8 +72,8 @@ open class DockActivity : ComponentActivity() {
         override fun split(app: LauncherApp, side: DockSplitSide) = startSplit(DockSplitApp(app.packageName), side)
         override fun canFloat(packageName: String): Boolean = floatingAvailable && !inPane &&
             !requesting && packageName.canSplit() && packageName != Endpoints.ENGINEER_MODE_PACKAGE
-        override fun openFloating(card: DockCard) = startFloating(card.splitApp(), card.title)
-        override fun openFloating(app: LauncherApp) = startFloating(DockSplitApp(app.packageName), app.label)
+        override fun openFloating(card: DockCard, compact: Boolean) = startFloating(card.splitApp(), card.title, compact)
+        override fun openFloating(app: LauncherApp, compact: Boolean) = startFloating(DockSplitApp(app.packageName), app.label, compact)
         override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
         override fun reorderPinned(order: List<String>) = DockController.reorderPinned(order)
         override fun dismiss() {
@@ -115,6 +114,9 @@ open class DockActivity : ComponentActivity() {
                     inPane = inPane,
                     secondPanePicker = secondPanePicker,
                     canStartSplit = supportsDockSplit && status.daemonConnected && !inPane && !requesting,
+                    onSheetBounds = {
+                        if (supportsDockSplit && !isFinishing) runtime.floatingWindows.setDockSheet(sheetOwner)
+                    },
                 )
                 pendingLaunch?.let { pending ->
                     val record by app.focus.records.collectAsStateWithLifecycle()
@@ -164,19 +166,21 @@ open class DockActivity : ComponentActivity() {
     private fun startSplit(app: DockSplitApp, side: DockSplitSide) {
         if (inPane || !supportsDockSplit || !app.packageName.canSplit()) return
         openWithFocus(app.packageName) {
-            request { runtime.daemonClient.dockSplitStart(DockSplitStart(app, side)) }
+            request {
+                runtime.floatingWindows.startSplit(app, side)
+            }
         }
     }
 
     private fun pick(app: DockSplitApp, fromDrawer: Boolean = false) = request {
-        runtime.daemonClient.dockSplitPick(DockSplitPick(app, taskId))
+        runtime.floatingWindows.pickSplit(app, taskId)
         if (fromDrawer) DockController.launchedFromDrawer(app.packageName)
     }
 
-    private fun startFloating(app: DockSplitApp, label: String) {
+    private fun startFloating(app: DockSplitApp, label: String, compact: Boolean) {
         if (!actions.canFloat(app.packageName)) return
         openWithFocus(app.packageName) {
-            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label) }
+            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label, compact) }
         }
     }
 
@@ -239,6 +243,7 @@ open class DockActivity : ComponentActivity() {
 
     override fun onStop() {
         if (visiblePicker === this) visiblePicker = null
+        if (supportsDockSplit && AppIdentity.isMain(this)) runtime.floatingWindows.clearDockSheet(sheetOwner)
         super.onStop()
     }
 
@@ -279,6 +284,7 @@ open class DockActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun leave() {
         if (isFinishing) return
+        if (supportsDockSplit) runtime.floatingWindows.clearDockSheet(sheetOwner)
         finish()
         overridePendingTransition(0, 0)
     }

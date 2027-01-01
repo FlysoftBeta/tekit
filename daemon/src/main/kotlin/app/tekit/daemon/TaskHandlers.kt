@@ -25,6 +25,8 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
         on(Methods.DockFloatOpen) { params -> runtime.tasks.dockSplit.openFloating(params) }
         on(Methods.DockFloatResize) { params -> runtime.tasks.dockSplit.resizeFloating(params) }
         on(Methods.DockFloatCurrent) { params -> runtime.tasks.dockSplit.currentFloating(params.taskId) }
+        on(Methods.DockFloatAppearance) { params -> runtime.tasks.dockSplit.floatingAppearance(params.taskId) }
+        on(Methods.DockDisplayTasks) { runtime.tasks.dockSplit.liveTasks() }
         on(Methods.DockFloatMinimize) { params -> runtime.tasks.dockSplit.minimizeFloating(params.taskId) }
         on(Methods.DockFloatFullscreen) { params -> runtime.tasks.dockSplit.fullscreenFloating(params.taskId) }
         on(Methods.TasksRemove) { params -> runtime.tasks.removeTask(params.taskId) }

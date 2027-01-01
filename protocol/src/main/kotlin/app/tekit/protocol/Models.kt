@@ -409,11 +409,26 @@ data class FloatingBounds(val left: Int, val top: Int, val right: Int, val botto
 @Serializable data class DockFloatResize(val taskId: Int, val bounds: FloatingBounds)
 
 @Serializable
+data class LiveFloatOpen(
+    val taskId: Int?,
+    val width: Int,
+    val height: Int,
+    val densityDpi: Int,
+    val packageName: String? = null,
+)
+
+@Serializable
+data class FloatingDisplayTask(val taskId: Int, val width: Int, val height: Int)
+
+@Serializable
 data class DockFloatingTask(
     val taskId: Int,
     val bounds: FloatingBounds,
     val visible: Boolean,
 )
+
+@Serializable
+data class DockFloatingAppearance(val task: DockFloatingTask, val cropped: Boolean)
 
 @Serializable data class DockPanePosition(val x: Int, val y: Int, val dockTaskId: Int)
 

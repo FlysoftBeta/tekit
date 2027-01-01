@@ -4,15 +4,16 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,22 +25,43 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -50,7 +72,6 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.tekit.R
 import app.tekit.TekitAccessibilityService
-import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.FloatingBounds
 import app.tekit.ui.TekitIcons
 import app.tekit.ui.TekitTheme
@@ -67,12 +88,21 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     data class Preview(
         val bounds: FloatingBounds,
         val image: ImageBitmap?,
-        val label: String,
         val shield: Boolean = false,
-        val split: DockSplitSide? = null,
+        val target: FloatingDrop? = null,
+        val targetBounds: FloatingBounds? = null,
+        val caption: PreviewCaption? = null,
     )
 
+    data class PreviewCaption(val label: String, val height: Int)
+
+    data class Frame(val bounds: FloatingBounds, val visible: List<FloatingBounds>, val shadow: Boolean)
+
     fun dp(value: Int): Int = (value * service.resources.displayMetrics.density).roundToInt()
+
+    fun captionHeight(): Int = dp(32) + 2 * dp(5)
+
+    fun shadowPadding(): Int = dp(20)
 
     @Suppress("DEPRECATION")
     fun display(): FloatingBounds {
@@ -89,11 +119,15 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             val id = resources.getIdentifier(name, "dimen", "android")
             return if (id == 0) 0 else resources.getDimensionPixelSize(id)
         }
+        val left = insets?.stableInsetLeft ?: 0
+        val right = insets?.stableInsetRight ?: 0
+        val status = maxOf(insets?.stableInsetTop ?: 0, systemDimension("status_bar_height"))
+        val navigation = if (left > 0 || right > 0) 0 else systemDimension("navigation_bar_height")
         return FloatingBounds(
-            insets?.stableInsetLeft ?: 0,
-            insets?.stableInsetTop ?: systemDimension("status_bar_height"),
-            frame.right - (insets?.stableInsetRight ?: 0),
-            frame.bottom - (insets?.stableInsetBottom ?: systemDimension("navigation_bar_height")),
+            left,
+            status,
+            frame.right - right,
+            frame.bottom - maxOf(insets?.stableInsetBottom ?: 0, navigation),
         ).fitInside(frame)
     }
 
@@ -101,11 +135,15 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = value
         if (previewPanel != null) return
         previewPanel = add(display(), "Tekit floating preview", touchable = false) {
-            preview?.let { FloatingPreview(it) }
+            FloatingPreview { preview }
         }
     }
 
     fun hidePreview() {
+        preview = null
+    }
+
+    fun releasePreview() {
         remove(previewPanel)
         previewPanel = null
         preview = null
@@ -187,7 +225,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
 }
 
 internal class FloatingDrag(
-    val start: (Offset) -> Unit,
+    val start: (Offset) -> Boolean,
     val move: (Offset) -> Unit,
     val finish: (Offset) -> Unit,
     val cancel: () -> Unit,
@@ -196,18 +234,50 @@ internal class FloatingDrag(
 @Composable
 private fun Modifier.floatingDrag(drag: FloatingDrag): Modifier {
     val callbacks by rememberUpdatedState(drag)
-    return pointerInput(Unit) {
-        val velocity = VelocityTracker()
-        detectDragGestures(
-            onDragStart = { position -> velocity.resetTracking(); callbacks.start(position) },
-            onDragEnd = {
-                val value = velocity.calculateVelocity()
-                callbacks.finish(Offset(value.x, value.y))
-            },
-            onDragCancel = { callbacks.cancel() },
-        ) { change, amount ->
-            velocity.addPosition(change.uptimeMillis, change.position)
-            callbacks.move(amount)
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    return onGloballyPositioned { coordinates = it }.pointerInput(Unit) {
+        fun screenPosition(position: Offset): Offset? =
+            coordinates?.takeIf { it.isAttached }?.localToScreen(position)
+                ?.takeIf { it.x.isFinite() && it.y.isFinite() }
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val downOnScreen = screenPosition(down.position) ?: return@awaitEachGesture
+            var accepted = false
+            val start = awaitTouchSlopOrCancellation(down.id) { change, _ ->
+                accepted = screenPosition(change.position) != null && callbacks.start(downOnScreen)
+                if (accepted) change.consume()
+            } ?: return@awaitEachGesture
+            if (!accepted) return@awaitEachGesture
+            val velocity = VelocityTracker()
+            velocity.addPosition(down.uptimeMillis, downOnScreen)
+            var finished = false
+            try {
+                val startOnScreen = screenPosition(start.position) ?: return@awaitEachGesture
+                velocity.addPosition(start.uptimeMillis, startOnScreen)
+                var lastOnScreen = startOnScreen
+                callbacks.move(startOnScreen)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed) break
+                    val onScreen = screenPosition(change.position) ?: break
+                    velocity.addPosition(change.uptimeMillis, onScreen)
+                    change.consume()
+                    if (onScreen != lastOnScreen) {
+                        callbacks.move(onScreen)
+                        lastOnScreen = onScreen
+                    }
+                    if (!change.pressed) {
+                        val value = velocity.calculateVelocity()
+                        finished = true
+                        callbacks.finish(Offset(value.x, value.y))
+                        break
+                    }
+                }
+            } finally {
+                if (!finished) callbacks.cancel()
+            }
         }
     }
 }
@@ -221,26 +291,26 @@ internal fun FloatingCaption(label: String, move: FloatingDrag, actions: Floatin
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.weight(1f).floatingDrag(move).padding(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxHeight().floatingDrag(move).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Icon(TekitIcons.Drag, stringResource(R.string.floating_move), Modifier.size(18.dp))
                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
             }
+            Control(TekitIcons.MaximizeWindow, R.string.floating_maximize, actions.maximize)
             Control(TekitIcons.Floating, R.string.floating_compact, actions.compact)
             Control(TekitIcons.Remove, R.string.floating_minimize, actions.minimize)
-            Control(TekitIcons.SplitWindow, R.string.dock_split, actions.split)
-            Control(TekitIcons.OpenExternal, R.string.floating_fullscreen, actions.fullscreen)
+            Control(TekitIcons.Close, R.string.floating_close, actions.close)
         }
     }
 }
 
 internal data class FloatingActions(
+    val maximize: () -> Unit,
     val compact: () -> Unit,
     val minimize: () -> Unit,
-    val split: () -> Unit,
-    val fullscreen: () -> Unit,
+    val close: () -> Unit,
 )
 
 @Composable
@@ -275,14 +345,14 @@ internal fun FloatingCompact(
 ) {
     Surface(
         onClick = restore,
-        modifier = Modifier.fillMaxSize().then(if (edge) Modifier else Modifier.floatingDrag(drag)),
+        modifier = Modifier.fillMaxSize().floatingDrag(drag),
         shape = RoundedCornerShape(if (edge) 14.dp else 18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 5.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (!edge && image != null) {
-                Image(image, label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Image(image, label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             } else if (appIcon != null) {
                 Image(appIcon, label, Modifier.size(if (edge) 22.dp else 38.dp))
             } else {
@@ -303,28 +373,113 @@ internal fun FloatingCompact(
 }
 
 @Composable
-private fun FloatingPreview(preview: FloatingOverlay.Preview) {
-    val bounds = preview.bounds
-    val density = LocalDensity.current
-    Box(Modifier.fillMaxSize().then(if (preview.shield) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier)) {
-        Surface(
-            modifier = Modifier.offset { IntOffset(bounds.left, bounds.top) }
-                .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
-                .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)),
-            shape = RoundedCornerShape(12.dp),
-            color = if (preview.shield || preview.image != null) MaterialTheme.colorScheme.surfaceContainerHigh
-                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                preview.image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                if (preview.split != null) {
-                    Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(14.dp)) {
-                        Text(stringResource(R.string.dock_split), Modifier.padding(12.dp))
-                    }
-                } else if (preview.shield && preview.image == null) {
-                    Text(preview.label, Modifier.align(Alignment.Center), style = MaterialTheme.typography.titleLarge)
+internal fun FloatingCoveredCaption(label: String, showLabel: Boolean, dimmed: Boolean, activate: () -> Unit) {
+    val color = MaterialTheme.colorScheme.surfaceContainerHigh
+    val background = if (dimmed) lerp(color, Color.Black, 0.36f) else color
+    Surface(onClick = activate, modifier = Modifier.fillMaxSize(), color = background) {
+        if (showLabel) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
+    val view = LocalView.current
+    val screen = remember { IntArray(2) }
+    val shadowPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val border = MaterialTheme.colorScheme.outline
+    Canvas(Modifier.fillMaxSize()) {
+        val state = frame() ?: return@Canvas
+        view.getLocationOnScreen(screen)
+        val x = -screen[0]
+        val y = -screen[1]
+        val bounds = state.bounds.offsetBy(x, y)
+        val left = bounds.left.toFloat()
+        val top = bounds.top.toFloat()
+        val right = bounds.right.toFloat()
+        val bottom = bounds.bottom.toFloat()
+        val visible = Path().apply {
+            state.visible.forEach { rect ->
+                addRect(Rect((rect.left + x).toFloat(), (rect.top + y).toFloat(),
+                    (rect.right + x).toFloat(), (rect.bottom + y).toFloat()))
+            }
+        }
+        clipPath(visible) {
+            if (state.shadow) {
+                clipRect(left, top, right, bottom, ClipOp.Difference) {
+                    shadowPaint.setShadowLayer(10.dp.toPx(), 0f, 0f, 0x70000000)
+                    drawIntoCanvas { it.nativeCanvas.drawRect(left, top, right, bottom, shadowPaint) }
                 }
             }
+            val stroke = 1.dp.toPx()
+            val inset = stroke / 2
+            if (bounds.width > stroke && bounds.height > stroke) {
+                drawRect(border, Offset(left + inset, top + inset),
+                    Size(bounds.width - stroke, bounds.height - stroke), style = Stroke(stroke))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val viewPosition = remember { IntArray(2) }
+    val textMeasurer = rememberTextMeasurer()
+    val captionStyle = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface)
+    Canvas(Modifier.fillMaxSize()) {
+        val frame = preview() ?: return@Canvas
+        view.getLocationOnScreen(viewPosition)
+        val x = -viewPosition[0]
+        val y = -viewPosition[1]
+        frame.targetBounds?.offsetBy(x, y)?.let { target ->
+            drawRoundRect(
+                colors.primary.copy(alpha = 0.19f),
+                Offset(target.left.toFloat(), target.top.toFloat()),
+                Size(target.width.toFloat(), target.height.toFloat()),
+                CornerRadius(16.dp.toPx()),
+            )
+        }
+        val bounds = frame.bounds.offsetBy(x, y)
+        val position = Offset(bounds.left.toFloat(), bounds.top.toFloat())
+        val extent = Size(bounds.width.toFloat(), bounds.height.toFloat())
+        val radius = if (frame.caption == null) 12.dp.toPx() else 0f
+        val corner = CornerRadius(radius)
+        val outline = Path().apply {
+            addRoundRect(RoundRect(Rect(position, extent), corner))
+        }
+        val fill = if (frame.shield || frame.image != null) colors.surfaceContainerHigh
+            else colors.primaryContainer.copy(alpha = 0.18f)
+        drawRoundRect(fill, position, extent, corner)
+        frame.image?.let { image ->
+            val body = bounds.previewImageBounds(image.width, image.height, frame.caption?.height ?: 0)
+            clipPath(outline) {
+                drawImage(
+                    image,
+                    srcSize = if (frame.caption == null) IntSize(image.width, image.height)
+                        else IntSize(body.width, body.height),
+                    dstOffset = IntOffset(body.left, body.top),
+                    dstSize = IntSize(body.width, body.height),
+                    filterQuality = if (frame.caption == null) FilterQuality.Medium else FilterQuality.None,
+                )
+            }
+        }
+        frame.caption?.let { caption ->
+            drawRect(colors.surfaceContainerHigh, position, Size(extent.width, caption.height.toFloat()))
+            val padding = 12.dp.roundToPx()
+            val text = textMeasurer.measure(caption.label, captionStyle, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, constraints = Constraints(maxWidth = (bounds.width - 2 * padding).coerceAtLeast(1)))
+            drawText(text, topLeft = position + Offset(padding.toFloat(), (caption.height - text.size.height) / 2f))
+        }
+        val stroke = if (frame.target == null) 2.dp.toPx() else 3.dp.toPx()
+        val inset = stroke / 2
+        if (extent.width > stroke && extent.height > stroke) {
+            drawRoundRect(colors.primary, position + Offset(inset, inset),
+                Size(extent.width - stroke, extent.height - stroke), corner, style = Stroke(stroke))
         }
     }
 }

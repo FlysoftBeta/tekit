@@ -38,7 +38,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.tekit.R
-import app.tekit.dock.splitTarget
+import app.tekit.dock.DockDrop
+import app.tekit.dock.dockDrop
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.FloatingBounds
 import kotlin.math.roundToInt
@@ -50,15 +51,10 @@ internal class DockSplitDrag {
     var item by mutableStateOf<Item?>(null)
     val landscape get() = size.width >= size.height
 
-    data class Item(val position: Offset, val icon: ImageBitmap?)
+    data class Item(val position: Offset, val icon: ImageBitmap?, val canFloat: Boolean)
 
-    fun target(position: Offset): DockSplitSide? =
-        splitTarget(position.x, position.y, FloatingBounds(0, 0, size.width, size.height), includeCenter = true)
-
-    fun isCenter(position: Offset): Boolean {
-        val ratio = if (landscape) position.x / size.width else position.y / size.height
-        return ratio in DROP_ZONE_FRACTION..(1f - DROP_ZONE_FRACTION)
-    }
+    fun target(position: Offset, canFloat: Boolean): DockDrop? =
+        dockDrop(position.x, position.y, FloatingBounds(0, 0, size.width, size.height), canFloat)
 }
 
 @Composable
@@ -67,10 +63,12 @@ internal fun dockSplitGesture(
     icon: ImageBitmap?,
     onMenu: () -> Unit,
     onDrop: (DockSplitSide) -> Unit,
+    onFloat: (() -> Unit)? = null,
 ): Modifier {
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentMenu by rememberUpdatedState(onMenu)
     val currentDrop by rememberUpdatedState(onDrop)
+    val currentFloat by rememberUpdatedState(onFloat)
     val currentIcon by rememberUpdatedState(icon)
     return Modifier
         .onGloballyPositioned { coordinates = it }
@@ -88,12 +86,19 @@ internal fun dockSplitGesture(
                         val position = layout.localToWindow(change.position)
                         if (!change.pressed) {
                             change.consume()
-                            if (moved) drag.target(position)?.let(currentDrop) else currentMenu()
+                            if (moved) {
+                                when (drag.target(position, currentFloat != null)) {
+                                    DockDrop.SPLIT_START -> currentDrop(DockSplitSide.START)
+                                    DockDrop.SPLIT_END -> currentDrop(DockSplitSide.END)
+                                    DockDrop.FLOAT -> currentFloat?.invoke()
+                                    null -> Unit
+                                }
+                            } else currentMenu()
                             break
                         }
                         if ((change.position - held.position).getDistance() > viewConfiguration.touchSlop) moved = true
                         change.consume()
-                        if (moved) drag.item = DockSplitDrag.Item(position, currentIcon)
+                        if (moved) drag.item = DockSplitDrag.Item(position, currentIcon, currentFloat != null)
                     }
                     drag.item = null
                 }
@@ -106,8 +111,7 @@ internal fun dockSplitGesture(
 @Composable
 internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
     val item = drag.item ?: return
-    val selected = drag.target(item.position)
-    val center = drag.isCenter(item.position)
+    val selected = drag.target(item.position, item.canFloat)
     for (side in DockSplitSide.entries) {
         val start = side == DockSplitSide.START
         val alignment = when {
@@ -115,7 +119,8 @@ internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
             else -> if (start) Alignment.TopCenter else Alignment.BottomCenter
         }
         val shape = RoundedCornerShape(24.dp)
-        val background = if (side == selected && !center) MaterialTheme.colorScheme.primaryContainer
+        val target = if (start) DockDrop.SPLIT_START else DockDrop.SPLIT_END
+        val background = if (target == selected) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
         Box(
             Modifier
@@ -132,11 +137,12 @@ internal fun BoxScope.DockSplitTargets(drag: DockSplitDrag) {
             Text(stringResource(R.string.dock_split), style = MaterialTheme.typography.titleMedium)
         }
     }
-    if (center && selected != null) {
+    if (item.canFloat) {
         Text(
-            stringResource(R.string.dock_split),
+            stringResource(R.string.floating_compact),
             Modifier.align(Alignment.Center)
-                .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(20.dp))
+                .background(if (selected == DockDrop.FLOAT) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
                 .padding(horizontal = 22.dp, vertical = 12.dp),
             style = MaterialTheme.typography.titleMedium,
         )

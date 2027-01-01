@@ -88,7 +88,8 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
      * `/data/system_ce`, so the file path is not used.
      */
     fun openSnapshot(taskId: Int): ParcelFileDescriptor {
-        val bitmap = snapshotBitmap(taskId)
+        val floating = dockSplit.usesFullSnapshot(taskId)
+        val bitmap = snapshotBitmap(taskId, floating)
         val pipe = try {
             ParcelFileDescriptor.createPipe()
         } catch (failure: Throwable) {
@@ -104,7 +105,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
         }
         val (read, write) = pipe
         try {
-            Thread({ writeSnapshot(taskId, bitmap, write) }, "tekit-snapshot").start()
+            Thread({ writeSnapshot(taskId, bitmap, write, floating) }, "tekit-snapshot").start()
         } catch (failure: Throwable) {
             for (end in pipe) {
                 runCatching { end.close() }.exceptionOrNull()?.let(failure::addSuppressed)
@@ -115,10 +116,10 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
         return read
     }
 
-    private fun writeSnapshot(taskId: Int, bitmap: Bitmap, write: ParcelFileDescriptor) {
+    private fun writeSnapshot(taskId: Int, bitmap: Bitmap, write: ParcelFileDescriptor, floating: Boolean) {
         try {
             ParcelFileDescriptor.AutoCloseOutputStream(write).use { output ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, if (floating) 94 else JPEG_QUALITY, output)) {
                     Log.w(TAG, "could not encode the snapshot of task $taskId")
                 }
             }
@@ -131,7 +132,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
         }
     }
 
-    private fun snapshotBitmap(taskId: Int): Bitmap {
+    private fun snapshotBitmap(taskId: Int, floating: Boolean): Bitmap {
         val snapshot = call("read the snapshot of task $taskId") {
             val manager: Any = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 taskManager()
@@ -143,7 +144,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
                 Int::class.javaPrimitiveType,
                 Boolean::class.javaPrimitiveType,
             )
-            method.invoke(manager, taskId, true)
+            method.invoke(manager, taskId, !floating)
         } ?: throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot")
         val graphicBuffer = try {
             snapshot.javaClass.getMethod("getSnapshot").invoke(snapshot)
@@ -164,10 +165,25 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
                 cause,
             )
         }
-        return bitmap ?: throw RpcException(
+        val full = bitmap ?: throw RpcException(
             ErrorCode.UNAVAILABLE,
             "could not read the snapshot buffer of task $taskId",
         )
+        if (!floating) return full
+        val top = runCatching {
+            val mode = snapshot.javaClass.getMethod("getWindowingMode").invoke(snapshot) as Int
+            if (mode != 5) return@runCatching 0
+            val scale = snapshot.javaClass.getMethod("getScale").invoke(snapshot) as Float
+            val density = runtime.system.resources.displayMetrics.density
+            val caption = Math.round(32 * density) + 2 * Math.round(5 * density)
+            Math.round(caption * scale).coerceIn(0, full.height - 1)
+        }.getOrDefault(0)
+        if (top == 0) return full
+        return try {
+            Bitmap.createBitmap(full, 0, top, full.width, full.height - top)
+        } finally {
+            full.recycle()
+        }
     }
 
     @Suppress("DEPRECATION")

@@ -4,11 +4,14 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
+import android.view.MotionEvent
+import android.view.Surface
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.ForegroundSwitchesParams
+import app.tekit.protocol.LiveFloatOpen
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Method
@@ -154,6 +157,33 @@ class DaemonClient(
     suspend fun dockSplitPick(params: app.tekit.protocol.DockSplitPick) = call(Methods.DockSplitPick, params)
 
     suspend fun dockSplitCancel(taskId: Int) = call(Methods.DockSplitCancel, TaskParams(taskId))
+
+    suspend fun openFloatingDisplay(params: LiveFloatOpen, surface: Surface, owner: IBinder) =
+        exchange(Methods.DockDisplayOpen, params, TIMEOUT_MS) { service, json, callback ->
+            service.openFloatingDisplay(json, surface, owner, callback)
+        }
+
+    suspend fun configureFloatingDisplay(owner: IBinder, surface: Surface?, width: Int, height: Int, densityDpi: Int) =
+        exchange(Methods.DockDisplayConfigure, Unit, TIMEOUT_MS) { service, _, callback ->
+            service.configureFloatingDisplay(owner, surface, width, height, densityDpi, callback)
+        }
+
+    suspend fun dismissFloatingDisplay(owner: IBinder) =
+        exchange(Methods.DockDisplayDismiss, Unit, TIMEOUT_MS) { service, _, callback ->
+            service.dismissFloatingDisplay(owner, callback)
+        }
+
+    suspend fun closeLiveFloat(owner: IBinder) = exchange(Methods.DockLiveClose, Unit, TIMEOUT_MS) { service, _, callback ->
+        service.closeLiveFloat(owner, callback)
+    }
+
+    fun forwardLiveFloatTouch(owner: IBinder, event: MotionEvent) {
+        try {
+            daemon()?.forwardLiveFloatTouch(owner, event)
+        } catch (failure: RemoteException) {
+            Log.w(TAG, "Could not forward floating display input", failure)
+        }
+    }
 
     suspend fun dockFollowFocus(position: app.tekit.protocol.DockPanePosition): Boolean =
         call(Methods.DockFollowFocus, position)

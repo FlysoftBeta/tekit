@@ -86,6 +86,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -114,6 +116,7 @@ import app.tekit.dock.iconKey
 import app.tekit.focus.FocusDockControl
 import app.tekit.focus.FocusStore
 import app.tekit.protocol.DockSplitSide
+import app.tekit.protocol.FloatingBounds
 import app.tekit.protocol.Endpoints
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -132,6 +135,7 @@ internal fun DockScreen(
     inPane: Boolean,
     secondPanePicker: Boolean,
     canStartSplit: Boolean,
+    onSheetBounds: (FloatingBounds) -> Unit = {},
 ) {
     val focusRecord by focus.records.collectAsStateWithLifecycle()
     val focusControl: (@Composable () -> Unit)? = if (focusRecord.enabled) {
@@ -270,7 +274,13 @@ internal fun DockScreen(
                     launcher = secondPanePicker,
                     modifier = if (secondPanePicker) Modifier.fillMaxSize() else Modifier
                         .width(lerp(shownWidth, panelWidth, expansion))
-                        .height(lerp(shownHeight, maxHeight, expansion)),
+                        .height(lerp(shownHeight, maxHeight, expansion))
+                        .onGloballyPositioned {
+                            val bounds = it.boundsInWindow()
+                            if (bounds.width > 0f && bounds.height > 0f) onSheetBounds(FloatingBounds(
+                                bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt(),
+                            ))
+                        },
                 ) {
                     Box(Modifier.weight(1f)) {
                         AnimatedContent(
@@ -391,8 +401,8 @@ internal interface DockActions {
     fun split(card: DockCard, side: DockSplitSide)
     fun split(app: LauncherApp, side: DockSplitSide)
     fun canFloat(packageName: String): Boolean
-    fun openFloating(card: DockCard)
-    fun openFloating(app: LauncherApp)
+    fun openFloating(card: DockCard, compact: Boolean = false)
+    fun openFloating(app: LauncherApp, compact: Boolean = false)
     fun setPinned(app: LauncherApp, pinned: Boolean)
     /** Gives the pinned apps the given order. */
     fun reorderPinned(order: List<String>)
@@ -683,6 +693,7 @@ private fun TaskTile(
     val split = splitDrag?.takeIf { card.packageName.isDockSplitApp() }
     val splitGesture = if (split == null) Modifier else dockSplitGesture(
         split, icon?.image, { menu = true }, { actions.split(card, it) },
+        onFloat = if (actions.canFloat(card.packageName)) { { actions.openFloating(card, compact = true) } } else null,
     )
     val thumbnail = state.thumbnails[card.key]
     // A small tile is icon-only even when the card has a screen; only a shown screen tints it.

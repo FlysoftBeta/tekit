@@ -309,6 +309,7 @@ private fun AppEntry(
     val canFloat = actions.canFloat(app.packageName)
     val splitGesture = if (split == null) Modifier else dockSplitGesture(
         split, app.icon, { menu = true }, { actions.split(app, it) },
+        onFloat = if (canFloat) { { actions.openFloating(app, compact = true) } } else null,
     )
     Box(modifier) {
         Column(

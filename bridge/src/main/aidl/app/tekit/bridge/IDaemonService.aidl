@@ -1,6 +1,9 @@
 package app.tekit.bridge;
 
 import android.os.ParcelFileDescriptor;
+import android.os.IBinder;
+import android.view.MotionEvent;
+import android.view.Surface;
 import app.tekit.bridge.IDaemonCallback;
 
 /** tekit-daemon's binder, handed to the App through its ContentProvider. */
@@ -33,4 +36,17 @@ interface IDaemonService {
 
     /** Copies the whole logcat buffer into [sink], closes it, and reports the end through [callback]. */
     oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback);
+
+    oneway void openLiveFloat(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback);
+
+    oneway void closeLiveFloat(IBinder owner, IDaemonCallback callback);
+
+    oneway void forwardLiveFloatTouch(IBinder owner, in MotionEvent event);
+
+    oneway void openFloatingDisplay(String paramsJson, in Surface surface, IBinder owner, IDaemonCallback callback);
+
+    oneway void configureFloatingDisplay(IBinder owner, in @nullable Surface surface,
+            int width, int height, int densityDpi, IDaemonCallback callback);
+
+    oneway void dismissFloatingDisplay(IBinder owner, IDaemonCallback callback);
 }

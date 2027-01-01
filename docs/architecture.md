@@ -1011,9 +1011,9 @@ is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
-On Android 9, the task and app menus offer split screen. A long-press drag onto the center or an
-edge opens split screen, with the drop position choosing the first pane. The daemon places the
-first app in the primary split and opens an
+On Android 9, the task and app menus offer split screen. Dragging an app icon to either side
+chooses the first pane. A center drop opens a compact floating card when Status reports that
+floating windows are ready. The daemon places the first split app in the primary split and opens an
 edge-to-edge `SplitDockActivity` as the app picker in the other pane. The picker opens on Dock's
 recents and also provides All Apps and the Focus prompt. Dock shortcuts keep the visible picker
 open. The picker closes when the selected app takes its pane. Back can return the primary app to
@@ -1021,13 +1021,26 @@ full screen. The Android task manager owns the divider and pane sizes. During an
 the Action Key uses the focused stack when opening Dock, and the
 assistant entry uses the last focused app window's position from the accessibility service.
 
-When Status reports that floating windows are ready, the task and app menus also offer floating
-launch. The daemon serializes freeform and split transitions and returns Android's task bounds.
-The App owns the Material caption and resize grip through its accessibility overlay. Moves and
-resizes render a per-task snapshot or outline in a display-sized preview and commit the bounds
-on release. Dropping a floating caption in a split target hands the task to the split picker.
-Compact cards keep a snapshot in memory and snap to a screen corner. An edge tab toggles a
-task between its minimized state and its previous floating bounds.
+When Status reports that floating windows are ready, the task and app menus offer floating
+launch. Each window hosts a task on its own daemon-owned virtual display. The App's accessibility
+overlay displays the live surface above the primary display's apps and forwards touch through
+that display's input forwarder. The caption, resize grip, frame, and shadow follow the overlay's
+bounds and stacking order. The App hides overlays while Dock is open or the screen is locked.
+
+Moves and resizes track screen coordinates and commit the preview bounds on release. The live
+preview draws snapshot pixels at their original size and clips them to the content area below
+the caption. New windows begin with a square content area so applications can choose their
+orientation. After a resize the host fits the application's reported orientation when Android
+rotates the virtual display. Caption actions return the task to fullscreen, compact it to a card, minimize it to
+an edge tab, or close it. Dragging the caption up requests fullscreen, the side targets request
+split, and dragging down compacts the window. Compacting detaches the surface while keeping the
+task on its display. A center icon drop creates a compact card without starting the task.
+
+Returning to fullscreen reparents the same task to the primary display, releases the virtual
+display, and removes the overlay. A side drop returns the task to the primary display before
+starting native split. When Dock adopts a task in a native Pie freeform stack, the daemon clears
+the task's bounds override and waits for two display stop callbacks before reparenting. The
+transition checks that native dragging is idle and the task inherits its parent's bounds.
 
 Android 9 bootstrap and permission repair enable `enable_freeform_support` and
 `force_resizable_activities`. Status reports when enabling the settings requires a reboot.

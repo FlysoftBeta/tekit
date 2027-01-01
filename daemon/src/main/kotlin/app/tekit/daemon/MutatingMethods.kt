@@ -47,6 +47,8 @@ internal object MutatingMethods {
         Methods.DockFollowFocus.name,
         Methods.DockFloatOpen.name,
         Methods.DockFloatResize.name,
+        Methods.DockFloatCurrent.name,
+        Methods.DockFloatAppearance.name,
         Methods.DockFloatMinimize.name,
         Methods.DockFloatFullscreen.name,
     )
