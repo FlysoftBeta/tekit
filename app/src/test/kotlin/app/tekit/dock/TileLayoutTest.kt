@@ -239,6 +239,26 @@ class TileLayoutTest {
     }
 
     @Test
+    fun `bottom-up picker aligns every occupied column on the same bottom row`() {
+        val board = narrowPickerSample()
+        val original = TileLayout.fitCompact(board, iconColumns = 6, maxIconRows = 11)
+        val grid = original.fromBottom()
+
+        assertEquals(original.usedIconRows, grid.usedIconRows)
+        assertEquals(original.usedIconColumns, grid.usedIconColumns)
+        assertEquals(board.cards, grid.tiles.map { it.card })
+        assertEquals(grid.usedIconRows, grid.tiles.first().row + grid.tiles.first().size.rows)
+        for (column in 0 until grid.usedIconColumns) {
+            val occupied = grid.tiles
+                .filter { column in it.column until it.column + it.size.columns }
+                .flatMap { it.row until it.row + it.size.rows }
+                .sorted()
+            assertEquals((grid.usedIconRows - occupied.size until grid.usedIconRows).toList(), occupied)
+        }
+        assertSeparated(grid, TileSize.TALL)
+    }
+
+    @Test
     fun `scrolling layout keeps labeled recency order when it fits as well`() {
         val board = narrowPickerSample()
         val grid = TileLayout.fitCompact(board, iconColumns = 6, maxIconRows = 6)

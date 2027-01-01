@@ -1023,7 +1023,7 @@ assistant entry uses the last focused app window's position from the accessibili
 In portrait and split panes, recent tasks scroll horizontally in a narrower grid with icon,
 medium, and tall tiles. Tall tiles span three icon rows, and available height determines how many
 rows fit. Dock starts with a medium row and adds icon rows until the board fits its width or
-reaches the height limit. The edge-to-edge picker anchors the grid above its bottom controls and
+reaches the height limit. The edge-to-edge picker stacks tiles upward from its bottom controls and
 can use its entire pane. The standalone compact
 Dock limits its height to the greater of 40 percent of the available height or three medium rows
 with the controls, up to the available height. The previous task leads the grid. Thumbnail tiles

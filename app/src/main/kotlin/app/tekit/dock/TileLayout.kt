@@ -17,6 +17,11 @@ internal data class PlacedTile(val card: DockCard, val size: TileSize, val colum
 internal data class TileGrid(val rows: Int, val columns: Int, val tiles: List<PlacedTile>) {
     val usedIconColumns: Int get() = tiles.maxOfOrNull { it.column + it.size.columns } ?: 0
     val usedIconRows: Int get() = tiles.maxOfOrNull { it.row + it.size.rows } ?: 0
+
+    fun fromBottom(): TileGrid {
+        val height = usedIconRows
+        return copy(tiles = tiles.map { it.copy(row = height - it.row - it.size.rows) })
+    }
 }
 
 /**
