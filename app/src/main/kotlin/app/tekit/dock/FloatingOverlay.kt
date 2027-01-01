@@ -438,13 +438,15 @@ internal fun FloatingFrame(frame: () -> FloatingOverlay.Frame?) {
     }
 }
 
-internal fun Modifier.floatingShadow(padding: Int): Modifier = drawWithCache {
+internal fun Modifier.floatingShadow(padding: Int, visible: () -> Boolean): Modifier = drawWithCache {
     val inset = padding.toFloat()
     val bounds = Rect(inset, inset, size.width - inset, size.height - inset)
     val radius = FloatingWindowRadius.toPx()
     val outline = Path().apply { addRoundRect(RoundRect(bounds, CornerRadius(radius))) }
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    onDrawBehind { drawFloatingShadow(bounds, radius, outline, paint) }
+    onDrawBehind {
+        if (visible()) drawFloatingShadow(bounds, radius, outline, paint)
+    }
 }
 
 private fun DrawScope.drawFloatingShadow(bounds: Rect, radius: Float, outline: Path, paint: android.graphics.Paint) {
