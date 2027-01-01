@@ -1,10 +1,12 @@
 package app.tekit.daemon
 
+import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.view.Display
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
@@ -71,13 +73,18 @@ internal class LiveFloatingDisplay private constructor(
             )
         }
 
+        @Suppress("DEPRECATION")
         fun create(manager: DisplayManager, target: Surface, size: LiveFloatOpen): LiveFloatingDisplay {
+            val primarySize = Point()
+            manager.getDisplay(Display.DEFAULT_DISPLAY)?.getRealSize(primarySize)
+            // Pie sizes the display's bufferless parent layers once. They follow a task on reparent.
+            val bootstrapWidth = maxOf(size.width, primarySize.x, primarySize.y)
             val callbacks = HandlerThread("tekit-live-display").apply { start() }
             val stopped = CountDownLatch(1)
             var created: VirtualDisplay? = null
             try {
                 val display = checkNotNull(manager.createVirtualDisplay(
-                    "Tekit floating display", size.width, size.height, size.densityDpi, target,
+                    "Tekit floating display", bootstrapWidth, size.height, size.densityDpi, target,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                     object : VirtualDisplay.Callback() {
                         override fun onStopped() = stopped.countDown()
@@ -90,7 +97,7 @@ internal class LiveFloatingDisplay private constructor(
                     .invoke(managerInstance, display.display.displayId))
                 val forwardEvent = Class.forName("android.app.IInputForwarder").getMethod("forwardEvent", InputEvent::class.java)
                 return LiveFloatingDisplay(display, callbacks, stopped, forwarder, forwardEvent,
-                    size.width, size.height, size.densityDpi)
+                    bootstrapWidth, size.height, size.densityDpi)
             } catch (failure: Exception) {
                 try {
                     created?.release()

@@ -1022,7 +1022,9 @@ the Action Key uses the focused stack when opening Dock, and the
 assistant entry uses the last focused app window's position from the accessibility service.
 
 When Status reports that floating windows are ready, the task and app menus offer floating
-launch. Each window hosts a task on its own daemon-owned virtual display. The App's accessibility
+launch. Each window hosts a task on its own daemon-owned virtual display. On Android 9, the daemon
+initializes the display's parent surfaces at the primary display's extent before setting the floating
+size and starting the task. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
 that display's input forwarder. The texture, caption, and frame share a rounded outline.
 On Android 9, the physical keyboard overlaps the floating window. Dock clips the covered part of
@@ -1037,8 +1039,10 @@ and switches to its new output surface when the first frame arrives. New windows
 square content area so applications can choose their orientation. After a resize the host fits the
 application's reported orientation when Android rotates the virtual display. Caption actions
 return the task to fullscreen, compact it to a card, minimize it to an edge tab, or close it.
-Dragging the caption up requests fullscreen, the side targets request split, and dragging down
-compacts the window. Compacting detaches the surface while keeping the
+The caption tracks the pointer during a drag. The short targets centered on the left and right
+edges start split screen. An upward drag opens fullscreen and a downward drag compacts the window.
+Vertical drops use the drag distance and release velocity. The live surface animates into its
+destination when a drop commits. Compacting detaches the surface while keeping the
 task on its display. A center icon drop creates a compact card without starting the task.
 
 Returning to fullscreen reparents the same task to the primary display, releases the virtual

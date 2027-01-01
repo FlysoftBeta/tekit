@@ -1,7 +1,9 @@
 package app.tekit.dock
 
+import androidx.compose.ui.geometry.Offset
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.FloatingBounds
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal enum class FloatingCorner(val right: Boolean, val bottom: Boolean) {
@@ -88,15 +90,45 @@ internal enum class FloatingDrop(val splitSide: DockSplitSide? = null) {
     SPLIT_START(DockSplitSide.START), SPLIT_END(DockSplitSide.END), MAXIMIZE, COMPACT,
 }
 
-internal fun floatingDrop(x: Float, y: Float, area: FloatingBounds, strip: Int): FloatingDrop? {
-    return when {
-        y <= area.top + strip -> FloatingDrop.MAXIMIZE
-        y >= area.bottom - strip -> FloatingDrop.COMPACT
-        x <= area.left + strip -> FloatingDrop.SPLIT_START
-        x >= area.right - strip -> FloatingDrop.SPLIT_END
-        else -> null
-    }
+internal data class FloatingDropIntent(val target: FloatingDrop, val progress: Float) {
+    val armed: Boolean get() = progress >= 1f
 }
+
+internal class FloatingDropZones(private val area: FloatingBounds, stripWidth: Int, stripHeight: Int,
+                                 private val minimumTravel: Float, private val verticalTravel: Float,
+                                 private val maxProjection: Float) {
+    private val width = stripWidth.coerceIn(1, area.width)
+    private val height = stripHeight.coerceIn(1, area.height)
+    private val top = area.top + (area.height - height) / 2
+    val start = FloatingBounds(area.left, top, area.left + width, top + height)
+    val end = FloatingBounds(area.right - width, top, area.right, top + height)
+
+    fun intention(origin: Offset, pointer: Offset, velocity: Offset): FloatingDropIntent? {
+        val delta = pointer - origin
+        val x = abs(delta.x)
+        val y = abs(delta.y)
+        if (x >= minimumTravel && x >= y * DIRECTION_RATIO && pointer.y in top.toFloat()..(top + height).toFloat()) {
+            val left = delta.x < 0f
+            val distance = if (left) pointer.x - area.left else area.right - pointer.x
+            val approach = width * 2f
+            val progress = ((approach + width - distance) / approach).coerceIn(0f, 1f)
+            if (progress > 0f) return FloatingDropIntent(if (left) FloatingDrop.SPLIT_START else FloatingDrop.SPLIT_END, progress)
+        }
+        if (y < minimumTravel / 2f || y < x * DIRECTION_RATIO) return null
+        val up = delta.y < 0f
+        val available = if (up) origin.y - area.top else area.bottom - origin.y
+        val threshold = minOf(verticalTravel, (available * 0.9f).coerceAtLeast(minimumTravel * 1.5f))
+        val projected = if (velocity.y * delta.y > 0f && abs(velocity.y) >= abs(velocity.x) * DIRECTION_RATIO) {
+            (abs(velocity.y) * FLOATING_PROJECTION_SECONDS).coerceAtMost(maxProjection)
+        } else 0f
+        val progress = ((y + projected) / threshold).coerceIn(0f, if (y >= minimumTravel) 1f else 0.85f)
+        return FloatingDropIntent(if (up) FloatingDrop.MAXIMIZE else FloatingDrop.COMPACT, progress)
+    }
+
+    private companion object { const val DIRECTION_RATIO = 1.2f }
+}
+
+internal const val FLOATING_PROJECTION_SECONDS = 0.15f
 
 internal fun FloatingBounds.overlaps(other: FloatingBounds): Boolean =
     left < other.right && right > other.left && top < other.bottom && bottom > other.top

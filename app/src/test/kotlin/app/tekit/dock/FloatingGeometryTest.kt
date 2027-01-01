@@ -1,5 +1,6 @@
 package app.tekit.dock
 
+import androidx.compose.ui.geometry.Offset
 import app.tekit.protocol.FloatingBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,11 +40,18 @@ class FloatingGeometryTest {
 
     @Test
     fun windowDropsUseSmallEdgeStripsAndKeepOrdinaryMovement() {
-        assertNull(floatingDrop(90f, 500f, display, strip = 34))
-        assertEquals(FloatingDrop.SPLIT_START, floatingDrop(12f, 500f, display, strip = 34))
-        assertEquals(FloatingDrop.SPLIT_END, floatingDrop(1901f, 500f, display, strip = 34))
-        assertEquals(FloatingDrop.MAXIMIZE, floatingDrop(900f, 50f, display, strip = 34))
-        assertEquals(FloatingDrop.COMPACT, floatingDrop(900f, 1120f, display, strip = 34))
+        val zones = FloatingDropZones(display, 34, 370, 54f, 208f, 145f)
+        val start = Offset(900f, 550f)
+        assertNull(zones.intention(start, Offset(240f, 510f), Offset.Zero))
+        assertNull(zones.intention(Offset(900f, 240f), Offset(12f, 200f), Offset.Zero))
+        assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_START, 1f), zones.intention(start, Offset(12f, 500f), Offset.Zero))
+        assertEquals(FloatingDropIntent(FloatingDrop.SPLIT_END, 1f), zones.intention(start, Offset(1901f, 500f), Offset.Zero))
+        assertEquals(FloatingDropIntent(FloatingDrop.MAXIMIZE, 1f), zones.intention(start, Offset(900f, 300f), Offset.Zero))
+        assertEquals(FloatingDropIntent(FloatingDrop.COMPACT, 1f), zones.intention(start, Offset(900f, 800f), Offset.Zero))
+        assertFalse(zones.intention(start, Offset(900f, 470f), Offset.Zero)!!.armed)
+        assertTrue(zones.intention(start, Offset(900f, 470f), Offset(0f, -1_200f))!!.armed)
+        assertFalse(zones.intention(start, Offset(900f, 470f), Offset(0f, 1_200f))!!.armed)
+        assertFalse(zones.intention(start, Offset(900f, 513f), Offset(0f, -1_200f))!!.armed)
     }
 
     @Test

@@ -11,6 +11,7 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -58,7 +60,9 @@ internal class LiveFloatingWindow(
     private class Mount(var width: Int, var height: Int, val onTouchStarted: (Int) -> Unit, val onTouchFinished: () -> Unit) {
         val ready = CompletableDeferred<Output>()
         var viewport by mutableStateOf(IntSize.Zero)
+        var viewportOffset by mutableStateOf(IntOffset.Zero)
         var bodyPan by mutableStateOf(0)
+        var transitioning by mutableStateOf(false)
         var panel: FloatingOverlay.Panel? = null
         var content: FrameLayout? = null
         var visible: DisplayTexture? = null
@@ -115,10 +119,13 @@ internal class LiveFloatingWindow(
                     val viewport = newMount.viewport
                     val caption = with(density) { overlay.captionHeight().toDp() }
                     val size = with(density) {
-                        Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
+                        Modifier.offset { newMount.viewportOffset }
+                            .wrapContentSize(Alignment.TopStart, unbounded = true)
                             .size(viewport.width.toDp(), viewport.height.toDp())
                     }
-                    Column(size.clip(FloatingWindowShape)) {
+                    val frame = if (newMount.transitioning) Modifier.border(1.dp, MaterialTheme.colorScheme.outline, FloatingWindowShape)
+                        else Modifier
+                    Column(size.clip(FloatingWindowShape).then(frame)) {
                         Box(Modifier.fillMaxWidth().height(caption)) { FloatingCaption(label, move, actions) }
                         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                             AndroidView(
@@ -174,6 +181,8 @@ internal class LiveFloatingWindow(
     fun move(placement: FloatingPlacement, taskBounds: FloatingBounds) {
         val current = mount ?: return
         val panel = current.panel ?: return
+        current.viewportOffset = IntOffset.Zero
+        current.transitioning = false
         current.viewport = IntSize(placement.viewport.width, placement.viewport.height)
         current.bodyPan = placement.bodyPan
         overlay.move(panel, placement.window)
@@ -192,6 +201,19 @@ internal class LiveFloatingWindow(
         current.bodyPan = placement.bodyPan
         // Reserve room for the gesture while the TextureView scales within the same host window.
         overlay.move(panel, placement.window.copy(right = space.right, bottom = space.bottom))
+    }
+
+    fun previewTransition(bounds: FloatingBounds, scene: FloatingBounds) {
+        val current = mount ?: return
+        val panel = current.panel ?: return
+        if (!current.transitioning) {
+            endTouch(cancel = true)
+            current.transitioning = true
+        }
+        current.bodyPan = 0
+        current.viewportOffset = IntOffset(bounds.left - scene.left, bounds.top - scene.top)
+        current.viewport = IntSize(bounds.width, bounds.height)
+        overlay.move(panel, scene)
     }
 
     private fun prepareTexture(current: Mount, content: FrameLayout) {
@@ -255,7 +277,7 @@ internal class LiveFloatingWindow(
         if (action == MotionEvent.ACTION_DOWN) {
             endTouch(cancel = true)
             val target = attached ?: return
-            if (closing || taskId == null || current.visible !== view || target.surface !== view.producer ||
+            if (closing || current.transitioning || taskId == null || current.visible !== view || target.surface !== view.producer ||
                 output != target || view.width <= 0 || view.height <= 0) return
             val scaleX = target.width.toFloat() / view.width
             val scaleY = target.height.toFloat() / view.height

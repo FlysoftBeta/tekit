@@ -90,6 +90,8 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         val shield: Boolean = false,
         val target: FloatingDrop? = null,
         val targetBounds: FloatingBounds? = null,
+        val targetProgress: Float = 1f,
+        val splitStrips: List<FloatingBounds> = emptyList(),
         val showWindow: Boolean = true,
     )
 
@@ -228,7 +230,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
 
 internal class FloatingDrag(
     val start: (Offset) -> Boolean,
-    val move: (Offset) -> Unit,
+    val move: (Offset, Offset) -> Unit,
     val finish: (Offset) -> Unit,
     val cancel: () -> Unit,
 )
@@ -258,22 +260,34 @@ private fun Modifier.floatingDrag(drag: FloatingDrag): Modifier {
                 val startOnScreen = screenPosition(start.position) ?: return@awaitEachGesture
                 velocity.addPosition(start.uptimeMillis, startOnScreen)
                 var lastOnScreen = startOnScreen
-                callbacks.move(startOnScreen)
+                var lastMovementAt = start.uptimeMillis
+                var movementVelocity = Offset.Zero
+                callbacks.move(startOnScreen, Offset.Zero)
                 while (true) {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (change.isConsumed) break
                     val onScreen = screenPosition(change.position) ?: break
-                    velocity.addPosition(change.uptimeMillis, onScreen)
                     change.consume()
                     if (onScreen != lastOnScreen) {
-                        callbacks.move(onScreen)
+                        velocity.addPosition(change.uptimeMillis, onScreen)
+                        val sample = velocity.calculateVelocity()
+                        movementVelocity = Offset(sample.x, sample.y)
+                        val duration = change.uptimeMillis - down.uptimeMillis
+                        if (duration in 1L..220L) {
+                            val average = (onScreen - downOnScreen) * (1000f / duration)
+                            val aligned = average.x * movementVelocity.x + average.y * movementVelocity.y >= 0f
+                            if (aligned && average.getDistanceSquared() > movementVelocity.getDistanceSquared()) {
+                                movementVelocity = average
+                            }
+                        }
+                        callbacks.move(onScreen, movementVelocity)
                         lastOnScreen = onScreen
+                        lastMovementAt = change.uptimeMillis
                     }
                     if (!change.pressed) {
-                        val value = velocity.calculateVelocity()
                         finished = true
-                        callbacks.finish(Offset(value.x, value.y))
+                        callbacks.finish(if (change.uptimeMillis - lastMovementAt <= 80L) movementVelocity else Offset.Zero)
                         break
                     }
                 }
@@ -428,9 +442,20 @@ private fun FloatingPreview(preview: () -> FloatingOverlay.Preview?) {
         view.getLocationOnScreen(viewPosition)
         val x = -viewPosition[0]
         val y = -viewPosition[1]
+        frame.splitStrips.forEachIndexed { index, bounds ->
+            val strip = bounds.offsetBy(x, y)
+            val target = if (index == 0) FloatingDrop.SPLIT_START else FloatingDrop.SPLIT_END
+            val selected = frame.target == target
+            val alpha = if (selected) 0.44f + 0.4f * frame.targetProgress else 0.28f
+            val thickness = (if (selected) 5.dp else 3.dp).toPx()
+            val inset = 5.dp.toPx()
+            val left = if (index == 0) strip.left + inset else strip.right - inset - thickness
+            drawRoundRect(colors.primary.copy(alpha = alpha), Offset(left, strip.top.toFloat()),
+                Size(thickness, strip.height.toFloat()), CornerRadius(thickness / 2))
+        }
         frame.targetBounds?.offsetBy(x, y)?.let { target ->
             drawRoundRect(
-                colors.primary.copy(alpha = 0.19f),
+                colors.primary.copy(alpha = 0.05f + 0.14f * frame.targetProgress),
                 Offset(target.left.toFloat(), target.top.toFloat()),
                 Size(target.width.toFloat(), target.height.toFloat()),
                 CornerRadius(16.dp.toPx()),

@@ -61,6 +61,7 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
             reject("Open the selected task in fullscreen first")
         }
         val manager = displayManager ?: reject("The display service is unavailable")
+        val windowManager = runtime.session?.windowManager ?: reject("The window service is unavailable")
         val display = LiveFloatingDisplay.create(manager, surface, params)
         val death = IBinder.DeathRecipient {
             Thread({
@@ -72,7 +73,9 @@ internal class DockSplitScreen(private val runtime: DaemonRuntime, private val t
         liveFloats[owner] = active
         try {
             owner.linkToDeath(death, 0)
-            runtime.session?.windowManager?.dontOverrideDisplayInfo(display.id)
+            // Create DisplayContent at the bootstrap size before launching any task on the display.
+            windowManager.dontOverrideDisplayInfo(display.id)
+            display.configure(surface, params.width, params.height, params.densityDpi)
             val launch = launchOptions(FULLSCREEN).setLaunchDisplayId(display.id)
             if (targetId != null) {
                 val result = am.startActivityFromRecents(targetId, launch.toBundle())
