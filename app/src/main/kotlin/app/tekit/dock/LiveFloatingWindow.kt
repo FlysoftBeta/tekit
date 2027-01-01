@@ -194,7 +194,6 @@ internal class LiveFloatingWindow(
 
     fun move(placement: FloatingPlacement, taskBounds: FloatingBounds) {
         val current = mount ?: return
-        val panel = current.panel ?: return
         current.moving = false
         current.transitioning = false
         val padded = placement.viewport.outset(overlay.shadowPadding())
@@ -204,8 +203,7 @@ internal class LiveFloatingWindow(
             placement.visibleBottom < placement.viewport.bottom -> padded.copy(bottom = placement.visibleBottom)
             else -> padded
         }
-        placeViewport(current, placement, scene, shadow)
-        overlay.move(panel, scene, placement.window)
+        placeViewport(current, placement, scene, shadow, placement.window)
         val height = taskBounds.height - overlay.captionHeight()
         if (current.width != taskBounds.width || current.height != height) {
             current.width = taskBounds.width
@@ -216,45 +214,44 @@ internal class LiveFloatingWindow(
 
     fun previewMove(placement: FloatingPlacement, scene: FloatingBounds) {
         val current = mount ?: return
-        val panel = current.panel ?: return
         if (!current.moving) {
             endTouch(cancel = true)
             current.moving = true
         }
         val shadow = scene.contains(placement.viewport.outset(overlay.shadowPadding()))
         placeViewport(current, placement, scene, shadow)
-        overlay.move(panel, scene)
     }
 
     fun previewResize(placement: FloatingPlacement, space: FloatingBounds) {
         val current = mount ?: return
-        val panel = current.panel ?: return
         // Reserve room for the gesture while the TextureView scales within the same host window.
         val padded = placement.viewport.outset(if (current.integratedFrame) overlay.shadowPadding() else 0)
         val scene = FloatingBounds(maxOf(padded.left, space.left), maxOf(padded.top, space.top), space.right, space.bottom)
         placeViewport(current, placement, scene, current.integratedFrame && scene.contains(padded))
-        overlay.move(panel, scene)
     }
 
     fun previewTransition(bounds: FloatingBounds, scene: FloatingBounds) {
         val current = mount ?: return
-        val panel = current.panel ?: return
         if (!current.transitioning) {
             endTouch(cancel = true)
             current.transitioning = true
         }
         current.moving = false
         placeViewport(current, FloatingPlacement(bounds, bounds.bottom, 0), scene, shadow = false)
-        overlay.move(panel, scene)
     }
 
-    private fun placeViewport(current: Mount, placement: FloatingPlacement, scene: FloatingBounds, shadow: Boolean) {
+    private fun placeViewport(current: Mount, placement: FloatingPlacement, scene: FloatingBounds, shadow: Boolean,
+                              touchBounds: FloatingBounds = scene) {
+        val panel = current.panel ?: return
+        // Pie may present a buffered frame at the new surface position during resize.
+        val host = if (current.integratedFrame) scene.copy(left = 0, top = 0) else scene
         val pad = if (shadow) overlay.shadowPadding() else 0
         val bounds = placement.viewport
         current.bodyPan = placement.bodyPan
         current.shadowPadding = pad
-        current.viewportOffset = IntOffset(bounds.left - scene.left - pad, bounds.top - scene.top - pad)
+        current.viewportOffset = IntOffset(bounds.left - host.left - pad, bounds.top - host.top - pad)
         current.viewport = IntSize(bounds.width, bounds.height)
+        overlay.move(panel, host, touchBounds)
     }
 
     private fun prepareTexture(current: Mount, content: FrameLayout) {
