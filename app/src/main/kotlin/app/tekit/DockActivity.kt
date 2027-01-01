@@ -85,6 +85,7 @@ open class DockActivity : ComponentActivity() {
             finish()
             return
         }
+        if (keepPickerVisible()) return
         enableEdgeToEdge()
         inPane = supportsDockSplit && isInMultiWindowMode
         val app = application as TekitApplication
@@ -193,6 +194,11 @@ open class DockActivity : ComponentActivity() {
 
     private data class PendingLaunch(val packageName: String, val launch: () -> Unit)
 
+    override fun onStart() {
+        super.onStart()
+        if (secondPanePicker && !isFinishing) visiblePicker = this
+    }
+
     override fun onResume() {
         super.onResume()
         if (isFinishing || !AppIdentity.isMain(this)) return
@@ -212,6 +218,11 @@ open class DockActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        if (visiblePicker === this) visiblePicker = null
+        super.onStop()
+    }
+
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
         inPane = supportsDockSplit && isInMultiWindowMode
@@ -226,6 +237,7 @@ open class DockActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (isFinishing || !AppIdentity.isMain(this)) return
+        if (keepPickerVisible()) return
         val snapshot = (application as TekitApplication).runtime.snapshot
         if (snapshot.stateLoaded && snapshot.state.notHydrated) {
             leave()
@@ -236,6 +248,12 @@ open class DockActivity : ComponentActivity() {
         if (window.resetOnNewIntent() && snapshot.stateLoaded) {
             DockController.beginOpening()
         }
+    }
+
+    private fun keepPickerVisible(): Boolean {
+        if (secondPanePicker || !hasVisiblePicker()) return false
+        leave()
+        return true
     }
 
     /** The dock animates itself; the window leaves without the default activity transition. */
@@ -249,11 +267,16 @@ open class DockActivity : ComponentActivity() {
     companion object {
         private const val TAG = "tekit-dock"
         private var resumedDock: DockActivity? = null
+        private var visiblePicker: DockActivity? = null
 
         private val supportsDockSplit get() = Build.VERSION.SDK_INT == Build.VERSION_CODES.P
 
+        private fun hasVisiblePicker(): Boolean =
+            visiblePicker?.let { !it.isFinishing && it.isInMultiWindowMode } == true
+
         @MainThread
         internal fun closeFromActionKey(): Boolean {
+            if (hasVisiblePicker()) return true
             val dock = resumedDock ?: return false
             if (!dock.isFinishing) dock.actions.dismiss()
             return true

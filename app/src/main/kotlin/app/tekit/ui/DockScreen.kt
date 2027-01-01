@@ -238,9 +238,9 @@ internal fun DockScreen(
             val iconStep = (compactBlock + TILE_GAP) / 2
             val iconRows = ((compactHeight + TILE_GAP) / iconStep).toInt().coerceAtLeast(TileSize.MEDIUM.rows)
             val compactWidth = panelWidth - padding * 2
-            val layout = remember(board, contentWidth, maxRows, compact, compactWidth, iconRows, compactBlock, secondPanePicker) {
+            val layout = remember(board, contentWidth, maxRows, compact, compactWidth, iconRows, compactBlock) {
                 board?.let {
-                    if (compact) DockLayout.compact(it, compactWidth, iconRows, compactBlock, bottomUp = secondPanePicker)
+                    if (compact) DockLayout.compact(it, compactWidth, iconRows, compactBlock)
                     else DockLayout.of(it, contentWidth, maxRows)
                 }
             }
@@ -579,13 +579,13 @@ private class DockLayout(val previous: DockCard?, val grid: TileGrid, compactBlo
         }
 
         private fun of(board: DockBoard, rows: Int): DockLayout =
-            DockLayout(board.previous, TileLayout.arrange(board.others, rows, hasPrevious = board.previous != null))
+            DockLayout(board.previous, TileLayout.arrange(board.others, rows, hasPrevious = board.previous != null).fromBottom())
 
-        fun compact(board: DockBoard, width: Dp, maxIconRows: Int, block: Dp, bottomUp: Boolean): DockLayout {
+        fun compact(board: DockBoard, width: Dp, maxIconRows: Int, block: Dp): DockLayout {
             val iconStep = (block + TILE_GAP) / 2
             val iconColumns = ((width + TILE_GAP) / iconStep).toInt()
             val grid = TileLayout.fitCompact(board, iconColumns, maxIconRows)
-            return DockLayout(null, if (bottomUp) grid.fromBottom() else grid, block)
+            return DockLayout(null, grid.fromBottom(), block)
         }
     }
 }

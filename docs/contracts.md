@@ -161,8 +161,8 @@ match the daemon binder currently in `DaemonRegistry`. The call returns an empty
 handing the request to `ProductRuntime`, which runs the operation asynchronously against the
 requesting peer.
 With the same caller and binder checks, `call("actionKeyCloseDock", null, extras)`
-returns a boolean `dockClosed`: `true` when the App handles closing its resumed Dock,
-`false` when the daemon can open the Dock. The App handles the close decision on its main
+returns a boolean `dockClosed`: `true` when the App closes its resumed Dock or keeps a visible
+split picker open, `false` when the daemon can open the Dock. The App handles the decision on its main
 thread. Other provider methods and operations throw `UnsupportedOperationException`.
 
 ## AIDL
