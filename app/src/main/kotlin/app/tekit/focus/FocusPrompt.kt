@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.tekit.R
+import app.tekit.ui.DOCK_ACTION_ICON_DP
+import app.tekit.ui.DockActionFace
+import app.tekit.ui.DockActionTargetSize
 import app.tekit.ui.TekitIcons
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -125,20 +128,18 @@ internal fun FocusDockControl(record: FocusRecord, store: FocusStore) {
     val label = lease?.session?.intent?.label() ?: stringResource(R.string.focus_start_session)
     IconButton(
         onClick = { showDialog = true },
-        modifier = Modifier.semantics {
+        modifier = Modifier.size(DockActionTargetSize).semantics {
             contentDescription = label
             if (lease != null) stateDescription = remaining
         },
     ) {
         val scheme = MaterialTheme.colorScheme
-        Box(
-            Modifier.size(42.dp)
-                .background(if (lease == null) scheme.secondaryContainer else scheme.surfaceContainerHigh, CircleShape)
-                .clearAndSetSemantics {},
-            contentAlignment = Alignment.Center,
+        DockActionFace(
+            color = if (lease == null) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+            modifier = Modifier.clearAndSetSemantics {},
         ) {
             if (lease == null) {
-                Icon(TekitIcons.Timer, null, Modifier.size(20.dp), tint = scheme.onSecondaryContainer)
+                Icon(TekitIcons.Timer, null, Modifier.size(DOCK_ACTION_ICON_DP.dp), tint = scheme.onSecondaryContainer)
             } else {
                 val progress = (left.toFloat() / (lease.session.plannedMinutes * MINUTE_MS)).coerceIn(0f, 1f)
                 CircularProgressIndicator(

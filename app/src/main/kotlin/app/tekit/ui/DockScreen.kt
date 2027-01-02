@@ -228,9 +228,9 @@ internal fun DockScreen(
                 floating -> 88.dp
                 else -> 76.dp
             }
-            val sideWidth = baseSideWidth + if (board?.covered != null) COMPACT_TOOLBAR_HEIGHT else 0.dp
+            val sideWidth = baseSideWidth + if (board?.covered != null) DockActionTargetSize else 0.dp
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
-            val compactChrome = chrome + COMPACT_TOOLBAR_HEIGHT + TILE_GAP
+            val compactChrome = chrome + DockActionTargetSize + TILE_GAP
             val usableHeight = (maxHeight - inset).coerceAtLeast(0.dp)
             val threeMediumRows = compactChrome - inset +
                 COMPACT_BLOCK * COMPACT_CAP_ROWS + TILE_GAP * (COMPACT_CAP_ROWS - 1)
@@ -439,7 +439,6 @@ private fun CompactRecentPanel(
     canCloseAll: Boolean,
     alignBottom: Boolean,
 ) {
-    val board = (state.tasks as? DockTasks.Ready)?.board
     val now = remember(state.tasks) { System.currentTimeMillis() }
     Column(
         Modifier.fillMaxSize().padding(bottom = PANEL_BOTTOM),
@@ -457,25 +456,22 @@ private fun CompactRecentPanel(
             }
         }
         Row(
-            Modifier.fillMaxWidth().heightIn(min = COMPACT_TOOLBAR_HEIGHT),
+            Modifier.fillMaxWidth().heightIn(min = DockActionTargetSize),
             horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
-            FilledTonalButton(
-                onClick = onAllApps,
-                modifier = Modifier.heightIn(min = COMPACT_TOOLBAR_HEIGHT),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
-                Icon(TekitIcons.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.dock_all_apps), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.weight(1f)) {
+                FilledTonalButton(
+                    onClick = onAllApps,
+                    modifier = Modifier.heightIn(min = DockActionTargetSize),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(TekitIcons.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.dock_all_apps), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            Spacer(Modifier.weight(1f))
-            focusControl?.invoke()
-            if (canCloseAll) {
-                CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
-            }
+            DockTaskControls(state, now, actions, splitDrag, focusControl, canCloseAll)
         }
     }
 }
@@ -491,7 +487,6 @@ private fun RecentPanel(
     splitDrag: DockSplitDrag?,
     canCloseAll: Boolean,
 ) {
-    val board = (state.tasks as? DockTasks.Ready)?.board
     val now = remember(state.tasks) { System.currentTimeMillis() }
     Row(
         Modifier
@@ -518,13 +513,28 @@ private fun RecentPanel(
                 onClick = onAllApps,
             )
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
-                Spacer(Modifier.weight(1f))
-                focusControl?.invoke()
-                if (canCloseAll) CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
-            }
+            DockTaskControls(
+                state, now, actions, splitDrag, focusControl, canCloseAll, Modifier.align(Alignment.End),
+            )
         }
+    }
+}
+
+@Composable
+private fun DockTaskControls(
+    state: DockUiState,
+    now: Long,
+    actions: DockActions,
+    splitDrag: DockSplitDrag?,
+    focusControl: (@Composable () -> Unit)?,
+    canCloseAll: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val board = (state.tasks as? DockTasks.Ready)?.board
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
+        focusControl?.invoke()
+        if (canCloseAll) CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
     }
 }
 
@@ -545,11 +555,28 @@ private fun RecentTasksContent(tasks: DockTasks, content: @Composable () -> Unit
 
 @Composable
 private fun CloseAllButton(cards: List<DockCard>, onClick: () -> Unit) {
+    val enabled = cards.any { it.state is DockCardState.Task }
+    val scheme = MaterialTheme.colorScheme
     IconButton(
         onClick = onClick,
-        enabled = cards.any { it.state is DockCardState.Task },
+        enabled = enabled,
+        modifier = Modifier.size(DockActionTargetSize),
     ) {
-        Icon(TekitIcons.CloseAllTasks, contentDescription = stringResource(R.string.dock_close_all), modifier = Modifier.size(20.dp))
+        DockActionFace(if (enabled) scheme.secondaryContainer else scheme.surfaceContainerHigh) {
+            Icon(
+                TekitIcons.CloseAllTasks,
+                contentDescription = stringResource(R.string.dock_close_all),
+                modifier = Modifier.size(DOCK_ACTION_ICON_DP.dp),
+                tint = if (enabled) scheme.onSecondaryContainer else LocalContentColor.current,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DockActionFace(color: Color, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(Modifier.size(38.dp).background(color, CircleShape).then(modifier), contentAlignment = Alignment.Center) {
+        content()
     }
 }
 
@@ -570,7 +597,7 @@ private fun CurrentTaskButton(
             now = now,
             actions = actions,
             splitDrag = splitDrag,
-            modifier = Modifier.size(COMPACT_TOOLBAR_HEIGHT),
+            modifier = Modifier.size(DockActionTargetSize),
             menuOnClick = true,
         )
     }
@@ -774,11 +801,8 @@ private fun TaskTile(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (menuOnClick) {
-                        Box(
-                            Modifier.size(34.dp).background(container, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppIcon(icon?.image, card.title, size = 22)
+                        DockActionFace(container) {
+                            AppIcon(icon?.image, card.title, size = DOCK_ACTION_ICON_DP)
                         }
                     } else {
                         AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
@@ -1072,7 +1096,8 @@ private val MESSAGE_PANEL_WIDTH = 480.dp
 private val FLOATING_MIN_WIDTH = 600.dp
 private val MAX_COMPACT_PANEL_WIDTH = 704.dp
 private val COMPACT_BLOCK = 96.dp
-private val COMPACT_TOOLBAR_HEIGHT = 48.dp
+internal val DockActionTargetSize = 48.dp
+internal const val DOCK_ACTION_ICON_DP = 24
 private val MAX_PANEL_WIDTH = 1280.dp
 private const val EXIT_MS = 200
 private const val PREPARE_MS = 250L
