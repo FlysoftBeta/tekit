@@ -48,9 +48,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -90,9 +94,7 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val date = today.minusDays(daysAgo.toLong())
-    val dayStart = date.focusStart(zone)
-    val dayEnd = date.plusDays(1).focusStart(zone)
-    val from = if (week) today.minusDays(6).focusStart(zone) else dayStart
+    val from = (if (week) today.minusDays(6) else today).focusStart(zone)
     val usage = remember(record.usage, from, now) {
         record.usage.filter { overlap(it.start, it.end, from, now) > 0 }
     }
@@ -146,20 +148,22 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
                         if (maxWidth >= 640.dp) {
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 FocusCard(Modifier.weight(1.2f), emphasis = true) {
-                                    UsageChart(usage, from, now, today, zone, week, focusTime)
+                                    UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
                                 }
                                 FocusCard(Modifier.weight(1f)) { AppUsage(usage, from, now, sites) }
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                FocusCard(emphasis = true) { UsageChart(usage, from, now, today, zone, week, focusTime) }
+                                FocusCard(emphasis = true) {
+                                    UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
+                                }
                                 FocusCard { AppUsage(usage, from, now, sites) }
                             }
                         }
                     }
-                    FocusCard {
-                        DashboardHeading(TekitIcons.History, if (week) R.string.focus_timeline else R.string.focus_today_timeline)
-                        if (week) {
+                    if (week) {
+                        FocusCard {
+                            DashboardHeading(TekitIcons.History, R.string.focus_timeline)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 (6 downTo 0).forEach { offset ->
                                     FilterChip(selected = daysAgo == offset, onClick = { daysAgo = offset }, label = {
@@ -167,8 +171,8 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
                                     })
                                 }
                             }
+                            FocusTimeline(record, date.focusStart(zone), date.plusDays(1).focusStart(zone), now, zone)
                         }
-                        FocusTimeline(record, dayStart, dayEnd, now, zone)
                     }
                 }
                 if (record.usage.isNotEmpty() || record.sessions.isNotEmpty()) {
@@ -215,14 +219,24 @@ private fun FocusCard(modifier: Modifier = Modifier, emphasis: Boolean = false, 
 @Composable
 private fun UsageChart(
     usage: List<AppUse>,
-    from: Long,
+    sessions: List<FocusSession>,
     until: Long,
     today: LocalDate,
     zone: ZoneId,
     week: Boolean,
     focusTime: Long,
 ) {
-    val total = remember(usage, from, until) { usage.sumOf { overlap(it.start, it.end, from, until) } }
+    val boundaries = remember(today, zone, week) {
+        if (week) {
+            (6 downTo -1).map { today.minusDays(it.toLong()).focusStart(zone) }
+        } else {
+            val end = today.plusDays(1).atStartOfDay(zone)
+            generateSequence(today.atStartOfDay(zone)) { it.plusHours(1).takeIf { hour -> hour < end } }
+                .map { it.toInstant().toEpochMilli() }.toList() + end.toInstant().toEpochMilli()
+        }
+    }
+    val buckets = remember(boundaries, usage, sessions, until) { focusUsageBuckets(boundaries, until, usage, sessions) }
+    val total = buckets.sumOf { it.total }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         DashboardMetric(R.string.focus_usage, total)
         DashboardMetric(R.string.focus_session_time, focusTime)
@@ -231,35 +245,39 @@ private fun UsageChart(
         QuietText(stringResource(R.string.focus_empty_usage))
         return
     }
-    val boundaries = if (week) {
-        (6 downTo -1).map { today.minusDays(it.toLong()).focusStart(zone) }
-    } else {
-        val start = today.atStartOfDay(zone)
-        val hours = java.time.Duration.between(start, today.plusDays(1).atStartOfDay(zone)).toHours().toInt()
-        (0..hours).map { start.plusHours(it.toLong()).toInstant().toEpochMilli() }
-    }
-    val totals = remember(boundaries, usage, until) {
-        boundaries.zipWithNext().map { (start, end) ->
-            usage.sumOf { overlap(it.start, it.end, start, minOf(end, until)) }
-        }
-    }
-    val scale = maxOf(totals.maxOrNull() ?: 0, MINUTE_MS * if (week) 60 else 15).toFloat()
+    val scale = maxOf(buckets.maxOf { it.total }, MINUTE_MS * if (week) 60 else 15).toFloat()
     val grid = MaterialTheme.colorScheme.outlineVariant
-    val bar = MaterialTheme.colorScheme.primary
+    val outsideColor = MaterialTheme.colorScheme.outline
+    val intents = FocusIntent.entries.filter { intent -> buckets.any { intent in it.byIntent } }
     Canvas(Modifier.fillMaxWidth().height(112.dp)) {
         for (line in 0..3) {
             val y = size.height * line / 3
             drawLine(grid, Offset(0f, y), Offset(size.width, y))
         }
-        val step = size.width / totals.size.coerceAtLeast(1)
-        totals.forEachIndexed { index, elapsed ->
-            val height = (size.height * elapsed / scale).coerceAtLeast(if (elapsed > 0) 2.dp.toPx() else 0f)
-            if (height > 0f) drawRoundRect(
-                bar,
-                Offset(index * step + step * 0.12f, size.height - height),
-                Size(step * 0.76f, height),
-                CornerRadius(2.dp.toPx()),
-            )
+        val step = size.width / buckets.size
+        val path = Path()
+        buckets.forEachIndexed { index, bucket ->
+            val elapsed = bucket.total
+            if (elapsed <= 0) return@forEachIndexed
+            val height = (size.height * elapsed / scale).coerceAtLeast(2.dp.toPx())
+            val left = (index + 0.12f) * step
+            val width = step * 0.76f
+            path.reset()
+            val bounds = Rect(left, size.height - height, left + width, size.height)
+            path.addRoundRect(RoundRect(bounds, CornerRadius(2.dp.toPx())))
+            clipPath(path) {
+                var bottom = size.height
+                for (intent in intents) {
+                    val duration = bucket.byIntent[intent] ?: continue
+                    val segment = height * duration / elapsed
+                    bottom -= segment
+                    drawRect(intent.color, Offset(left, bottom), Size(width, segment))
+                }
+                if (bucket.outsideFocus > 0) {
+                    val top = size.height - height
+                    drawRect(outsideColor, Offset(left, top), Size(width, bottom - top))
+                }
+            }
         }
     }
     val labels = if (week) {
@@ -267,6 +285,20 @@ private fun UsageChart(
         listOf(today.minusDays(6), today.minusDays(3), today).map { it.format(format) }
     } else listOf("00:00", "12:00", "24:00")
     TimeAxisLabels(labels)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        intents.forEach { intent ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusDot(intent.color)
+                QuietText(intent.label())
+            }
+        }
+        if (buckets.any { it.outsideFocus > 0 }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusDot(outsideColor)
+                QuietText(stringResource(R.string.focus_outside_session))
+            }
+        }
+    }
 }
 
 @Composable

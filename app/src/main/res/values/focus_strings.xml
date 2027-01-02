@@ -33,7 +33,7 @@
     <string name="focus_apps_sites_usage">应用与网站使用</string>
     <string name="focus_chromium">Chromium</string>
     <string name="focus_empty_usage">暂无前台使用记录。</string>
-    <string name="focus_today_timeline">今日时段</string>
+    <string name="focus_outside_session">非专注使用</string>
     <string name="focus_timeline">每日时段</string>
     <string name="focus_timeline_range">%1$s–%2$s</string>
     <string name="focus_timeline_elapsed">已用时段 %1$s · 计划 %2$s</string>

@@ -1110,9 +1110,9 @@ swipe closes a task.
 The Main App stores the Digital Wellbeing opt-in, selected packages, focus sessions, and
 observed foreground use in credential-encrypted local storage. My Apps selects packages for
 prompts. Digital Wellbeing is a console navigation destination. The dashboard displays
-foreground use by app and by time of day, and the focus timeline
-shows the start, elapsed time, and intent of each session. The prompt summarizes today's
-session time by intent.
+foreground use by app and as time bars stacked by focus intent and use outside a session.
+The seven-day view also shows the start, elapsed time, and intent of each session for the
+selected day. The prompt summarizes today's session time by intent.
 
 One elapsed-time lease covers all selected apps. The Dock can start or end the lease. A checked
 app opened from the Dock asks for intent when the lease is inactive. Outside the Dock, a
