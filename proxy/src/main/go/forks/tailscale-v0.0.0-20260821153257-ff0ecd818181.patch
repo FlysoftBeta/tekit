@@ -1,9 +1,12 @@
 --- a/tsnet/tsnet.go
 +++ b/tsnet/tsnet.go
-@@ -307,6 +307,13 @@
+@@ -307,6 +307,16 @@
  	// infrastructure such as control, DERP, and logtail.
  	SystemDialer netx.DialFunc
  
++	// ControlDialer optionally overrides TCP dialing for the coordination client.
++	ControlDialer netx.DialFunc
++
 +	// DERPDialer optionally dials DERP TCP connections and HTTPS probes.
 +	// When set, DERP is the fallback for peer traffic.
 +	DERPDialer netx.DialFunc
@@ -14,7 +17,15 @@
  	// SystemPacketListener optionally specifies how tsnet opens UDP sockets
  	// for non-Tailscale infrastructure such as STUN and peer paths.
  	SystemPacketListener netx.ListenPacketFunc
-@@ -906,6 +913,7 @@
+@@ -897,6 +907,7 @@
+ 
+ 	s.dialer = &tsdial.Dialer{Logf: tsLogf} // mutated below (before used)
+ 	s.dialer.SystemDialer = s.SystemDialer
++	s.dialer.ControlDialer = s.ControlDialer
+ 	s.dialer.SystemPacketListener = s.SystemPacketListener
+ 	s.dialer.LookupHook = s.LookupHook
+ 	s.dialer.SetBus(sys.Bus.Get())
+@@ -906,6 +917,7 @@
  		ListenPort:    s.Port,
  		NetMon:        s.netMon,
  		Dialer:        s.dialer,
@@ -22,7 +33,7 @@
  		LookupHook:    s.LookupHook,
  		SetSubsystem:  sys.Set,
  		ControlKnobs:  sys.ControlKnobs(),
-@@ -1022,7 +1030,9 @@
+@@ -1022,7 +1034,9 @@
  	} else if authKey != "" {
  		s.logf("Authkey is set; but state is %v. Ignoring authkey. Re-run with TSNET_FORCE_LOGIN=1 to force use of authkey.", st)
  	}
@@ -209,7 +220,36 @@
  
 --- a/control/controlclient/direct.go
 +++ b/control/controlclient/direct.go
-@@ -550,7 +550,7 @@
+@@ -335,7 +335,7 @@
+ 	dnsCache := &dnscache.Resolver{
+ 		Forward:          dnscache.Get().Forward, // use default cache's forwarder
+ 		UseLastGood:      true,
+-		LookupIPFallback: dnsfallback.MakeLookupFunc(opts.Logf, opts.Dialer.SystemDial),
++		LookupIPFallback: dnsfallback.MakeLookupFunc(opts.Logf, opts.Dialer.ControlDial),
+ 		Logf:             opts.Logf,
+ 		LookupHook:       opts.LookupHook,
+ 	}
+@@ -351,7 +351,9 @@
+ 	var interceptedDial *atomic.Bool
+ 	if httpc == nil {
+ 		tr := netutil.NewDefaultTransport()
+-		if buildfeatures.HasUseProxy {
++		if opts.Dialer.ControlDialer != nil {
++			tr.Proxy = nil
++		} else if buildfeatures.HasUseProxy {
+ 			tr.Proxy = feature.HookProxyFromEnvironment.GetOrNil()
+ 			if f, ok := feature.HookProxySetTransportGetProxyConnectHeader.GetOk(); ok {
+ 				f(tr)
+@@ -365,7 +367,7 @@
+ 		}
+ 		tr.TLSClientConfig = tlsdial.ConfigWithLogf(opts.HealthTracker, tr.TLSClientConfig, opts.Logf)
+ 		var dialFunc netx.DialFunc
+-		dialFunc, interceptedDial = makeScreenTimeDetectingDialFunc(opts.Dialer.SystemDial)
++		dialFunc, interceptedDial = makeScreenTimeDetectingDialFunc(opts.Dialer.ControlDial)
+ 		tr.DialContext = dnscache.Dialer(dialFunc, dnsCache)
+ 		tr.DialTLSContext = dnscache.TLSDialer(dialFunc, dnsCache, tr.TLSClientConfig)
+ 		tr.ForceAttemptHTTP2 = true
+@@ -550,7 +552,7 @@
  	c.logf("[v1] direct.TryLogout()")
  
  	mustRegen, newURL, _, err := c.doLogin(ctx, loginOpt{Logout: true})
@@ -218,7 +258,7 @@
  
  	c.mu.Lock()
  	c.persist = new(persist.Persist).View()
-@@ -593,7 +593,7 @@
+@@ -593,7 +595,7 @@
  	c.logf("[v1] direct.SetExpirySooner()")
  
  	newURL, err := c.doLoginOrRegen(ctx, loginOpt{Expiry: &expiry})
@@ -227,7 +267,7 @@
  
  	return err
  }
-@@ -875,7 +875,9 @@
+@@ -875,7 +877,9 @@
  		return regen, opt.URL, nil, fmt.Errorf("register request: %v", err)
  	}
  	if DevKnob.DumpRegister() {
@@ -238,7 +278,7 @@
  		c.logf("RegisterResponse: %s", j)
  	}
  
-@@ -910,12 +912,6 @@
+@@ -910,12 +914,6 @@
  	//	- new node key required
  	//	- machine key no longer supported
  	//	- user is disabled
@@ -251,7 +291,7 @@
  
  	c.mu.Lock()
  	if resp.AuthURL == "" {
-@@ -1337,10 +1333,10 @@
+@@ -1337,10 +1335,10 @@
  		if u := resp.PopBrowserURL; u != "" && u != sess.lastPopBrowserURL {
  			sess.lastPopBrowserURL = u
  			if c.popBrowser != nil {
@@ -275,3 +315,127 @@
  		b.setAuthURLLocked(st.URL)
  	}
  	b.stateMachineLocked()
+--- a/net/tsdial/tsdial.go
++++ b/net/tsdial/tsdial.go
+@@ -83,6 +83,9 @@
+ 	// SystemDialer optionally specifies how non-Tailscale connections are dialed.
+ 	SystemDialer netx.DialFunc
+ 
++	// ControlDialer optionally overrides the network transport for control.
++	ControlDialer netx.DialFunc
++
+ 	// SystemPacketListener optionally specifies how non-Tailscale packet sockets
+ 	// are opened.
+ 	SystemPacketListener netx.ListenPacketFunc
+@@ -529,12 +532,23 @@
+ }
+ 
+ // SystemDial connects to the provided network address without going over
+-// Tailscale. It prefers going over the default interface and closes existing
+-// connections if the default interface changes. It is used to connect to
+-// Control and (in the future, as of 2022-04-27) DERPs..
++// Tailscale. It closes existing connections if the default interface changes.
+ func (d *Dialer) SystemDial(ctx context.Context, network, addr string) (net.Conn, error) {
+-	d.mu.Lock()
+-	if d.netMon == nil && d.sysDialForTest == nil && d.SystemDialer == nil {
++	return d.systemDial(ctx, network, addr, d.SystemDialer)
++}
++
++// ControlDial connects to the coordination server with the configured dialer.
++// If no control dialer is configured, it uses the system dialer.
++func (d *Dialer) ControlDial(ctx context.Context, network, addr string) (net.Conn, error) {
++	if d.ControlDialer == nil {
++		return d.SystemDial(ctx, network, addr)
++	}
++	return d.systemDial(ctx, network, addr, d.ControlDialer)
++}
++
++func (d *Dialer) systemDial(ctx context.Context, network, addr string, dial netx.DialFunc) (net.Conn, error) {
++	d.mu.Lock()
++	if d.netMon == nil && d.sysDialForTest == nil && dial == nil {
+ 		d.mu.Unlock()
+ 		if testenv.InTest() {
+ 			panic("SystemDial requires a netmon.Monitor; call SetNetMon first")
+@@ -551,8 +565,8 @@
+ 	var err error
+ 	if d.sysDialForTest != nil {
+ 		c, err = d.sysDialForTest(ctx, network, addr)
+-	} else if d.SystemDialer != nil {
+-		c, err = d.SystemDialer(ctx, network, addr)
++	} else if dial != nil {
++		c, err = dial(ctx, network, addr)
+ 	} else {
+ 		d.netnsDialerOnce.Do(func() {
+ 			d.netnsDialer = netns.NewDialer(d.logf, d.netMon)
+--- a/control/ts2021/client.go
++++ b/control/ts2021/client.go
+@@ -65,7 +65,7 @@
+ 	// It is of the form https://<host>:<port> (no trailing slash).
+ 	ServerPubKey key.MachinePublic
+ 
+-	// Dialer's SystemDial function is used to connect to the server.
++	// Dialer's ControlDial function is used to connect to the server.
+ 	Dialer *tsdial.Dialer
+ 
+ 	// Optional fields follow
+@@ -244,20 +244,21 @@
+ 	defer cancel()
+ 
+ 	chd := &controlhttp.Dialer{
+-		Hostname:        nc.host,
+-		HTTPPort:        nc.httpPort,
+-		HTTPSPort:       cmp.Or(nc.httpsPort, controlhttp.NoPort),
+-		MachineKey:      nc.opts.PrivKey,
+-		ControlKey:      nc.opts.ServerPubKey,
+-		ProtocolVersion: cmp.Or(nc.opts.ProtocolVersion, uint16(tailcfg.CurrentCapabilityVersion)),
+-		Dialer:          nc.opts.Dialer.SystemDial,
+-		DNSCache:        nc.opts.DNSCache,
+-		DialPlan:        dialPlan,
+-		Logf:            nc.logf,
+-		NetMon:          nc.opts.NetMon,
+-		HealthTracker:   nc.opts.HealthTracker,
+-		ExtraRootCAs:    nc.opts.ExtraRootCAs,
+-		Clock:           tstime.StdClock{},
++		Hostname:                    nc.host,
++		HTTPPort:                    nc.httpPort,
++		HTTPSPort:                   cmp.Or(nc.httpsPort, controlhttp.NoPort),
++		MachineKey:                  nc.opts.PrivKey,
++		ControlKey:                  nc.opts.ServerPubKey,
++		ProtocolVersion:             cmp.Or(nc.opts.ProtocolVersion, uint16(tailcfg.CurrentCapabilityVersion)),
++		Dialer:                      nc.opts.Dialer.ControlDial,
++		DisableProxyFromEnvironment: nc.opts.Dialer.ControlDialer != nil,
++		DNSCache:                    nc.opts.DNSCache,
++		DialPlan:                    dialPlan,
++		Logf:                        nc.logf,
++		NetMon:                      nc.opts.NetMon,
++		HealthTracker:               nc.opts.HealthTracker,
++		ExtraRootCAs:                nc.opts.ExtraRootCAs,
++		Clock:                       tstime.StdClock{},
+ 	}
+ 	clientConn, err := chd.Dial(ctx)
+ 	if err != nil {
+--- a/control/controlhttp/constants.go
++++ b/control/controlhttp/constants.go
+@@ -70,6 +70,9 @@
+ 	// If not specified, this defaults to net.Dialer.DialContext.
+ 	Dialer netx.DialFunc
+ 
++	// DisableProxyFromEnvironment uses the configured dialer for the control connection.
++	DisableProxyFromEnvironment bool
++
+ 	// DNSCache is the caching Resolver used by this Dialer.
+ 	//
+ 	// If not specified, a new Resolver is created per attempt.
+--- a/control/controlhttp/client.go
++++ b/control/controlhttp/client.go
+@@ -472,7 +472,9 @@
+ 		tr.Proxy = nil
+ 		tr.DialContext = dialer
+ 	} else {
+-		if buildfeatures.HasUseProxy {
++		if a.DisableProxyFromEnvironment {
++			tr.Proxy = nil
++		} else if buildfeatures.HasUseProxy {
+ 			tr.Proxy = a.getProxyFunc()
+ 			if set, ok := feature.HookProxySetTransportGetProxyConnectHeader.GetOk(); ok {
+ 				set(tr)

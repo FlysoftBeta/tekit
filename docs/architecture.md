@@ -898,8 +898,10 @@ group. Tailscale opens local UDP sockets for STUN and peer discovery, and uses D
 fallback. TCP connections and HTTPS latency probes to DERP use the selected chain. Tailscale can
 use DERP while discovering a direct path and switches peer traffic to direct UDP when that path
 becomes usable. The chain must be able to reach DERP independently of that Tailscale outbound.
-The control plane uses the outbound's `dialer-proxy` setting. When `derp-dialer-proxy` is absent,
-`dialer-proxy` also applies to DERP and UDP sockets.
+`coord-dialer-proxy` selects a mihomo proxy or proxy group for coordination server HTTPS and Noise
+connections. `control-url` selects the coordination server address. `dialer-proxy` supplies the
+system dialer and is the default for coordination and DERP when their dedicated fields are absent.
+Configuring either dedicated dialer opens local UDP sockets for STUN and peer discovery.
 
 Mihomo reports interactive login URLs through JNI. `VpnController` keeps pending requests for
 running outbound instances in memory. Settings displays the proxy name and URL with actions to
