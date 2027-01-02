@@ -38,9 +38,10 @@
 }
 -keep,includedescriptorclasses class app.tekit.**$$serializer { *; }
 
-# The mihomo native library resolves this method by name and signature (proxy/src/main/go/owner.go).
+# The mihomo native library resolves these methods by name and signature (proxy/src/main/go/owner.go).
 -keepclassmembers class app.tekit.mihomo.MihomoCore {
     static java.lang.String resolvePackage(int, java.lang.String, int, java.lang.String, int);
+    static void onTailscaleLoginChanged(long, java.lang.String, java.lang.String);
 }
 
 # The daemon compiles against the :hidden-api compile-only stubs; the real classes exist only in

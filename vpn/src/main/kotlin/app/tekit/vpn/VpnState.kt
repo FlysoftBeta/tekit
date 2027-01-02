@@ -15,3 +15,6 @@ sealed interface KernelReloadState {
     data object Succeeded : KernelReloadState
     data class Failed(val message: String) : KernelReloadState
 }
+
+/** An interactive login requested by one running Tailscale outbound. */
+class TailscaleLogin internal constructor(val id: Long, val name: String, val url: String)

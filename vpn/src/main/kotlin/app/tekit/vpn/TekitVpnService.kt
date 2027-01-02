@@ -14,6 +14,7 @@ import android.util.Log
 import app.tekit.mihomo.CoreOverrides
 import app.tekit.mihomo.MihomoCore
 import app.tekit.mihomo.MihomoException
+import app.tekit.mihomo.TailscaleLoginListener
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import app.tekit.rewriter.CertEntry
@@ -39,6 +40,7 @@ class TekitVpnService : VpnService() {
     private var rewriter: RewriterServer? = null
     private var coreOverrides: CoreOverrides? = null
     private var connectionOwners: ConnectionOwners? = null
+    private var loginListenerRegistered = false
     private var latestStartId = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -138,6 +140,8 @@ class TekitVpnService : VpnService() {
             val profile = store.read()
             val secret = randomSecret()
             applyFindProcess(config.findProcess)
+            MihomoCore.tailscaleLoginListener = TailscaleLoginListener(VpnController::tailscaleLoginChanged)
+            loginListenerRegistered = true
             establishTun().use { tun ->
                 val overrides = CoreOverrides(
                     tunFd = tun.detachFd(),
@@ -279,6 +283,10 @@ class TekitVpnService : VpnService() {
 
     private fun tearDown(failure: VpnState.Failed? = null) {
         LocalAdminController.onCheckServed()
+        if (loginListenerRegistered) {
+            MihomoCore.tailscaleLoginListener = null
+            loginListenerRegistered = false
+        }
         if (coreOverrides != null) {
             coreOverrides = null
             try {

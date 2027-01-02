@@ -37,14 +37,27 @@ fun interface ConnectionOwnerResolver {
     fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String?
 }
 
+fun interface TailscaleLoginListener {
+    /** Called on a kernel thread. A null URL clears the request for this outbound instance. */
+    fun onLoginChanged(id: Long, name: String, url: String?)
+}
+
 /** In-process mihomo (Clash Meta) kernel, built from Go into libmihomo.so. One instance per process. */
 object MihomoCore {
     @Volatile
     var ownerResolver: ConnectionOwnerResolver? = null
 
+    @Volatile
+    var tailscaleLoginListener: TailscaleLoginListener? = null
+
     init {
         System.loadLibrary("mihomo")
-        check(nativeInit()) { "mihomo could not register the connection owner callback" }
+        check(nativeInit()) { "mihomo could not register its native callbacks" }
+    }
+
+    @JvmStatic
+    private fun onTailscaleLoginChanged(id: Long, name: String, url: String?) {
+        tailscaleLoginListener?.onLoginChanged(id, name, url)
     }
 
     private const val TAG = "tekit-mihomo"

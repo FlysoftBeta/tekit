@@ -31,7 +31,7 @@ release package.
 ## Build and package
 
 Prerequisites: `JAVA_HOME` at `C:\Program Files\Android\Android Studio\jbr`, Android SDK platform
-37.2 and build-tools 37.0.0, NDK 30.0.16248370, Go (`C:\Program Files\Go`), Node.js 20 or newer, and
+37.2 and build-tools 37.0.0, NDK 30.0.16248370, Go (`C:\Program Files\Go`), Git on `PATH`, Node.js 20 or newer, and
 `local.properties` with `sdk.dir`.
 
 From the project root:

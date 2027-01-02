@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import app.tekit.protocol.Endpoints
+import app.tekit.ui.TailscaleLoginPrompt
 import app.tekit.ui.TekitApp
 import app.tekit.ui.TekitTheme
 
@@ -33,6 +34,7 @@ class SettingsActivity : ComponentActivity() {
         setProductContent(runtime) {
             TekitTheme {
                 TekitApp(runtime)
+                TailscaleLoginPrompt()
             }
         }
     }

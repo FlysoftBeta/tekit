@@ -7,6 +7,7 @@ import app.tekit.dock.DockController
 import app.tekit.focus.FocusStore
 import app.tekit.focus.FocusSiteStore
 import app.tekit.state.AppStateStore
+import app.tekit.ui.TailscaleLoginNotifications
 import java.io.File
 
 /**
@@ -48,6 +49,7 @@ class TekitApplication : Application() {
             logBufferFile = File(DaemonCommand.SCRIPT_DIR, "logbuffer"),
         )
         runtime.start()
+        TailscaleLoginNotifications.start(this)
         // Boot, the bridge provider, the accessibility service and Activities can create this
         // process. The coordinator waits for the unlock itself.
         StartupCoordinator.start(this, runtime)

@@ -8,35 +8,49 @@ package main
 static JavaVM *tekit_vm;
 static jclass tekit_core_class;
 static jmethodID tekit_resolve_package_method;
+static jmethodID tekit_tailscale_login_method;
 
-static inline int tekit_owner_init(JNIEnv *env, jobject receiver) {
+static inline int tekit_core_init(JNIEnv *env, jobject receiver) {
 	if ((*env)->GetJavaVM(env, &tekit_vm) != JNI_OK) {
 		return 0;
 	}
 	jclass local = (*env)->GetObjectClass(env, receiver);
 	tekit_core_class = (*env)->NewGlobalRef(env, local);
 	(*env)->DeleteLocalRef(env, local);
+	if (tekit_core_class == NULL) {
+		return 0;
+	}
 	tekit_resolve_package_method = (*env)->GetStaticMethodID(env, tekit_core_class, "resolvePackage",
 		"(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
-	return tekit_resolve_package_method != NULL;
+	if (tekit_resolve_package_method == NULL) {
+		return 0;
+	}
+	tekit_tailscale_login_method = (*env)->GetStaticMethodID(env, tekit_core_class, "onTailscaleLoginChanged",
+		"(JLjava/lang/String;Ljava/lang/String;)V");
+	return tekit_tailscale_login_method != NULL;
 }
 
-// Returns a malloc'ed name, or NULL when the owner is unknown. Kernel goroutines run on threads the
-// JVM has not seen, so the call attaches the thread for its duration.
-static inline char *tekit_resolve_package(int protocol, const char *source, int sourcePort,
-		const char *target, int targetPort) {
-	if (tekit_resolve_package_method == NULL) {
-		return NULL;
-	}
+// Kernel goroutines can run on threads the JVM has not seen.
+static inline JNIEnv *tekit_callback_env(int *attached) {
 	JNIEnv *env;
-	int attached = 0;
 	jint status = (*tekit_vm)->GetEnv(tekit_vm, (void **)&env, JNI_VERSION_1_6);
 	if (status == JNI_EDETACHED) {
 		if ((*tekit_vm)->AttachCurrentThread(tekit_vm, &env, NULL) != JNI_OK) {
 			return NULL;
 		}
-		attached = 1;
+		*attached = 1;
 	} else if (status != JNI_OK) {
+		return NULL;
+	}
+	return env;
+}
+
+// Returns a malloc'ed name, or NULL when the owner is unknown.
+static inline char *tekit_resolve_package(int protocol, const char *source, int sourcePort,
+		const char *target, int targetPort) {
+	int attached = 0;
+	JNIEnv *env = tekit_callback_env(&attached);
+	if (env == NULL) {
 		return NULL;
 	}
 	char *result = NULL;
@@ -68,14 +82,38 @@ static inline char *tekit_resolve_package(int protocol, const char *source, int 
 	}
 	return result;
 }
+
+static inline void tekit_tailscale_login_changed(jlong id, const jchar *name, jsize nameLen,
+		const jchar *url, jsize urlLen) {
+	int attached = 0;
+	JNIEnv *env = tekit_callback_env(&attached);
+	if (env == NULL) {
+		return;
+	}
+	jstring node = (*env)->NewString(env, name, nameLen);
+	jstring link = urlLen == 0 ? NULL : (*env)->NewString(env, url, urlLen);
+	if (node != NULL && (urlLen == 0 || link != NULL)) {
+		(*env)->CallStaticVoidMethod(env, tekit_core_class, tekit_tailscale_login_method, id, node, link);
+	}
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	}
+	(*env)->DeleteLocalRef(env, node);
+	(*env)->DeleteLocalRef(env, link);
+	if (attached) {
+		(*tekit_vm)->DetachCurrentThread(tekit_vm);
+	}
+}
 */
 import "C"
 
 import (
 	"net"
 	"net/netip"
+	"unicode/utf16"
 	"unsafe"
 
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/constant"
 )
@@ -87,11 +125,19 @@ const (
 
 //export Java_app_tekit_mihomo_MihomoCore_nativeInit
 func Java_app_tekit_mihomo_MihomoCore_nativeInit(env *C.JNIEnv, receiver C.jobject) C.jboolean {
-	if C.tekit_owner_init(env, receiver) == 0 {
+	if C.tekit_core_init(env, receiver) == 0 {
 		return C.JNI_FALSE
 	}
 	process.DefaultPackageNameResolver = resolvePackage
+	outbound.TailscaleLoginChanged = reportTailscaleLogin
 	return C.JNI_TRUE
+}
+
+func reportTailscaleLogin(id uint64, name, url string) {
+	node := utf16.Encode([]rune(name))
+	link := utf16.Encode([]rune(url))
+	C.tekit_tailscale_login_changed(C.jlong(id), (*C.jchar)(unsafe.SliceData(node)), C.jsize(len(node)),
+		(*C.jchar)(unsafe.SliceData(link)), C.jsize(len(link)))
 }
 
 // resolvePackage names the app that owns a connection for PROCESS-NAME rules. The kernel matches

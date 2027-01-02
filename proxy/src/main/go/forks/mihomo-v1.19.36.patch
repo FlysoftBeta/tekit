@@ -1,0 +1,343 @@
+--- a/adapter/outbound/tailscale.go
++++ b/adapter/outbound/tailscale.go
+@@ -11,11 +11,13 @@
+ 	"runtime"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/metacubex/mihomo/component/ca"
+ 	"github.com/metacubex/mihomo/component/dialer"
+ 	"github.com/metacubex/mihomo/component/iface/anet"
++	"github.com/metacubex/mihomo/component/proxydialer"
+ 	"github.com/metacubex/mihomo/component/resolver"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/dns"
+@@ -47,19 +49,23 @@
+ 	backendInitErr  error
+ 
+ 	serverStarted bool
++	loginID       uint64
++	loginChanged  func(id uint64, name, url string)
++	watchDone     chan struct{}
+ 
+ 	unregisterDNSResolver func()
+ }
+ 
+ type TailscaleOption struct {
+ 	BasicOption
+-	Name       string `proxy:"name"`
+-	Hostname   string `proxy:"hostname,omitempty"`
+-	AuthKey    string `proxy:"auth-key,omitempty"`
+-	ControlURL string `proxy:"control-url,omitempty"`
+-	StateDir   string `proxy:"state-dir,omitempty"`
+-	Ephemeral  bool   `proxy:"ephemeral,omitempty"`
+-	UDP        bool   `proxy:"udp,omitempty"`
++	Name            string `proxy:"name"`
++	Hostname        string `proxy:"hostname,omitempty"`
++	AuthKey         string `proxy:"auth-key,omitempty"`
++	ControlURL      string `proxy:"control-url,omitempty"`
++	StateDir        string `proxy:"state-dir,omitempty"`
++	Ephemeral       bool   `proxy:"ephemeral,omitempty"`
++	UDP             bool   `proxy:"udp,omitempty"`
++	DERPDialerProxy string `proxy:"derp-dialer-proxy,omitempty"`
+ 
+ 	AdvertiseTags []string `proxy:"advertise-tags,omitempty"`
+ 
+@@ -67,6 +73,14 @@
+ 	ExitNode               string `proxy:"exit-node,omitempty"`
+ 	ExitNodeAllowLANAccess *bool  `proxy:"exit-node-allow-lan-access,omitempty"`
+ }
++
++// TailscaleLoginChanged receives login URLs and an empty URL when a request ends.
++// An embedding application can set it before loading any proxies.
++var TailscaleLoginChanged func(id uint64, name, url string)
++
++var tailscaleLoginID atomic.Uint64
++
++type tailscaleDERPDialKey struct{ outbound *Tailscale }
+ 
+ func init() {
+ 	hostinfo.RegisterHostinfoNewHook(func(hi *tailcfg.Hostinfo) {
+@@ -152,13 +166,29 @@
+ 		backendInitCh: make(chan struct{}),
+ 	}
+ 	outbound.dialer = option.NewDialer(outbound.DialOptions())
++	outbound.loginChanged = TailscaleLoginChanged
++	if outbound.loginChanged != nil {
++		outbound.loginID = tailscaleLoginID.Add(1)
++	}
++	packetDialer := outbound.dialer
++	var derpDialer func(context.Context, string, string) (net.Conn, error)
++	if option.DERPDialerProxy != "" {
++		packetDialer = dialer.NewDialer(outbound.DialOptions()...)
++		chain := proxydialer.NewByName(option.DERPDialerProxy, option.NewTunnel())
++		derpDialer = func(ctx context.Context, network, address string) (net.Conn, error) {
++			ctx = context.WithValue(ctx, tailscaleDERPDialKey{outbound}, true)
++			return chain.DialContext(ctx, network, address)
++		}
++	}
+ 	outbound.server = &tsnet.Server{
+-		Dir:           option.StateDir,
+-		Hostname:      option.Hostname,
+-		AuthKey:       option.AuthKey,
+-		ControlURL:    option.ControlURL,
+-		Ephemeral:     option.Ephemeral,
+-		AdvertiseTags: option.AdvertiseTags,
++		Dir:                    option.StateDir,
++		Hostname:               option.Hostname,
++		AuthKey:                option.AuthKey,
++		ControlURL:             option.ControlURL,
++		Ephemeral:              option.Ephemeral,
++		AdvertiseTags:          option.AdvertiseTags,
++		DERPDialer:             derpDialer,
++		SuppressAuthURLLogging: outbound.loginChanged != nil,
+ 		SystemDialer: func(ctx context.Context, network, address string) (net.Conn, error) {
+ 			log.Debugln("[Tailscale](%s) SystemDialer: start dial %s %s", option.Name, network, address)
+ 			conn, err := outbound.dialer.DialContext(ctx, network, address)
+@@ -173,7 +203,7 @@
+ 			} else {
+ 				rAddrPort = netip.AddrPortFrom(netip.IPv4Unspecified(), 0)
+ 			}
+-			pc, err := outbound.dialer.ListenPacket(ctx, network, address, rAddrPort)
++			pc, err := packetDialer.ListenPacket(ctx, network, address, rAddrPort)
+ 			log.Debugln("[Tailscale](%s) SystemPacketListener: finish listen %s %s, err: %v", option.Name, network, address, err)
+ 			return pc, err
+ 		},
+@@ -212,6 +242,7 @@
+ 			t.setBackendInitialized(err)
+ 			return
+ 		}
++		t.watchDone = make(chan struct{})
+ 		go t.watchBackendState()
+ 	})
+ 	return t.startErr
+@@ -225,6 +256,7 @@
+ }
+ 
+ func (t *Tailscale) watchBackendState() {
++	defer close(t.watchDone)
+ 	lc, err := t.server.LocalClient()
+ 	if err != nil {
+ 		t.setBackendInitialized(err)
+@@ -236,6 +268,15 @@
+ 		return
+ 	}
+ 	defer watcher.Close()
++
++	loginURL := ""
++	publishLogin := func(url string) {
++		if t.loginChanged != nil && url != loginURL {
++			loginURL = url
++			t.loginChanged(t.loginID, t.Name(), url)
++		}
++	}
++	defer publishLogin("")
+ 
+ 	backendInitialized := false
+ 	exitNodeNeedsStatus := tailscaleExitNodeNeedsStatus(t.option)
+@@ -245,14 +286,20 @@
+ 			t.setBackendInitialized(err)
+ 			return
+ 		}
++		if n.BrowseToURL != nil {
++			publishLogin(*n.BrowseToURL)
++		}
+ 		if n.State == nil {
+ 			continue
+ 		}
+ 
++		if *n.State == ipn.Running || *n.State == ipn.NeedsMachineAuth || *n.State == ipn.Stopped {
++			publishLogin("")
++		}
+ 		if *n.State != ipn.NoState && !backendInitialized {
+ 			t.setBackendInitialized(nil)
+ 			backendInitialized = true
+-			if !exitNodeNeedsStatus {
++			if !exitNodeNeedsStatus && t.loginChanged == nil {
+ 				return
+ 			}
+ 		}
+@@ -260,7 +307,10 @@
+ 			if err := t.applyExitNodePrefs(t.ctx); err != nil {
+ 				log.Warnln("[Tailscale](%s) set exit node failed: %v", t.Name(), err)
+ 			}
+-			return
++			exitNodeNeedsStatus = false
++			if t.loginChanged == nil {
++				return
++			}
+ 		}
+ 	}
+ }
+@@ -361,6 +411,9 @@
+ }
+ 
+ func (t *Tailscale) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
++	if ctx.Value(tailscaleDERPDialKey{t}) != nil {
++		return nil, fmt.Errorf("derp-dialer-proxy for %q routes through itself", t.Name())
++	}
+ 	if err = t.ensureStarted(ctx); err != nil {
+ 		return nil, err
+ 	}
+@@ -471,6 +524,7 @@
+ func (t *Tailscale) ProxyInfo() C.ProxyInfo {
+ 	info := t.Base.ProxyInfo()
+ 	info.DialerProxy = t.option.DialerProxy
++	info.DERPDialerProxy = t.option.DERPDialerProxy
+ 	return info
+ }
+ 
+@@ -486,6 +540,9 @@
+ 	t.startOnce.Do(func() {
+ 		t.startErr = errors.New("tailscale outbound closed")
+ 	})
++	if t.watchDone != nil {
++		<-t.watchDone
++	}
+ 	if t.server != nil && t.serverStarted { // tsnet.Server.Close() must not be called before or concurrently with Start.
+ 		return t.server.Close()
+ 	}
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -114,14 +114,15 @@
+ }
+ 
+ type ProxyInfo struct {
+-	XUDP         bool
+-	TFO          bool
+-	MPTCP        bool
+-	SMUX         bool
+-	Interface    string
+-	RoutingMark  int
+-	ProviderName string
+-	DialerProxy  string
++	XUDP            bool
++	TFO             bool
++	MPTCP           bool
++	SMUX            bool
++	Interface       string
++	RoutingMark     int
++	ProviderName    string
++	DialerProxy     string
++	DERPDialerProxy string
+ }
+ 
+ type ProxyAdapter interface {
+--- a/adapter/provider/provider.go
++++ b/adapter/provider/provider.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"runtime"
++	"slices"
+ 	"strings"
+ 	"sync"
+ 	"time"
+@@ -18,6 +19,7 @@
+ 	"github.com/metacubex/mihomo/component/resource"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	P "github.com/metacubex/mihomo/constant/provider"
++	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/tunnel/statistic"
+ 
+ 	"github.com/dlclark/regexp2"
+@@ -102,10 +104,19 @@
+ 
+ func (bp *baseProvider) setProxies(proxies []C.Proxy) {
+ 	bp.mutex.Lock()
+-	defer bp.mutex.Unlock()
++	previous := bp.proxies
+ 	bp.proxies = proxies
+ 	bp.version += 1
+ 	bp.healthCheck.setProxies(proxies)
++	bp.mutex.Unlock()
++
++	for _, proxy := range previous {
++		if proxy.Type() == C.Tailscale && !slices.Contains(proxies, proxy) {
++			if err := proxy.Close(); err != nil {
++				log.Warnln("Close Tailscale proxy %s: %v", proxy.Name(), err)
++			}
++		}
++	}
+ 	if bp.healthCheck.auto() {
+ 		go bp.healthCheck.check()
+ 	}
+--- a/config/utils.go
++++ b/config/utils.go
+@@ -146,39 +146,45 @@
+ 
+ // validateDialerProxies checks if all dialer-proxy references are valid
+ func validateDialerProxies(proxies map[string]C.Proxy) error {
+-	graph := make(map[string]string) // proxy name -> dialer-proxy name
+-
+-	// collect all proxies with dialer-proxy configured
++	graph := make(map[string][]string)
+ 	for name, proxy := range proxies {
+-		dialerProxy := proxy.ProxyInfo().DialerProxy
+-		if dialerProxy != "" {
+-			// validate each dialer-proxy reference
+-			_, exist := proxies[dialerProxy]
+-			if !exist {
+-				return fmt.Errorf("proxy [%s] dialer-proxy [%s] not found", name, dialerProxy)
+-			}
+-
+-			// build dependency graph
+-			graph[name] = dialerProxy
+-		}
+-	}
+-
+-	// every proxy has at most one dialer-proxy, so walk each chain once: reaching a proxy
+-	// of the current walk means a cycle, reaching one an earlier walk finished does not
++		info := proxy.ProxyInfo()
++		for _, ref := range []struct{ field, name string }{
++			{"dialer-proxy", info.DialerProxy},
++			{"derp-dialer-proxy", info.DERPDialerProxy},
++		} {
++			if ref.name == "" {
++				continue
++			}
++			if _, exists := proxies[ref.name]; !exists {
++				return fmt.Errorf("proxy [%s] %s [%s] not found", name, ref.field, ref.name)
++			}
++			graph[name] = append(graph[name], ref.name)
++		}
++	}
++
+ 	const onPath, acyclic = 1, 2
+ 	state := make(map[string]uint8, len(graph))
+-	var path []string
++	var visit func(string) bool
++	visit = func(name string) bool {
++		switch state[name] {
++		case onPath:
++			return false
++		case acyclic:
++			return true
++		}
++		state[name] = onPath
++		for _, next := range graph[name] {
++			if !visit(next) {
++				return false
++			}
++		}
++		state[name] = acyclic
++		return true
++	}
+ 	for name := range graph {
+-		path = path[:0]
+-		for current, ok := name, true; ok && state[current] != acyclic; current, ok = graph[current] {
+-			if state[current] == onPath {
+-				return fmt.Errorf("proxy [%s] has circular dialer-proxy dependency", name)
+-			}
+-			state[current] = onPath
+-			path = append(path, current)
+-		}
+-		for _, p := range path {
+-			state[p] = acyclic
++		if !visit(name) {
++			return fmt.Errorf("proxy [%s] has circular dialer-proxy dependency", name)
+ 		}
+ 	}
+ 

@@ -891,6 +891,28 @@ forces `external-controller`, `secret` and `external-ui`; appends an HTTP proxy 
 the rewriter port; and prepends one rule per rewriter host pattern, targeting `tekit-rewriter`.
 `find-process-mode: off` is set when process lookup is disabled.
 
+### Tailscale outbound
+
+A `type: tailscale` proxy can set `derp-dialer-proxy` to the name of a mihomo proxy or proxy
+group. Tailscale opens local UDP sockets for STUN and peer discovery, and uses DERP as the relay
+fallback. TCP connections and HTTPS latency probes to DERP use the selected chain. Tailscale can
+use DERP while discovering a direct path and switches peer traffic to direct UDP when that path
+becomes usable. The chain must be able to reach DERP independently of that Tailscale outbound.
+The control plane uses the outbound's `dialer-proxy` setting. When `derp-dialer-proxy` is absent,
+`dialer-proxy` also applies to DERP and UDP sockets.
+
+Mihomo reports interactive login URLs through JNI. `VpnController` keeps pending requests for
+running outbound instances in memory. Settings displays the proxy name and URL with actions to
+open or copy the link. While Settings is closed, a notification opens Settings when notifications
+are allowed. Authorization, removal of the outbound, and VPN shutdown clear the corresponding
+prompt.
+
+The Gradle task `:proxy:prepareMihomoForks` copies the versions pinned in `go.mod`, applies the
+[fork patches](../proxy/src/main/go/forks), and creates the Go module file used to build both JNI
+libraries. The build uses Git to apply the patches.
+
+### VPN profile reload
+
 A reload re-reads the profile and applies it with the same TUN fd, controller, secret and rewriter
 port. If the apply fails and the native listener still owns the TUN fd, the VPN stays running and
 the reload reports the error. If the TUN is lost, the service releases its resources and publishes

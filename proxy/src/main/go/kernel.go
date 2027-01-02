@@ -74,6 +74,7 @@ func start(homeDir, profile, overridesJSON string) error {
 		return err
 	}
 
+	closeTailscaleOutbounds()
 	pendingFD = false
 	hub.ApplyConfig(cfg)
 	if !listener.GetTunConf().Enable {
@@ -107,8 +108,30 @@ func stop() {
 
 func shutdown() {
 	tunnel.OnSuspend()
+	closeTailscaleOutbounds()
 	executor.Shutdown()
 	// Cleanup closes the listener but retains LastTunConf, including its old descriptor.
 	listener.ReCreateTun(listenerconfig.Tun{}, tunnel.Tunnel)
 	route.ReCreateServer(&route.Config{})
+}
+
+func closeTailscaleOutbounds() {
+	closed := make(map[constant.Proxy]bool)
+	closeProxy := func(proxy constant.Proxy) {
+		if proxy.Type() != constant.Tailscale || closed[proxy] {
+			return
+		}
+		closed[proxy] = true
+		if err := proxy.Close(); err != nil {
+			log.Warnln("Close Tailscale proxy %s: %v", proxy.Name(), err)
+		}
+	}
+	for _, proxy := range tunnel.Proxies() {
+		closeProxy(proxy)
+	}
+	for _, provider := range tunnel.Providers() {
+		for _, proxy := range provider.Proxies() {
+			closeProxy(proxy)
+		}
+	}
 }

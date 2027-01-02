@@ -1,0 +1,277 @@
+--- a/tsnet/tsnet.go
++++ b/tsnet/tsnet.go
+@@ -307,6 +307,13 @@
+ 	// infrastructure such as control, DERP, and logtail.
+ 	SystemDialer netx.DialFunc
+ 
++	// DERPDialer optionally dials DERP TCP connections and HTTPS probes.
++	// When set, DERP is the fallback for peer traffic.
++	DERPDialer netx.DialFunc
++
++	// SuppressAuthURLLogging lets an embedding UI consume AuthURLs via the IPN bus.
++	SuppressAuthURLLogging bool
++
+ 	// SystemPacketListener optionally specifies how tsnet opens UDP sockets
+ 	// for non-Tailscale infrastructure such as STUN and peer paths.
+ 	SystemPacketListener netx.ListenPacketFunc
+@@ -906,6 +913,7 @@
+ 		ListenPort:    s.Port,
+ 		NetMon:        s.netMon,
+ 		Dialer:        s.dialer,
++		DERPDialer:    s.DERPDialer,
+ 		LookupHook:    s.LookupHook,
+ 		SetSubsystem:  sys.Set,
+ 		ControlKnobs:  sys.ControlKnobs(),
+@@ -1022,7 +1030,9 @@
+ 	} else if authKey != "" {
+ 		s.logf("Authkey is set; but state is %v. Ignoring authkey. Re-run with TSNET_FORCE_LOGIN=1 to force use of authkey.", st)
+ 	}
+-	go s.printAuthURLLoop()
++	if !s.SuppressAuthURLLogging {
++		go s.printAuthURLLoop()
++	}
+ 
+ 	// Run the localapi handler, to allow fetching LetsEncrypt certs.
+ 	lah := localapi.NewHandler(localapi.HandlerConfig{
+--- a/wgengine/userspace.go
++++ b/wgengine/userspace.go
+@@ -33,6 +33,7 @@
+ 	"github.com/metacubex/tailscale/net/dnscache"
+ 	"github.com/metacubex/tailscale/net/ipset"
+ 	"github.com/metacubex/tailscale/net/netmon"
++	"github.com/metacubex/tailscale/net/netx"
+ 	"github.com/metacubex/tailscale/net/packet"
+ 	"github.com/metacubex/tailscale/net/routemanager"
+ 	"github.com/metacubex/tailscale/net/sockstats"
+@@ -207,6 +208,9 @@
+ 	// If nil, a new Dialer is created.
+ 	Dialer *tsdial.Dialer
+ 
++	// DERPDialer optionally overrides TCP dialing to DERP servers.
++	DERPDialer netx.DialFunc
++
+ 	// LookupHook optionally specifies how non-Tailscale hostnames are resolved.
+ 	LookupHook dnscache.LookupHookFunc
+ 
+@@ -434,6 +438,7 @@
+ 		IdleFunc:       e.tundev.IdleDuration,
+ 		NetMon:         e.netMon,
+ 		SystemDialer:   conf.Dialer.SystemDial,
++		DERPDialer:     conf.DERPDialer,
+ 		PacketListener: conf.Dialer.SystemPacketListen,
+ 		HealthTracker:  e.health,
+ 		ExtraRootCAs:   conf.ExtraRootCAs,
+--- a/wgengine/magicsock/magicsock.go
++++ b/wgengine/magicsock/magicsock.go
+@@ -172,6 +172,7 @@
+ 	onDERPRecv             func(int, key.NodePublic, []byte) bool // or nil, see Options.OnDERPRecv
+ 	netMon                 *netmon.Monitor                        // must be non-nil
+ 	systemDialer           netx.DialFunc                          // or nil
++	derpDialer             netx.DialFunc                          // or nil
+ 	health                 *health.Tracker                        // or nil
+ 	extraRootCAs           *x509.CertPool                         // additional trusted root CAs; or nil
+ 	controlKnobs           *controlknobs.Knobs                    // or nil
+@@ -487,6 +488,9 @@
+ 	// dial non-Tailscale infrastructure.
+ 	SystemDialer netx.DialFunc
+ 
++	// DERPDialer optionally overrides TCP dialing to DERP servers.
++	DERPDialer netx.DialFunc
++
+ 	// PacketListener optionally specifies how UDP sockets are opened for
+ 	// non-Tailscale infrastructure.
+ 	PacketListener netx.ListenPacketFunc
+@@ -726,6 +730,7 @@
+ 
+ 	c.netMon = opts.NetMon
+ 	c.systemDialer = opts.SystemDialer
++	c.derpDialer = opts.DERPDialer
+ 	c.health = opts.HealthTracker
+ 	c.extraRootCAs = opts.ExtraRootCAs
+ 	c.derpAppName = opts.DERPAppName
+@@ -739,6 +744,7 @@
+ 		Logf:                logger.WithPrefix(c.logf, "netcheck: "),
+ 		NetMon:              c.netMon,
+ 		Dialer:              c.systemDialer,
++		DERPDialer:          c.derpDialer,
+ 		PacketListener:      c.packetListener,
+ 		SendPacket:          c.sendUDPNetcheck,
+ 		SkipExternalNetwork: inTest(),
+@@ -2386,11 +2392,8 @@
+ 			c.logf("magicsock: disco: ignoring %s from %v; %v is unknown", msgType, sender.ShortString(), derpNodeSrc.ShortString())
+ 			return
+ 		}
+-		// If the "disable-relay-client" node attr is set for this node, it
+-		// can't be a UDP relay client, so drop any CallMeMaybeVia messages it
+-		// receives.
+ 		if isVia && !c.relayClientEnabled {
+-			c.logf("magicsock: disco: ignoring %s from %v; disable-relay-client node attr is set", msgType, sender.ShortString())
++			c.logf("magicsock: disco: ignoring %s from %v; UDP relay client is disabled", msgType, sender.ShortString())
+ 			return
+ 		}
+ 
+@@ -3062,7 +3065,7 @@
+ func (c *Conn) setNetworkMapInternal(self tailcfg.NodeView, peers []tailcfg.NodeView, isCached bool) {
+ 	peersChanged, selfWasValid := c.updateNodes(self, peers)
+ 
+-	relayClientEnabled := self.Valid() &&
++	relayClientEnabled := c.derpDialer == nil && self.Valid() &&
+ 		!self.HasCap(tailcfg.NodeAttrDisableRelayClient) &&
+ 		!self.HasCap(tailcfg.NodeAttrOnlyTCP443)
+ 
+--- a/wgengine/magicsock/derp.go
++++ b/wgengine/magicsock/derp.go
+@@ -415,7 +415,11 @@
+ 	})
+ 	dc.HealthTracker = c.health
+ 	dc.AppName = c.derpAppName
+-	dc.SetURLDialer(c.systemDialer)
++	if c.derpDialer != nil {
++		dc.SetDERPDialer(c.derpDialer)
++	} else {
++		dc.SetURLDialer(c.systemDialer)
++	}
+ 	if c.extraRootCAs != nil {
+ 		dc.TLSConfig = &tls.Config{RootCAs: c.extraRootCAs}
+ 	}
+--- a/derp/derphttp/derphttp_client.go
++++ b/derp/derphttp/derphttp_client.go
+@@ -77,6 +77,7 @@
+ 	logf       logger.Logf
+ 	netMon     *netmon.Monitor // always non-nil
+ 	dialer     func(ctx context.Context, network, addr string) (net.Conn, error)
++	derpDialer netx.DialFunc
+ 
+ 	// Either url or getRegion is non-nil:
+ 	url       *url.URL
+@@ -396,7 +397,7 @@
+ 	var node *tailcfg.DERPNode // nil when using c.url to dial
+ 	var idealNodeInRegion bool
+ 	switch {
+-	case canWebsockets && useWebsockets():
++	case c.derpDialer == nil && canWebsockets && useWebsockets():
+ 		var urlStr string
+ 		if c.url != nil {
+ 			urlStr = c.url.String()
+@@ -709,7 +710,15 @@
+ 	}
+ }
+ 
++// SetDERPDialer sets the transport for DERP regions, with precedence over HTTP proxy settings.
++func (c *Client) SetDERPDialer(dialer netx.DialFunc) {
++	c.derpDialer = dialer
++}
++
+ func (c *Client) dialContext(ctx context.Context, proto, addr string) (net.Conn, error) {
++	if c.derpDialer != nil {
++		return c.derpDialer(ctx, proto, addr)
++	}
+ 	if c.dialer != nil {
+ 		return c.dialer(ctx, proto, addr)
+ 	}
+@@ -746,7 +755,7 @@
+ 			Path:   "/", // unused
+ 		},
+ 	}
+-	if buildfeatures.HasUseProxy {
++	if buildfeatures.HasUseProxy && c.derpDialer == nil {
+ 		if proxyFromEnv, ok := feature.HookProxyFromEnvironment.GetOk(); ok {
+ 			if proxyURL, err := proxyFromEnv(proxyReq); err == nil && proxyURL != nil {
+ 				return c.dialNodeUsingProxy(ctx, n, proxyURL)
+--- a/net/netcheck/netcheck.go
++++ b/net/netcheck/netcheck.go
+@@ -208,6 +208,9 @@
+ 	// If nil, the default netns dialer is used.
+ 	Dialer netx.DialFunc
+ 
++	// DERPDialer optionally overrides TCP dialing for DERP latency probes.
++	DERPDialer netx.DialFunc
++
+ 	// PacketListener optionally specifies how non-TCP probes are opened.
+ 	// If nil, the default netns listener is used.
+ 	PacketListener netx.ListenPacketFunc
+@@ -1136,6 +1139,7 @@
+ 
+ 	dc := derphttp.NewNetcheckClient(c.logf, c.NetMon)
+ 	dc.SetURLDialer(c.Dialer)
++	dc.SetDERPDialer(c.DERPDialer)
+ 	defer dc.Close()
+ 
+ 	// DialRegionTLS may dial multiple times if a node is not available, as such
+@@ -1150,7 +1154,7 @@
+ 		ip, _ = netip.AddrFromSlice(ta.IP)
+ 		ip = ip.Unmap()
+ 	}
+-	if ip == (netip.Addr{}) {
++	if !ip.IsValid() && c.DERPDialer == nil {
+ 		return 0, ip, fmt.Errorf("no unexpected RemoteAddr %#v", tlsConn.RemoteAddr())
+ 	}
+ 
+--- a/control/controlclient/direct.go
++++ b/control/controlclient/direct.go
+@@ -550,7 +550,7 @@
+ 	c.logf("[v1] direct.TryLogout()")
+ 
+ 	mustRegen, newURL, _, err := c.doLogin(ctx, loginOpt{Logout: true})
+-	c.logf("[v1] TryLogout control response: mustRegen=%v, newURL=%v, err=%v", mustRegen, newURL, err)
++	c.logf("[v1] TryLogout control response: mustRegen=%v, hasURL=%v, err=%v", mustRegen, newURL != "", err)
+ 
+ 	c.mu.Lock()
+ 	c.persist = new(persist.Persist).View()
+@@ -593,7 +593,7 @@
+ 	c.logf("[v1] direct.SetExpirySooner()")
+ 
+ 	newURL, err := c.doLoginOrRegen(ctx, loginOpt{Expiry: &expiry})
+-	c.logf("[v1] SetExpirySooner control response: newURL=%v, err=%v", newURL, err)
++	c.logf("[v1] SetExpirySooner control response: hasURL=%v, err=%v", newURL != "", err)
+ 
+ 	return err
+ }
+@@ -875,7 +875,9 @@
+ 		return regen, opt.URL, nil, fmt.Errorf("register request: %v", err)
+ 	}
+ 	if DevKnob.DumpRegister() {
+-		j, _ := json.MarshalIndent(resp, "", "\t")
++		logged := resp
++		logged.AuthURL = ""
++		j, _ := json.MarshalIndent(logged, "", "\t")
+ 		c.logf("RegisterResponse: %s", j)
+ 	}
+ 
+@@ -910,12 +912,6 @@
+ 	//	- new node key required
+ 	//	- machine key no longer supported
+ 	//	- user is disabled
+-
+-	if resp.AuthURL != "" {
+-		c.logf("AuthURL is %v", resp.AuthURL)
+-	} else {
+-		c.logf("[v1] No AuthURL")
+-	}
+ 
+ 	c.mu.Lock()
+ 	if resp.AuthURL == "" {
+@@ -1337,10 +1333,10 @@
+ 		if u := resp.PopBrowserURL; u != "" && u != sess.lastPopBrowserURL {
+ 			sess.lastPopBrowserURL = u
+ 			if c.popBrowser != nil {
+-				c.logf("netmap: control says to open URL %v; opening...", u)
++				c.logf("netmap: control requested opening a URL")
+ 				c.popBrowser(u)
+ 			} else {
+-				c.logf("netmap: control says to open URL %v; no popBrowser func", u)
++				c.logf("netmap: control requested opening a URL; no popBrowser func")
+ 			}
+ 		}
+ 		if resp.ClientVersion != nil {
+--- a/ipn/ipnlocal/local.go
++++ b/ipn/ipnlocal/local.go
+@@ -2079,7 +2079,7 @@
+ 		b.refreshExitNodeLocked()
+ 	}
+ 	if st.URL != "" {
+-		b.logf("Received auth URL: %.20v...", st.URL)
++		b.logf("Received auth URL")
+ 		b.setAuthURLLocked(st.URL)
+ 	}
+ 	b.stateMachineLocked()

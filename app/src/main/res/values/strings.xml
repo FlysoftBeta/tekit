@@ -3,6 +3,11 @@
     <string name="launcher_label">tekit</string>
     <string name="runtime_notification_channel">tekit 后台运行</string>
     <string name="runtime_notification_title">tekit 正在运行</string>
+    <string name="tailscale_login_title">Tailscale 登录</string>
+    <string name="tailscale_login_open">打开链接</string>
+    <string name="tailscale_login_copy">复制链接</string>
+    <string name="tailscale_login_later">稍后</string>
+    <string name="tailscale_login_no_browser">没有可用的浏览器，请复制链接</string>
     <string name="dock_label">tekit Dock</string>
     <string name="dock_split">分屏</string>
     <string name="dock_split_choose">选择另一侧的应用</string>
