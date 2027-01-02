@@ -10,6 +10,10 @@ import kotlin.math.roundToInt
 
 internal enum class FloatingEdge { LEFT, RIGHT }
 
+internal enum class FloatingResizeEdge(val horizontal: Int, val bottom: Boolean) {
+    LEFT(-1, false), RIGHT(1, false), BOTTOM(0, true), BOTTOM_LEFT(-1, true), BOTTOM_RIGHT(1, true),
+}
+
 internal fun FloatingBounds.fitInside(area: FloatingBounds): FloatingBounds {
     val w = width.coerceIn(1, area.width)
     val h = height.coerceIn(1, area.height)
@@ -23,7 +27,12 @@ internal fun FloatingBounds.offsetBy(x: Int, y: Int) = FloatingBounds(left + x, 
 internal fun FloatingBounds.outset(padding: Int) =
     FloatingBounds(left - padding, top - padding, right + padding, bottom + padding)
 
-internal data class FloatingPlacement(val viewport: FloatingBounds, val visibleBottom: Int, val bodyPan: Int) {
+internal data class FloatingPlacement(
+    val viewport: FloatingBounds,
+    val visibleBottom: Int,
+    val bodyPan: Int,
+    val keyboardTop: Int? = null,
+) {
     val exposed: Boolean get() = visibleBottom > viewport.top
     val window: FloatingBounds get() = viewport.copy(bottom = visibleBottom.coerceAtLeast(viewport.top + 1))
 }
@@ -31,13 +40,44 @@ internal data class FloatingPlacement(val viewport: FloatingBounds, val visibleB
 internal fun FloatingBounds.placeWithKeyboard(
     area: FloatingBounds, keyboardTop: Int?, editorBottom: Int?, caption: Int, margin: Int,
 ): FloatingPlacement {
-    if (keyboardTop == null || bottom <= keyboardTop) return FloatingPlacement(this, bottom, 0)
+    if (keyboardTop == null || bottom <= keyboardTop) return FloatingPlacement(this, bottom, 0, keyboardTop)
     val overlap = editorBottom?.let { (top + caption + it + margin - keyboardTop).coerceAtLeast(0) } ?: 0
     val revealBody = (top + caption + margin - keyboardTop).coerceAtLeast(0)
     val shift = minOf(overlap, revealBody, (top - area.top).coerceAtLeast(0))
     val viewport = offsetBy(0, -shift)
     val pan = minOf(overlap - shift, (viewport.bottom - keyboardTop).coerceAtLeast(0))
-    return FloatingPlacement(viewport, minOf(viewport.bottom, keyboardTop), pan)
+    return FloatingPlacement(viewport, minOf(viewport.bottom, keyboardTop), pan, keyboardTop)
+}
+
+internal fun FloatingPlacement.resizeRegions(
+    area: FloatingBounds, caption: Int, inset: Int,
+): Map<FloatingResizeEdge, FloatingBounds> {
+    val window = window
+    val contentTop = window.top + caption
+    val inside = minOf(inset, window.width / 2, (window.bottom - contentTop).coerceAtLeast(0))
+    if (inside <= 0) return emptyMap()
+    val outside = inside * 2
+    val hasBottom = window.bottom == viewport.bottom
+    val sideBottom = if (hasBottom) window.bottom - inside else window.bottom
+    val limit = minOf(area.bottom, keyboardTop ?: area.bottom)
+    val leftOuter = maxOf(area.left, window.left - outside)
+    val rightOuter = minOf(area.right, window.right + outside)
+    val leftInner = window.left + inside
+    val rightInner = window.right - inside
+    return buildMap {
+        if (contentTop < sideBottom) {
+            put(FloatingResizeEdge.LEFT, FloatingBounds(leftOuter, contentTop, leftInner, sideBottom))
+            put(FloatingResizeEdge.RIGHT, FloatingBounds(rightInner, contentTop, rightOuter, sideBottom))
+        }
+        if (hasBottom) {
+            val bottom = minOf(limit, window.bottom + outside)
+            put(FloatingResizeEdge.BOTTOM_LEFT, FloatingBounds(leftOuter, sideBottom, leftInner, bottom))
+            if (leftInner < rightInner) {
+                put(FloatingResizeEdge.BOTTOM, FloatingBounds(leftInner, sideBottom, rightInner, bottom))
+            }
+            put(FloatingResizeEdge.BOTTOM_RIGHT, FloatingBounds(rightInner, sideBottom, rightOuter, bottom))
+        }
+    }
 }
 
 internal fun FloatingBounds.resizeInside(
@@ -46,21 +86,50 @@ internal fun FloatingBounds.resizeInside(
     dy: Int,
     minWidth: Int,
     minHeight: Int,
-    fixedAspectCaption: Int? = null,
+    edge: FloatingResizeEdge = FloatingResizeEdge.BOTTOM_RIGHT,
+    caption: Int = 0,
+    fixedAspect: Boolean = false,
+    orientation: FloatingOrientation? = null,
 ): FloatingBounds {
-    if (fixedAspectCaption != null && height > fixedAspectCaption && area.bottom - top > fixedAspectCaption) {
-        val bodyHeight = (height - fixedAspectCaption).toDouble()
-        val bodyWidth = width.toDouble()
-        val maxScale = minOf((area.right - left) / bodyWidth, (area.bottom - top - fixedAspectCaption) / bodyHeight)
-        val minScale = maxOf(minWidth / bodyWidth, (minHeight - fixedAspectCaption) / bodyHeight).coerceAtMost(maxScale)
-        val scale = (1.0 + (dx * bodyWidth + dy * bodyHeight) / (bodyWidth * bodyWidth + bodyHeight * bodyHeight))
-            .coerceIn(minScale, maxScale)
-        return copy(right = left + (bodyWidth * scale).roundToInt(),
-            bottom = top + fixedAspectCaption + (bodyHeight * scale).roundToInt())
+    val maxWidth = when (edge.horizontal) {
+        -1 -> right - area.left
+        1 -> area.right - left
+        else -> area.width
     }
-    val x = (right + dx).coerceIn((left + minWidth).coerceAtMost(area.right), area.right)
-    val y = (bottom + dy).coerceIn((top + minHeight).coerceAtMost(area.bottom), area.bottom)
-    return copy(right = x, bottom = y)
+    val maxHeight = area.bottom - top
+    val widthDelta = dx * edge.horizontal
+    val heightDelta = if (edge.bottom) dy else 0
+    fun fromSize(width: Int, height: Int): FloatingBounds {
+        val anchoredLeft = when (edge.horizontal) {
+            -1 -> right - width
+            1 -> left
+            else -> (left + (this.width - width) / 2).coerceIn(area.left, area.right - width)
+        }
+        return FloatingBounds(anchoredLeft, top, anchoredLeft + width, top + height)
+    }
+    if (fixedAspect && height > caption && maxHeight > caption) {
+        val bodyHeight = (height - caption).toDouble()
+        val bodyWidth = width.toDouble()
+        val maxScale = minOf(maxWidth / bodyWidth, (maxHeight - caption) / bodyHeight)
+        val minScale = maxOf(minWidth / bodyWidth, (minHeight - caption) / bodyHeight).coerceAtMost(maxScale)
+        val scale = when {
+            edge.horizontal == 0 -> 1.0 + heightDelta / bodyHeight
+            !edge.bottom -> 1.0 + widthDelta / bodyWidth
+            else -> 1.0 + (widthDelta * bodyWidth + heightDelta * bodyHeight) /
+                (bodyWidth * bodyWidth + bodyHeight * bodyHeight)
+        }.coerceIn(minScale, maxScale)
+        return fromSize((bodyWidth * scale).roundToInt(), caption + (bodyHeight * scale).roundToInt())
+    }
+    var w = if (edge.horizontal == 0) width else (width + widthDelta).coerceIn(minWidth.coerceAtMost(maxWidth), maxWidth)
+    var h = if (!edge.bottom) height else (height + heightDelta).coerceIn(minHeight.coerceAtMost(maxHeight), maxHeight)
+    when (orientation) {
+        FloatingOrientation.LANDSCAPE -> if (!edge.bottom) w = maxOf(w, (h - caption).coerceAtMost(maxWidth))
+            else h = minOf(h, w + caption)
+        FloatingOrientation.PORTRAIT -> if (edge.horizontal == 0) h = maxOf(h, (w + caption).coerceAtMost(maxHeight))
+            else w = minOf(w, (h - caption).coerceAtLeast(1))
+        null -> Unit
+    }
+    return fromSize(w, h)
 }
 
 internal fun FloatingBounds.edgeShelf(edge: FloatingEdge, centerY: Float, side: Int, count: Int): FloatingBounds {
@@ -90,12 +159,6 @@ internal fun FloatingBounds.initialFloat(layout: FloatingLaunchLayout, caption: 
     val bodyWidth = minOf(limitWidth, (limitHeight * ratio).roundToInt().coerceAtLeast(1))
     val bodyHeight = (bodyWidth / ratio).roundToInt().coerceIn(1, limitHeight)
     return centered(bodyWidth, bodyHeight + caption)
-}
-
-internal fun FloatingBounds.keepFloatOrientation(orientation: FloatingOrientation?, caption: Int): FloatingBounds = when (orientation) {
-    FloatingOrientation.LANDSCAPE -> copy(bottom = top + minOf(height - caption, width) + caption)
-    FloatingOrientation.PORTRAIT -> copy(right = left + minOf(width, (height - caption).coerceAtLeast(1)))
-    null -> this
 }
 
 internal fun FloatingBounds.interpolate(to: FloatingBounds, progress: Float): FloatingBounds {

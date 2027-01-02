@@ -5,8 +5,11 @@ import android.graphics.Point
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -94,6 +97,8 @@ private val FloatingWindowRadius = 14.dp
 internal val FloatingWindowShape = RoundedCornerShape(FloatingWindowRadius)
 
 internal data class FloatingHandoff(val backdrop: ImageBitmap?)
+
+internal enum class FloatingTouch { PASS, HANDLE, INTERCEPT }
 
 /** Separate windows keep the drag preview out of the application's crop and input region. */
 internal class FloatingOverlay(private val service: TekitAccessibilityService) {
@@ -200,14 +205,35 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             tapRegion: ((IBinder, IBinder, android.graphics.Rect) -> Boolean)? = null,
             clipTouch: Boolean = tapRegion != null,
             layoutBeyondDisplay: Boolean = false,
+            onTouch: ((MotionEvent) -> FloatingTouch)? = null,
             content: @Composable () -> Unit): Panel {
         val owner = OverlayOwner()
-        val view = ComposeView(service).apply {
-            setViewTreeLifecycleOwner(owner)
-            setViewTreeSavedStateRegistryOwner(owner)
+        val compose = ComposeView(service).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent { TekitTheme(content) }
         }
+        val view = if (onTouch == null) compose else object : FrameLayout(service) {
+            init {
+                addView(compose, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean = when (onTouch(event)) {
+                FloatingTouch.PASS -> super.dispatchTouchEvent(event)
+                FloatingTouch.HANDLE -> true
+                FloatingTouch.INTERCEPT -> {
+                    val cancel = MotionEvent.obtain(event)
+                    try {
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                    } finally {
+                        cancel.recycle()
+                    }
+                    true
+                }
+            }
+        }
+        view.setViewTreeLifecycleOwner(owner)
+        view.setViewTreeSavedStateRegistryOwner(owner)
         val params = WindowManager.LayoutParams(
             bounds.width, bounds.height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -233,10 +259,13 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         return panel
     }
 
-    fun move(panel: Panel, bounds: FloatingBounds, touchBounds: FloatingBounds = bounds) {
+    fun move(
+        panel: Panel, bounds: FloatingBounds, touchBounds: FloatingBounds = bounds,
+        touchExtras: List<FloatingBounds> = emptyList(),
+    ) {
         if (panel !in panels) return
-        panel.touchRegion?.update(touchBounds.left - bounds.left, touchBounds.top - bounds.top,
-            touchBounds.right - bounds.left, touchBounds.bottom - bounds.top)
+        panel.touchRegion?.update(touchBounds.offsetBy(-bounds.left, -bounds.top),
+            touchExtras.map { it.offsetBy(-bounds.left, -bounds.top) })
         panel.params.apply {
             if (x == bounds.left && y == bounds.top && width == bounds.width && height == bounds.height) return
             x = bounds.left
@@ -264,7 +293,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = null
     }
 
-    class Panel internal constructor(val view: ComposeView, val params: WindowManager.LayoutParams,
+    class Panel internal constructor(val view: View, val params: WindowManager.LayoutParams,
                                      val owner: OverlayOwner, val tapExclusion: PieTapExclusion?,
                                      val touchRegion: PieTouchableRegion?) {
         suspend fun awaitPreDraw() = suspendCancellableCoroutine<Unit> { continuation ->
@@ -404,20 +433,6 @@ internal data class FloatingActions(
 private fun Control(icon: ImageVector, label: Int, action: () -> Unit) {
     FilledTonalIconButton(onClick = action, modifier = Modifier.size(36.dp)) {
         Icon(icon, stringResource(label), Modifier.size(19.dp))
-    }
-}
-
-@Composable
-internal fun FloatingGrip(resize: FloatingDrag) {
-    Surface(
-        modifier = Modifier.fillMaxSize().floatingDrag(resize),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        tonalElevation = 4.dp,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(TekitIcons.Density, stringResource(R.string.floating_resize), Modifier.size(20.dp))
-        }
     }
 }
 

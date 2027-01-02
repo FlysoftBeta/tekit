@@ -106,6 +106,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val storedBounds: FloatingBounds,
         val zones: FloatingDropZones,
         val fixedAspect: Boolean,
+        val resizeEdge: FloatingResizeEdge?,
     ) {
         var bounds = origin
         var pointer = downOnScreen
@@ -311,7 +312,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             bufferSize = entry.bufferSize,
             label = entry.label,
             move = gesture(entry, Gesture.MOVE),
-            resize = gesture(entry, Gesture.RESIZE),
+            resize = { edge -> gesture(entry, Gesture.RESIZE, edge) },
             actions = FloatingActions(
                 maximize = { perform { maximize(entry) } },
                 minimize = { perform { minimize(entry) } },
@@ -674,14 +675,14 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private fun Entry.matches(target: DockSplitApp): Boolean =
         if (target.taskId != null) app.taskId == target.taskId else app.packageName == target.packageName
 
-    private fun gesture(entry: Entry, kind: Gesture) = FloatingDrag(
-        start = { pointer -> beginDrag(entry, kind, pointer) },
+    private fun gesture(entry: Entry, kind: Gesture, edge: FloatingResizeEdge? = null) = FloatingDrag(
+        start = { pointer -> beginDrag(entry, kind, pointer, edge) },
         move = ::moveDrag,
         finish = ::finishDrag,
         cancel = ::cancelDrag,
     )
 
-    private fun beginDrag(entry: Entry, kind: Gesture, pointer: Offset): Boolean {
+    private fun beginDrag(entry: Entry, kind: Gesture, pointer: Offset, edge: FloatingResizeEdge?): Boolean {
         val host = overlay ?: return false
         if (operations.isLocked || dragging != null || shelfDrag != null || entries[entry.key] !== entry) return false
         settling?.cancel()
@@ -691,7 +692,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             host.dp(32).toFloat(), (area.height * 0.19f).coerceIn(host.dp(92).toFloat(), host.dp(142).toFloat()),
             host.dp(86).toFloat())
         val drag = Drag(entry, kind, origin, area, presentationArea(host), pointer, entry.bounds, zones,
-            fixedAspect = kind == Gesture.RESIZE && entry.aspectLockedActivity != null && !entry.freeResize)
+            fixedAspect = kind == Gesture.RESIZE && entry.aspectLockedActivity != null && !entry.freeResize,
+            resizeEdge = edge)
         host.hidePreview()
         dragging = drag
         return true
@@ -706,9 +708,10 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val dy = delta.y.roundToInt()
         val area = drag.area
         drag.bounds = if (drag.gesture == Gesture.RESIZE) {
-            drag.origin.fitInside(area).resizeInside(area, dx, dy, host.dp(250), host.dp(224),
-                fixedAspectCaption = host.captionHeight().takeIf { drag.fixedAspect })
-                .keepFloatOrientation(drag.entry.orientation, host.captionHeight())
+            drag.origin.fitInside(area).resizeInside(
+                area, dx, dy, host.dp(250), host.dp(224), edge = requireNotNull(drag.resizeEdge),
+                caption = host.captionHeight(), fixedAspect = drag.fixedAspect, orientation = drag.entry.orientation,
+            )
         } else {
             drag.origin.offsetBy(dx, dy).fitInside(area)
         }

@@ -17,7 +17,6 @@
     <string name="floating_overlay_off">请连接 Tekit 无障碍服务以显示浮窗控件</string>
     <string name="floating_failed">浮窗操作失败：%1$s</string>
     <string name="floating_move">移动浮窗</string>
-    <string name="floating_resize">调整浮窗大小</string>
     <string name="floating_free_resize">自由调整浮窗比例</string>
     <string name="floating_minimize">贴边隐藏</string>
     <string name="floating_maximize">全屏打开</string>

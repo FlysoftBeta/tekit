@@ -27,10 +27,44 @@ class FloatingGeometryTest {
     @Test
     fun proportionalResizeKeepsTheContentRatioAtTheDisplayEdgeAndMinimumSize() {
         val window = FloatingBounds(300, 150, 1100, 622)
-        val resized = window.resizeInside(display, 2000, 0, 250, 224, fixedAspectCaption = 72)
+        val resized = window.resizeInside(display, 2000, 0, 250, 224, caption = 72, fixedAspect = true)
         assertEquals(FloatingBounds(300, 150, 1920, 1032), resized)
-        val smaller = window.resizeInside(display, -2000, -2000, 250, 224, fixedAspectCaption = 72)
+        val smaller = window.resizeInside(display, -2000, -2000, 250, 224, caption = 72, fixedAspect = true)
         assertEquals(FloatingBounds(300, 150, 604, 374), smaller)
+    }
+
+    @Test
+    fun fiveResizeRegionsCrossTheContentEdgeAndLeaveTheCaptionClear() {
+        val viewport = FloatingBounds(300, 150, 1100, 650)
+        val placement = FloatingPlacement(viewport, viewport.bottom, 0)
+        val regions = placement.resizeRegions(display, caption = 72, inset = 14)
+        assertEquals(mapOf(
+            FloatingResizeEdge.LEFT to FloatingBounds(272, 222, 314, 636),
+            FloatingResizeEdge.RIGHT to FloatingBounds(1086, 222, 1128, 636),
+            FloatingResizeEdge.BOTTOM_LEFT to FloatingBounds(272, 636, 314, 678),
+            FloatingResizeEdge.BOTTOM to FloatingBounds(314, 636, 1086, 678),
+            FloatingResizeEdge.BOTTOM_RIGHT to FloatingBounds(1086, 636, 1128, 678),
+        ), regions)
+        val clipped = placement.copy(visibleBottom = 640, keyboardTop = 640).resizeRegions(display, 72, 14)
+        assertEquals(FloatingBounds(272, 222, 314, 640), clipped[FloatingResizeEdge.LEFT])
+        assertNull(clipped[FloatingResizeEdge.BOTTOM])
+        val keyboardBelow = placement.copy(keyboardTop = 658).resizeRegions(display, 72, 14)
+        assertEquals(658, keyboardBelow.getValue(FloatingResizeEdge.BOTTOM).bottom)
+    }
+
+    @Test
+    fun sideCornerAndBottomDragsKeepTheirOppositeEdgesAnchored() {
+        val window = FloatingBounds(300, 150, 1100, 622)
+        assertEquals(FloatingBounds(230, 150, 1100, 622),
+            window.resizeInside(display, -70, 80, 250, 224, edge = FloatingResizeEdge.LEFT))
+        assertEquals(FloatingBounds(300, 150, 1100, 702),
+            window.resizeInside(display, 90, 80, 250, 224, edge = FloatingResizeEdge.BOTTOM))
+        assertEquals(FloatingBounds(230, 150, 1100, 702),
+            window.resizeInside(display, -70, 80, 250, 224, edge = FloatingResizeEdge.BOTTOM_LEFT))
+        assertEquals(FloatingBounds(200, 150, 1200, 722),
+            window.resizeInside(display, 90, 100, 250, 224, edge = FloatingResizeEdge.BOTTOM, caption = 72, fixedAspect = true))
+        assertEquals(FloatingBounds(100, 150, 1100, 722),
+            window.resizeInside(display, -200, 80, 250, 224, edge = FloatingResizeEdge.LEFT, caption = 72, fixedAspect = true))
     }
 
     @Test

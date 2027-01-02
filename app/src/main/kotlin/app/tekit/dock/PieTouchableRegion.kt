@@ -11,12 +11,15 @@ import java.lang.reflect.Proxy
 /** Supplies window-local input bounds during ViewRootImpl's normal insets traversal. */
 internal class PieTouchableRegion private constructor(private val view: View, private val api: Api) {
     val localBounds = Rect()
+    private val touchRegion = Region()
+    private var content: FloatingBounds? = null
+    private var extras = emptyList<FloatingBounds>()
     private val listener = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(api.listener)) { proxy, method, args ->
         when (method.name) {
             "onComputeInternalInsets" -> {
                 val info = args?.firstOrNull()
                 if (info != null) {
-                    (api.region.get(info) as Region).set(localBounds)
+                    (api.region.get(info) as Region).set(touchRegion)
                     api.setMode.invoke(info, api.regionMode)
                 }
                 null
@@ -28,10 +31,13 @@ internal class PieTouchableRegion private constructor(private val view: View, pr
         }
     }
 
-    fun update(left: Int, top: Int, right: Int, bottom: Int) {
-        if (localBounds.left == left && localBounds.top == top &&
-            localBounds.right == right && localBounds.bottom == bottom) return
-        localBounds.set(left, top, right, bottom)
+    fun update(bounds: FloatingBounds, extraBounds: List<FloatingBounds> = emptyList()) {
+        if (content == bounds && extras == extraBounds) return
+        content = bounds
+        extras = extraBounds
+        touchRegion.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        for (extra in extraBounds) touchRegion.op(extra.left, extra.top, extra.right, extra.bottom, Region.Op.UNION)
+        touchRegion.getBounds(localBounds)
         view.requestLayout()
     }
 
@@ -60,7 +66,7 @@ internal class PieTouchableRegion private constructor(private val view: View, pr
             val methods = api ?: return null
             return try {
                 PieTouchableRegion(view, methods).also {
-                    it.localBounds.set(0, 0, bounds.width, bounds.height)
+                    it.update(FloatingBounds(0, 0, bounds.width, bounds.height))
                     methods.add.invoke(view.viewTreeObserver, it.listener)
                 }
             } catch (failure: Exception) {

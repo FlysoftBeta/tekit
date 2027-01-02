@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,6 +56,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** A task keeps its display while the host surface is hidden or replaced. */
@@ -85,6 +88,9 @@ internal class LiveFloatingWindow(
         var content: FrameLayout? = null
         var visible: DisplayTexture? = null
         var pending: DisplayTexture? = null
+        var resizeRegions = emptyMap<FloatingResizeEdge, FloatingBounds>()
+        var touchBounds: FloatingBounds? = null
+        var resizeTouch: ResizeTouch? = null
     }
 
     private class DisplayTexture(context: Context, val bufferWidth: Int, val bufferHeight: Int) : TextureView(context) {
@@ -136,6 +142,14 @@ internal class LiveFloatingWindow(
         var lastEvent: MotionEvent? = null
     }
 
+    private class ResizeTouch(
+        val pointer: Int, val edge: FloatingResizeEdge, val down: Offset,
+        val inside: Boolean, val slop: Int, val drag: FloatingDrag,
+    ) {
+        var active = false
+        val dispatch get() = if (active || !inside) FloatingTouch.HANDLE else FloatingTouch.PASS
+    }
+
     private val owner = Binder()
     private val transport = Mutex()
     private var mount: Mount? = null
@@ -173,7 +187,7 @@ internal class LiveFloatingWindow(
         bufferSize: IntSize,
         label: String,
         move: FloatingDrag,
-        resize: FloatingDrag,
+        resize: (FloatingResizeEdge) -> FloatingDrag,
         actions: FloatingActions,
         onTouchStarted: (Int) -> Unit,
         onTouchFinished: () -> Unit,
@@ -191,7 +205,7 @@ internal class LiveFloatingWindow(
             newMount.panel = overlay.add(placement.window, "Tekit floating application", tapRegion = { session, window, region ->
                 taskId != null && daemon.updateFloatingTapRegion(owner, session, window,
                     region.left, region.top, region.width(), region.height())
-            }) {
+            }, onTouch = { handleResizeTouch(newMount, it, resize) }) {
                 Box(Modifier.fillMaxSize().clipToBounds()) {
                     val density = LocalDensity.current
                     val viewport = newMount.viewport
@@ -222,9 +236,6 @@ internal class LiveFloatingWindow(
                                     }
                                 },
                             )
-                            Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(38.dp)) {
-                                FloatingGrip(resize)
-                            }
                         }
                     }
                 }
@@ -271,26 +282,37 @@ internal class LiveFloatingWindow(
     }
 
     fun setVisible(visible: Boolean) {
-        val panel = mount?.panel ?: return
-        if (!visible && panel.view.visibility == View.VISIBLE) {
+        val current = mount ?: return
+        val panel = current.panel ?: return
+        val wasVisible = panel.view.visibility == View.VISIBLE
+        panel.view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (!visible && wasVisible) {
+            cancelResize(current)
             endTouch(cancel = true)
             panel.tapExclusion?.clear()
         }
-        panel.view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
 
     fun move(placement: FloatingPlacement, bufferSize: IntSize) {
         val current = mount ?: return
         current.moving = false
         current.transitioning = false
+        val area = overlay.workArea()
+        current.resizeRegions = placement.resizeRegions(area, overlay.captionHeight(), overlay.dp(8))
+        current.touchBounds = placement.window
+        val extra = if (current.integratedFrame) current.resizeRegions.values.toList() else emptyList()
         val padded = placement.viewport.outset(current.shadowInset)
-        val shadow = current.integratedFrame && placement.exposed && overlay.workArea().contains(padded)
+        val shadow = current.integratedFrame && placement.exposed && area.contains(padded)
         val scene = when {
             !shadow -> placement.window
             placement.visibleBottom < placement.viewport.bottom -> padded.copy(bottom = placement.visibleBottom)
             else -> padded
         }
-        placeViewport(current, placement, scene, shadow, placement.window)
+        val inputScene = extra.fold(scene) { bounds, region ->
+            FloatingBounds(minOf(bounds.left, region.left), minOf(bounds.top, region.top),
+                maxOf(bounds.right, region.right), maxOf(bounds.bottom, region.bottom))
+        }
+        placeViewport(current, placement, inputScene, shadow, placement.window, extra)
         if (current.width != bufferSize.width || current.height != bufferSize.height) {
             current.width = bufferSize.width
             current.height = bufferSize.height
@@ -327,7 +349,7 @@ internal class LiveFloatingWindow(
     }
 
     private fun placeViewport(current: Mount, placement: FloatingPlacement, scene: FloatingBounds, shadow: Boolean,
-                              touchBounds: FloatingBounds = scene) {
+                              touchBounds: FloatingBounds = scene, touchExtras: List<FloatingBounds> = emptyList()) {
         val panel = current.panel ?: return
         // Pie may present a buffered frame at the new surface position during resize.
         val host = if (current.integratedFrame) scene.copy(left = 0, top = 0) else scene
@@ -338,7 +360,75 @@ internal class LiveFloatingWindow(
         current.showShadow = shadow
         current.viewportOffset = IntOffset(bounds.left - host.left - pad, bounds.top - host.top - pad)
         current.viewport = IntSize(bounds.width, bounds.height)
-        overlay.move(panel, host, touchBounds)
+        overlay.move(panel, host, touchBounds, touchExtras)
+    }
+
+    private fun handleResizeTouch(
+        current: Mount, event: MotionEvent, resize: (FloatingResizeEdge) -> FloatingDrag,
+    ): FloatingTouch {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelResize(current)
+            if (mount !== current || closing || current.moving || current.transitioning || taskId == null) return FloatingTouch.PASS
+            val down = Offset(event.rawX, event.rawY)
+            val edge = current.resizeRegions.entries.firstOrNull { it.value.contains(down) }?.key ?: return FloatingTouch.PASS
+            val panel = current.panel ?: return FloatingTouch.PASS
+            val inside = current.touchBounds?.contains(down) == true
+            val slop = ViewConfiguration.get(panel.view.context).scaledTouchSlop
+            return ResizeTouch(event.getPointerId(0), edge, down, inside, slop, resize(edge))
+                .also { current.resizeTouch = it }.dispatch
+        }
+        val touch = current.resizeTouch ?: return FloatingTouch.PASS
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN && !touch.active) {
+            cancelResize(current)
+            return touch.dispatch
+        }
+        val index = event.findPointerIndex(touch.pointer)
+        if (index < 0) {
+            cancelResize(current)
+            return touch.dispatch
+        }
+        val point = Offset(event.rawX + event.getX(index) - event.x, event.rawY + event.getY(index) - event.y)
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP && index == event.actionIndex) {
+            current.resizeTouch = null
+            if (touch.active) {
+                touch.drag.move(point, Offset.Zero)
+                touch.drag.finish(Offset.Zero)
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (touch.active) {
+                touch.drag.move(point, Offset.Zero)
+            } else {
+                val delta = point - touch.down
+                val dx = if (touch.edge.horizontal != 0) delta.x else 0f
+                val dy = if (touch.edge.bottom) delta.y else 0f
+                val across = maxOf(abs(delta.x - dx), abs(delta.y - dy))
+                if (touch.inside && across >= touch.slop && across > maxOf(abs(dx), abs(dy))) {
+                    current.resizeTouch = null
+                    return FloatingTouch.PASS
+                }
+                if (dx * dx + dy * dy >= touch.slop * touch.slop) {
+                    if (!touch.drag.start(touch.down)) {
+                        current.resizeTouch = null
+                        return touch.dispatch
+                    }
+                    touch.active = true
+                    endTouch(cancel = true)
+                    touch.drag.move(point, Offset.Zero)
+                    return if (touch.inside) FloatingTouch.INTERCEPT else FloatingTouch.HANDLE
+                }
+            }
+        }
+        return touch.dispatch
+    }
+
+    private fun FloatingBounds.contains(point: Offset): Boolean =
+        point.x >= left && point.x < right && point.y >= top && point.y < bottom
+
+    private fun cancelResize(current: Mount) {
+        val gesture = current.resizeTouch ?: return
+        current.resizeTouch = null
+        if (gesture.active) gesture.drag.cancel()
     }
 
     private fun prepareTexture(current: Mount, content: FrameLayout) {
@@ -463,6 +553,7 @@ internal class LiveFloatingWindow(
 
     fun unmount() {
         val current = mount ?: return
+        cancelResize(current)
         endTouch(cancel = true)
         mount = null
         output = null
