@@ -2,8 +2,10 @@ package app.tekit.daemon.dehydrate
 
 import android.util.Log
 import app.tekit.daemon.CompanionProfile
+import app.tekit.daemon.DaemonCall
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LifecycleReport
+import app.tekit.daemon.daemonCall
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.lifecyclePackages
@@ -28,10 +30,10 @@ import app.tekit.protocol.describe
  */
 internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.SystemDehydrate) { params -> dehydrate(params) }
+        on(Methods.SystemDehydrate) { params -> dehydrate(params, daemonCall()) }
     }
 
-    private fun dehydrate(params: DehydrateParams): DehydrateResult {
+    private fun dehydrate(params: DehydrateParams, call: DaemonCall): DehydrateResult {
         runtime.requireMainSession()
         val packages = runtime.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
@@ -49,17 +51,12 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 "dehydrate requires one verified Companion profile",
             )
         }
-        if (!runtime.hydration.beginDehydrate()) {
-            throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the daemon cannot dehydrate from ${runtime.hydration.state}",
-            )
-        }
+        val alwaysRunApps = runtime.ensureEngine.beginDehydrate(call)?.alwaysRunApps.orEmpty()
         val report = LifecycleReport()
         var mainHidden = false
         try {
             if (params.fromActionKey) runtime.toast.show("脱水")
-            mainHidden = cleanup(packages, targets, report)
+            mainHidden = cleanup(packages, targets, alwaysRunApps, report)
         } finally {
             runtime.hydration.finishDehydrate(mainHidden)
         }
@@ -70,27 +67,19 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         return DehydrateResult(report.failures)
     }
 
-    private fun cleanup(packages: Packages, targets: List<String>, report: LifecycleReport): Boolean {
+    private fun cleanup(
+        packages: Packages,
+        targets: List<String>,
+        alwaysRunApps: List<String>,
+        report: LifecycleReport,
+    ): Boolean {
         attempt(report, "floating_tasks", "return floating tasks to full screen") {
             runtime.tasks.dockSplit.finishFloating()
         }
-        val engine = runtime.ensureEngine
-        val oldPolicy = try {
-            engine?.pause()
-        } catch (failure: Exception) {
-            report.record("ensure", "stop the ensure engine", failure)
-            null
-        }
-        try {
-            engine?.clearPolicy()
-        } catch (failure: Exception) {
-            report.record("ensure", "reset the ensure policy", failure)
-        }
-
         val associations = SystemAssociationRestore(runtime.settings, packages)
         associations.restore(
             managedApps = targets,
-            alwaysRunApps = { oldPolicy?.alwaysRunApps.orEmpty() },
+            alwaysRunApps = { alwaysRunApps },
             providers = runtime.providers,
             restoreVpn = {
                 attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
@@ -141,9 +130,9 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         }
         if (mdmInstalled) {
             attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
-                runtime.mdmCatalog.refresh()
+                runtime.mdmCatalog.refresh(packages)
             }
-            deleteCatalogue(hidden, report)
+            deleteCatalogue(packages, hidden, report)
         }
         return mainHidden
     }
@@ -154,7 +143,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
      * provider. Hydration rebuilds the self row from the APK metadata before unhiding Main; the
      * App rebuilds its owned rows from its own state and the installed packages.
      */
-    private fun deleteCatalogue(hidden: Set<String>, report: LifecycleReport) {
+    private fun deleteCatalogue(packages: Packages, hidden: Set<String>, report: LifecycleReport) {
         val rows = try {
             runtime.mdmCatalog.queryAll()
         } catch (failure: Exception) {
@@ -173,7 +162,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             }
         }
         attempt(report, "mdm_refresh", "refresh the MDM catalogue") {
-            runtime.mdmCatalog.refresh()
+            runtime.mdmCatalog.refresh(packages)
         }
     }
 

@@ -3,8 +3,13 @@ package app.tekit.daemon
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +71,47 @@ class LifecycleTest {
         exclusive.close()
 
         assertEquals(DaemonState.SERVING, lifecycle.state)
+    }
+
+    @Test
+    fun cleanupWaitsForAnActivePassAndBlocksAnotherPass() {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+        val entered = CountDownLatch(1)
+        val releaseCleanup = CountDownLatch(1)
+        val pass = checkNotNull(lifecycle.tryExclusive("reconcile device policy"))
+        val cleanup = thread(isDaemon = true) {
+            lifecycle.exclusive("system.dehydrate", 5_000).use {
+                entered.countDown()
+                releaseCleanup.await(5, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            assertFalse(entered.await(50, TimeUnit.MILLISECONDS))
+            pass.close()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertNull(lifecycle.tryExclusive("reconcile device policy"))
+        } finally {
+            pass.close()
+            releaseCleanup.countDown()
+            cleanup.join(5_000)
+        }
+        checkNotNull(lifecycle.tryExclusive("reconcile device policy")).close()
+    }
+
+    @Test
+    fun anExpiredPermitCannotAuthorizeWritesOnAReplacementOperation() {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+        val previous = lifecycle.exclusive("system.policy", 0)
+        previous.close()
+        lifecycle.exclusive("system.policy", 0).use { current ->
+            assertEquals(ErrorCode.UNAVAILABLE, expectRpc { previous.requireActive() }.code)
+            current.requireActive()
+            lifecycle.beginStopping()
+            assertEquals(ErrorCode.UNAVAILABLE, expectRpc { current.requireActive() }.code)
+            assertNull(lifecycle.tryExclusive("reconcile device policy"))
+        }
     }
 
     @Test

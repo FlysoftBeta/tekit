@@ -53,7 +53,7 @@ internal class Lifecycle(
 
         data object Serving : Phase
 
-        data class Exclusive(val operation: String) : Phase
+        data class Exclusive(val permit: Lifecycle.Exclusive) : Phase
 
         data object Stopping : Phase
     }
@@ -116,17 +116,13 @@ internal class Lifecycle(
                         ErrorCode.UNAVAILABLE,
                         "tekit-daemon is still starting",
                     )
-                    Phase.Serving -> {
-                        phase = Phase.Exclusive(operation)
-                        logger.info("$operation holds the instance")
-                        return Exclusive(operation)
-                    }
+                    Phase.Serving -> return claimExclusiveLocked(operation)
                     is Phase.Exclusive -> {
                         val remaining = deadline - System.nanoTime()
                         if (remaining <= 0L) {
                             throw RpcException(
                                 ErrorCode.UNAVAILABLE,
-                                "tekit-daemon is busy: ${current.operation}",
+                                "tekit-daemon is busy: ${current.permit.operation}",
                             )
                         }
                         try {
@@ -135,7 +131,7 @@ internal class Lifecycle(
                             Thread.currentThread().interrupt()
                             throw RpcException(
                                 ErrorCode.UNAVAILABLE,
-                                "interrupted while waiting for ${current.operation}",
+                                "interrupted while waiting for ${current.permit.operation}",
                             )
                         }
                     }
@@ -146,6 +142,18 @@ internal class Lifecycle(
                 }
             }
         }
+    }
+
+    /** Periodic writers take the same gate as RPCs and retry on a later tick when busy. */
+    fun tryExclusive(operation: String): Exclusive? = lock.withLock {
+        if (phase == Phase.Serving) claimExclusiveLocked(operation) else null
+    }
+
+    private fun claimExclusiveLocked(operation: String): Exclusive {
+        val permit = Exclusive(operation)
+        phase = Phase.Exclusive(permit)
+        logger.info("$operation holds the instance")
+        return permit
     }
 
     /**
@@ -209,13 +217,19 @@ internal class Lifecycle(
     inner class Exclusive internal constructor(val operation: String) : AutoCloseable {
         private val released = AtomicBoolean(false)
 
+        fun requireActive() = lock.withLock {
+            if (released.get() || (phase as? Phase.Exclusive)?.permit !== this) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon no longer authorizes $operation")
+            }
+        }
+
         override fun close() {
             if (!released.compareAndSet(false, true)) {
                 return
             }
             lock.withLock {
                 val current = phase
-                if (current is Phase.Exclusive && current.operation == operation) {
+                if (current is Phase.Exclusive && current.permit === this) {
                     phase = Phase.Serving
                     changed.signalAll()
                     logger.info("$operation released the instance")

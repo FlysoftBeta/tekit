@@ -235,7 +235,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             // The App may have completed hydration while this job waited for the gate, and a stop
             // may own the instance now.
             if (closing() || phase != Phase.NOT_HYDRATED) return
-            failure = restoreTekit()
+            failure = restoreTekit(gate)
             if (failure == null) {
                 synchronized(guard) {
                     if (!closed) {
@@ -350,7 +350,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
      * exclusive hydration gate is held. [NetworkKillLoop] runs from just before the unhide until
      * that VPN ensure pass returns; the bridge reattaches Main after the gate is released.
      */
-    private suspend fun restoreTekit(): String? {
+    private suspend fun restoreTekit(permit: Lifecycle.Exclusive): String? {
         val packages = runtime.hydrationPackages()
             ?: return "there is no retained package service binder to hydrate tekit"
         // The row is built from the installed APK again on every hydration, like the bootstrap's
@@ -372,11 +372,12 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         val networkKillJob = networkKill.start(runtime.scope)
         try {
             try {
+                permit.requireActive()
                 packages.setApplicationHiddenIfNeeded(Endpoints.APP_PACKAGE, hidden = false)
             } catch (failure: Exception) {
                 return "could not unhide tekit: ${failure.describe()}"
             }
-            runtime.ensureVpnAfterUnhide(packages)
+            runtime.ensureEngine.ensureVpnAfterUnhide(permit, packages)
             Log.i(TAG, "completed the VPN ensure pass after Main became visible")
         } finally {
             networkKill.stop(networkKillJob)

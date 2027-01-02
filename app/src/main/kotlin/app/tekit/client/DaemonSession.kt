@@ -22,7 +22,21 @@ internal class DaemonSession(
         timeoutMs: Long = DaemonClient.TIMEOUT_MS,
     ): R = client.call(method, params, timeoutMs, expectedDaemon = daemon)
 
+    /** Resends the desired state if an attach replaced the session that queued the write. */
     suspend fun pushPolicy(update: DevicePolicyUpdate) {
+        repeat(MAX_HANDSHAKE_RETRIES) {
+            try {
+                pushPolicyOnce(update)
+                return
+            } catch (failure: RpcException) {
+                if (failure.code != ErrorCode.DISCONNECTED) throw failure
+                delay(HANDSHAKE_RETRY_DELAY_MS)
+            }
+        }
+        pushPolicyOnce(update)
+    }
+
+    private suspend fun pushPolicyOnce(update: DevicePolicyUpdate) {
         try {
             call(Methods.SystemPolicyV2, update)
         } catch (failure: RpcException) {

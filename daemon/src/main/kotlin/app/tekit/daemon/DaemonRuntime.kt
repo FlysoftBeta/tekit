@@ -38,6 +38,8 @@ import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.IOException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,9 +81,10 @@ internal class DaemonRuntime {
     var installer: Installer? = null
         private set
 
-    /** Created on demand for Main attachment or hydration and stopped on exit. */
-    @Volatile
-    var ensureEngine: EnsureEngine? = null
+    /** Keeps Main attachment publication ordered with device policy reads and writes. */
+    internal val devicePolicyLock = ReentrantLock()
+
+    lateinit var ensureEngine: EnsureEngine
         private set
 
     val selfRegistered: Boolean get() = selfRow != null
@@ -189,6 +192,7 @@ internal class DaemonRuntime {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
         hydration = Hydration(this)
+        ensureEngine = EnsureEngine(this)
         handlers = Handlers(
             onUnexpected = { method, failure ->
                 lastError = "$method: ${failure.describe()}"
@@ -255,7 +259,7 @@ internal class DaemonRuntime {
         lifecycle.onExit("floating tasks") { tasks.dockSplit.finishFloating() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion bridge") { companionBridge?.stop() }
-        lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
+        lifecycle.onExit("ensure engine") { ensureEngine.stop() }
         lifecycle.onExit("display density") { display.close() }
         lifecycle.onExit("hydration") { hydration.close() }
         val acquired = when (claim) {
@@ -364,7 +368,7 @@ internal class DaemonRuntime {
             bridge.stop()
         }
         companionBridge?.stop()
-        ensureEngine?.stop()
+        if (this::ensureEngine.isInitialized) ensureEngine.stop()
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
         }
@@ -438,27 +442,17 @@ internal class DaemonRuntime {
     fun requireMainSession(): AppSession =
         session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
 
-    private fun getOrCreateEnsureEngine(): EnsureEngine =
-        ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
-
-    internal fun ensureVpnAfterUnhide(packages: Packages) {
-        getOrCreateEnsureEngine().ensureVpnAfterUnhide(packages)
+    /** Called under [devicePolicyLock] at the point where a Main policy write can start. */
+    internal fun requireMainWrite(call: DaemonCall): Lifecycle.Exclusive {
+        val permit = call.requireWritePermit()
+        if (session !== call.session) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the attached App session changed")
+        }
+        return permit
     }
 
-    /**
-     * Starts Ensure with the policy the App pushed during hydration. Only [HydrationState.HYDRATED]
-     * with an actual policy may start; the default policy is never used to resume hydration.
-     */
-    internal fun resumeEnsureAfterHydration() {
-        val current = session ?: return
-        if (hydration.state != HydrationState.HYDRATED) return
-        val engine = getOrCreateEnsureEngine()
-        if (engine.currentPolicy() == null) {
-            recordError("hydrateComplete: the App did not push a policy during hydration")
-            return
-        }
-        engine.restart(scope)
-        bootCoordinator.onAppAttached(current)
+    internal fun onHydrationCompleted(session: AppSession) {
+        bootCoordinator.onAppAttached(session)
     }
 
     /** Records the display density measured at startup as the reference for density trials. */
@@ -473,17 +467,17 @@ internal class DaemonRuntime {
 
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager)
-        retainedPackageManager = session.packageManager
-        val engine = getOrCreateEnsureEngine()
-        packages = packageStore
-        installer = Installer(packageStore, session.packageInstaller)
-        engine.onMainAttached(session.notHydrated)
-        this.session = session
+        devicePolicyLock.withLock {
+            ensureEngine.onMainAttached(session.notHydrated)
+            retainedPackageManager = session.packageManager
+            packages = packageStore
+            installer = Installer(packageStore, session.packageInstaller)
+            this.session = session
+        }
         firstSession.complete()
         val attached = "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
             "attached as uid ${session.appUid} role ${session.role} user ${session.userId}"
         if (hydration.state == HydrationState.HYDRATED && session.role == AppRole.MAIN) {
-            engine.restart(scope)
             Log.i(TAG, "$attached while HYDRATED")
             // Measure the baseline once per process (BootCoordinator skips a recorded one); the App
             // writes the self row and install whitelist through the owned-row path.
@@ -494,12 +488,14 @@ internal class DaemonRuntime {
     }
 
     private fun onAppDetached() {
-        if (session != null) {
-            Log.i(TAG, "the App session is gone")
+        devicePolicyLock.withLock {
+            if (session != null) {
+                Log.i(TAG, "the App session is gone")
+            }
+            session = null
+            packages = null
+            installer = null
         }
-        session = null
-        packages = null
-        installer = null
         runCatching { tasks.dockSplit.finishFloating() }
             .onFailure { Log.w(TAG, "could not release floating tasks", it) }
     }

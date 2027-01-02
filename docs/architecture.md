@@ -738,7 +738,10 @@ system and MDM-policy steps use the same `SystemAssociationRestore`,
 ## Ensure
 
 [`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
-over all ensurers under one lock, immediately on a policy update or `system.repair` and every 10 s.
+over all ensurers immediately on a policy update or `system.repair` and every 10 s. A periodic pass
+takes the same lifecycle write permit as an RPC and retries when another operation owns the permit.
+The daemon orders Main attachment changes with policy writes under the device policy lock. A policy
+call checks that its authenticated Main session is current under that lock before writing.
 Full passes run while the daemon is `HYDRATED` and has Main's policy. Main sends that policy during
 the handshake. Hydration separately reconciles the VPN gates after unhiding Main.
 In `APP_READY`, a policy update records the App's policy for Ensure to apply at hydration
@@ -746,6 +749,9 @@ completion; a successful `system.hydrateComplete` moves the state to `HYDRATED` 
 `resumeEnsureAfterHydration` restarts the engine with that policy. A Main attach that declares
 `notHydrated=true` while the daemon is `HYDRATED` pauses the engine and clears its policy under the
 pass lock before publishing `APP_READY`. Ensure stays stopped in `APP_READY` and `NOT_HYDRATED`.
+Dehydrate and teardown take the exclusive permit after any running pass, then stop Ensure before
+releasing system associations. Hydration completion resumes it with the staged policy. A failed
+teardown also resumes it with the current policy while its permit is active.
 Each ensurer owns one setting and never touches another ensurer's key:
 
 | Ensurer | Write |

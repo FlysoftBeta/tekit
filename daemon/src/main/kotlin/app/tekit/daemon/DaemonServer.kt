@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -60,7 +61,7 @@ internal class DaemonServer(
     private val session: () -> AppSession?,
     private val companionSession: () -> AppSession?,
     private val firstSession: Job,
-    private val exclusive: (String) -> AutoCloseable,
+    private val exclusive: (String) -> Lifecycle.Exclusive,
     private val hydration: () -> HydrationState,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
@@ -319,11 +320,19 @@ internal class DaemonServer(
             files.forEach(::closeFd)
             return
         }
+        val submittedSession = callerSession(callerUid)
+        val awaitFirstSession = submittedSession == null && !firstSession.isCompleted
         val started = if (files.isEmpty()) null else AtomicBoolean()
         val job = scope.launch {
             started?.set(true)
             val frame = try {
-                dispatch(callerUid, method, paramsJson, files, requiresFile)
+                val caller = if (awaitFirstSession) {
+                    withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
+                    callerSession(callerUid)
+                } else {
+                    submittedSession
+                }
+                dispatch(caller, method, paramsJson, files, requiresFile)
             } finally {
                 files.forEach(::closeFd)
             }
@@ -337,21 +346,16 @@ internal class DaemonServer(
         }
     }
 
+    private fun callerSession(uid: Int): AppSession? =
+        session()?.takeIf { it.appUid == uid } ?: companionSession()?.takeIf { it.appUid == uid }
+
     private suspend fun dispatch(
-        callerUid: Int,
+        caller: AppSession?,
         method: String?,
         paramsJson: String?,
         files: List<ParcelFileDescriptor>,
         requiresFile: Boolean,
     ): Frame {
-        withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
-        val app = session()
-        val companion = companionSession()
-        val caller = when (callerUid) {
-            app?.appUid -> app
-            companion?.appUid -> companion
-            else -> null
-        }
         if (caller == null) {
             return Frame.Failure(
                 0,
@@ -388,13 +392,18 @@ internal class DaemonServer(
         } else {
             null
         }
-        val after = hydration()
-        if (!HydrationGate.allows(name, after)) {
-            gate?.close()
-            return unavailable(name, after)
-        }
         return try {
-            dispatchHandler(name, paramsJson, files, requiresFile)
+            val after = hydration()
+            if (!HydrationGate.allows(name, after)) return unavailable(name, after)
+            if (gate != null) {
+                val current = if (caller.role == AppRole.MAIN) session() else companionSession()
+                if (current !== caller) {
+                    return Frame.Failure(0, RpcError(ErrorCode.DISCONNECTED, "the attached App session changed"))
+                }
+            }
+            withContext(DaemonCall(caller, gate)) {
+                dispatchHandler(name, paramsJson, files, requiresFile)
+            }
         } finally {
             gate?.close()
         }

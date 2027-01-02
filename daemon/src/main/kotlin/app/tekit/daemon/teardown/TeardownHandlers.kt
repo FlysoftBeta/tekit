@@ -5,7 +5,9 @@ import android.os.UserManager
 import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.CompanionProfile
+import app.tekit.daemon.DaemonCall
 import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.daemonCall
 import app.tekit.daemon.install.uninstallPackage
 import app.tekit.daemon.lifecyclePackages
 import app.tekit.daemon.mdm.InstallWhitelist
@@ -44,13 +46,12 @@ import kotlinx.coroutines.launch
  */
 internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.Teardown) { params -> teardown(params, awaitSelfRemoval = false) }
-        on(Methods.TeardownExecute) { params -> teardown(params, awaitSelfRemoval = true) }
+        on(Methods.Teardown) { params -> teardown(params, daemonCall(), awaitSelfRemoval = false) }
+        on(Methods.TeardownExecute) { params -> teardown(params, daemonCall(), awaitSelfRemoval = true) }
     }
 
-    private fun teardown(params: TeardownParams, awaitSelfRemoval: Boolean): TeardownResult {
+    private fun teardown(params: TeardownParams, call: DaemonCall, awaitSelfRemoval: Boolean): TeardownResult {
         val plan = TeardownPlan.of(params.steps)
-        val session = runtime.requireMainSession()
         if (params.fromActionKey) {
             if (runtime.hydration.state != HydrationState.HYDRATED) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "Action Key teardown requires HYDRATED")
@@ -58,23 +59,25 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             runtime.toast.show("移除")
         }
         val report = TeardownReport()
+        val alwaysRunApps = runtime.ensureEngine.beginTeardown(call)?.alwaysRunApps.orEmpty()
         var finished = false
         try {
-            // The ensure loop would re-add the settings that the SYSTEM step is about to remove.
-            runtime.ensureEngine?.pause()
             for (step in plan.steps) {
                 when (step) {
                     TeardownStep.UNINSTALL_APPS -> uninstallApps(params, report)
                     TeardownStep.MDM_ROWS -> deleteMdmRows(params, report)
                     TeardownStep.MDM_POLICY -> restoreMdmPolicy(params, report)
-                    TeardownStep.SYSTEM -> restoreSystem(params, report)
+                    TeardownStep.SYSTEM -> restoreSystem(params, alwaysRunApps, report)
                     TeardownStep.UNINSTALL_SELF -> Unit // Self removal depends on every prior step.
                 }
             }
-            finish(plan, report, session, awaitSelfRemoval)
+            finish(plan, report, call.session, awaitSelfRemoval) {
+                reassertSelfRow(report)
+                restartEnsure(call)
+            }
             finished = true
         } finally {
-            if (!finished) restartEnsure()
+            if (!finished) restartEnsure(call)
         }
         return TeardownResult(report.failures)
     }
@@ -88,11 +91,12 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         report: TeardownReport,
         session: AppSession,
         awaitSelfRemoval: Boolean,
+        onCleanupFailure: () -> Unit,
     ) {
         val removal = TeardownSelfRemoval.of(plan, report.succeeded)
         if (removal == null) {
             if (!report.succeeded) {
-                recoverFromCleanupFailure(report)
+                onCleanupFailure()
             }
             // A successful run without self removal keeps the engine stopped: restarting it would
             // write the settings that SYSTEM just restored back. The App drives any later run.
@@ -104,7 +108,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 TeardownStep.UNINSTALL_SELF,
                 RpcException(ErrorCode.UNAVAILABLE, "the installer is not available").toError(),
             )
-            recoverFromCleanupFailure(report)
+            onCleanupFailure()
             return
         }
         val companionIds = CompanionProfile.ownedUserIds(runtime.system)
@@ -116,7 +120,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                     "cannot read Android profiles before teardown",
                 ).toError(),
             )
-            recoverFromCleanupFailure(report)
+            onCleanupFailure()
             return
         }
         if (companionIds.size > 1) {
@@ -127,16 +131,16 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                     "more than one tekit Companion profile exists",
                 ).toError(),
             )
-            recoverFromCleanupFailure(report)
+            onCleanupFailure()
             return
         }
         val companionUserId = companionIds.singleOrNull()
         if (companionUserId != null && !removeCompanionProfile(companionUserId, report)) {
-            recoverFromCleanupFailure(report)
+            onCleanupFailure()
             return
         }
         if (!removeSelfRow(removal, report)) {
-            recoverFromCleanupFailure(report)
+            onCleanupFailure()
             return
         }
         if (awaitSelfRemoval) {
@@ -222,11 +226,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
         // A failure recorded while checking the package service also keeps tekit.
         return removed && report.succeeded
-    }
-
-    private fun recoverFromCleanupFailure(report: TeardownReport) {
-        reassertSelfRow(report)
-        restartEnsure()
     }
 
     /**
@@ -393,7 +392,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * is tekit's; an entry the user or the OEM wrote is left alone. The VPN state is undone by the
      * shared [VpnRestore], which reports every failed item on its own.
      */
-    private fun restoreSystem(params: TeardownParams, report: TeardownReport) {
+    private fun restoreSystem(params: TeardownParams, alwaysRunApps: List<String>, report: TeardownReport) {
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
             attempt(TeardownStep.SYSTEM, "return floating tasks to full screen", report) {
                 runtime.tasks.dockSplit.finishFloating()
@@ -404,7 +403,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
         SystemAssociationRestore(runtime.settings, runtime.packages).restore(
             managedApps = params.managedApps,
-            alwaysRunApps = { runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty() },
+            alwaysRunApps = { alwaysRunApps },
             providers = runtime.providers,
             restoreVpn = { restoreVpn(report) },
         ) { _, description, action ->
@@ -474,10 +473,13 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         false
     }
 
-    private fun restartEnsure() {
-        val engine = runtime.ensureEngine ?: return
-        engine.restart(runtime.scope)
-        Log.i(TAG, "teardown did not complete; the ensure engine is protecting the device again")
+    private fun restartEnsure(call: DaemonCall) {
+        try {
+            runtime.ensureEngine.resumeAfterTeardownFailure(call)
+            Log.i(TAG, "teardown did not complete; the ensure engine is protecting the device again")
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not resume Ensure after teardown: ${failure.describe()}")
+        }
     }
 
     private companion object {

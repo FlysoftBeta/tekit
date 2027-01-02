@@ -20,9 +20,9 @@ import app.tekit.protocol.RpcException
 internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemHydrateMain) { hydrateFromCompanion() }
-        on(Methods.SystemHydrateApps) { params -> hydrateApps(params) }
-        on(Methods.SystemHydrateComplete) { hydrateComplete() }
-        on(Methods.SystemHydrateApply) { plan -> applyHydration(plan) }
+        on(Methods.SystemHydrateApps) { params -> hydrateApps(params, daemonCall()) }
+        on(Methods.SystemHydrateComplete) { hydrateComplete(daemonCall()) }
+        on(Methods.SystemHydrateApply) { plan -> applyHydration(plan, daemonCall()) }
     }
 
     /** Companion schedules hydration through its independent daemon session. */
@@ -45,28 +45,28 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    private fun applyHydration(plan: HydrateAppsParams): HydrateAppsResult {
-        val session = runtime.requireMainSession()
+    private fun applyHydration(plan: HydrateAppsParams, call: DaemonCall): HydrateAppsResult {
+        val permit = runtime.requireMainWrite(call)
         requireAppReady(Methods.SystemHydrateApply.name)
         requirePolicy()
         val targets = managedPackages(plan)
-        return managedRestore(session).apply(targets) {
-            requireCurrentSession(session)
-            hydrateComplete()
+        return managedRestore(call.session, permit).apply(targets) {
+            hydrateComplete(call)
         }
     }
 
-    private fun hydrateApps(params: HydrateAppsParams): HydrateAppsResult {
-        val session = runtime.requireMainSession()
+    private fun hydrateApps(params: HydrateAppsParams, call: DaemonCall): HydrateAppsResult {
+        val permit = runtime.requireMainWrite(call)
         requireAppReady(Methods.SystemHydrateApps.name)
-        return managedRestore(session).restore(managedPackages(params))
+        return managedRestore(call.session, permit).restore(managedPackages(params))
     }
 
-    private fun managedRestore(session: AppSession): HydrationPackageRestore {
+    private fun managedRestore(session: AppSession, permit: Lifecycle.Exclusive): HydrationPackageRestore {
         val packages = Packages(session.packageManager)
         return HydrationPackageRestore(
             hasRow = { runtime.mdmCatalog.queryByPackage(it) != null },
             restoreVisibility = { packageName ->
+                permit.requireActive()
                 requireCurrentSession(session)
                 packages.setApplicationHiddenIfNeeded(packageName, hidden = false)
             },
@@ -84,17 +84,9 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
         return targets
     }
 
-    private fun hydrateComplete() {
-        runtime.requireMainSession()
-        requireAppReady(Methods.SystemHydrateComplete.name)
-        requirePolicy()
-        if (!runtime.hydration.complete()) {
-            throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the daemon cannot complete hydration from ${runtime.hydration.state}",
-            )
-        }
-        runtime.resumeEnsureAfterHydration()
+    private fun hydrateComplete(call: DaemonCall) {
+        runtime.ensureEngine.completeHydration(call)
+        runtime.onHydrationCompleted(call.session)
         Log.i(TAG, "hydration completed with the App's policy")
     }
 
@@ -105,7 +97,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun requirePolicy() {
-        if (runtime.ensureEngine?.currentPolicy() == null) {
+        if (runtime.ensureEngine.currentPolicy() == null) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "the App must push its policy before completing hydration",

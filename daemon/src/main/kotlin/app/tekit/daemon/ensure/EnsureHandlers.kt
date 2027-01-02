@@ -2,11 +2,10 @@ package app.tekit.daemon.ensure
 
 import app.tekit.bridge.SprdStartupSettings
 import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.daemonCall
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
-import app.tekit.protocol.RpcException
 import app.tekit.protocol.SprdStartupStatus
 
 /**
@@ -19,13 +18,13 @@ import app.tekit.protocol.SprdStartupStatus
 internal class EnsureHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemPolicy) { policy ->
-            engine().apply(policy)
+            runtime.ensureEngine.apply(daemonCall(), policy)
         }
         on(Methods.SystemPolicyV2) { update ->
-            engine().apply(update.policy, update.autoStopOemComponents)
+            runtime.ensureEngine.apply(daemonCall(), update.policy, update.autoStopOemComponents)
         }
-        on(Methods.SystemPermissions) { engine().snapshot() }
-        on(Methods.SystemRepair) { engine().repair() }
+        on(Methods.SystemPermissions) { runtime.ensureEngine.snapshot() }
+        on(Methods.SystemRepair) { runtime.ensureEngine.repair(daemonCall()) }
         on(Methods.SystemSprdStartup) { readSprdStartup() }
     }
 
@@ -45,6 +44,4 @@ internal class EnsureHandlers(private val runtime: DaemonRuntime) {
         )
     }
 
-    private fun engine(): EnsureEngine = runtime.ensureEngine
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "the ensure engine is not running")
 }
