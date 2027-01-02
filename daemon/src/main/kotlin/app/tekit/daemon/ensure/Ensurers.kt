@@ -11,6 +11,7 @@ import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.ListCodec
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SettingsStore
+import app.tekit.daemon.system.UsbDebugging
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -137,25 +138,10 @@ internal class AssistantEnsurer(private val settings: SettingsStore) : GuardedEn
     }
 }
 
-/**
- * Keeps USB debugging at [DevicePolicy.usbDebugging]. The helper-policy row makes the OEM MDM allow
- * USB and ADB; `adb_enabled` is written by the daemon because the OEM apply is asynchronous.
- */
-internal class UsbDebuggingEnsurer(
-    private val helperPolicy: HelperPolicyStore,
-    private val settings: SettingsStore,
-) : GuardedEnsurer() {
+internal class UsbDebuggingEnsurer(private val usbDebugging: UsbDebugging) : GuardedEnsurer() {
     override val id = "usb-debugging"
 
-    override fun ensure(policy: DevicePolicy) {
-        if (policy.usbDebugging) {
-            helperPolicy.ensureUsbAdb()
-            settings.setAdbEnabled(true)
-        } else {
-            helperPolicy.remove(HelperPolicyStore.USB_ADB_DEVICE)
-            settings.setAdbEnabled(false)
-        }
-    }
+    override fun ensure(policy: DevicePolicy) = usbDebugging.reconcile(policy.usbDebugging)
 }
 
 /** Keeps the OEM MDM from disallowing Bluetooth through its helper-policy row. */

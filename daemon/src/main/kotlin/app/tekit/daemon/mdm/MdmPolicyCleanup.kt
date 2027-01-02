@@ -2,6 +2,7 @@ package app.tekit.daemon.mdm
 
 import android.util.Log
 import app.tekit.daemon.system.Packages
+import app.tekit.daemon.system.UsbDebugging
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -12,6 +13,7 @@ import app.tekit.protocol.RpcException
  */
 internal class MdmPolicyCleanup(
     private val helperPolicy: HelperPolicyStore,
+    private val usbDebugging: UsbDebugging,
 ) {
     /**
      * Removes tekit's helper-policy rows. A failed row is reported and the remaining rows still run.
@@ -20,7 +22,8 @@ internal class MdmPolicyCleanup(
     fun removeHelperPolicies(onFailure: (device: String, failure: Exception) -> Unit) {
         for (device in MDM_POLICY_ROWS) {
             try {
-                helperPolicy.remove(device)
+                if (device == HelperPolicyStore.USB_ADB_DEVICE) usbDebugging.release()
+                else helperPolicy.remove(device)
             } catch (failure: Exception) {
                 onFailure(device, failure)
             }

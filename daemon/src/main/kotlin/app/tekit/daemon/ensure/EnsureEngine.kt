@@ -41,7 +41,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private val ensurers = vpnEnsurers { runtime.packages } + listOf(
         AccessibilityEnsurer(runtime.settings),
         AssistantEnsurer(runtime.settings),
-        UsbDebuggingEnsurer(runtime.helperPolicy, runtime.settings),
+        UsbDebuggingEnsurer(runtime.usbDebugging),
         BluetoothEnsurer(runtime.helperPolicy),
         DocumentsUiEnsurer(runtime),
         PersistentAppsEnsurer(runtime.settings),

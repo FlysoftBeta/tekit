@@ -359,7 +359,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
      * (Main included) and refreshes MDM.
      */
     private fun restoreMdmPolicy(params: TeardownParams, report: TeardownReport) {
-        val cleanup = MdmPolicyCleanup(runtime.helperPolicy)
+        val cleanup = MdmPolicyCleanup(runtime.helperPolicy, runtime.usbDebugging)
         val mdmInstalled = mdmServiceInstalled(TeardownStep.MDM_POLICY, report)
         if (mdmInstalled) {
             cleanup.removeHelperPolicies { device, failure ->

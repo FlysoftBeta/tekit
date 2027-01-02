@@ -96,7 +96,7 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
             runtime.display.cancel()
         }
 
-        val policyCleanup = MdmPolicyCleanup(runtime.helperPolicy)
+        val policyCleanup = MdmPolicyCleanup(runtime.helperPolicy, runtime.usbDebugging)
         val mdmInstalled = try {
             MdmPolicyCleanup.mdmServiceInstalled(packages)
         } catch (failure: Exception) {

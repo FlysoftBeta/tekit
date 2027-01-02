@@ -153,28 +153,20 @@ internal class SettingsStore(private val providers: ProviderClient) {
 
     /**
      * Writes `adb_enabled` and reads it back for up to two seconds. The MDM recomputes the policy
-     * asynchronously, so the settings provider can reject the new value for a short moment. A
-     * value that still does not read back is left for the next ensure pass rather than retried
-     * forever here.
+     * asynchronously, so the settings provider can reject the new value for a short moment.
+     * Returns whether the observed setting matches the requested value.
      */
-    fun setAdbEnabled(enabled: Boolean) {
-        synchronized(lock) {
-            val value = if (enabled) "1" else "0"
-            if (global(ADB_ENABLED) == value) {
-                return
-            }
-            val deadline = SystemClock.uptimeMillis() + ADB_READ_BACK_TIMEOUT_MS
-            while (true) {
-                putGlobal(ADB_ENABLED, value)
-                if (global(ADB_ENABLED) == value) {
-                    return
-                }
-                if (SystemClock.uptimeMillis() >= deadline) {
-                    return
-                }
-                SystemClock.sleep(ADB_READ_BACK_POLL_MS)
-            }
+    fun setAdbEnabled(enabled: Boolean): Boolean = synchronized(lock) {
+        val value = if (enabled) "1" else "0"
+        var observed = global(ADB_ENABLED)
+        val deadline = SystemClock.uptimeMillis() + ADB_READ_BACK_TIMEOUT_MS
+        while (observed != value) {
+            putGlobal(ADB_ENABLED, value)
+            observed = global(ADB_ENABLED)
+            if (observed == value || SystemClock.uptimeMillis() >= deadline) break
+            SystemClock.sleep(ADB_READ_BACK_POLL_MS)
         }
+        observed == value
     }
 
     private fun read(method: String, key: String): String? = providers.withProvider(AUTHORITY) { provider ->

@@ -761,11 +761,15 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | AlwaysOnVpn | `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
 | VpnIcon | add `vpn` to `icon_blacklist` (default `rotate,headset`) |
 | Assistant | `assistant=app.tekit/app.tekit.DockActivity` |
-| UsbDebugging | helper row `{3:1,19:1}` and `adb_enabled` read-back |
+| USB debugging | reconcile helper row `{3:1,19:1}` and verify `adb_enabled` |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
 | VpnConsent | disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | maintain `app.tekit`, `com.sprd.engineermode`, and `alwaysRunApps`, excluding packages with an active APK replacement |
+
+[`UsbDebugging`](../daemon/src/main/kotlin/app/tekit/daemon/system/UsbDebugging.kt) applies the MDM
+helper rule before writing the Android ADB setting. A setting that fails read-back is reported for
+retry on the next pass. Pausing or removing Tekit releases its helper row to OEM policy.
 
 When Main enables OEM component cleanup, Ensure monitors Home while hydrated on tablets with
 `com.android.iflylauncher3` installed. Visible tasks and usage events reset the 60-second timer
