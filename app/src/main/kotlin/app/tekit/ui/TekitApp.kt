@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -375,6 +376,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onStartVpn = startVpn,
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = runtime::submitConfigChange,
+                    onStopApp = { Process.killProcess(Process.myPid()) },
                     onStopDaemon = packages::stopDaemon,
                     sprdStartup = sprdStartup,
                     onOpenBatterySettings = ui::openSprdBatterySettings,

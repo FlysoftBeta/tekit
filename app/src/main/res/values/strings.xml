@@ -281,10 +281,13 @@
     <string name="overview_accessibility">激活服务未连接</string>
     <string name="overview_last_error">最近的错误</string>
 
-    <string name="daemon_stop_section">停止</string>
+    <string name="status_stop_section">停止</string>
+    <string name="status_stop_action">停止</string>
+    <string name="app_stop">停止 App</string>
+    <string name="app_stop_summary">系统可能会自动重启 Tekit</string>
+    <string name="app_stop_confirm">停止 Tekit 的主进程。系统可能会自动重启 Tekit。</string>
     <string name="daemon_stop">停止 Daemon</string>
     <string name="daemon_stop_confirm">停止后需要重新激活才能继续使用 daemon。确定停止？</string>
-    <string name="daemon_stop_action">停止</string>
 
     <string name="daemon_dehydrate">暂停 tekit</string>
     <string name="daemon_dehydrate_summary">隐藏受管应用，暂停 VPN 和 Dock。可通过 Companion 恢复</string>

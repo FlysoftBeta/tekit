@@ -31,12 +31,14 @@ internal fun StatusScreen(
     onStartVpn: () -> Unit,
     onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
+    onStopApp: () -> Unit,
     onStopDaemon: () -> Unit,
     sprdStartup: SprdStartupStatus?,
     onOpenBatterySettings: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
-    var confirmStop by remember { mutableStateOf(false) }
+    val canStopApp = !busy && !activation.running
+    var stopTarget by remember { mutableStateOf<StopTarget?>(null) }
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.vpn_title)) {
@@ -79,18 +81,6 @@ internal fun StatusScreen(
             }
             if (SprdStartupSettings.supported) {
                 SprdStartupSection(sprdStartup, onOpenBatterySettings)
-            }
-            SessionSection(snapshot)
-            if (connected) {
-                SettingsSection(stringResource(R.string.daemon_stop_section)) {
-                    LinkItem(
-                        title = stringResource(R.string.daemon_stop),
-                        icon = TekitIcons.Power,
-                        destructive = true,
-                        enabled = !busy,
-                        onClick = { confirmStop = true },
-                    )
-                }
             }
         },
     ) {
@@ -141,21 +131,47 @@ internal fun StatusScreen(
                 },
             )
         }
+        SessionSection(snapshot)
+        SettingsSection(stringResource(R.string.status_stop_section)) {
+            LinkItem(
+                title = stringResource(R.string.app_stop),
+                summary = stringResource(R.string.app_stop_summary),
+                icon = TekitIcons.Power,
+                destructive = true,
+                enabled = canStopApp,
+                onClick = { stopTarget = StopTarget.App },
+            )
+            if (connected) {
+                LinkItem(
+                    title = stringResource(R.string.daemon_stop),
+                    icon = TekitIcons.Power,
+                    destructive = true,
+                    enabled = !busy,
+                    onClick = { stopTarget = StopTarget.Daemon },
+                )
+            }
+        }
     }
-    if (confirmStop) {
+    stopTarget?.let { target ->
+        val stoppingApp = target == StopTarget.App
         ConfirmDialog(
-            title = stringResource(R.string.daemon_stop),
-            text = stringResource(R.string.daemon_stop_confirm),
-            confirmLabel = stringResource(R.string.daemon_stop_action),
+            title = stringResource(if (stoppingApp) R.string.app_stop else R.string.daemon_stop),
+            text = stringResource(if (stoppingApp) R.string.app_stop_confirm else R.string.daemon_stop_confirm),
+            confirmLabel = stringResource(R.string.status_stop_action),
             destructive = true,
             onConfirm = {
-                confirmStop = false
-                onStopDaemon()
+                stopTarget = null
+                when (target) {
+                    StopTarget.App -> if (canStopApp) onStopApp()
+                    StopTarget.Daemon -> onStopDaemon()
+                }
             },
-            onDismiss = { confirmStop = false },
+            onDismiss = { stopTarget = null },
         )
     }
 }
+
+private enum class StopTarget { App, Daemon }
 
 @Composable
 private fun SprdStartupSection(status: SprdStartupStatus?, onOpenBatterySettings: () -> Unit) {
