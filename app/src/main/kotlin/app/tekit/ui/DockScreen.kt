@@ -6,7 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +89,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -119,6 +121,7 @@ import app.tekit.focus.FocusStore
 import app.tekit.protocol.DockSplitSide
 import app.tekit.protocol.FloatingBounds
 import app.tekit.protocol.Endpoints
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -186,7 +189,9 @@ internal fun DockScreen(
     }
     val background = if (secondPanePicker) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(background).clipToBounds().onSizeChanged { splitDrag.size = it },
+        Modifier.fillMaxSize().background(background).clipToBounds()
+            .onSizeChanged { splitDrag.size = it }
+            .onGloballyPositioned { splitDrag.windowOrigin = it.positionInWindow() },
     ) {
         val floating = !secondPanePicker && maxWidth >= FLOATING_MIN_WIDTH
         val compact = splitPane || maxHeight > maxWidth || !floating
@@ -223,12 +228,12 @@ internal fun DockScreen(
             }
             val padding = if (floating) FLOATING_PADDING else NARROW_PADDING
             val board = (paneState.tasks as? DockTasks.Ready)?.board
-            val baseSideWidth = when {
-                focusControl != null -> 112.dp
+            val controlCount = listOf(board?.covered != null, focusControl != null, !splitPane).count { it }
+            val sideWidth = when {
+                controlCount >= 2 -> DockActionTargetSize * controlCount + DockActionSpacing * (controlCount - 1)
                 floating -> 88.dp
                 else -> 76.dp
             }
-            val sideWidth = baseSideWidth + if (board?.covered != null) DockActionTargetSize else 0.dp
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
             val compactChrome = chrome + DockActionTargetSize + TILE_GAP
             val usableHeight = (maxHeight - inset).coerceAtLeast(0.dp)
@@ -279,6 +284,7 @@ internal fun DockScreen(
                         .height(lerp(shownHeight, maxHeight, expansion))
                         .onGloballyPositioned {
                             val bounds = it.boundsInWindow()
+                            splitDrag.panelBounds = bounds
                             if (bounds.width > 0f && bounds.height > 0f) onSheetBounds(FloatingBounds(
                                 bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt(),
                             ))
@@ -317,6 +323,7 @@ internal fun DockScreen(
                                     actions = actions,
                                     layout = layout,
                                     sideWidth = sideWidth,
+                                    alignWithControls = controlCount >= 2,
                                     focusControl = focusControl,
                                     onAllApps = { expanded = true },
                                     splitDrag = drag,
@@ -463,7 +470,7 @@ private fun CompactRecentPanel(
             Box(Modifier.weight(1f)) {
                 FilledTonalButton(
                     onClick = onAllApps,
-                    modifier = Modifier.heightIn(min = DockActionTargetSize),
+                    modifier = Modifier.height(DockActionFaceSize),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
                     Icon(TekitIcons.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -482,6 +489,7 @@ private fun RecentPanel(
     actions: DockActions,
     layout: DockLayout?,
     sideWidth: Dp,
+    alignWithControls: Boolean,
     focusControl: (@Composable () -> Unit)?,
     onAllApps: () -> Unit,
     splitDrag: DockSplitDrag?,
@@ -508,7 +516,9 @@ private fun RecentPanel(
             val preview = state.apps.takeIf { (layout?.grid?.rows ?: 1) > 1 }
             AllAppsTile(
                 preview,
-                Modifier.weight(1f),
+                Modifier.weight(1f).then(
+                    if (alignWithControls) Modifier.padding(horizontal = DockActionFaceInset) else Modifier,
+                ),
                 compact = preview == null && focusControl != null,
                 onClick = onAllApps,
             )
@@ -531,7 +541,7 @@ private fun DockTaskControls(
     modifier: Modifier = Modifier,
 ) {
     val board = (state.tasks as? DockTasks.Ready)?.board
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(DockActionSpacing), verticalAlignment = Alignment.CenterVertically) {
         CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
         focusControl?.invoke()
         if (canCloseAll) CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
@@ -575,7 +585,7 @@ private fun CloseAllButton(cards: List<DockCard>, onClick: () -> Unit) {
 
 @Composable
 internal fun DockActionFace(color: Color, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(Modifier.size(38.dp).background(color, CircleShape).then(modifier), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(DockActionFaceSize).background(color, CircleShape).then(modifier), contentAlignment = Alignment.Center) {
         content()
     }
 }
@@ -732,7 +742,9 @@ private fun TaskTile(
     menuOnClick: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val offset = remember { Animatable(0f) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var settling by remember { mutableStateOf<Job?>(null) }
+    val close by rememberUpdatedState { actions.close(card) }
     var menu by remember { mutableStateOf(false) }
     val dismissDistance = with(LocalDensity.current) { 48.dp.toPx() }
     val icon = state.icons[iconKey(card)]
@@ -752,30 +764,37 @@ private fun TaskTile(
     val running = (card.state as? DockCardState.Task)?.running == true
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                translationY = offset.value
-                alpha = 1f + (offset.value / (dismissDistance * 2)).coerceIn(-0.9f, 0f)
-            }
-            .pointerInput(card.key) {
-                detectVerticalDragGestures(
-                    onDragEnd = {
-                        scope.launch {
-                            if (offset.value < -dismissDistance) {
-                                offset.animateTo(-dismissDistance * 3, tween(160))
-                                actions.close(card)
-                                // A grid-launched app retains its recent card.
-                                offset.snapTo(0f)
-                            } else {
-                                offset.animateTo(0f, spring(dampingRatio = 0.7f))
+            .pointerInput(card.key, dismissDistance) {
+                fun settle(remove: Boolean) {
+                    settling?.cancel()
+                    settling = scope.launch {
+                        if (remove) {
+                            val target = minOf(dragOffset, -dismissDistance * 3)
+                            animate(dragOffset, target, animationSpec = tween(160)) { value, _ ->
+                                dragOffset = value
+                            }
+                            close()
+                            // A grid-launched app retains its recent card.
+                            dragOffset = 0f
+                        } else {
+                            animate(dragOffset, 0f, animationSpec = spring(dampingRatio = 0.7f)) { value, _ ->
+                                dragOffset = value
                             }
                         }
-                    },
-                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                    }
+                }
+                detectVerticalDragGestures(
+                    onDragStart = { settling?.cancel() },
+                    onDragEnd = { settle(dragOffset < -dismissDistance) },
+                    onDragCancel = { settle(remove = false) },
                 ) { change, dragAmount ->
                     change.consume()
-                    val next = offset.value + if (dragAmount > 0) dragAmount * 0.3f else dragAmount
-                    scope.launch { offset.snapTo(next.coerceAtMost(dismissDistance)) }
+                    dragOffset = (dragOffset + dragAmount).coerceAtMost(dismissDistance)
                 }
+            }
+            .graphicsLayer {
+                translationY = if (dragOffset > 0f) dragOffset * 0.3f else dragOffset
+                alpha = 1f + (dragOffset / (dismissDistance * 2)).coerceIn(-0.9f, 0f)
             },
         shape = if (menuOnClick) CircleShape else RoundedCornerShape(if (form == TileForm.SMALL) 14.dp else 18.dp),
         color = if (menuOnClick) Color.Transparent else container,
@@ -1097,6 +1116,9 @@ private val FLOATING_MIN_WIDTH = 600.dp
 private val MAX_COMPACT_PANEL_WIDTH = 704.dp
 private val COMPACT_BLOCK = 96.dp
 internal val DockActionTargetSize = 48.dp
+private val DockActionFaceSize = 38.dp
+private val DockActionFaceInset = (DockActionTargetSize - DockActionFaceSize) / 2
+private val DockActionSpacing = 4.dp
 internal const val DOCK_ACTION_ICON_DP = 24
 private val MAX_PANEL_WIDTH = 1280.dp
 private const val EXIT_MS = 200
