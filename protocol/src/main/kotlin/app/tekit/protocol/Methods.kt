@@ -82,6 +82,9 @@ object Methods {
 
     /** The APK travels as the `IDaemonService.callWithFile` descriptor. */
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
+    val UpdateStage = Method("update.stage", UpdateToken.serializer(), StagedUpdate.serializer())
+    val UpdateCommit = Method("update.commit", UpdateCommitParams.serializer(), UpdateStatus.serializer())
+    val UpdateCancel = Method("update.cancel", UpdateToken.serializer(), Unit.serializer())
 
     val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())
     val TeardownExecute = Method("teardown.execute", TeardownParams.serializer(), TeardownResult.serializer())

@@ -17,6 +17,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import java.io.FileInputStream
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.CompletableFuture
@@ -45,6 +46,19 @@ internal class Installer(
     private val packages: Packages,
     private val installer: IPackageInstaller,
 ) {
+    /** Owns an uncommitted Android session until the caller commits or abandons it. */
+    class StagedInstall internal constructor(
+        internal val id: Int,
+        internal val session: PackageInstaller.Session,
+    ) {
+        fun openBaseApk(): FileInputStream {
+            val stream = session.openRead(BASE_APK)
+            if (stream is FileInputStream) return stream
+            stream.close()
+            throw IOException("the install session did not return a file descriptor")
+        }
+    }
+
     fun installFromFds(
         fds: List<ParcelFileDescriptor>,
         metadata: InstallMetadata,
@@ -67,26 +81,67 @@ internal class Installer(
         if (fds.isEmpty()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
         }
+        val staged = stage(fds, metadata.packageName, metadata.size)
+        commit(staged, metadata, timeoutMs, restoreVisibility, prepareCommit)
+    }
+
+    fun stageUpdate(fd: ParcelFileDescriptor, maxBytes: Long): StagedInstall =
+        stage(listOf(fd), Endpoints.APP_PACKAGE, UNKNOWN_LENGTH, maxBytes, allowDowngrade = false)
+
+    private fun stage(
+        fds: List<ParcelFileDescriptor>,
+        packageName: String,
+        size: Long,
+        maxBytes: Long? = null,
+        allowDowngrade: Boolean = true,
+    ): StagedInstall {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(metadata.packageName)
-        params.setSize(metadata.size)
-        allowReplaceAndDowngrade(params)
-        val sessionId = step("create an install session for ${metadata.packageName}") {
+        params.setAppPackageName(packageName)
+        if (size >= 0) params.setSize(size)
+        configureReplacement(params, allowDowngrade)
+        val sessionId = step("create an install session for $packageName") {
             installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
         }
         val session = openCreatedSession(sessionId)
+        try {
+            fds.forEachIndexed { index, fd ->
+                val name = if (index == 0) BASE_APK else "split$index.apk"
+                step("write $name into the install session") {
+                    writeSession(session, name, fd, maxBytes)
+                }
+            }
+            return StagedInstall(sessionId, session)
+        } catch (failure: Throwable) {
+            abandon(StagedInstall(sessionId, session), failure)
+            throw failure
+        }
+    }
+
+    fun abandon(staged: StagedInstall, failure: Throwable? = null) {
+        try {
+            cleanupSession(staged.id, "abandon", failure, staged.session::abandon)
+        } finally {
+            cleanupSession(staged.id, "close", failure, staged.session::close)
+        }
+    }
+
+    /** Consumes [staged] even if preparation or commit fails. */
+    fun commit(
+        staged: StagedInstall,
+        metadata: InstallMetadata,
+        timeoutMs: Long,
+        restoreVisibility: Boolean,
+        prepareCommit: () -> AutoCloseable,
+        settleFailure: (() -> Unit)? = null,
+    ) {
+        val sessionId = staged.id
+        val session = staged.session
         val receiver = LocalIntentReceiver()
         var protection: AutoCloseable? = null
         var commitAccepted = false
         var abandoned = false
         var installFailure: Throwable? = null
         try {
-            fds.forEachIndexed { index, fd ->
-                val name = if (index == 0) BASE_APK else "split$index.apk"
-                step("write $name into the install session") {
-                    writeSession(session, name, fd)
-                }
-            }
             step("commit the install of ${metadata.packageName}") {
                 val sender = receiver.intentSender()
                 protection = prepareCommit()
@@ -108,14 +163,16 @@ internal class Installer(
             try {
                 cleanupSession(sessionId, "close", installFailure, session::close)
             } finally {
-                protection?.let { restriction ->
-                    val restore = { restorePersistentApp(metadata.packageName, restriction) }
-                    if (abandoned || receiver.isFinished) {
-                        restore()
-                    } else {
-                        // PackageManager can still replace the APK after the caller timed out.
-                        receiver.afterFinish(restore)
-                    }
+                val settle = {
+                    protection?.let { restorePersistentApp(metadata.packageName, it) }
+                    if (installFailure != null) settleFailure?.invoke()
+                    Unit
+                }
+                if (!commitAccepted || abandoned || receiver.isFinished) {
+                    settle()
+                } else {
+                    // PackageManager can still replace the APK after the caller timed out.
+                    receiver.afterFinish(settle)
                 }
             }
         }
@@ -141,13 +198,34 @@ internal class Installer(
         throw failure
     }
 
-    private fun writeSession(session: PackageInstaller.Session, name: String, fd: ParcelFileDescriptor) {
+    private fun writeSession(
+        session: PackageInstaller.Session,
+        name: String,
+        fd: ParcelFileDescriptor,
+        maxBytes: Long?,
+    ) {
         val length = fd.statSize.takeIf { it >= 0 } ?: UNKNOWN_LENGTH
+        require(maxBytes == null || length <= maxBytes) { "the update APK exceeds $maxBytes bytes" }
         // Read through a duplicate so the caller's descriptor stays open and is closed only by
         // the caller after the reply.
         ParcelFileDescriptor.AutoCloseInputStream(fd.dup()).use { input ->
             session.openWrite(name, 0, length).use { output ->
-                input.copyTo(output)
+                if (maxBytes == null) {
+                    input.copyTo(output)
+                } else {
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= maxBytes) { "the update APK exceeds $maxBytes bytes" }
+                        output.write(buffer, 0, count)
+                    }
+                    // A PFD duplicate carries the data FD. The original carries the sender's status.
+                    fd.checkError()
+                    require(total > 0) { "the update APK is empty" }
+                }
                 session.fsync(output)
             }
         }
@@ -159,14 +237,15 @@ internal class Installer(
             .apply { isAccessible = true }
             .newInstance(raw) as PackageInstaller.Session
 
-    /** Lets a same-version overwrite and a rollback reinstall an earlier version. */
-    private fun allowReplaceAndDowngrade(params: PackageInstaller.SessionParams) {
+    /** Same-version replacements are allowed. Managed package rollback can request a downgrade. */
+    private fun configureReplacement(params: PackageInstaller.SessionParams, allowDowngrade: Boolean) {
         try {
             val field = PackageInstaller.SessionParams::class.java.getField("installFlags")
             val current = field.getInt(params)
-            field.setInt(params, current or INSTALL_REPLACE_EXISTING or INSTALL_ALLOW_DOWNGRADE)
+            val flags = current or INSTALL_REPLACE_EXISTING
+            field.setInt(params, if (allowDowngrade) flags or INSTALL_ALLOW_DOWNGRADE else flags)
         } catch (failure: ReflectiveOperationException) {
-            // The install proceeds; a refused same-version or downgrade surfaces at commit.
+            // PackageManager still decides whether to accept the replacement at commit.
         }
     }
 

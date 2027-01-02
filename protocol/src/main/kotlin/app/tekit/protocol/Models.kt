@@ -355,6 +355,20 @@ data class UpdateInstallParams(
 )
 
 @Serializable
+data class UpdateToken(val token: String) {
+    companion object {
+        const val MAX_APK_BYTES: Long = 512L * 1024 * 1024
+    }
+}
+
+/** Verified identity of the APK in the daemon's install session. */
+@Serializable
+data class StagedUpdate(val versionCode: Int, val md5: String)
+
+@Serializable
+data class UpdateCommitParams(val token: String, val timeoutMs: Long)
+
+@Serializable
 enum class UpdatePhase {
     IDLE,
     INSTALLING,

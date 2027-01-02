@@ -222,7 +222,7 @@ each and are the only cleanup point (bridge, Ensure, display trial, hydration).
 
 ### Instance handoff
 
-`update.install` and `system.restart` replace the daemon with a process started from the installed
+Self-update RPCs and `system.restart` replace the daemon with a process started from the installed
 APK; the App's activation is not involved. The running instance keeps the lock and keeps serving
 while the new `app_process` starts, because the first start from a freshly installed APK can take
 many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
@@ -683,22 +683,23 @@ Self update accepts only the composite release package.
 [`UpdatePackage`](../app/src/main/kotlin/app/tekit/update/UpdatePackage.kt) accepts the whole
 `tekit-<versionName>-<versionCode>.tar.zst` or its volumes (`*.tar.zst.00`, `.01`, ...). The first
 selection must be the whole archive or `.00`; when the zstd stream crosses a volume boundary the
-App asks the user to pick volume 2, 3, ... and reads only that file. The picked files are
-concatenated through `VolumeInputStream`, the zstd frames are decoded, and only
-`tekit/update/tekit.apk` is extracted from the tar; `boot/`, `cert/`, `README.txt`, `SHA256SUMS`
-and directories are ignored, unsafe entry paths are rejected, and the APK is capped at 512 MiB.
+App asks the user to pick volume 2, 3, ... and reads only that file. `VolumeInputStream` joins the
+selected volumes and the decoder streams `tekit/update/tekit.apk` through a reliable pipe.
+The reader checks tar entry paths and caps the APK at 512 MiB.
 
-[`SelfUpdate`](../app/src/main/kotlin/app/tekit/update/SelfUpdate.kt) accepts only `app.tekit`, requires a
-version not lower than the installed one and the same signing certificate, copies the extracted APK
-to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
-read descriptor (600 s daemon timeout). The App deletes its temporary APKs when the operation ends
-and clears abandoned self-update APKs when the update owner starts, before staging another update.
-Before the call the App writes the target self row through the same owner path as every other owned row.
-The daemon requires that row and version and uses the shared install workflow. The daemon owns
-the staged install session and the system PackageManager binders, so it can finish the commit
-after the old Main process exits. It rewrites the row to the installed version and schedules a
-daemon restart from the installed `sourceDir`. On a definite install failure received by the App,
-the App rewrites the self row from the version PackageManager reports.
+`update.stage` writes the stream into an Android install session. From the session's read descriptor
+the daemon verifies `app.tekit`, a version at least as recent as the installed one, and an exact
+match of the installed signer set. It returns the verified version and digest. The App persists
+`update = INSTALLING` with that identity and sends `update.commit` for the same token. The daemon
+checks the installed package again, writes the target OEM row using the existing disguise, and
+commits through the shared installer (600 s daemon timeout). The daemon can finish after Main
+exits. It follows the installed package version and schedules a restart from its `sourceDir`.
+An unused staged session expires after one minute and Main can cancel it with `update.cancel`.
+If a commit fails, the daemon reconciles the OEM row with the installed APK once the outcome settles.
+
+The `update.install` compatibility RPC accepts the APK descriptor and App-written target row from
+older Main builds. Main's update owner cleans abandoned APKs in `cache/self-update` from those
+builds.
 
 The App settles `INSTALLING` from the installed version and checks the APK digest when the
 installed version equals the target. It keeps an unconfirmed install open for 660 s. A later
@@ -780,7 +781,7 @@ The catalogue is the OEM `APP_INFO` table behind `AppInfoProvider`
 provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
-`mdm.ownedWrite` refreshes when its caller asks, as do `mdm.install`, `update.install`,
+`mdm.ownedWrite` refreshes when its caller asks, as do `mdm.install`, self-update commits,
 `mdm.appListApply` and teardown. Refreshing kills every process of mdmservice's UID through
 `IActivityManager.killUid`; the call returns after the kill request, and an uninstalled mdmservice
 is a no-op. The provider remains authoritative for catalogue reads.

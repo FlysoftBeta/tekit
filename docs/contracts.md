@@ -220,10 +220,12 @@ its own 3 s timeout.
 ### File descriptor rules
 
 - `callWithFile` carries one descriptor; `callWithFiles` carries at least one, and a `null` element
-  makes the whole call `BAD_REQUEST`. `mdm.install` takes 1 to 64 files; `update.install`,
-  `mdm.appListPlan` and `mdm.appListApply` take exactly one.
+  makes the whole call `BAD_REQUEST`. `mdm.install` takes 1 to 64 files. `update.stage`,
+  `update.install`, `mdm.appListPlan` and `mdm.appListApply` take exactly one.
 - The App opens a read descriptor for `mdm.install`, `mdm.appListPlan`, `mdm.appListApply` and
   `update.install`. The daemon reads it and never writes into it.
+- `update.stage` takes the reader of a reliable pipe. The App closes the writer after validating
+  the complete archive and closes it with an error if decoding or volume selection fails.
 - `DaemonClient` closes the App's descriptor after the binder call in every outcome. The daemon
   closes its received descriptor in `DaemonServer.submit` after the handler and before the reply.
   Handlers that read a descriptor use a duplicate, so the server's close is the only close of the
@@ -307,6 +309,9 @@ and a failed post-install row correction keeps it.
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile`, App→daemon | no |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile`, App→daemon | yes |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile`, App→daemon | yes |
+| `update.stage` | `UpdateToken` | `StagedUpdate` | `callWithFile`, App→daemon | no |
+| `update.commit` | `UpdateCommitParams` | `UpdateStatus` | — | yes |
+| `update.cancel` | `UpdateToken` | `Unit` | — | no |
 | `teardown` | `TeardownParams` | `TeardownResult` | — | yes |
 | `teardown.execute` | `TeardownParams` | `TeardownResult` | — | yes |
 | `tasks.recent` | `Unit` | `RecentTasks` | — | no |

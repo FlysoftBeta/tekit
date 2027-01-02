@@ -12,7 +12,6 @@ import app.tekit.protocol.OwnedRowWriteParams
 import app.tekit.protocol.RpcException
 import app.tekit.state.AppState
 import app.tekit.state.MdmDisguiseAssignment
-import app.tekit.update.SelfApk
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -92,22 +91,6 @@ internal object OwnedApps {
     /** Writes one owned row whose assignment already exists. */
     suspend fun writeOwnerRow(runtime: ProductRuntime, baseRow: MdmRow): MdmRow = lock.withLock {
         writeOwnerRowLocked(runtime, baseRow)
-    }
-
-    /** Writes the target self row before `update.install` starts. */
-    suspend fun writeSelfTarget(runtime: ProductRuntime, apk: SelfApk) {
-        val base = selfBaseRow(apk.versionCode, apk.versionName, apk.signature, apk.md5, apk.size)
-        lock.withLock { writeOwnerRowLocked(runtime, base) }
-    }
-
-    /** Rewrites self from the version PackageManager now reports, after a failed self update. */
-    suspend fun restoreSelf(runtime: ProductRuntime) {
-        lock.withLock {
-            val base = selfBaseRow(runtime)
-            val assignment = runtime.state.mdmDisguises[SELF]
-            val row = MdmDisguise.apply(base, assignment?.name ?: base.name, assignment?.iconUrl)
-            writeOwned(runtime, listOf(row), refresh = false)
-        }
     }
 
     private suspend fun syncLocked(

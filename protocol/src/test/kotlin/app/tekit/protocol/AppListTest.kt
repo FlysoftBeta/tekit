@@ -155,6 +155,9 @@ class AppListTest {
             Methods.SystemdAppListPlan,
             Methods.SystemdAppListApply,
             Methods.UpdateInstall,
+            Methods.UpdateStage,
+            Methods.UpdateCommit,
+            Methods.UpdateCancel,
             Methods.Teardown,
         ).map { it.name }
 
@@ -184,6 +187,9 @@ class AppListTest {
                 "mdm.appListPlan",
                 "mdm.appListApply",
                 "update.install",
+                "update.stage",
+                "update.commit",
+                "update.cancel",
                 "teardown",
             ),
             names,

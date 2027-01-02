@@ -8,8 +8,8 @@ import app.tekit.protocol.Methods
  *
  * The classification is the dispatch contract: a mutating method is refused with `UNAVAILABLE`
  * while another exclusive operation runs or the instance is stopping, and a read-only method is
- * never blocked. Methods not listed here are dispatched without the gate; a new method that writes
- * state must be added to [names].
+ * never blocked. The private self-update stage and cancel calls use the update session's own
+ * synchronization. The commit holds the gate for catalogue writes and replacement.
  */
 internal object MutatingMethods {
     /** How long an App-initiated write waits for the running exclusive operation. */
@@ -36,6 +36,7 @@ internal object MutatingMethods {
         Methods.MdmReconcile.name,
         Methods.SystemdAppListApply.name,
         Methods.UpdateInstall.name,
+        Methods.UpdateCommit.name,
         Methods.Teardown.name,
         Methods.TeardownExecute.name,
         Methods.DisplayTry.name,

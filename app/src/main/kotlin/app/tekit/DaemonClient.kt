@@ -73,9 +73,10 @@ class DaemonClient(
         params: P,
         file: ParcelFileDescriptor,
         timeoutMs: Long = TIMEOUT_MS,
+        expectedDaemon: IDaemonService? = null,
     ): R =
         try {
-            exchange(method, params, timeoutMs) { service, paramsJson, callback ->
+            exchange(method, params, timeoutMs, expectedDaemon) { service, paramsJson, callback ->
                 service.callWithFile(method.name, paramsJson, file, callback)
             }
         } finally {

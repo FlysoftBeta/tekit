@@ -15,10 +15,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The composite package extractor; the Android package checks stay in [SelfUpdate]. */
+/** The streaming composite package reader. */
 class UpdatePackageTest {
     private val root: File = Files.createTempDirectory("update-package").toFile()
-    private val cache = File(root, "cache")
     private val apk = Random(1).nextBytes(200_000)
 
     @After
@@ -43,19 +42,20 @@ class UpdatePackageTest {
     fun extractsTheApkFromAWholePackageAndIgnoresOtherEntries() {
         val whole = whole("tekit-2.0.0-55.tar.zst")
 
-        val extracted = UpdatePackage.extractPackage(whole, cache, nextVolume = neverVolume)
+        val extracted = stream(whole)
 
-        assertArrayEquals(apk, extracted.readBytes())
-        assertEquals(1, extracted.parentFile!!.listFiles()!!.size)
+        assertArrayEquals(apk, extracted)
+        assertEquals(listOf(whole.name), root.list()!!.toList())
     }
 
     @Test
     fun clearsOnlyAbandonedSelfUpdateApks() {
         val whole = whole("tekit-2.0.0-55.tar.zst")
-        val extracted = UpdatePackage.extractPackage(whole, cache, nextVolume = neverVolume)
+        val cache = File(root, "cache").apply { mkdir() }
+        val extracted = File(cache, "package-42.apk").apply { writeBytes(apk) }
         val staged = File(cache, "0123456789abcdef0123456789abcdef.apk").apply { writeBytes(apk) }
         val unrelated = File(cache, "other.apk").apply { writeBytes(apk) }
-        val directory = File(cache, "package-42.apk").apply { mkdir() }
+        val directory = File(cache, "package-43.apk").apply { mkdir() }
 
         UpdatePackage.clearAbandonedApks(cache)
         UpdatePackage.clearAbandonedApks(cache)
@@ -72,12 +72,12 @@ class UpdatePackageTest {
         val volumes = split("tekit-2.0.0-55.tar.zst", 3, root)
         val requested = mutableListOf<Int>()
 
-        val extracted = UpdatePackage.extractPackage(volumes.first(), cache, nextVolume = { number ->
+        val extracted = stream(volumes.first(), nextVolume = { number ->
             requested += number
             volumes[number - 1]
         })
 
-        assertArrayEquals(apk, extracted.readBytes())
+        assertArrayEquals(apk, extracted)
         assertEquals(listOf(2, 3), requested)
     }
 
@@ -94,12 +94,12 @@ class UpdatePackageTest {
             writeBytes(archive.copyOfRange(firstHalf, archive.size))
         }
 
-        val extracted = UpdatePackage.extractPackage(first, cache, nextVolume = { number ->
+        val extracted = stream(first, nextVolume = { number ->
             assertEquals(2, number)
             second
         })
 
-        assertArrayEquals(apk, extracted.readBytes())
+        assertArrayEquals(apk, extracted)
     }
 
     @Test
@@ -108,7 +108,7 @@ class UpdatePackageTest {
         val second = File(root, "tekit-2.0.0-55.tar.zst.01").apply { writeBytes(packageBytes()) }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(second, cache, nextVolume = neverVolume)
+            stream(second)
         }
 
         assertTrue(error.message!!.contains("volume 2"))
@@ -120,7 +120,7 @@ class UpdatePackageTest {
         val first = split("tekit-2.0.0-55.tar.zst", 2, root).first()
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(first, cache, nextVolume = { number ->
+            stream(first, nextVolume = { number ->
                 throw IllegalArgumentException("volume $number cancelled")
             })
         }
@@ -143,7 +143,7 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            stream(packageFile)
         }
 
         assertTrue(error.message!!.contains(UpdatePackage.APK_ENTRY))
@@ -156,7 +156,7 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            stream(packageFile)
         }
 
         assertTrue(error.message!!.contains("empty"))
@@ -181,7 +181,7 @@ class UpdatePackageTest {
 
     private fun assertRejected(packageFile: File, label: String) {
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            stream(packageFile)
         }
         assertTrue("$label: ${error.message}", error.message!!.contains("safe path"))
     }
@@ -193,11 +193,32 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, maxApkBytes = 16, nextVolume = neverVolume)
+            stream(packageFile, maxApkBytes = 16)
         }
 
         assertTrue(error.message!!.contains("limit"))
     }
+
+    @Test
+    fun rejectsAnInvalidEntryAfterStreamingTheApk() {
+        val packageFile = File(root, "invalid-tail.tar.zst").apply {
+            writeBytes(packageBytes(listOf(UpdatePackage.APK_ENTRY to apk, "../evil" to ByteArray(1))))
+        }
+        val output = ByteArrayOutputStream()
+
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePackage.streamApk(packageFile, output, neverVolume)
+        }
+        assertArrayEquals(apk, output.toByteArray())
+    }
+
+    private fun stream(
+        file: File,
+        nextVolume: (Int) -> File = neverVolume,
+        maxApkBytes: Long = app.tekit.protocol.UpdateToken.MAX_APK_BYTES,
+    ): ByteArray = ByteArrayOutputStream().also {
+        UpdatePackage.streamApk(file, it, nextVolume, maxApkBytes)
+    }.toByteArray()
 
     private fun whole(name: String): File =
         File(root, name).apply { writeBytes(packageBytes()) }

@@ -6,6 +6,7 @@ import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.system.InstallMetadata
+import app.tekit.daemon.system.Installer
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
@@ -34,6 +35,24 @@ internal class InstallWorkflow(private val runtime: DaemonRuntime) {
         installer.installFromFds(files, metadata, timeoutMs, restoreVisibility) {
             persistentUpdate.prepare(metadata.packageName)
         }
+        refreshLauncher(metadata.packageName)
+        return packages.getPackageInfo(metadata.packageName)
+    }
+
+    /** Commits an already validated self-update session through the normal replacement path. */
+    fun commitUpdate(
+        staged: Installer.StagedInstall,
+        metadata: InstallMetadata,
+        timeoutMs: Long,
+        writeRow: () -> Unit,
+        restoreRow: () -> Unit,
+    ): PackageInfo {
+        installer.commit(staged, metadata, timeoutMs, restoreVisibility = false, prepareCommit = {
+            writeRow()
+            InstallWhitelist.add(runtime.settings, metadata.packageName)
+            runtime.mdmCatalog.refresh()
+            PersistentAppUpdate(runtime.settings, runtime.providers, packages).prepare(metadata.packageName)
+        }, settleFailure = restoreRow)
         refreshLauncher(metadata.packageName)
         return packages.getPackageInfo(metadata.packageName)
     }
