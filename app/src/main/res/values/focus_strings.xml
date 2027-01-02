@@ -20,7 +20,6 @@
     <string name="focus_start">开始</string>
     <string name="focus_proportions">今日时段占比</string>
     <string name="focus_legend">%1$s · %2$s</string>
-    <string name="focus_empty_sessions">这里会显示你开启的时段。</string>
     <string name="focus_start_session">开始专注时段</string>
     <string name="focus_clock">%1$02d:%2$02d</string>
     <string name="focus_remaining">剩余 %1$s</string>
@@ -34,11 +33,6 @@
     <string name="focus_chromium">Chromium</string>
     <string name="focus_empty_usage">暂无前台使用记录。</string>
     <string name="focus_outside_session">非专注使用</string>
-    <string name="focus_timeline">每日时段</string>
-    <string name="focus_timeline_range">%1$s–%2$s</string>
-    <string name="focus_timeline_elapsed">已用时段 %1$s · 计划 %2$s</string>
-    <string name="focus_previous_session">上一时段</string>
-    <string name="focus_next_session">下一时段</string>
     <string name="focus_show_all">显示全部</string>
     <string name="focus_show_less">收起</string>
     <string name="focus_clear">清除历史</string>
