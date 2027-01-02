@@ -1002,8 +1002,8 @@ The App's package label is `AAA_core`; its Activities carry tekit labels. There 
 `DockActivity` is an exported explicit entry and shows the dock over the current app; the daemon also registers it as
 `Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
 bootstrap starts it with the installer appConfig, and the dock opens it as tekit's console.
-`CompanionActivity` is the exported recovery entry in the Managed Profile. `DockActivity` never
-becomes a dock card, and the vendor engineering mode
+`CompanionActivity` is the exported recovery entry in the Managed Profile. Dock hides its own
+activities and `InstallActivity` from cards and foreground history. The vendor engineering mode
 (`com.sprd.engineermode`) gets no card from a task or from the use history and no all-apps entry. A second ASSIST while the dock is
 resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
@@ -1012,9 +1012,10 @@ from `openTaskSnapshot`: the daemon calls `getTaskSnapshot` (Android 9 `activity
 App-supplied `activity_task`), reads the snapshot's `GraphicBuffer` through `getSnapshot`, wraps it
 as a hardware `Bitmap` through the hidden framework factory (`createHardwareBitmap` on 9,
 `wrapHardwareBuffer` on 10+), copies it to memory and returns it as JPEG; a missing or failed
-snapshot leaves the icon placeholder. Card screens, their tints, card icons and their seeds are
-cached in `files/dock/cache/` and refreshed from the live snapshot or `PackageManager`; a cache hit
-is shown at once and a quiet refresh does not rebuild the board.
+snapshot leaves the icon placeholder. The thumbnail decoder trims large black padding with a
+clear content boundary from both live snapshots and cached screens. Card screens, their tints,
+card icons and their seeds are cached in `files/dock/cache/` and refreshed from the live snapshot
+or `PackageManager`; a cache hit is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 Dock launches `com.iflytek.student.hd` through its homework deep link without query parameters.

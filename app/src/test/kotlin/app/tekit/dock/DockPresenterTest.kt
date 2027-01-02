@@ -38,7 +38,7 @@ class DockPresenterTest {
             tasks = tasks,
             history = history,
             now = now,
-            hiddenActivities = setOf("app.tekit/app.tekit.DockActivity"),
+            hiddenActivities = setOf("app.tekit/app.tekit.DockActivity", "app.tekit/app.tekit.InstallActivity"),
             appLabel = { labels[it] ?: it },
             installed = installed,
             primaryAppPackage = primaryAppPackage,
@@ -164,6 +164,18 @@ class DockPresenterTest {
             ),
         )
         assertEquals(listOf("task-2"), cards.keys)
+    }
+
+    @Test
+    fun `the installer is hidden as both a task root and a task's top activity`() {
+        val installer = "app.tekit/app.tekit.InstallActivity"
+        val console = "app.tekit/app.tekit.SettingsActivity"
+        val cards = present(listOf(
+            task(1, "app.tekit", now, base = installer),
+            task(2, "app.tekit", now - 1000, base = console).copy(topActivity = installer),
+            task(3, "app.tekit", now - 2000, base = console).copy(topActivity = console),
+        ))
+        assertEquals(listOf("task-3"), cards.keys)
     }
 
     @Test

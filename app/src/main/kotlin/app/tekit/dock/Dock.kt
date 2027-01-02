@@ -51,7 +51,7 @@ internal data class DockInput(
     val tasks: List<RecentTask>,
     val history: DockHistory,
     val now: Long,
-    /** Flattened components whose tasks are never shown: the dock itself. */
+    /** Flattened components whose tasks are hidden from Dock. */
     val hiddenActivities: Set<String>,
     /** Packages that never get a card, from a task or from the use history. */
     val hiddenPackages: Set<String> = emptySet(),
@@ -77,7 +77,8 @@ internal object DockPresenter {
             it.packageName to quantize(Frecency.score(it, input.now))
         }
         val visible = input.tasks.filter {
-            it.baseActivity !in input.hiddenActivities && it.packageName !in input.hiddenPackages
+            it.baseActivity !in input.hiddenActivities && it.topActivity !in input.hiddenActivities &&
+                it.packageName !in input.hiddenPackages
         }
         val byRecency = visible
             .groupBy { it.packageName }

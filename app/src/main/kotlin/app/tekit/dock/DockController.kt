@@ -18,9 +18,9 @@ import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import app.tekit.DaemonRegistry
+import app.tekit.InstallActivity
 import app.tekit.SettingsActivity
 import app.tekit.TekitAccessibilityService
 import app.tekit.ProductRuntime
@@ -106,11 +106,12 @@ internal object DockController {
     /** A snapshot is halved until its longer side is at most this. */
     private const val THUMBNAIL_MAX_SIDE = 1200
 
-    /** The dock's own window is never a card, and its resumes are not app switches. */
+    /** Transient Tekit Activities are hidden from cards and foreground history. */
     private val HIDDEN_ACTIVITIES = setOf(
         "${Endpoints.APP_PACKAGE}/${Endpoints.DOCK_ACTIVITY}",
         "${Endpoints.APP_PACKAGE}/${Endpoints.PANE_DOCK_ACTIVITY}",
         "${Endpoints.APP_PACKAGE}/${Endpoints.SPLIT_DOCK_ACTIVITY}",
+        "${Endpoints.APP_PACKAGE}/${InstallActivity::class.java.name}",
     )
 
     /** The vendor engineering mode is the page the activation drives; it never gets a card. */
@@ -544,8 +545,8 @@ internal object DockController {
         }
         // Screens are opaque and stay in memory; half the size is worth the color depth.
         options.inPreferredConfig = Bitmap.Config.RGB_565
-        val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)?.asImageBitmap() ?: return null
-        return DockThumbnail(image, TileColor.thumbnailTint(image))
+        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+        return dockThumbnail(bitmap)
     }
 
     /** Writes the card's screen, and the offered app's mirror for a recent card, in save order. */

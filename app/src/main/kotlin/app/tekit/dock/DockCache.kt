@@ -109,7 +109,8 @@ internal class DockCache(private val root: File) {
             synchronized(lock) { delete(thumbnailRecord(key), thumbnailFile(key)) }
             return null
         }
-        return CachedThumbnail(image, TileTint(record.seed, record.dark), record.time)
+        val thumbnail = dockThumbnail(image.asAndroidBitmap(), TileTint(record.seed, record.dark)) ?: return null
+        return CachedThumbnail(thumbnail.image, thumbnail.tint, record.time)
     }
 
     /** Encodes the reduced screen once; the card key and its recent-card mirror share the bytes. */
