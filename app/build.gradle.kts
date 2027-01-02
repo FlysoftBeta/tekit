@@ -153,20 +153,20 @@ dependencies {
     // color extraction; the version matches the app this was ported from.
     implementation("com.materialkolor:material-color-utilities:6.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Self update unpacks the composite tar.zst package inside the App process.
-    implementation("com.github.luben:zstd-jni:1.6.0-1@aar")
+    implementation("com.github.luben:zstd-jni:1.6.0-3@aar")
     implementation("org.apache.commons:commons-compress:1.28.0")
     // GeckoView is shipped per ABI: the debug APK runs on the x86_64 emulator, the release APK
     // on the arm64-v8a device.
-    val geckoviewVersion = "161.0.20261130185826"
+    val geckoviewVersion = "162.0.20261218144139"
     debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
     releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     testImplementation("junit:junit:4.13.2")
     // The JVM tests build and unpack the fixture with the JAR variant; the App uses the AAR.
-    testImplementation("com.github.luben:zstd-jni:1.6.0-1")
+    testImplementation("com.github.luben:zstd-jni:1.6.0-3")
 }

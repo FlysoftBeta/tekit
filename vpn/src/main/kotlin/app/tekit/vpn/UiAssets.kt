@@ -12,7 +12,7 @@ import java.nio.file.Files
  */
 object UiAssets {
     private const val ASSET_DIR = "metacubexd"
-    private const val VERSION = "metacubexd-1.278.1"
+    private const val VERSION = "metacubexd-1.281.1"
 
     fun install(context: Context): File {
         val directory = ProfileStore(context).uiDir

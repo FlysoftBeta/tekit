@@ -883,7 +883,7 @@ The controller is `127.0.0.1:9097` with a random 16-byte hex secret. mihomo serv
 `/ui`; the App opens `http://127.0.0.1:9097/ui/#/setup?hostname=127.0.0.1&port=9097&secret=…` in a
 GeckoView session.
 
-The mihomo kernel (`:proxy`, mihomo v1.19.34) merges the user's profile
+The mihomo kernel (`:proxy`) merges the user's profile
 ([`profile.go`](../proxy/src/main/go/profile.go)): it removes `tun`, all inbound ports, `listeners`,
 `secret`, `interface-name`, `routing-mark`, `external-controller*` and `external-ui*`; sets a gvisor
 TUN on the detached fd, MTU 9000, `dns-hijack: any:53`, TLS/HTTP sniffing, fake-ip DNS when absent;

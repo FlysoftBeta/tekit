@@ -1,8 +1,8 @@
 [versions]
 okhttp = "5.5.1"
-okio = "3.18.2"
-kotlinpoet = "2.4.0"
-animal-sniffer-annotations = "1.29.2"
+okio = "3.19.0"
+kotlinpoet = "2.5.0"
+animal-sniffer-annotations = "1.30.0"
 conscrypt = "2.10.0"
 openjsse = "1.1.14"
 bouncycastle = "1.87"

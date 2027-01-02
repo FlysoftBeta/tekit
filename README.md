@@ -81,5 +81,5 @@ hydrate conversion as the Action Key. The flow is in
 
 ## Versions
 
-AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), `targetSdk 37`, build-tools 37.0.0,
+AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.4; `compileSdk 37` (minor 2), `targetSdk 37`, build-tools 37.0.0,
 `minSdk 28`, Java 17.

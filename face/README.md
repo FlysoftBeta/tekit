@@ -25,7 +25,7 @@ Calibrate the proximity, owner-match and presentation thresholds for each camera
 Set `JAVA_HOME` to a JDK supported by the repository Gradle wrapper and `ANDROID_HOME` to an Android SDK with platform 37.2. From the repository root, use a Python 3.12 environment to prepare the model assets. The script verifies the pinned Qualcomm archive and MiniFASNet inputs before writing local assets under `face/models/`.
 
 ```powershell
-python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install onnx==1.24.0
 python face/tools/prepare_models.py
 .\gradlew.bat -p face testDebugUnitTest :demo:assembleDebug
