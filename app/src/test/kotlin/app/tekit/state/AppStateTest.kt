@@ -7,6 +7,17 @@ import org.junit.Test
 
 class AppStateTest {
     @Test
+    fun devicePolicyCarriesManagedScopeAndFiltersItsPersistentChoices() {
+        val config = AppConfig(alwaysRunApps = listOf(" com.example.kept ", "com.example.removed"))
+        val managed = listOf("com.example.kept", "com.example.disabled")
+        val update = config.toDevicePolicyUpdate(managed)
+
+        assertEquals(managed, update.managedApps)
+        assertEquals(listOf("com.example.kept"), update.policy.alwaysRunApps)
+        assertEquals(emptyList<String>(), config.toDevicePolicyUpdate(emptyList()).policy.alwaysRunApps)
+    }
+
+    @Test
     fun defaultConfigMapsToDefaultPolicy() {
         val expected =
             DevicePolicy(

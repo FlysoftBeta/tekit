@@ -21,7 +21,7 @@ internal class EnsureHandlers(private val runtime: DaemonRuntime) {
             runtime.ensureEngine.apply(daemonCall(), policy)
         }
         on(Methods.SystemPolicyV2) { update ->
-            runtime.ensureEngine.apply(daemonCall(), update.policy, update.autoStopOemComponents)
+            runtime.ensureEngine.apply(daemonCall(), update.policy, update.autoStopOemComponents, update.managedApps)
         }
         on(Methods.SystemPermissions) { runtime.ensureEngine.snapshot() }
         on(Methods.SystemRepair) { runtime.ensureEngine.repair(daemonCall()) }

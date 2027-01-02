@@ -116,9 +116,12 @@ data class DevicePolicy(
 )
 
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class DevicePolicyUpdate(
     val policy: DevicePolicy,
     val autoStopOemComponents: Boolean,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val managedApps: List<String>? = null,
 )
 
 /** The item of the one-shot VPN restore that failed. */

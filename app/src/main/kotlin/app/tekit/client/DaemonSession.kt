@@ -40,10 +40,19 @@ internal class DaemonSession(
         try {
             call(Methods.SystemPolicyV2, update)
         } catch (failure: RpcException) {
-            if (!failure.canUseLegacyDevicePolicy()) throw failure
-            call(Methods.SystemPolicy, update.policy)
+            when {
+                failure.canUseLegacyDevicePolicy() -> call(Methods.SystemPolicy, update.policy)
+                update.managedApps != null && failure.rejectsManagedAppsField() ->
+                    call(Methods.SystemPolicyV2, update.copy(managedApps = null))
+                else -> throw failure
+            }
         }
     }
+
+    private fun RpcException.rejectsManagedAppsField(): Boolean =
+        code == ErrorCode.BAD_REQUEST &&
+            message.orEmpty().startsWith("invalid params for ${Methods.SystemPolicyV2.name}:") &&
+            "unknown key 'managedApps'" in message.orEmpty()
 
     /** Waits briefly for the daemon to publish its App session after the provider returns. */
     suspend fun readStatus(): DaemonStatus {

@@ -61,17 +61,23 @@ data class AppConfig(
      * The policy the daemon enforces. Telemetry, local policy, auto-activation, process lookup and
      * log collection are App-side concerns and stay in the App.
      */
-    fun toDevicePolicyUpdate(): DevicePolicyUpdate =
-        DevicePolicyUpdate(
+    fun toDevicePolicyUpdate(managedApps: List<String>? = null): DevicePolicyUpdate {
+        val persistentApps = managedApps?.let { scope ->
+            val managed = scope.toSet()
+            alwaysRunApps.map(String::trim).filter { it in managed }.distinct()
+        } ?: alwaysRunApps
+        return DevicePolicyUpdate(
             policy = DevicePolicy(
                 usbDebugging = usbDebugging,
                 allowDocumentsUi = allowDocumentsUi,
                 allowBluetooth = allowBluetooth,
                 vpnEnabled = true,
-                alwaysRunApps = alwaysRunApps,
+                alwaysRunApps = persistentApps,
             ),
             autoStopOemComponents = autoStopOemComponents,
+            managedApps = managedApps,
         )
+    }
 }
 
 @Serializable

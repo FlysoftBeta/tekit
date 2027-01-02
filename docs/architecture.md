@@ -762,7 +762,13 @@ Each handler owns its settings:
 | USB debugging | reconcile helper row `{3:1,19:1}` and verify `adb_enabled` |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
-| PersistentApps | maintain `app.tekit`, `com.sprd.engineermode`, and `alwaysRunApps`, excluding packages with an active APK replacement |
+| PersistentApps | keep `app.tekit` and `com.sprd.engineermode`, and apply each managed app's always-run setting |
+
+The persistent-app setting uses Main's managed package list as its write scope. The daemon removes
+disabled entries within that scope and adds enabled, installed packages. Other packages keep their
+current membership. An active APK replacement defers adding that package and honors an explicit
+removal before the install session closes. Managed uninstalls, dehydrate and teardown release the
+corresponding persistent entries.
 
 [`UsbDebugging`](../daemon/src/main/kotlin/app/tekit/daemon/system/UsbDebugging.kt) applies the MDM
 helper rule before writing the Android ADB setting. A setting that fails read-back is reported for

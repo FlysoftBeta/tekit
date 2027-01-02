@@ -219,7 +219,7 @@ internal class Packages(private val manager: IPackageManager) {
         }
     }
 
-    private fun isInstalled(packageName: String): Boolean = try {
+    fun isInstalled(packageName: String): Boolean = try {
         getPackageInfo(packageName)
         true
     } catch (failure: RpcException) {

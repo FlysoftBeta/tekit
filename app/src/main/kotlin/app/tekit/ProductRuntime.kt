@@ -212,7 +212,10 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    private val devicePolicyUpdates = DevicePolicyUpdates { snapshot.state.config.toDevicePolicyUpdate() }
+    private val devicePolicyUpdates = DevicePolicyUpdates {
+        val state = snapshot.state
+        state.config.toDevicePolicyUpdate(state.managedApps)
+    }
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -400,9 +403,7 @@ class ProductRuntime(
             persistState(block)
         } catch (failure: RuntimeException) {
             reportError("保存状态失败：${failure.describe()}")
-            return
         }
-        scope.launch { pushCurrentPolicy() }
     }
 
     /**
@@ -413,8 +414,12 @@ class ProductRuntime(
      */
     internal fun persistState(block: (AppState) -> AppState): AppState =
         synchronized(stateLock) {
+            val previous = snapshot.state
             val next = store.update(block)
             publish { it.copy(state = next) }
+            if (next.managedApps != previous.managedApps || next.config != previous.config) {
+                scope.launch { pushCurrentPolicy() }
+            }
             next
         }
 

@@ -518,10 +518,13 @@ and requests a Toast before executing the plan.
 
 `DevicePolicy` is `{usbDebugging, allowDocumentsUi, allowBluetooth, vpnEnabled, alwaysRunApps}`.
 `vpnEnabled` is a compatibility field. The App sends `true`, and the daemon applies the VPN gates
-independently of the field. `DevicePolicyUpdate` carries `{policy, autoStopOemComponents}`,
-where `policy` is a `DevicePolicy` and `autoStopOemComponents` is a boolean. Main sends it
-through `system.policyV2`. For a peer that only supports base policy, Main sends the nested
-`DevicePolicy` through `system.policy`. Both methods are accepted in `HYDRATED` and `APP_READY`.
+independently of the field. `DevicePolicyUpdate` carries `{policy, autoStopOemComponents, managedApps}`
+through `system.policyV2`. `managedApps` is Main's complete package scope for persistent-app
+membership. Within that scope, `policy.alwaysRunApps` selects the entries to keep. The optional
+field is omitted for a peer that accepts V2 without a managed scope. A peer that supports base
+policy receives the nested `DevicePolicy` through `system.policy`. Requests without a managed
+scope use the packages named by the base policy during this daemon's hydrated session.
+Both methods are accepted in `HYDRATED` and `APP_READY`.
 In `APP_READY` they store the policy for Ensure to apply at hydration completion.
 `PermissionSnapshot` is the four gates `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
 

@@ -9,6 +9,20 @@ import org.junit.Test
 
 class ModelsTest {
     @Test
+    fun devicePolicyV2DistinguishesAnEmptyManagedListFromAnOmittedList() {
+        val method = Methods.SystemPolicyV2
+        val base = """{"policy":{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,"vpnEnabled":true,"alwaysRunApps":[]},"autoStopOemComponents":true}"""
+        val legacy = method.decodeParams(WireJson.json.parseToJsonElement(base))
+        assertNull(legacy.managedApps)
+        assertEquals(base, encodeJson(method.params, legacy).toString())
+
+        val scoped = legacy.copy(managedApps = emptyList())
+        val encoded = encodeJson(method.params, scoped)
+        assertEquals(scoped, method.decodeParams(encoded))
+        assertEquals(base.dropLast(1) + ""","managedApps":[]}""", encoded.toString())
+    }
+
+    @Test
     fun actionKeyDehydrateKeepsTheStandardRequestShapeWhenAbsent() {
         val apps = listOf("com.example.app")
         val standard = """{"apps":["com.example.app"]}"""

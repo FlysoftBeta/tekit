@@ -36,19 +36,20 @@ import kotlinx.coroutines.launch
  */
 internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private val launcherCleanup = LauncherCleanup(runtime)
+    private val persistentApps = PersistentApps(runtime.settings)
     private val ensurers = listOf(
         AccessibilityEnsurer(runtime.settings),
         AssistantEnsurer(runtime.settings),
         UsbDebuggingEnsurer(runtime.usbDebugging),
         BluetoothEnsurer(runtime.helperPolicy),
         DocumentsUiEnsurer(runtime),
-        PersistentAppsEnsurer(runtime.settings),
         SprdStartupEnsurer(),
     )
 
     private val passLock = runtime.devicePolicyLock
     private var job: Job? = null
     private var policy: DevicePolicy? = null
+    private var persistentAppsPolicy = PersistentAppsPolicy.EMPTY
     private var stopped = false
 
     private fun startLoopIfReadyLocked() {
@@ -82,12 +83,18 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
-    fun apply(call: DaemonCall, policy: DevicePolicy, autoStopOemComponents: Boolean? = null) = passLock.withLock {
+    fun apply(
+        call: DaemonCall,
+        policy: DevicePolicy,
+        autoStopOemComponents: Boolean? = null,
+        managedApps: List<String>? = null,
+    ) = passLock.withLock {
         val permit = runtime.requireMainWrite(call)
         if (runtime.hydration.state == HydrationState.NOT_HYDRATED) {
             throw RpcException(ErrorCode.UNAVAILABLE, "Main must be visible to set device policy")
         }
         this.policy = policy
+        persistentAppsPolicy = PersistentAppsPolicy.from(policy, managedApps, persistentAppsPolicy.scope)
         if (autoStopOemComponents != null) launcherCleanup.setEnabled(autoStopOemComponents)
         startLoopIfReadyLocked()
         runPassLocked(permit)
@@ -121,6 +128,10 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** The policy the App last pushed, or null before the first `system.policy`. */
     fun currentPolicy(): DevicePolicy? = passLock.withLock { policy }
+
+    fun managesPersistence(packageName: String): Boolean = passLock.withLock {
+        packageName in persistentAppsPolicy.scope
+    }
 
     /** Withdraws normal policy writes and clears the policy before dehydrate cleanup. */
     fun beginDehydrate(call: DaemonCall): DevicePolicy? = passLock.withLock {
@@ -172,6 +183,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         job = null
         if (clearPolicy) {
             policy = null
+            persistentAppsPolicy = PersistentAppsPolicy.EMPTY
             launcherCleanup.setEnabled(false)
         }
     }
@@ -183,6 +195,8 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         if (stopped || !hydrated()) return
         val desired = policy ?: return
         runtime.vpnSettings.reconcile(permit, runtime.packages)
+        permit.requireActive()
+        persistentApps.reconcile(persistentAppsPolicy, runtime.packages)
         for (ensurer in ensurers) {
             permit.requireActive()
             ensurer.apply(desired)

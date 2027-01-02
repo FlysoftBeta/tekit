@@ -60,21 +60,33 @@ internal class SettingsStore(private val providers: ProviderClient) {
         ListCodec.remove(it, listOf(entry), COMMA)
     }
 
-    fun mergePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
+    private fun mergePersistentApps(apps: Collection<String>): String? = updateGlobalList(PERSISTENT_APPS) {
         ListCodec.merge(it, apps - persistentUpdates.keys, COMMA)
     }
 
     /** Explicit policy removal also cancels restoration from an earlier install. */
     fun forgetPersistentApps(apps: Collection<String>) = synchronized(lock) {
         removePersistentApps(apps)
-        pendingPersistentRestores.removeAll(apps.toSet())
-        apps.forEach { if (it in persistentUpdates) persistentUpdates[it] = false }
+        cancelPersistentRestores(apps.toSet())
     }
 
     /** Serializes a policy pass with the short list changes at either end of an APK replacement. */
-    fun reconcilePersistentApps(reconcile: (String?, Set<String>) -> Unit) = synchronized(lock) {
+    fun reconcilePersistentApps(
+        scope: Set<String>,
+        desired: Set<String>,
+        canAdd: (String) -> Boolean,
+    ) = synchronized(lock) {
+        val disabled = scope - desired
+        cancelPersistentRestores(disabled)
         pendingPersistentRestores.toList().forEach(::restorePersistentEntry)
-        reconcile(global(PERSISTENT_APPS), persistentUpdates.keys)
+        val current = global(PERSISTENT_APPS)
+        val next = reconcilePersistentAppList(current, disabled, desired, persistentUpdates.keys, canAdd)
+        if (next != null) putGlobal(PERSISTENT_APPS, next)
+    }
+
+    private fun cancelPersistentRestores(apps: Set<String>) {
+        pendingPersistentRestores.removeAll(apps)
+        apps.forEach { if (it in persistentUpdates) persistentUpdates[it] = false }
     }
 
     class PersistentAppSuspension(val wasListed: Boolean, private val finish: () -> Unit) : AutoCloseable {

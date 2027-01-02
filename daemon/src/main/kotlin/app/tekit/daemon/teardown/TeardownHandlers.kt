@@ -332,7 +332,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         for (packageName in targets) {
             // An absent package is reported as success by the installer, as plan §7.11 step 1 wants.
             attempt(TeardownStep.UNINSTALL_APPS, "uninstall $packageName", report) {
-                uninstallPackage(runtime, installer, packageName)
+                uninstallPackage(runtime, installer, packageName, releasePersistence = true)
             }
         }
     }

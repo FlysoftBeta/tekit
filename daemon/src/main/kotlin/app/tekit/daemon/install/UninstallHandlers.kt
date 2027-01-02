@@ -34,16 +34,24 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         runtime.requireMainSession()
         val installer = runtime.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        uninstallPackage(runtime, installer, packageName)
+        uninstallPackage(
+            runtime, installer, packageName,
+            releasePersistence = runtime.ensureEngine.managesPersistence(packageName),
+        )
     }
 }
 
 /**
- * Removes an installed package and its install-whitelist entry. `mdm.uninstall` and teardown share
- * it, so a removed package never keeps its entry. An already-absent package is success for the
- * installer and still loses the entry.
+ * Removes a package and its install-whitelist entry. Managed removals release persistent
+ * membership as well. An already-absent package follows the same settings cleanup.
  */
-internal fun uninstallPackage(runtime: DaemonRuntime, installer: Installer, packageName: String) {
+internal fun uninstallPackage(
+    runtime: DaemonRuntime,
+    installer: Installer,
+    packageName: String,
+    releasePersistence: Boolean,
+) {
     installer.uninstall(packageName)
+    if (releasePersistence) runtime.settings.forgetPersistentApps(listOf(packageName))
     InstallWhitelist.remove(runtime.settings, packageName)
 }
