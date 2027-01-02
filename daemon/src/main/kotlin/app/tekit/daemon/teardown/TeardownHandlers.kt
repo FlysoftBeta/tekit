@@ -14,7 +14,6 @@ import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ResizableActivitiesSettings
@@ -58,7 +57,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             runtime.toast.show("移除")
         }
         val report = TeardownReport()
-        val alwaysRunApps = runtime.ensureEngine.beginTeardown(call)?.alwaysRunApps.orEmpty()
+        val persistentScope = runtime.policyReconciler.beginTeardown(call)
         var finished = false
         try {
             for (step in plan.steps) {
@@ -66,24 +65,24 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                     TeardownStep.UNINSTALL_APPS -> uninstallApps(params, report)
                     TeardownStep.MDM_ROWS -> deleteMdmRows(params, report)
                     TeardownStep.MDM_POLICY -> restoreMdmPolicy(params, report)
-                    TeardownStep.SYSTEM -> restoreSystem(params, alwaysRunApps, report)
+                    TeardownStep.SYSTEM -> restoreSystem(persistentScope + params.managedApps, report)
                     TeardownStep.UNINSTALL_SELF -> Unit // Self removal depends on every prior step.
                 }
             }
             finish(plan, report, call.session, awaitSelfRemoval) {
                 reassertSelfRow(report)
-                restartEnsure(call)
+                resumePolicy(call)
             }
             finished = true
         } finally {
-            if (!finished) restartEnsure(call)
+            if (!finished) resumePolicy(call)
         }
         return TeardownResult(report.failures)
     }
 
     /**
      * Settles self removal after the other steps. A cleanup failure re-asserts registration
-     * and restarts Ensure. Self removal runs only when selected and all earlier steps succeeded.
+     * and resumes policy reconciliation. Self removal runs when selected and all earlier steps succeed.
      */
     private fun finish(
         plan: TeardownPlan,
@@ -97,8 +96,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             if (!report.succeeded) {
                 onCleanupFailure()
             }
-            // A successful run without self removal keeps the engine stopped: restarting it would
-            // write the settings that SYSTEM just restored back. The App drives any later run.
+            // A successful run pauses reconciliation so the restored settings stay in effect.
             return
         }
         val installer = runtime.installer
@@ -229,7 +227,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
 
     /**
      * Puts tekit's self row back after a failure. mdmservice removes an installed package
-     * whose row is missing, so the row and whitelist must exist before Ensure restarts and the run
+     * whose row is missing, so the row and whitelist must exist before policy reconciliation resumes and the run
      * returns. A failure here is recorded on the report; there is no state left to roll back.
      */
     private fun reassertSelfRow(report: TeardownReport) {
@@ -387,11 +385,9 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Restores the system state tekit changed. Each setting is cleared only when its current value
-     * is tekit's; an entry the user or the OEM wrote is left alone. The VPN state is undone by the
-     * VPN settings handler, which reports every failed item on its own.
+     * Releases Tekit's system associations and reports failures by teardown step.
      */
-    private fun restoreSystem(params: TeardownParams, alwaysRunApps: List<String>, report: TeardownReport) {
+    private fun restoreSystem(persistentScope: Set<String>, report: TeardownReport) {
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
             attempt(TeardownStep.SYSTEM, "return floating tasks to full screen", report) {
                 runtime.tasks.dockSplit.finishFloating()
@@ -400,10 +396,9 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 ResizableActivitiesSettings.reset(runtime.settings::global, runtime.settings::putGlobal)
             }
         }
-        SystemAssociationRestore(runtime.settings, runtime.packages, runtime.vpnSettings).restore(
-            managedApps = params.managedApps,
-            alwaysRunApps = { alwaysRunApps },
-            providers = runtime.providers,
+        runtime.systemAssociations.restore(
+            persistentScope = persistentScope,
+            packages = runtime.packages,
             restoreVpn = { restoreVpn(report) },
         ) { _, description, action ->
             attempt(TeardownStep.SYSTEM, description, report, action)
@@ -413,7 +408,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    /** Restores the VPN settings the ensure pass wrote, recording each item that failed. */
+    /** Releases the VPN settings, recording each item that failed. */
     private fun restoreVpn(report: TeardownReport) {
         val failures = runtime.vpnSettings.restoreForTeardown(
             packages = runtime.packages,
@@ -470,12 +465,12 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         false
     }
 
-    private fun restartEnsure(call: DaemonCall) {
+    private fun resumePolicy(call: DaemonCall) {
         try {
-            runtime.ensureEngine.resumeAfterTeardownFailure(call)
+            runtime.policyReconciler.resumeAfterTeardownFailure(call)
             Log.i(TAG, "teardown did not complete; the ensure engine is protecting the device again")
         } catch (failure: RpcException) {
-            Log.w(TAG, "could not resume Ensure after teardown: ${failure.describe()}")
+            Log.w(TAG, "could not resume device policy after teardown: ${failure.describe()}")
         }
     }
 

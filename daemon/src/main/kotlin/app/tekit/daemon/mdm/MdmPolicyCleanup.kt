@@ -20,23 +20,18 @@ internal class MdmPolicyCleanup(
      * The callback receives the device payload of the failed row.
      */
     fun removeHelperPolicies(onFailure: (device: String, failure: Exception) -> Unit) {
-        for (device in MDM_POLICY_ROWS) {
+        fun release(device: String, action: () -> Unit) {
             try {
-                if (device == HelperPolicyStore.USB_ADB_DEVICE) usbDebugging.release()
-                else helperPolicy.remove(device)
+                action()
             } catch (failure: Exception) {
                 onFailure(device, failure)
             }
         }
+        release(HelperPolicyStore.USB_ADB_DEVICE, usbDebugging::release)
+        release(HelperPolicyStore.BLUETOOTH_DEVICE, helperPolicy::releaseBluetooth)
     }
 
     companion object {
-        /** Device-policy payloads tekit owns in the helper-policy table. */
-        val MDM_POLICY_ROWS = listOf(
-            HelperPolicyStore.USB_ADB_DEVICE,
-            HelperPolicyStore.BLUETOOTH_DEVICE,
-        )
-
         /**
          * True when mdmservice is installed, false when it is absent. A missing package service or
          * any other package failure is thrown for the caller to report.

@@ -1,6 +1,5 @@
-package app.tekit.daemon.ensure
+package app.tekit.daemon.system
 
-import app.tekit.daemon.system.reconcilePersistentAppList
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals

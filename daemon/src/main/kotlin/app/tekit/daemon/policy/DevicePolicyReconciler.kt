@@ -1,4 +1,4 @@
-package app.tekit.daemon.ensure
+package app.tekit.daemon.policy
 
 import android.os.Build
 import android.util.Log
@@ -6,7 +6,10 @@ import app.tekit.daemon.DaemonCall
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LauncherCleanup
 import app.tekit.daemon.Lifecycle
-import app.tekit.daemon.system.Packages
+import app.tekit.daemon.system.DocumentsUiSettings
+import app.tekit.daemon.system.PersistentAppsPolicy
+import app.tekit.daemon.system.SprdStartup
+import app.tekit.daemon.system.reconcileSetting
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ResizableActivitiesSettings
@@ -25,26 +28,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Keeps the device state tekit depends on at the value of the App's [DevicePolicy].
+ * Schedules reconciliation of the device settings required by Main's [DevicePolicy].
  *
  * A pass holds a lifecycle write permit and [passLock]. The permit orders it with other mutations,
  * including hydration and cleanup. The lock orders policy work with Main attachment changes.
  *
- * The engine is alive for the daemon instance, not for one App attachment. A pass without an
- * attached session still keeps the settings that do not need the package service, and the ensurers
- * that do need it skip until the App comes back.
+ * Policy lives for the daemon instance. A pass without an attached Main reconciles settings
+ * accessible without Main's package service.
  */
-internal class EnsureEngine(private val runtime: DaemonRuntime) {
+internal class DevicePolicyReconciler(private val runtime: DaemonRuntime) {
     private val launcherCleanup = LauncherCleanup(runtime)
-    private val persistentApps = PersistentApps(runtime.settings)
-    private val ensurers = listOf(
-        AccessibilityEnsurer(runtime.settings),
-        AssistantEnsurer(runtime.settings),
-        UsbDebuggingEnsurer(runtime.usbDebugging),
-        BluetoothEnsurer(runtime.helperPolicy),
-        DocumentsUiEnsurer(runtime),
-        SprdStartupEnsurer(),
-    )
 
     private val passLock = runtime.devicePolicyLock
     private var job: Job? = null
@@ -74,15 +67,15 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (failure: Throwable) {
-                    Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
+                } catch (failure: Exception) {
+                    Log.w(TAG, "device policy reconciliation failed: ${failure.describe()}", failure)
                 }
                 delay(POLL_MS)
             }
         }
     }
 
-    /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
+    /** Records Main's policy and reconciles it when hydrated. */
     fun apply(
         call: DaemonCall,
         policy: DevicePolicy,
@@ -107,11 +100,6 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         }
     }
 
-    /** Reconciles the VPN gates during the exclusive hydration step, before Main attaches. */
-    fun ensureVpnAfterUnhide(permit: Lifecycle.Exclusive, packages: Packages) = passLock.withLock {
-        runtime.vpnSettings.reconcile(permit, packages)
-    }
-
     /** Applies the current policy now; used by `system.repair`. */
     fun repair(call: DaemonCall): PermissionSnapshot = passLock.withLock {
         val permit = runtime.requireMainWrite(call)
@@ -126,15 +114,14 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     /** Reads the snapshot without writing. */
     fun snapshot(): PermissionSnapshot = passLock.withLock { readSnapshotLocked() }
 
-    /** The policy the App last pushed, or null before the first `system.policy`. */
-    fun currentPolicy(): DevicePolicy? = passLock.withLock { policy }
+    fun hasPolicy(): Boolean = passLock.withLock { policy != null }
 
     fun managesPersistence(packageName: String): Boolean = passLock.withLock {
         packageName in persistentAppsPolicy.scope
     }
 
     /** Withdraws normal policy writes and clears the policy before dehydrate cleanup. */
-    fun beginDehydrate(call: DaemonCall): DevicePolicy? = passLock.withLock {
+    fun beginDehydrate(call: DaemonCall): Set<String> = passLock.withLock {
         runtime.requireMainWrite(call)
         if (!runtime.hydration.beginDehydrate()) {
             throw RpcException(
@@ -142,17 +129,16 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
                 "the daemon cannot dehydrate from ${runtime.hydration.state}",
             )
         }
-        val previous = policy
+        val scope = persistentAppsPolicy.scope
         suspendLocked(clearPolicy = true)
-        previous
+        scope
     }
 
     /** Teardown retains the policy for recovery if cleanup fails. */
-    fun beginTeardown(call: DaemonCall): DevicePolicy? = passLock.withLock {
+    fun beginTeardown(call: DaemonCall): Set<String> = passLock.withLock {
         runtime.requireMainWrite(call)
-        val previous = policy
         suspendLocked(clearPolicy = false)
-        previous
+        persistentAppsPolicy.scope
     }
 
     fun resumeAfterTeardownFailure(call: DaemonCall) = passLock.withLock {
@@ -194,13 +180,19 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private fun runPassLocked(permit: Lifecycle.Exclusive) {
         if (stopped || !hydrated()) return
         val desired = policy ?: return
-        runtime.vpnSettings.reconcile(permit, runtime.packages)
-        permit.requireActive()
-        persistentApps.reconcile(persistentAppsPolicy, runtime.packages)
-        for (ensurer in ensurers) {
-            permit.requireActive()
-            ensurer.apply(desired)
+        val packages = runtime.packages
+        runtime.vpnSettings.reconcile(permit, packages)
+        reconcileSetting(permit, "persistent-apps") {
+            runtime.persistentApps.reconcile(persistentAppsPolicy, packages)
         }
+        reconcileSetting(permit, "accessibility") { runtime.accessibilitySettings.reconcile() }
+        reconcileSetting(permit, "assistant") { runtime.assistantSettings.reconcile() }
+        reconcileSetting(permit, "usb-debugging") { runtime.usbDebugging.reconcile(desired.usbDebugging) }
+        reconcileSetting(permit, "bluetooth") { runtime.helperPolicy.reconcileBluetooth(desired.allowBluetooth) }
+        reconcileSetting(permit, "documents-ui") {
+            DocumentsUiSettings.reconcile(packages, desired.allowDocumentsUi)
+        }
+        reconcileSetting(permit, "sprd-startup", SprdStartup::reconcile)
     }
 
     private fun hydrated(): Boolean = runtime.hydration.state == HydrationState.HYDRATED
@@ -208,8 +200,8 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private fun readSnapshotLocked(): PermissionSnapshot {
         val session = runtime.session ?: return NOTHING_SET
         return permissionSnapshot(
-            accessibilityServices = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
-            accessibilityEnabled = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
+            accessibilityServices = runtime.accessibilitySettings.services(),
+            accessibilityEnabled = runtime.accessibilitySettings.enabledFlag(),
             vpnAppOp = runtime.vpnSettings.appOpAllowed(session.appUid),
             alwaysOnVpnApp = runtime.vpnSettings.alwaysOnApp(),
             alwaysOnVpnLockdown = runtime.vpnSettings.lockdownSetting(),
@@ -217,7 +209,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val TAG = "tekit-daemon-ensure"
+        const val TAG = "tekit-daemon-policy"
         const val POLL_MS = 10_000L
         const val BUSY_RETRY_MS = 250L
 

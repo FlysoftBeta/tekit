@@ -163,7 +163,7 @@ presses also schedule hydration.
 schedules the daemon's exclusive conversion (in `APP_READY` it is an idempotent success, in
 `HYDRATED` unavailable). Before unhiding Main the daemon restores its self registration, whitelist
 and MDM refresh, starts the Network Kill Loop (private DNS hostname `127.0.0.1` in hostname mode,
-`killUid` on mdmservice's uid with a 100 ms delay), unhides Main, runs the VPN ensure pass
+`killUid` on mdmservice's uid with a 100 ms delay), unhides Main, reconciles the VPN settings
 synchronously, stops the loop and returns private DNS to `opportunistic` with no manual hostname,
 then publishes `APP_READY` and requests a Main bridge reattach. The provider can start Main in the
 background. On Android 9 the daemon retries starting Main's `HydrationActivity` in user 0 for five

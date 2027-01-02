@@ -1,13 +1,9 @@
 # 5. 设备状态
 
-这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
-运行期由 `tekit-daemon` 的 Ensure 维持（触发、锁与默认策略见
-[architecture.md#ensure](../architecture.md#ensure)）；App 只拥有用户意图，不直接写系统设置。
-安装时 `tekit-adb` 写无障碍、安装白名单与 App 的 `activate_vpn`（[bootstrap.md](../bootstrap.md#device-helper)）。
-The VPN pass maintains the AppOps, consent dialog, status-bar icon and always-on VPN with
-lockdown. During the hydrate conversion it runs synchronously after Main becomes visible. The
-full Ensure pass runs in `HYDRATED`. Dehydrate releases the system associations and retains AppOps.
-Teardown restores the VPN settings as part of its system cleanup.
+Main owns user intent. The daemon reconciles the system settings described here during
+[device policy reconciliation](../architecture.md#device-policy-reconciliation).
+The [bootstrap helper](../bootstrap.md#device-helper) sets accessibility, the install whitelist
+and Main's `activate_vpn` AppOp during installation.
 
 ## 5.1 状态与键
 
@@ -16,7 +12,7 @@ Teardown restores the VPN settings as part of its system cleanup.
 | 无障碍服务 | `Settings.Secure.enabled_accessibility_services` + `accessibility_enabled` | 组件用 `:` 连接；后者 `1` |
 | ACTIVATE_VPN | AppOps `android:activate_vpn` | 开启时 App `MODE_ALLOWED`、mdmservice `MODE_IGNORED`；restore 两者为 `MODE_DEFAULT` |
 | Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 开启时 `app.tekit` / `1`；restore 清为 `null` / `null`（仅当前是 tekit 时） |
-| 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 逗号列表；Ensure 补 `vpn`，teardown 去掉；默认 `rotate,headset` |
+| 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | Comma-separated list with the `vpn` entry while active. Default `rotate,headset`. |
 | 助手 | `Settings.Secure.assistant` | `app.tekit/app.tekit.DockActivity` |
 | 系统文件管理器 | `IPackageManager.setApplicationEnabledSetting` | `com.android.documentsui`；`ENABLED` / `DEFAULT` |
 | VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | 开启时 `DISABLED`；restore 为 `DEFAULT` |
@@ -30,39 +26,13 @@ Teardown restores the VPN settings as part of its system cleanup.
 
 ## 5.2 多值 Secure 设置
 
-无障碍是冒号分隔的列表，只能读-改-写，不能覆盖别人的条目。组件常量是
-`Endpoints.ACCESSIBILITY_COMPONENT`（`app.tekit/app.tekit.TekitAccessibilityService`）。
-bootstrap 安装和 Ensure 在补入当前组件时，还会按 `Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS`
-移除 `app.tekit/app.tekit.EngineerModeActivationService` 与
-`app.tekit/app.tekit.focus.FocusAccessibilityService` 两个已停用的条目，其他应用的条目不变。
-`SettingsStore` 的 helper 共用一把锁；`ListCodec` 对每个条目做 trim、丢掉空项，值不变时返回
-`null`，调用方不写：
+`AccessibilitySettings` updates the colon-separated service list and preserves other services.
+It adds `Endpoints.ACCESSIBILITY_COMPONENT` (`app.tekit/app.tekit.TekitAccessibilityService`),
+clears `Endpoints.RETIRED_ACCESSIBILITY_COMPONENTS`, and sets `accessibility_enabled` to `1`.
+Release clears the Tekit entries and sets the flag to `0` when the resulting list is empty.
 
-```kotlin
-// SettingsStore.kt
-fun addAccessibilityComponent(component: String): String? = synchronized(lock) {
-    val updated = ListCodec.add(secure(ACCESSIBILITY_SERVICES), component, ':')
-        ?: return@synchronized null
-    putSecure(ACCESSIBILITY_SERVICES, updated)
-    putSecure(ACCESSIBILITY_ENABLED, "1")
-    updated
-}
-
-fun removeAccessibilityComponent(component: String): String? = synchronized(lock) {
-    val updated = ListCodec.remove(secure(ACCESSIBILITY_SERVICES), listOf(component), ':')
-        ?: return@synchronized null
-    putSecure(ACCESSIBILITY_SERVICES, updated)
-    if (ListCodec.values(updated, ':').isEmpty()) {
-        putSecure(ACCESSIBILITY_ENABLED, "0")
-    }
-    updated
-}
-```
-
-`AccessibilityEnsurer` 在列表已有组件但 `accessibility_enabled` 不是 `1` 时仍会补写标志。
-`icon_blacklist` 同理是逗号列表：未设置时按系统默认 `rotate,headset` 起算；写这个键会整体替换
-系统默认值，所以 `addIconBlacklist` / `removeIconBlacklist` 先填入默认值再读-改-写。Ensure 只往
-列表里补 `vpn`，teardown 才去掉。
+`icon_blacklist` replaces the system default list when set. `SettingsStore` starts from
+`rotate,headset` when the key is unset, then adds or removes the `vpn` entry.
 
 ## 5.3 AppOps：隐藏的 `setMode` 两个形状
 
@@ -111,8 +81,9 @@ system Context；`tekit-adb` 的 manager 来自 `com.android.shell` package Cont
 切换见 [07 §7.3](07-hidden-api.md#73-按-sdk-选签名)：应用级在所有支持版本都是 5 参（带
 `callingPackage`），组件级从 Android 14 起多出 `callingPackage`。
 
-包不存在时 binder 抛 `IllegalArgumentException`；`Packages` 把它映射成 `NOT_FOUND`，Ensure 侧按
-`NOT_FOUND` 跳过（也捕获未映射的 `IllegalArgumentException`）。
+An absent package or component can produce `IllegalArgumentException` over Binder.
+The DocumentsUI and VPN consent handlers accept that exception and `NOT_FOUND` as an absent
+target.
 
 ## 5.5 逗号列表：常驻应用
 
@@ -128,8 +99,6 @@ gone, before commit. Restoring the entry affects the next process record.
 
 `SettingsStore` serializes list mutations and policy reconciliation. `ListCodec` trims entries,
 drops empty entries, and returns `null` when the value needs no write.
-`SettingsStore` 的读-改-写 helper 共用一把锁，`EnsureEngine` 的每一轮由 `passLock` 串行；各 ensurer
-只碰自己的 key。
 
 ## 5.6 异步生效
 
@@ -153,16 +122,15 @@ fun setAdbEnabled(enabled: Boolean) {
 }
 ```
 
-`EnsureEngine` 的下一轮会继续补；不要在单次调用里无限重试，也不要因为读回失败就回滚 helper 行。
+If the value does not read back within the deadline, the USB handler reports the failure. The
+helper row stays in effect for the next reconciliation pass.
 
 ## 5.7 谁负责什么
 
-- App 只持久化用户意图，通过 `system.policy` 把 `DevicePolicy` 推给 daemon；App 本身不改这些系统
-  开关，并持久化 `notHydrated` 表示暂停状态。字段与状态文件见
-  [contracts.md](../contracts.md#state-file-app-statejson-version-5)。
-- `tekit-daemon` 的 Ensure 每轮按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
-  （无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的职责表见
-  [architecture.md#ensure](../architecture.md#ensure)。
+- Main stores user intent and `notHydrated` in
+  [app-state.json](../contracts.md#state-file-app-statejson-version-5) and sends its settings through
+  `system.policyV2`.
+- `system.permissions` reports accessibility, the VPN AppOp, always-on VPN and lockdown.
 - The teardown `SYSTEM` step clears lockdown before clearing the always-on package when it
   belongs to `app.tekit`. It restores the App and mdmservice VPN AppOps to `MODE_DEFAULT` and the
   consent dialog to `DEFAULT`. See [Teardown](../architecture.md#teardown).

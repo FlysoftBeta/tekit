@@ -57,8 +57,7 @@ object Endpoints {
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"
     const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.TekitAccessibilityService"
     /**
-     * Tekit accessibility names that install and Ensure remove while they add
-     * [ACCESSIBILITY_COMPONENT]. The App declares neither as a service.
+     * Extra Tekit accessibility names cleared from the system list by installation and reconciliation.
      */
     val RETIRED_ACCESSIBILITY_COMPONENTS = listOf(
         "app.tekit/app.tekit.EngineerModeActivationService",

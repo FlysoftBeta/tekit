@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.daemon.Lifecycle
-import app.tekit.daemon.ensure.guardEnsure
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcError
@@ -20,26 +19,21 @@ internal class VpnSettings(
     private val appOps: AppOps,
 ) {
     fun reconcile(permit: Lifecycle.Exclusive, packages: Packages?) {
-        reconcileGate(permit, "vpn-app-op") {
+        reconcileSetting(permit, "vpn-app-op") {
             if (packages != null) reconcileAppOps(packages)
         }
-        reconcileGate(permit, "vpn-consent") {
+        reconcileSetting(permit, "vpn-consent") {
             if (packages != null) setConfirmDialog(packages, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         }
-        reconcileGate(permit, "vpn-icon") {
+        reconcileSetting(permit, "vpn-icon") {
             settings.addIconBlacklist(VPN_ICON)
         }
-        reconcileGate(permit, "always-on-vpn") {
+        reconcileSetting(permit, "always-on-vpn") {
             if (alwaysOnApp() != Endpoints.APP_PACKAGE) {
                 settings.putSecure(ALWAYS_ON_APP, Endpoints.APP_PACKAGE)
             }
             if (lockdownSetting() != "1") settings.putSecure(LOCKDOWN, "1")
         }
-    }
-
-    private fun reconcileGate(permit: Lifecycle.Exclusive, id: String, action: () -> Unit) {
-        permit.requireActive()
-        guardEnsure(id, action)
     }
 
     fun appOpAllowed(appUid: Int): Boolean = appOps.checkOp(AppOps.ACTIVATE_VPN, appUid, Endpoints.APP_PACKAGE)

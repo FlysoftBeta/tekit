@@ -1,4 +1,4 @@
-package app.tekit.daemon.ensure
+package app.tekit.daemon.policy
 
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertFalse

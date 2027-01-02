@@ -5,7 +5,7 @@ tekit 有两条驱动路径：
 
 | 路径 | uid | 手段 | 何时用 |
 | --- | --- | --- | --- |
-| App | app uid | `AccessibilityService`（`TekitAccessibilityService`） | App 已装、无障碍已开（bootstrap 安装和 Ensure 自动开启），启动 `tekit-daemon` |
+| App | app uid | `AccessibilityService` (`TekitAccessibilityService`) | Starts `tekit-daemon` when Main is installed and accessibility is enabled. |
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
 
 `com.sprd.engineermode` 是 `sharedUserId=system` 的应用，uid 随 Android 用户变化：main user

@@ -1,7 +1,6 @@
-package app.tekit.daemon.ensure
+package app.tekit.daemon.system
 
-import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SettingsStore
+import app.tekit.daemon.lifecyclePackages
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 
@@ -23,10 +22,19 @@ internal data class PersistentAppsPolicy(val scope: Set<String>, val desired: Se
 }
 
 /** Reconciles the whitelist inside Main's scope while the engine holds the lifecycle write permit. */
-internal class PersistentApps(private val settings: SettingsStore) {
-    fun reconcile(policy: PersistentAppsPolicy, packages: Packages?) = guardEnsure("persistent-apps") {
+internal class PersistentApps(private val settings: SettingsStore, private val providers: ProviderClient) {
+    fun reconcile(policy: PersistentAppsPolicy, packages: Packages?) {
         settings.reconcilePersistentApps(policy.scope, policy.desired) { packageName ->
             packageName in PersistentAppsPolicy.FIXED || packages?.isInstalled(packageName) == true
+        }
+    }
+
+    fun release(scope: Collection<String>, packages: Packages?) {
+        settings.forgetPersistentApps(lifecyclePackages(scope + PersistentAppsPolicy.FIXED))
+        // Hiding or uninstalling Main requires a process record the system can stop.
+        if (packages != null && providers.isPersistent(Endpoints.APP_PACKAGE)) {
+            settings.confirmPersistentAppUnlisted(Endpoints.APP_PACKAGE, allowReload = true)
+            providers.ensureOrdinaryProcess(Endpoints.APP_PACKAGE, packages)
         }
     }
 }

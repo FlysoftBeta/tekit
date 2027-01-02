@@ -10,7 +10,6 @@ import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.lifecyclePackages
 import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.protocol.DehydrateParams
 import app.tekit.protocol.DehydrateResult
 import app.tekit.protocol.Endpoints
@@ -26,7 +25,7 @@ import app.tekit.protocol.describe
  * App's packages and tekit, and deletes the catalogue rows of the packages it hid without touching
  * permission or AppOps grants. It is accepted only from `HYDRATED`. Cleanup runs with the state at
  * `APP_READY` and ends in `NOT_HYDRATED` when Main is hidden, otherwise `APP_READY`. The daemon
- * stays alive; it never shuts down, uninstalls itself or restarts Ensure.
+ * stays alive with policy reconciliation paused.
  */
 internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -51,12 +50,12 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
                 "dehydrate requires one verified Companion profile",
             )
         }
-        val alwaysRunApps = runtime.ensureEngine.beginDehydrate(call)?.alwaysRunApps.orEmpty()
+        val persistentScope = runtime.policyReconciler.beginDehydrate(call)
         val report = LifecycleReport()
         var mainHidden = false
         try {
             if (params.fromActionKey) runtime.toast.show("脱水")
-            mainHidden = cleanup(packages, targets, alwaysRunApps, report)
+            mainHidden = cleanup(packages, targets, persistentScope, report)
         } finally {
             runtime.hydration.finishDehydrate(mainHidden)
         }
@@ -70,18 +69,16 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
     private fun cleanup(
         packages: Packages,
         targets: List<String>,
-        alwaysRunApps: List<String>,
+        persistentScope: Set<String>,
         report: LifecycleReport,
     ): Boolean {
         attempt(report, "floating_tasks", "return floating tasks to full screen") {
             runtime.tasks.dockSplit.finishFloating()
         }
         val vpn = runtime.vpnSettings
-        val associations = SystemAssociationRestore(runtime.settings, packages, vpn)
-        associations.restore(
-            managedApps = targets,
-            alwaysRunApps = { alwaysRunApps },
-            providers = runtime.providers,
+        runtime.systemAssociations.restore(
+            persistentScope = persistentScope + targets,
+            packages = packages,
             restoreVpn = {
                 attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
                     vpn.clearAlwaysOn()

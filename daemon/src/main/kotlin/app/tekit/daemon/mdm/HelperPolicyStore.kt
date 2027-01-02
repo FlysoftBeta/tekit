@@ -21,8 +21,12 @@ internal class HelperPolicyStore(private val providers: ProviderClient) {
     /** Allows USB (component 3) and ADB (component 19). */
     fun ensureUsbAdb() = ensure(USB_ADB_DEVICE)
 
-    /** Allows Bluetooth (component 2). */
-    fun ensureBluetooth() = ensure(BLUETOOTH_DEVICE)
+    /** Sets the presence of Tekit's Bluetooth allowance (component 2). */
+    fun reconcileBluetooth(enabled: Boolean) {
+        if (enabled) ensure(BLUETOOTH_DEVICE) else releaseBluetooth()
+    }
+
+    fun releaseBluetooth() = remove(BLUETOOTH_DEVICE)
 
     /** Deletes tekit's row for [device], leaving OEM rows alone. */
     fun remove(device: String) {

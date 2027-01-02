@@ -33,7 +33,7 @@ table:
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
 | `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.TekitAccessibilityService` | Accessibility settings entry and activation component |
-| `RETIRED_ACCESSIBILITY_COMPONENTS` | `app.tekit/app.tekit.EngineerModeActivationService`, `app.tekit/app.tekit.focus.FocusAccessibilityService` | Accessibility list entries removed during install and by Ensure |
+| `RETIRED_ACCESSIBILITY_COMPONENTS` | `app.tekit/app.tekit.EngineerModeActivationService`, `app.tekit/app.tekit.focus.FocusAccessibilityService` | Accessibility list entries cleared by installation and device policy reconciliation |
 | `MDM_SERVICE_PACKAGE` | `com.iflytek.mdmservice` | Catalogue and helper-policy provider owner |
 | `MDM_SERVICE_APP_INFO_AUTHORITY` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `APP_INFO` catalogue |
 | `MDM_SERVICE_HELPER_AUTHORITY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | USB/Bluetooth policy rows |
@@ -396,7 +396,7 @@ The independent AIDL entries are served only in `HYDRATED`.
 checks that every target has a catalogue row before restoring package visibility, restores the
 packages, and completes hydration in the same exclusive call; the two-step `system.hydrateApps`
 then `system.hydrateComplete` contract serves a peer that uses it. Completion moves the state to
-`HYDRATED` and resumes Ensure with the App's policy. A failed `restoreTekit` conversion stays
+`HYDRATED` and resumes reconciliation with Main's policy. A failed `restoreTekit` conversion stays
 `NOT_HYDRATED` and is retryable; there is no timeout rollback and no persisted phase. On Android 9, a successful
 conversion that leaves Main unattached retries starting `HydrationActivity` in user 0 for five
 seconds and then opens Companion with the touch prompt for another five; exhausting both windows
@@ -418,7 +418,7 @@ starts the conversion when Main ends hidden. `fromActionKey` requests the daemon
 The reply acknowledges the transition even if cleanup reported failures; a failed Main hide leaves
 Main visible in `APP_READY`, where the App's recovery runs.
 
-`dehydrate` takes the App's package list and, in order: pauses Ensure and resets its policy;
+`dehydrate` takes the App's package list and, in order: pauses reconciliation and clears the cached policy;
 releases tekit's system associations (accessibility, always-on VPN/lockdown, VPN presentation and
 confirm dialog, Assistant, DocumentsUI, persistent-app entries and a display trial) without
 revoking permission or AppOps grants; hides the listed packages and then Main's `app.tekit` in
@@ -426,7 +426,7 @@ user 0 only; removes the helper policy rows of the listed packages and refreshes
 deletes their `APP_INFO` catalogue rows, Main's own self row included, and refreshes mdmservice.
 The install whitelist follows the hidden set: the entries of the hidden packages, Main included,
 are removed. A package whose hide fails keeps its row and its whitelist entry, and rows of packages
-that stayed visible remain in the provider. The daemon stays alive with Ensure stopped. Its Companion bridge is attached
+that stayed visible remain in the provider. The daemon stays alive with reconciliation paused. Its Companion bridge is attached
 independently of Main's bridge, so Companion sees the state both before and after dehydrate.
 
 The daemon keeps the package binder from the current App attachment, including Companion's, so a
@@ -437,7 +437,7 @@ the version, signer, md5 and size, otherwise the installed package and APK are r
 install-whitelist entry, refreshes MDM, starts the Network Kill Loop
 (the system private DNS hostname `127.0.0.1` in hostname mode and
 `IActivityManager.killUid` on mdmservice's uid, with a 100 ms delay between iterations), unhides
-Main, runs the VPN ensure pass synchronously, stops the loop and returns private DNS to
+Main, reconciles the VPN settings synchronously, stops the loop and returns private DNS to
 `opportunistic` with no manual hostname, publishes `APP_READY` and requests a bridge reattach to
 wake Main in the background. A newer App session replaces the retained binder. A `restoreTekit`
 failure leaves the state `NOT_HYDRATED` and retryable; the conversion records no persistent phase
@@ -449,7 +449,7 @@ request: it pushes its policy, restores its owned MDM rows from its own state an
 packages (an owned-row write also adds its packages to the install whitelist), and sends
 `system.hydrateApply` to that daemon. The daemon checks that all target rows
 exist before restoring package visibility and completes hydration under the same exclusive lease
-when the plan has no failures. Ensure resumes with the App's policy. When the daemon rejects
+when the plan has no failures. Device policy reconciliation resumes with Main's policy. When the daemon rejects
 `system.hydrateApply` with `UNKNOWN_METHOD`, or with the `UNAVAILABLE` message of its `HYDRATING`
 gate (`canUseLegacyHydrateHandshake`), the App checks the catalogue and uses
 `system.hydrateApps` followed by `system.hydrateComplete` on the same peer. App state supplies the
@@ -525,7 +525,7 @@ field is omitted for a peer that accepts V2 without a managed scope. A peer that
 policy receives the nested `DevicePolicy` through `system.policy`. Requests without a managed
 scope use the packages named by the base policy during this daemon's hydrated session.
 Both methods are accepted in `HYDRATED` and `APP_READY`.
-In `APP_READY` they store the policy for Ensure to apply at hydration completion.
+In `APP_READY` they stage the policy for reconciliation at hydration completion.
 `PermissionSnapshot` is the four gates `accessibility`, `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
 
 ## Installer appConfig

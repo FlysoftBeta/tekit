@@ -4,7 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.system.AssistantSettings
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.RpcException
@@ -150,7 +150,7 @@ internal class ActionKey(private val runtime: DaemonRuntime) {
                                 Log.w(TAG, "could not open Dock in the focused pane", failure)
                                 false
                             }
-                            if (!openedInPane) startActivityWithAm(EnsureTargets.ASSISTANT_COMPONENT)
+                            if (!openedInPane) startActivityWithAm(AssistantSettings.DOCK_COMPONENT)
                         }
                     }
                     ActionKeyAction.DEHYDRATE ->

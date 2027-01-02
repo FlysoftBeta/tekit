@@ -66,12 +66,9 @@ The Companion bridge always targets the user returned by
 5. On every Main attach while `HYDRATED`, `BootCoordinator` measures the display baseline once per
    process; the App writes the self MDM row and the install whitelist through the owned-row path.
    A Main attach that declares `notHydrated=true` while the daemon is `HYDRATED` pauses
-   Ensure and clears its policy before publishing `APP_READY`.
-6. The daemon's `EnsureEngine` runs full passes while `HYDRATED` and after it has received
-   Main's policy. The first policy starts Ensure if Main is already hydrated.
-   In `APP_READY` the engine is stopped and the daemon records the App's policy for
-   hydration completion; a successful `system.hydrateComplete` resumes it through
-   `resumeEnsureAfterHydration`.
+   reconciliation and clears the cached policy before publishing `APP_READY`.
+6. The daemon reconciles device settings once it is `HYDRATED` and has received Main's policy.
+   In `APP_READY`, it stages the policy for hydration completion.
 
 The daemon has no boot service and no root; Main's activation, Companion's engineering-mode command and the
 daemon's own update/restart path are its starts.
@@ -122,7 +119,7 @@ restore owned rows or drive hydration without the App. Bring-up therefore goes f
 2. Start the daemon. Companion's visible AppSession supplies the package binder that lets the
    daemon unhide Main in user 0; activation does the same for a normal first start.
 3. Hand control to Main once its bridge attaches. Main pushes its configuration and runs
-   the state-dependent work: device policy, Ensure, owned rows, the package list it asks to
+   the state-dependent work: device policy, owned rows, the package list it asks to
    unhide, and hydration completion.
 
 Bring-up paths do not reconstruct App configuration from daemon-side snapshots or side files; the
@@ -147,7 +144,7 @@ rewriter -> okhttp (api), protocol
 | [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties`, `IPowerManagerEx` |
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces and the SPRD power service adapter |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
-| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
+| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, hydration, bridge, system primitives, MDM catalogue, policy reconciliation, install, update, teardown, log pipes |
 | [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, Companion provisioning, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
@@ -217,7 +214,7 @@ the instance is starting/stopping. `system.stop` moves to `STOPPING` immediately
 500 ms reply grace; a successful teardown schedules its self-uninstall 1 s after the reply, and the
 daemon shuts down after the uninstall completes; a failed `system.restart` keeps the old instance
 serving. Exit hooks are bounded at 10 s
-each and are the only cleanup point (bridge, Ensure, display trial, hydration).
+each and release the bridge, device policy loop, display trial and hydration jobs.
 
 ### Instance handoff
 
@@ -289,12 +286,11 @@ the rest of recovery. Main starts the observer on process startup and wakes it w
 attaches. On `APP_READY` the observer pushes the device policy, restores the App's MDM rows using
 its saved state and the installed packages, and sends `system.hydrateApply` with the package plan. During that
 exclusive call the daemon checks that every target has a catalogue row before restoring package
-visibility, and completes hydration and resumes Ensure when all items succeed. The two-step
+visibility, and completes hydration and resumes reconciliation when all items succeed. The two-step
 `system.hydrateApps` then `system.hydrateComplete` contract serves peers without
 `system.hydrateApply`; `system.hydrateComplete` requires the App's policy and moves `APP_READY` to
-`HYDRATED`, then `resumeEnsureAfterHydration` restarts Ensure with that policy and runs the boot
-coordinator for the attached Main session. A failed restore keeps the state `APP_READY` and the
-App retries.
+`HYDRATED`. The daemon resumes reconciliation with the staged policy and runs the boot coordinator
+for the attached Main session. A failed restore keeps the state `APP_READY` and the App retries.
 
 `system.dehydrate` is accepted only in `HYDRATED`. The App holds the package-operation lock from
 the suspension check through the reply and persists `notHydrated = true` before sending the plan.
@@ -302,7 +298,7 @@ It declines suspension while another package workflow owns the lock. Package mut
 persisted suspension state after acquiring the lock. The daemon resolves its one named managed
 Companion profile before starting the transition. `beginDehydrate()` moves the state to `APP_READY`; the
 reply acknowledges the transition and lists cleanup failures, and a missing reply leaves the App
-observing the daemon's hydration state. The daemon pauses Ensure, resets the App policy, and then:
+observing the daemon's hydration state. The daemon pauses reconciliation, clears the cached policy, and then:
 
 1. Releases tekit's system associations through the shared restore primitives: accessibility,
    always-on VPN/lockdown, VPN presentation and confirm dialog, Assistant, DocumentsUI,
@@ -318,7 +314,7 @@ observing the daemon's hydration state. The daemon pauses Ensure, resets the App
 `finishDehydrate(mainHidden)` ends cleanup in `NOT_HYDRATED` when Main was hidden and otherwise in
 `APP_READY`. A hydrate request that arrives during dehydrate is kept pending and, if Main ends
 hidden, starts the conversion after cleanup; a conversion job and dehydrate never run together. The
-daemon stays alive with Ensure stopped. Rows of packages that stayed visible remain in the provider.
+daemon stays alive with policy reconciliation paused. Rows of packages that stayed visible remain in the provider.
 `fromActionKey` requests a “脱水” toast on entry. A failed hide leaves Main visible and the state
 `APP_READY`, where the App's recovery runs again.
 
@@ -345,7 +341,7 @@ in `HYDRATED` it is `UNAVAILABLE`. `Hydration.runHydrate` holds the exclusive ga
    between iterations.
 3. Unhides Main in user 0 through the attached session's package binder (Companion's while
    Main is hidden).
-4. Runs the VPN ensure pass synchronously (AppOps, consent dialog, VPN icon, always-on VPN with
+4. Reconciles the VPN settings synchronously (AppOps, consent dialog, VPN icon, always-on VPN with
    lockdown), then stops and joins the Network Kill Loop; private DNS returns to `opportunistic`
    with no manual hostname.
 5. Publishes `APP_READY` and requests a bridge reattach, which can start Main in the background.
@@ -469,7 +465,7 @@ and the five service binders from the bridge reply, the `selfRegistered` flag,
 the last self `APP_INFO` row, the measured `displayBaseline` (`Int?`), the `lastError` and
 the restart schedule in
 [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
-`DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
+`DevicePolicy` in `DevicePolicyReconciler`; the display trial timer in `DisplayDensity`; and open log streams.
 The hydration state (`HYDRATED`, `APP_READY`, `NOT_HYDRATED`) is an in-memory value owned by
 [`Hydration`](../daemon/src/main/kotlin/app/tekit/daemon/Hydration.kt), not part of `DaemonState`,
 `HelloResult` or the App state. The daemon also retains the last package binder for a later
@@ -722,8 +718,8 @@ matching install updates `FAILED` to `COMPLETE`.
    failure or failed profile removal keeps tekit registered and Main installed. A failed uninstall
    reply is checked against PackageManager before the daemon reports the result.
 
-A cleanup failure returns the per-step failures, re-asserts tekit's registration and restarts
-Ensure. An unconfirmed self-uninstall reports the uninstall and any verification or registration
+A cleanup failure returns the per-step failures, re-asserts tekit's registration and resumes
+policy reconciliation. An unconfirmed self-uninstall reports the uninstall and any verification or registration
 failures before the daemon exits. The App reports a lost RPC result as awaiting confirmation.
 The compatibility method `teardown` acknowledges scheduled self-removal about one second before
 the daemon attempts it.
@@ -735,24 +731,22 @@ This partial uninstall cannot restore system settings or MDM state, and the plan
 system and MDM-policy steps use the same `SystemAssociationRestore`, `MdmPolicyCleanup`
 and `VpnSettings` primitives as dehydrate. Teardown also uninstalls packages.
 
-## Ensure
+## Device policy reconciliation
 
-[`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
-over all ensurers immediately on a policy update or `system.repair` and every 10 s. A periodic pass
-takes the same lifecycle write permit as an RPC and retries when another operation owns the permit.
-The daemon orders Main attachment changes with policy writes under the device policy lock. A policy
-call checks that its authenticated Main session is current under that lock before writing.
-Full passes run while the daemon is `HYDRATED` and has Main's policy. Main sends that policy during
-the handshake. Hydration separately reconciles the VPN gates after unhiding Main.
-In `APP_READY`, a policy update records the App's policy for Ensure to apply at hydration
-completion; a successful `system.hydrateComplete` moves the state to `HYDRATED` and
-`resumeEnsureAfterHydration` restarts the engine with that policy. A Main attach that declares
-`notHydrated=true` while the daemon is `HYDRATED` pauses the engine and clears its policy under the
-pass lock before publishing `APP_READY`. Ensure stays stopped in `APP_READY` and `NOT_HYDRATED`.
-Dehydrate and teardown take the exclusive permit after any running pass, then stop Ensure before
-releasing system associations. Hydration completion resumes it with the staged policy. A failed
-teardown also resumes it with the current policy while its permit is active.
-Each handler owns its settings:
+Main supplies desired state at handshake and after changes. The daemon's
+[`DevicePolicyReconciler`](../daemon/src/main/kotlin/app/tekit/daemon/policy/DevicePolicyReconciler.kt)
+invokes the resource handlers on policy updates, on `system.repair` and every 10 s while
+`HYDRATED`. A periodic pass takes the same lifecycle write permit as a mutating RPC and retries
+when another operation holds it. Main attachment and policy changes share the device policy lock.
+Each policy call checks the authenticated Main session under that lock before writing.
+
+The daemon caches the policy in `APP_READY` and starts reconciliation at hydration completion.
+During the conversion, hydration reconciles the VPN gates directly after unhiding Main. An attach
+that declares `notHydrated=true` while `HYDRATED` clears the cached policy before publishing
+`APP_READY`. Dehydrate and teardown take the exclusive permit before pausing reconciliation
+and releasing system associations. A failed teardown resumes reconciliation with the cached policy.
+
+Resource handlers:
 
 | Resource | Write |
 | --- | --- |
@@ -762,7 +756,8 @@ Each handler owns its settings:
 | USB debugging | reconcile helper row `{3:1,19:1}` and verify `adb_enabled` |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
-| PersistentApps | keep `app.tekit` and `com.sprd.engineermode`, and apply each managed app's always-run setting |
+| Persistent apps | keep `app.tekit` and `com.sprd.engineermode`, and apply each managed app's always-run setting |
+| SPRD startup | add missing Main allowlist rules when the vendor service is reachable |
 
 The persistent-app setting uses Main's managed package list as its write scope. The daemon removes
 disabled entries within that scope and adds enabled, installed packages. Other packages keep their
@@ -774,14 +769,14 @@ corresponding persistent entries.
 helper rule before writing the Android ADB setting. A setting that fails read-back is reported for
 retry on the next pass. Pausing or removing Tekit releases its helper row to OEM policy.
 
-When Main enables OEM component cleanup, Ensure monitors Home while hydrated on tablets with
+When Main enables OEM component cleanup, `LauncherCleanup` monitors Home while hydrated on tablets with
 `com.android.iflylauncher3` installed. Visible tasks and usage events reset the 60-second timer
-on a Home visit. At expiry, Ensure checks visibility again and force-stops
+on a Home visit. At expiry, it checks visibility again and force-stops
 `com.android.iflylauncher3` and `com.iflytek.iflylogin` for user 0 once per period away from Home.
-A visible login activity defers cleanup. Disabling the setting or pausing Ensure cancels the timer.
+A visible login activity defers cleanup. Disabling the setting or pausing reconciliation cancels the timer.
 
 [`VpnSettings`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnSettings.kt) reconciles the same
-VPN gates during Ensure passes and after Main becomes visible in hydration. Dehydrate and teardown
+VPN gates during device policy passes and after Main becomes visible in hydration. Dehydrate and teardown
 release Tekit's always-on binding, lockdown, consent component and icon setting. Teardown also
 restores the App and mdmservice VPN AppOps. `system.permissions` reports accessibility, the VPN
 AppOp, always-on VPN and lockdown.
@@ -983,7 +978,7 @@ Routes:
   the VPN state and retry action, the four permission gates and their repair, SPRD startup policy
   and its system Settings guide on the Android 9 CB-C8-STU, session facts, and stop. The daemon
   reads Main's three allowlist entries when `power_ex` is reachable and fills missing entries
-  during Ensure and `system.repair`. The App refreshes the read while it is in the foreground.
+  during device policy reconciliation and `system.repair`. The App refreshes the read while it is in the foreground.
   A confirmed missing entry appears as an Overview issue. An unavailable read leaves the
   Overview verdict to the other health checks;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
@@ -1151,7 +1146,7 @@ expires. When the display is off or locked, the dialog opens on unlock. Leaving 
 a guarded app opens Home and minimizes guarded floating windows.
 
 Bootstrap enables the accessibility component at install and the daemon's
-`AccessibilityEnsurer` keeps it in the enabled list. Android surfaces that omit activity
+`AccessibilitySettings` keeps it in the enabled list. Android surfaces that omit activity
 events can affect the granularity of usage intervals.
 
 The Chromium fork can report visible regular-tab time to the Main App through the local

@@ -85,7 +85,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun hydrateComplete(call: DaemonCall) {
-        runtime.ensureEngine.completeHydration(call)
+        runtime.policyReconciler.completeHydration(call)
         runtime.onHydrationCompleted(call.session)
         Log.i(TAG, "hydration completed with the App's policy")
     }
@@ -97,7 +97,7 @@ internal class HydrationHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun requirePolicy() {
-        if (runtime.ensureEngine.currentPolicy() == null) {
+        if (!runtime.policyReconciler.hasPolicy()) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "the App must push its policy before completing hydration",

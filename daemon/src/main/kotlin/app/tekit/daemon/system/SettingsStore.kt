@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * `Settings.Secure` / `Settings.Global` through the settings provider's external provider handle.
  *
- * Every read-modify-write helper runs under one lock, because concurrent ensure/install passes must
+ * Every read-modify-write helper runs under one lock, because policy passes and installs must
  * not overwrite each other's list value. A helper returns the value it wrote, or `null` when the
  * stored value already had the requested shape and no write was needed.
  */
@@ -29,23 +29,6 @@ internal class SettingsStore(private val providers: ProviderClient) {
 
     fun putGlobal(key: String, value: String?) {
         write(GLOBAL_PUT, key, value)
-    }
-
-    fun addAccessibilityComponent(component: String): String? = synchronized(lock) {
-        val updated = ListCodec.add(secure(ACCESSIBILITY_SERVICES), component, COLON) ?: return@synchronized null
-        putSecure(ACCESSIBILITY_SERVICES, updated)
-        putSecure(ACCESSIBILITY_ENABLED, "1")
-        updated
-    }
-
-    fun removeAccessibilityComponent(component: String): String? = synchronized(lock) {
-        val updated = ListCodec.remove(secure(ACCESSIBILITY_SERVICES), listOf(component), COLON)
-            ?: return@synchronized null
-        putSecure(ACCESSIBILITY_SERVICES, updated)
-        if (ListCodec.values(updated, COLON).isEmpty()) {
-            putSecure(ACCESSIBILITY_ENABLED, "0")
-        }
-        updated
     }
 
     /**
@@ -207,15 +190,12 @@ internal class SettingsStore(private val providers: ProviderClient) {
         const val GLOBAL_PUT = "PUT_global"
         const val USER_KEY = "_user"
         const val VALUE = "value"
-        const val ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
-        const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
         const val ICON_BLACKLIST = "icon_blacklist"
         const val PERSISTENT_APPS = "persistent_app_white_list"
         const val PERSISTENT_LIST_GRACE_MS = 1_000L
         const val INSTALL_WHITELIST = "install_whitelist"
         const val ADB_ENABLED = "adb_enabled"
         const val DEFAULT_ICON_BLACKLIST = "rotate,headset"
-        const val COLON = ':'
         const val COMMA = ','
         const val SEMICOLON = ';'
         const val ADB_READ_BACK_TIMEOUT_MS = 2_000L

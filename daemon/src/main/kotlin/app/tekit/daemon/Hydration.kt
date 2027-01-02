@@ -15,6 +15,7 @@ import app.tekit.protocol.HydrationState
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -71,7 +72,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var job: Job? = null
     private var closed = false
 
-    /** Applies Main's declaration and lets Ensure reset its policy before publishing APP_READY. */
+    /** Applies Main's declaration and resets active policy before publishing APP_READY. */
     fun onMainAttached(notHydrated: Boolean, beforeLeavingHydrated: () -> Unit) {
         synchronized(guard) {
             if (closed) return
@@ -377,8 +378,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             } catch (failure: Exception) {
                 return "could not unhide tekit: ${failure.describe()}"
             }
-            runtime.ensureEngine.ensureVpnAfterUnhide(permit, packages)
-            Log.i(TAG, "completed the VPN ensure pass after Main became visible")
+            runtime.devicePolicyLock.withLock { runtime.vpnSettings.reconcile(permit, packages) }
+            Log.i(TAG, "reconciled VPN settings after Main became visible")
         } finally {
             networkKill.stop(networkKillJob)
         }

@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.pm.IPackageManager
 import android.os.Process
 import android.util.Log
-import app.tekit.daemon.ensure.EnsureEngine
-import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.dehydrate.DehydrateHandlers
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
@@ -16,14 +14,20 @@ import app.tekit.daemon.mdm.InstallWhitelist
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
+import app.tekit.daemon.policy.DevicePolicyHandlers
+import app.tekit.daemon.policy.DevicePolicyReconciler
+import app.tekit.daemon.system.AccessibilitySettings
 import app.tekit.daemon.system.AppOps
+import app.tekit.daemon.system.AssistantSettings
 import app.tekit.daemon.system.DaemonToast
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
+import app.tekit.daemon.system.PersistentApps
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
+import app.tekit.daemon.system.SystemAssociationRestore
 import app.tekit.daemon.system.SystemContext
 import app.tekit.daemon.system.UsbDebugging
 import app.tekit.daemon.system.VpnSettings
@@ -86,7 +90,7 @@ internal class DaemonRuntime {
     /** Keeps Main attachment publication ordered with device policy reads and writes. */
     internal val devicePolicyLock = ReentrantLock()
 
-    lateinit var ensureEngine: EnsureEngine
+    lateinit var policyReconciler: DevicePolicyReconciler
         private set
 
     val selfRegistered: Boolean get() = selfRow != null
@@ -133,6 +137,14 @@ internal class DaemonRuntime {
     lateinit var appOps: AppOps
         private set
     lateinit var vpnSettings: VpnSettings
+        private set
+    lateinit var accessibilitySettings: AccessibilitySettings
+        private set
+    lateinit var assistantSettings: AssistantSettings
+        private set
+    lateinit var persistentApps: PersistentApps
+        private set
+    lateinit var systemAssociations: SystemAssociationRestore
         private set
 
     lateinit var display: DisplayDensity
@@ -194,13 +206,17 @@ internal class DaemonRuntime {
         usbDebugging = UsbDebugging(helperPolicy, settings)
         appOps = AppOps(system)
         vpnSettings = VpnSettings(settings, appOps)
+        accessibilitySettings = AccessibilitySettings(settings)
+        assistantSettings = AssistantSettings(settings)
+        persistentApps = PersistentApps(settings, providers)
+        systemAssociations = SystemAssociationRestore(accessibilitySettings, assistantSettings, persistentApps, vpnSettings)
         display = DisplayDensity { session?.windowManager }
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
         hydration = Hydration(this)
-        ensureEngine = EnsureEngine(this)
+        policyReconciler = DevicePolicyReconciler(this)
         handlers = Handlers(
             onUnexpected = { method, failure ->
                 lastError = "$method: ${failure.describe()}"
@@ -232,7 +248,7 @@ internal class DaemonRuntime {
         InstallHandlers(this).register(server)
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
-        EnsureHandlers(this).register(handlers)
+        DevicePolicyHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
         DehydrateHandlers(this).register(handlers)
         HydrationHandlers(this).register(handlers)
@@ -267,7 +283,7 @@ internal class DaemonRuntime {
         lifecycle.onExit("floating tasks") { tasks.dockSplit.finishFloating() }
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion bridge") { companionBridge?.stop() }
-        lifecycle.onExit("ensure engine") { ensureEngine.stop() }
+        lifecycle.onExit("device policy") { policyReconciler.stop() }
         lifecycle.onExit("display density") { display.close() }
         lifecycle.onExit("hydration") { hydration.close() }
         val acquired = when (claim) {
@@ -376,7 +392,7 @@ internal class DaemonRuntime {
             bridge.stop()
         }
         companionBridge?.stop()
-        if (this::ensureEngine.isInitialized) ensureEngine.stop()
+        if (this::policyReconciler.isInitialized) policyReconciler.stop()
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
         }
@@ -389,7 +405,7 @@ internal class DaemonRuntime {
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
      * the lock holder to yield; that ends the wait with true and the caller exits, which frees the
-     * lock for the new process. The lifecycle exit hooks (display trial rollback, Ensure stop,
+     * lock for the new process. The lifecycle exit hooks (display trial rollback, policy reconciliation stop,
      * bridge stop) run on that exit. When the process dies or never asks, the reason is recorded in
      * [lastError] and false is returned. A call during a running handoff returns its outcome.
      */
@@ -476,7 +492,7 @@ internal class DaemonRuntime {
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager)
         devicePolicyLock.withLock {
-            ensureEngine.onMainAttached(session.notHydrated)
+            policyReconciler.onMainAttached(session.notHydrated)
             retainedPackageManager = session.packageManager
             packages = packageStore
             installer = Installer(packageStore, session.packageInstaller)
@@ -491,7 +507,7 @@ internal class DaemonRuntime {
             // writes the self row and install whitelist through the owned-row path.
             bootCoordinator.onAppAttached(session)
         } else {
-            Log.i(TAG, "$attached while ${hydration.state}; Ensure stays stopped")
+            Log.i(TAG, "$attached while ${hydration.state}; policy reconciliation is paused")
         }
     }
 

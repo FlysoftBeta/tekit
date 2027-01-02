@@ -36,7 +36,7 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
         uninstallPackage(
             runtime, installer, packageName,
-            releasePersistence = runtime.ensureEngine.managesPersistence(packageName),
+            releasePersistence = runtime.policyReconciler.managesPersistence(packageName),
         )
     }
 }
