@@ -39,8 +39,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 124
-        versionName = "4.0.0"
+        versionCode = 125
+        versionName = "4.0.1"
 
         buildConfigField("boolean", "TEST_CACHE_CLEAR", providers.gradleProperty("tekitTestCacheClear")
             .map { it.toBooleanStrict() }.orElse(false).get().toString())
