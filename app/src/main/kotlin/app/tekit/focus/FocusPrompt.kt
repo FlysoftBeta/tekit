@@ -154,20 +154,22 @@ internal fun FocusDockControl(record: FocusRecord, store: FocusStore) {
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                         Text(clock, style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace))
                     }
-                    Column(Modifier.padding(top = 12.dp)) {
-                        Text(stringResource(R.string.focus_extend), style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FOCUS_EXTENSION_MINUTES.forEach { minutes ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { if (store.extend(lease.deadline, minutes)) expanded = false },
-                                    modifier = Modifier.weight(1f),
-                                    label = {
-                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text(stringResource(R.string.focus_extend_minutes, minutes))
-                                        }
-                                    },
-                                )
+                    if (left <= FOCUS_EXTENSION_WINDOW_MS) {
+                        Column(Modifier.padding(top = 12.dp)) {
+                            Text(stringResource(R.string.focus_extend), style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                lease.session.intent.minutes.forEach { minutes ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { if (store.extend(lease.deadline, minutes)) expanded = false },
+                                        modifier = Modifier.weight(1f),
+                                        label = {
+                                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                Text(stringResource(R.string.focus_extend_minutes, minutes))
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

@@ -11,12 +11,12 @@ import java.time.ZonedDateTime
 
 internal const val MINUTE_MS = 60_000L
 internal const val FOCUS_WARNING_MS = 3 * MINUTE_MS
-internal val FOCUS_EXTENSION_MINUTES = listOf(10, 20, 30)
+internal const val FOCUS_EXTENSION_WINDOW_MS = 5 * MINUTE_MS
 private const val RETENTION_MS = 30 * 24 * 60 * MINUTE_MS
 
 @Serializable
 internal enum class FocusIntent(val minutes: List<Int>) {
-    Quick(listOf(8)),
+    Quick(listOf(5, 10)),
     Study(listOf(10, 20, 30)),
     Explore(listOf(10, 20, 30)),
     Entertainment(listOf(10, 20, 30)),
@@ -53,7 +53,7 @@ internal data class FocusRecord(
 
     fun extend(now: Long, boot: Int, expectedDeadline: Long, minutes: Int): FocusRecord {
         val active = active(now, boot)?.takeIf { it.deadline == expectedDeadline } ?: return this
-        if (minutes !in FOCUS_EXTENSION_MINUTES) return this
+        if (active.deadline - now > FOCUS_EXTENSION_WINDOW_MS || minutes !in active.session.intent.minutes) return this
         val session = active.session.copy(
             end = active.session.end + minutes * MINUTE_MS,
             plannedMinutes = active.session.plannedMinutes + minutes,
