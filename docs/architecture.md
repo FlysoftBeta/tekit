@@ -1035,8 +1035,9 @@ initializes the display's parent surfaces at the primary display's extent before
 size and starting the task. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
 that display's input forwarder. The texture, caption, and frame share a rounded outline.
-When the primary app moves into a floating window, a transient backdrop covers the display while
-Android redraws the task and the app behind it.
+When the primary app moves into a floating window, a transient backdrop covers the display across
+rotation. Dock fades it once the floating surface has a frame and the primary viewport has settled,
+with a bounded wait for either.
 When a floating launch leaves the primary display on Home, the daemon restores the app that was
 behind Dock. If that task is the one moved to the virtual display, the daemon uses the next app
 task on the primary display. A launch from Home keeps Home visible.

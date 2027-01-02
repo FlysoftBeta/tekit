@@ -133,7 +133,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId != Display.DEFAULT_DISPLAY) windowsChanged()
+            if (displayId == Display.DEFAULT_DISPLAY) overlay?.primaryDisplayChanged()
+            windowsChanged()
         }
     }
     private val listener = ProductRuntime.Listener { snapshot ->
@@ -549,17 +550,17 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             }
             throw failure
         }
-        entry.minimized = false
-        drawingOrder.add(entry)
-        updateFrames(host)
-        animatePresence(entry, entering = true)
-        layoutShelf(host)
         cover?.let { panel ->
             scope.launch {
                 try {
-                    val revealAt = SystemClock.uptimeMillis() + HANDOFF_SETTLE_MS
+                    val started = SystemClock.uptimeMillis()
                     entry.live?.awaitFirstFrame(HANDOFF_FRAME_TIMEOUT_MS)
-                    delay((revealAt - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                    while (true) {
+                        val settledAt = maxOf(started, host.handoffViewportChangedAt) + HANDOFF_SETTLE_MS
+                        val remaining = minOf(settledAt, started + HANDOFF_MAX_HOLD_MS) - SystemClock.uptimeMillis()
+                        if (remaining <= 0) break
+                        delay(remaining)
+                    }
                     panel.view.animate().alpha(0f).setDuration(PRESENCE_MS).start()
                     delay(PRESENCE_MS)
                 } finally {
@@ -567,6 +568,11 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 }
             }
         }
+        entry.minimized = false
+        drawingOrder.add(entry)
+        updateFrames(host)
+        animatePresence(entry, entering = true)
+        layoutShelf(host)
     }
 
     private suspend fun close(entry: Entry) {
@@ -997,6 +1003,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         const val PRESENCE_MS = 150L
         const val HANDOFF_SETTLE_MS = 320L
         const val HANDOFF_FRAME_TIMEOUT_MS = 650L
+        const val HANDOFF_MAX_HOLD_MS = 1_000L
         const val EDITOR_FOCUS_MS = 1_500L
         val PROJECTION_REFRESH_MS = longArrayOf(100, 160, 320, 600)
     }

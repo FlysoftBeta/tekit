@@ -366,7 +366,13 @@ internal class LiveFloatingWindow(
             }
 
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                if (current.pending !== next || texture.timestamp == 0L) return
+                if (current.pending !== next) {
+                    if (current.visible === next && !current.firstFrame.isCompleted && taskId != null && texture.timestamp != 0L) {
+                        current.firstFrame.complete(Unit)
+                    }
+                    return
+                }
+                if (texture.timestamp == 0L) return
                 next.post {
                     if (mount !== current || current.pending !== next || next.producer == null) return@post
                     val geometry = projection
@@ -377,7 +383,7 @@ internal class LiveFloatingWindow(
                     current.visible = next
                     current.pending = null
                     if (previous != null) content.removeView(previous)
-                    current.firstFrame.complete(Unit)
+                    if (taskId != null) current.firstFrame.complete(Unit)
                 }
             }
         }

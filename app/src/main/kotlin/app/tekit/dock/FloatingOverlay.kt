@@ -3,11 +3,13 @@ package app.tekit.dock
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.Surface
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -65,6 +67,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -94,6 +97,9 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
     private val wm = service.getSystemService(WindowManager::class.java)
     private val panels = mutableSetOf<Panel>()
     private var previewPanel: Panel? = null
+    private var handoffViewport by mutableStateOf(display())
+    var handoffViewportChangedAt = 0L
+        private set
     var preview by mutableStateOf<Preview?>(null)
         private set
 
@@ -161,18 +167,36 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = null
     }
 
-    fun showHandoff(handoff: FloatingHandoff): Panel = add(
-        display(), "Tekit floating handoff", touchable = false, fillScreen = true,
-    ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            handoff.backdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    fun primaryDisplayChanged() {
+        val bounds = display()
+        if (handoffViewport != bounds) {
+            handoffViewport = bounds
+            handoffViewportChangedAt = SystemClock.uptimeMillis()
+        }
+    }
+
+    fun showHandoff(handoff: FloatingHandoff): Panel {
+        primaryDisplayChanged()
+        // Keep the same buffer across a quarter-turn so either viewport is covered before relayout.
+        val side = maxOf(handoffViewport.width, handoffViewport.height)
+        return add(
+            FloatingBounds(0, 0, side, side), "Tekit floating handoff",
+            touchable = false, layoutBeyondDisplay = true,
+        ) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                handoff.backdrop?.let { image ->
+                    val viewport = handoffViewport
+                    val size = with(LocalDensity.current) { Modifier.size(viewport.width.toDp(), viewport.height.toDp()) }
+                    Image(image, null, size, contentScale = ContentScale.Crop)
+                }
+            }
         }
     }
 
     fun add(bounds: FloatingBounds, title: String, touchable: Boolean = true,
             tapRegion: ((IBinder, IBinder, android.graphics.Rect) -> Boolean)? = null,
             clipTouch: Boolean = tapRegion != null,
-            fillScreen: Boolean = false,
+            layoutBeyondDisplay: Boolean = false,
             content: @Composable () -> Unit): Panel {
         val owner = OverlayOwner()
         val view = ComposeView(service).apply {
@@ -182,9 +206,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             setContent { TekitTheme(content) }
         }
         val params = WindowManager.LayoutParams(
-            if (fillScreen) WindowManager.LayoutParams.MATCH_PARENT else bounds.width,
-            if (fillScreen) WindowManager.LayoutParams.MATCH_PARENT else bounds.height,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            bounds.width, bounds.height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
@@ -193,6 +215,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             gravity = Gravity.TOP or Gravity.LEFT
             x = bounds.left
             y = bounds.top
+            if (layoutBeyondDisplay) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             setTitle(title)
         }
         val touch = if (clipTouch) PieTouchableRegion.attach(view, bounds) else null
