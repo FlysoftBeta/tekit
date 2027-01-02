@@ -209,12 +209,11 @@ private fun SystemAppRow(
                 CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = onBlock,
-                        enabled = enabled,
-                        contentPadding = PaddingValues(horizontal = Spacing.Small),
-                    ) {
-                        Text(stringResource(R.string.apps_system_block))
+                    IconButton(onClick = onBlock, enabled = enabled) {
+                        Icon(
+                            imageVector = TekitIcons.Block,
+                            contentDescription = stringResource(R.string.apps_system_block),
+                        )
                     }
                     SystemAppAction(
                         status = app.status,

@@ -277,14 +277,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 update = maintenance.appListUpdate,
                                 onStart = packages::startAppListUpdate,
                             )
-                            IconButton(
+                            TextButton(
                                 onClick = { showSystemAppBlocklist = true },
                                 enabled = !maintenance.appListUpdate.active,
                             ) {
-                                Icon(
-                                    imageVector = TekitIcons.Block,
-                                    contentDescription = stringResource(R.string.apps_system_blocklist_title),
-                                )
+                                ButtonIcon(TekitIcons.Block)
+                                Text(stringResource(R.string.apps_system_blocklist_title))
                             }
                         }
                     }
