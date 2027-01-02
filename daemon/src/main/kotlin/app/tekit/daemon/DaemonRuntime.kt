@@ -477,8 +477,7 @@ internal class DaemonRuntime {
         val engine = getOrCreateEnsureEngine()
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
-        val wasHydrated = hydration.state == HydrationState.HYDRATED
-        hydration.onMainAttached(session.notHydrated)
+        engine.onMainAttached(session.notHydrated)
         this.session = session
         firstSession.complete()
         val attached = "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
@@ -490,18 +489,7 @@ internal class DaemonRuntime {
             // writes the self row and install whitelist through the owned-row path.
             bootCoordinator.onAppAttached(session)
         } else {
-            if (wasHydrated) stopEnsureAfterHydrationLoss(engine)
             Log.i(TAG, "$attached while ${hydration.state}; Ensure stays stopped")
-        }
-    }
-
-    /** A hydrated App declared itself not hydrated: stop Ensure and drop the stale policy. */
-    private fun stopEnsureAfterHydrationLoss(engine: EnsureEngine) {
-        try {
-            engine.pause()
-            engine.clearPolicy()
-        } catch (failure: Exception) {
-            Log.w(TAG, "could not stop Ensure after leaving HYDRATED: ${failure.describe()}", failure)
         }
     }
 

@@ -71,8 +71,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
     private var job: Job? = null
     private var closed = false
 
-    /** Applies Main's attach reply; the App holds the authoritative hydration state. */
-    fun onMainAttached(notHydrated: Boolean) {
+    /** Applies Main's declaration and lets Ensure reset its policy before publishing APP_READY. */
+    fun onMainAttached(notHydrated: Boolean, beforeLeavingHydrated: () -> Unit) {
         synchronized(guard) {
             if (closed) return
             mainDeclared = true
@@ -80,6 +80,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             if (dehydrating) return
             pendingHydrate = false
             if (notHydrated) {
+                if (phase == Phase.HYDRATED) beforeLeavingHydrated()
                 phase = Phase.APP_READY
             } else {
                 enterHydratedLocked()

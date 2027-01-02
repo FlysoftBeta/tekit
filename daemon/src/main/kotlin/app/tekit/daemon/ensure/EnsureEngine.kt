@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -27,9 +28,8 @@ import kotlinx.coroutines.launch
  * Keeps the device state tekit depends on at the value of the App's [DevicePolicy].
  *
  * One pass is one call to every [Ensurer]; a pass holds [passLock], so a policy change, a repair,
- * the ten-second loop and an in-flight pass never write concurrently. Nothing is persisted: the
- * policy is the App's, and after a daemon restart the App pushes it again while the default policy
- * covers the interval.
+ * the ten-second loop and an in-flight pass never write concurrently. The App owns the policy.
+ * A full pass requires a policy received by this daemon instance while Main is attached.
  *
  * The engine is alive for the daemon instance, not for one App attachment. A pass without an
  * attached session still keeps the settings that do not need the package service, and the ensurers
@@ -62,19 +62,22 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     private var job: Job? = null
 
-    /** Null until the App pushes its policy; a pass then uses [DEFAULT_POLICY]. */
+    /** Null while waiting for Main's policy. */
     private var policy: DevicePolicy? = null
 
     @Volatile
     private var stopped = false
 
-    /** Starts the loop if needed, including after [stop], with the current or default policy. */
-    fun restart(scope: CoroutineScope) {
+    /** Arms Ensure and starts the loop once a policy is available in HYDRATED. */
+    fun restart(scope: CoroutineScope) = passLock.withLock {
         synchronized(guard) {
-            if (job != null) return
             stopped = false
-            job = launchLoop(scope)
+            startLoopIfReadyLocked(scope)
         }
+    }
+
+    private fun startLoopIfReadyLocked(scope: CoroutineScope) {
+        if (job == null && !stopped && policy != null && hydrated()) job = launchLoop(scope)
     }
 
     private fun launchLoop(scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
@@ -82,7 +85,10 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
             launch { launcherCleanup.run() }
             while (isActive) {
                 try {
-                    passLock.withLock { runPassLocked() }
+                    passLock.withLock {
+                        coroutineContext.ensureActive()
+                        runPassLocked()
+                    }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Throwable) {
@@ -95,21 +101,32 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
     fun apply(policy: DevicePolicy, autoStopOemComponents: Boolean? = null): PermissionSnapshot = passLock.withLock {
-        synchronized(guard) { this.policy = policy }
-        if (autoStopOemComponents != null) launcherCleanup.setEnabled(autoStopOemComponents)
+        synchronized(guard) {
+            this.policy = policy
+            if (autoStopOemComponents != null) launcherCleanup.setEnabled(autoStopOemComponents)
+            startLoopIfReadyLocked(runtime.scope)
+        }
         reconcileAndReadSnapshotLocked()
+    }
+
+    /** Serializes the hydration transition and its policy reset with Main's policy RPCs. */
+    fun onMainAttached(notHydrated: Boolean) = passLock.withLock {
+        runtime.hydration.onMainAttached(notHydrated) {
+            stop()
+            clearPolicy()
+        }
     }
 
     /** Reconciles the VPN gates during the exclusive hydration step, before Main attaches. */
     fun ensureVpnAfterUnhide(packages: Packages) = passLock.withLock {
         for (ensurer in vpnEnsurers { packages }) {
-            ensurer.apply(DEFAULT_POLICY)
+            ensurer.apply(HYDRATION_VPN_POLICY)
         }
     }
 
     /** Applies the current policy now; used by `system.repair`. */
     fun repair(): PermissionSnapshot = passLock.withLock {
-        if (hydrated() && Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+        if (hydrated() && currentPolicy() != null && Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
             runCatching { ResizableActivitiesSettings.enable(runtime.settings::global, runtime.settings::putGlobal) }
                 .onFailure { Log.w(TAG, "could not enable forced activity resizing", it) }
         }
@@ -164,7 +181,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     private fun runPassLocked() {
         if (stopped || !hydrated()) return
-        val desired = synchronized(guard) { policy } ?: DEFAULT_POLICY
+        val desired = currentPolicy() ?: return
         for (ensurer in ensurers) {
             ensurer.apply(desired)
         }
@@ -187,7 +204,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-ensure"
         const val POLL_MS = 10_000L
 
-        val DEFAULT_POLICY = DevicePolicy(
+        val HYDRATION_VPN_POLICY = DevicePolicy(
             usbDebugging = false,
             allowDocumentsUi = false,
             allowBluetooth = false,
