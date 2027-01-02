@@ -732,8 +732,8 @@ Without a daemon, the App still opens the same plan: the daemon steps are shown 
 未连接`, and the available path asks the system uninstaller for each managed package. It keeps
 tekit and Companion installed because the system uninstaller cannot remove their Managed Profile.
 This partial uninstall cannot restore system settings or MDM state, and the plan says so. The
-system and MDM-policy steps use the same `SystemAssociationRestore`,
-`MdmPolicyCleanup` and `VpnRestore` primitives as dehydrate. Teardown also uninstalls packages.
+system and MDM-policy steps use the same `SystemAssociationRestore`, `MdmPolicyCleanup`
+and `VpnSettings` primitives as dehydrate. Teardown also uninstalls packages.
 
 ## Ensure
 
@@ -752,19 +752,16 @@ pass lock before publishing `APP_READY`. Ensure stays stopped in `APP_READY` and
 Dehydrate and teardown take the exclusive permit after any running pass, then stop Ensure before
 releasing system associations. Hydration completion resumes it with the staged policy. A failed
 teardown also resumes it with the current policy while its permit is active.
-Each ensurer owns one setting and never touches another ensurer's key:
+Each handler owns its settings:
 
-| Ensurer | Write |
+| Resource | Write |
 | --- | --- |
 | Accessibility | add tekit's component, `accessibility_enabled=1` |
-| VpnAppOp | App `activate_vpn=ALLOWED`, mdmservice `=IGNORED` |
-| AlwaysOnVpn | `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
-| VpnIcon | add `vpn` to `icon_blacklist` (default `rotate,headset`) |
+| VPN | ensure the App and mdmservice AppOps, consent component, status-bar icon, always-on package and lockdown |
 | Assistant | `assistant=app.tekit/app.tekit.DockActivity` |
 | USB debugging | reconcile helper row `{3:1,19:1}` and verify `adb_enabled` |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
-| VpnConsent | disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | maintain `app.tekit`, `com.sprd.engineermode`, and `alwaysRunApps`, excluding packages with an active APK replacement |
 
 [`UsbDebugging`](../daemon/src/main/kotlin/app/tekit/daemon/system/UsbDebugging.kt) applies the MDM
@@ -777,10 +774,11 @@ on a Home visit. At expiry, Ensure checks visibility again and force-stops
 `com.android.iflylauncher3` and `com.iflytek.iflylogin` for user 0 once per period away from Home.
 A visible login activity defers cleanup. Disabling the setting or pausing Ensure cancels the timer.
 
-Dehydrate and teardown release tekit's VPN associations. Teardown's
-[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt) clears always-on
-VPN and lockdown, restores the App and mdmservice VPN AppOps, and restores the consent dialog.
-`system.permissions` reports accessibility, the VPN AppOp, always-on VPN and lockdown.
+[`VpnSettings`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnSettings.kt) reconciles the same
+VPN gates during Ensure passes and after Main becomes visible in hydration. Dehydrate and teardown
+release Tekit's always-on binding, lockdown, consent component and icon setting. Teardown also
+restores the App and mdmservice VPN AppOps. `system.permissions` reports accessibility, the VPN
+AppOp, always-on VPN and lockdown.
 
 ## MDM catalogue and application list
 

@@ -15,7 +15,6 @@ import app.tekit.daemon.mdm.MdmPolicyCleanup
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SystemAssociationRestore
-import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ResizableActivitiesSettings
@@ -390,7 +389,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     /**
      * Restores the system state tekit changed. Each setting is cleared only when its current value
      * is tekit's; an entry the user or the OEM wrote is left alone. The VPN state is undone by the
-     * shared [VpnRestore], which reports every failed item on its own.
+     * VPN settings handler, which reports every failed item on its own.
      */
     private fun restoreSystem(params: TeardownParams, alwaysRunApps: List<String>, report: TeardownReport) {
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
@@ -401,7 +400,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 ResizableActivitiesSettings.reset(runtime.settings::global, runtime.settings::putGlobal)
             }
         }
-        SystemAssociationRestore(runtime.settings, runtime.packages).restore(
+        SystemAssociationRestore(runtime.settings, runtime.packages, runtime.vpnSettings).restore(
             managedApps = params.managedApps,
             alwaysRunApps = { alwaysRunApps },
             providers = runtime.providers,
@@ -416,12 +415,10 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
 
     /** Restores the VPN settings the ensure pass wrote, recording each item that failed. */
     private fun restoreVpn(report: TeardownReport) {
-        val failures = VpnRestore(
-            settings = runtime.settings,
-            appOps = runtime.appOps,
+        val failures = runtime.vpnSettings.restoreForTeardown(
             packages = runtime.packages,
             appUid = runtime.session?.appUid,
-        ).run()
+        )
         for (failure in failures) {
             report.record(TeardownStep.SYSTEM, failure.error)
         }

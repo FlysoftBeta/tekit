@@ -76,17 +76,18 @@ internal class DehydrateHandlers(private val runtime: DaemonRuntime) {
         attempt(report, "floating_tasks", "return floating tasks to full screen") {
             runtime.tasks.dockSplit.finishFloating()
         }
-        val associations = SystemAssociationRestore(runtime.settings, packages)
+        val vpn = runtime.vpnSettings
+        val associations = SystemAssociationRestore(runtime.settings, packages, vpn)
         associations.restore(
             managedApps = targets,
             alwaysRunApps = { alwaysRunApps },
             providers = runtime.providers,
             restoreVpn = {
                 attempt(report, "always_on_vpn", "clear tekit's always-on VPN") {
-                    associations.clearAlwaysOnVpn()
+                    vpn.clearAlwaysOn()
                 }
                 attempt(report, "vpn_confirm", "restore the VPN confirmation dialog") {
-                    associations.restoreVpnConfirmDialog()
+                    vpn.restoreConfirmDialog(packages)
                 }
             },
         ) { step, description, action ->

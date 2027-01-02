@@ -6,10 +6,8 @@ import app.tekit.daemon.DaemonCall
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.LauncherCleanup
 import app.tekit.daemon.Lifecycle
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.DevicePolicy
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ResizableActivitiesSettings
 import app.tekit.protocol.HydrationState
@@ -38,7 +36,7 @@ import kotlinx.coroutines.launch
  */
 internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private val launcherCleanup = LauncherCleanup(runtime)
-    private val ensurers = vpnEnsurers { runtime.packages } + listOf(
+    private val ensurers = listOf(
         AccessibilityEnsurer(runtime.settings),
         AssistantEnsurer(runtime.settings),
         UsbDebuggingEnsurer(runtime.usbDebugging),
@@ -46,13 +44,6 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         DocumentsUiEnsurer(runtime),
         PersistentAppsEnsurer(runtime.settings),
         SprdStartupEnsurer(),
-    )
-
-    private fun vpnEnsurers(packageService: () -> Packages?): List<Ensurer> = listOf(
-        VpnAppOpEnsurer(runtime.appOps, packageService),
-        VpnConsentEnsurer(packageService),
-        VpnIconEnsurer(runtime.settings),
-        AlwaysOnVpnEnsurer(runtime.settings),
     )
 
     private val passLock = runtime.devicePolicyLock
@@ -111,10 +102,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** Reconciles the VPN gates during the exclusive hydration step, before Main attaches. */
     fun ensureVpnAfterUnhide(permit: Lifecycle.Exclusive, packages: Packages) = passLock.withLock {
-        for (ensurer in vpnEnsurers { packages }) {
-            permit.requireActive()
-            ensurer.apply(HYDRATION_VPN_POLICY)
-        }
+        runtime.vpnSettings.reconcile(permit, packages)
     }
 
     /** Applies the current policy now; used by `system.repair`. */
@@ -194,6 +182,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private fun runPassLocked(permit: Lifecycle.Exclusive) {
         if (stopped || !hydrated()) return
         val desired = policy ?: return
+        runtime.vpnSettings.reconcile(permit, runtime.packages)
         for (ensurer in ensurers) {
             permit.requireActive()
             ensurer.apply(desired)
@@ -207,9 +196,9 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         return permissionSnapshot(
             accessibilityServices = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
             accessibilityEnabled = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
-            vpnAppOp = runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, session.appUid, Endpoints.APP_PACKAGE),
-            alwaysOnVpnApp = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-            alwaysOnVpnLockdown = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
+            vpnAppOp = runtime.vpnSettings.appOpAllowed(session.appUid),
+            alwaysOnVpnApp = runtime.vpnSettings.alwaysOnApp(),
+            alwaysOnVpnLockdown = runtime.vpnSettings.lockdownSetting(),
         )
     }
 
@@ -217,14 +206,6 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         const val TAG = "tekit-daemon-ensure"
         const val POLL_MS = 10_000L
         const val BUSY_RETRY_MS = 250L
-
-        val HYDRATION_VPN_POLICY = DevicePolicy(
-            usbDebugging = false,
-            allowDocumentsUi = false,
-            allowBluetooth = false,
-            vpnEnabled = true,
-            alwaysRunApps = emptyList(),
-        )
 
         val NOTHING_SET = PermissionSnapshot(
             accessibility = false,

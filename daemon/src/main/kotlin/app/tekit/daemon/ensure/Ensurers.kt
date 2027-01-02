@@ -1,15 +1,11 @@
 package app.tekit.daemon.ensure
 
-import android.app.AppOpsManager
-import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.bridge.SprdStartupSettings
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.mdm.HelperPolicyStore
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.ListCodec
-import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.UsbDebugging
 import app.tekit.protocol.DevicePolicy
@@ -27,15 +23,9 @@ import app.tekit.protocol.describe
 internal object EnsureTargets {
     const val ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
     const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
-    const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
-    const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
     const val ASSISTANT = "assistant"
     const val ICON_BLACKLIST = "icon_blacklist"
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
-    const val VPN_DIALOGS_PACKAGE = "com.android.vpndialogs"
-    const val VPN_ICON = "vpn"
-
-    val VPN_CONFIRM_DIALOG = ComponentName(VPN_DIALOGS_PACKAGE, "$VPN_DIALOGS_PACKAGE.ConfirmDialog")
 
     /**
      * The assistant is the dock: long-pressing Home opens `DockActivity` over the app in
@@ -63,67 +53,6 @@ internal class AccessibilityEnsurer(private val settings: SettingsStore) : Guard
         if (settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED) != "1") {
             settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "1")
         }
-    }
-}
-
-/** Allows the VPN for tekit and reserves it from the OEM mdmservice. */
-internal class VpnAppOpEnsurer(
-    private val appOps: AppOps,
-    private val packageService: () -> Packages?,
-) : GuardedEnsurer() {
-    override val id = "vpn-app-op"
-
-    override fun ensure(policy: DevicePolicy) {
-        val packages = packageService() ?: return
-        val appUid = packages.getPackageUid(Endpoints.APP_PACKAGE)
-        if (!appOps.checkOp(AppOps.ACTIVATE_VPN, appUid, Endpoints.APP_PACKAGE)) {
-            appOps.setMode(
-                AppOps.ACTIVATE_VPN,
-                appUid,
-                Endpoints.APP_PACKAGE,
-                AppOpsManager.MODE_ALLOWED,
-            )
-        }
-        val mdmserviceUid = mdmserviceUid(packages) ?: return
-        appOps.setMode(
-            AppOps.ACTIVATE_VPN,
-            mdmserviceUid,
-            Endpoints.MDM_SERVICE_PACKAGE,
-            AppOpsManager.MODE_IGNORED,
-        )
-    }
-
-    /** Null only while the OEM mdmservice is not installed. */
-    private fun mdmserviceUid(packages: Packages): Int? {
-        return try {
-            packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE)
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            null
-        }
-    }
-}
-
-/** Keeps the App as the always-on VPN package with lockdown. */
-internal class AlwaysOnVpnEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
-    override val id = "always-on-vpn"
-
-    override fun ensure(policy: DevicePolicy) {
-        if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
-            settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, Endpoints.APP_PACKAGE)
-        }
-        if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN) != "1") {
-            settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, "1")
-        }
-    }
-}
-
-/** Keeps the status-bar VPN slot in SystemUI's `icon_blacklist`. */
-internal class VpnIconEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
-    override val id = "vpn-icon"
-
-    override fun ensure(policy: DevicePolicy) {
-        settings.addIconBlacklist(EnsureTargets.VPN_ICON)
     }
 }
 
@@ -175,30 +104,6 @@ internal class DocumentsUiEnsurer(private val runtime: DaemonRuntime) : GuardedE
             Log.i(TAG, "${EnsureTargets.DOCUMENTS_UI_PACKAGE} is not installed")
         } catch (failure: IllegalArgumentException) {
             Log.i(TAG, "${EnsureTargets.DOCUMENTS_UI_PACKAGE} is not installed: ${failure.describe()}")
-        }
-    }
-
-    private companion object {
-        const val TAG = "tekit-daemon-ensure"
-    }
-}
-
-/** Disables the system VPN consent dialog. */
-internal class VpnConsentEnsurer(private val packageService: () -> Packages?) : GuardedEnsurer() {
-    override val id = "vpn-consent"
-
-    override fun ensure(policy: DevicePolicy) {
-        val packages = packageService() ?: return
-        try {
-            packages.setComponentEnabledSettingIfNeeded(
-                EnsureTargets.VPN_CONFIRM_DIALOG,
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            )
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            Log.i(TAG, "${EnsureTargets.VPN_DIALOGS_PACKAGE} is not installed")
-        } catch (failure: IllegalArgumentException) {
-            Log.i(TAG, "${EnsureTargets.VPN_DIALOGS_PACKAGE} is not installed: ${failure.describe()}")
         }
     }
 

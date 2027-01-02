@@ -21,27 +21,27 @@ internal interface Ensurer {
  * logged here, so one item never stops the rest of the pass.
  */
 internal abstract class GuardedEnsurer : Ensurer {
-    final override fun apply(policy: DevicePolicy) {
-        try {
-            ensure(policy)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) {
-                Log.i(TAG, "$id is not available: ${failure.describe()}")
-            } else {
-                Log.w(TAG, "$id failed: ${failure.describe()}", failure)
-            }
-        } catch (failure: IllegalArgumentException) {
-            Log.i(TAG, "$id is not available: ${failure.describe()}")
-        } catch (failure: Throwable) {
-            Log.w(TAG, "$id failed: ${failure.describe()}", failure)
-        }
-    }
+    final override fun apply(policy: DevicePolicy) = guardEnsure(id) { ensure(policy) }
 
     protected abstract fun ensure(policy: DevicePolicy)
+}
 
-    private companion object {
-        const val TAG = "tekit-daemon-ensure"
+internal fun guardEnsure(id: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (failure: RpcException) {
+        if (failure.code == ErrorCode.NOT_FOUND) {
+            Log.i(TAG, "$id is not available: ${failure.describe()}")
+        } else {
+            Log.w(TAG, "$id failed: ${failure.describe()}", failure)
+        }
+    } catch (failure: IllegalArgumentException) {
+        Log.i(TAG, "$id is not available: ${failure.describe()}")
+    } catch (failure: Throwable) {
+        Log.w(TAG, "$id failed: ${failure.describe()}", failure)
     }
 }
+
+private const val TAG = "tekit-daemon-ensure"

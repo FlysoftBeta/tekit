@@ -16,6 +16,7 @@ import app.tekit.protocol.RpcException
 internal class SystemAssociationRestore(
     private val settings: SettingsStore,
     private val packages: Packages?,
+    private val vpnSettings: VpnSettings,
 ) {
     /** Restores the associations shared by dehydrate and teardown in lifecycle order. */
     fun restore(
@@ -28,7 +29,7 @@ internal class SystemAssociationRestore(
         attempt("accessibility", "remove tekit's accessibility service", ::removeAccessibility)
         restoreVpn()
         attempt("vpn_icon", "remove the VPN icon from the blacklist") {
-            settings.removeIconBlacklist(EnsureTargets.VPN_ICON)
+            vpnSettings.restoreIcon()
         }
         attempt("assistant", "clear tekit's assistant", ::clearAssistant)
         attempt("documents_ui", "restore ${EnsureTargets.DOCUMENTS_UI_PACKAGE}", ::restoreDocumentsUi)
@@ -54,34 +55,6 @@ internal class SystemAssociationRestore(
             settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED) != "0"
         ) {
             settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "0")
-        }
-    }
-
-    /** Clears always-on VPN only while tekit is still the always-on package. */
-    fun clearAlwaysOnVpn() {
-        if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
-            return
-        }
-        // Lockdown first: if the package write fails, a retry still sees tekit as the VPN app.
-        settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, null)
-        settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, null)
-    }
-
-    /** Restores the system VPN consent dialog; an absent dialog package is already restored. */
-    fun restoreVpnConfirmDialog() {
-        val manager = packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-        try {
-            manager.setComponentEnabledSettingIfNeeded(
-                EnsureTargets.VPN_CONFIRM_DIALOG,
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-            )
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) {
-                throw failure
-            }
-        } catch (failure: IllegalArgumentException) {
-            // The dialog package is not installed; there is no component state to restore.
         }
     }
 

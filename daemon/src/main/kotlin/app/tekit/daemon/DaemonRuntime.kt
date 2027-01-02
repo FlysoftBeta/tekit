@@ -26,6 +26,7 @@ import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
 import app.tekit.daemon.system.UsbDebugging
+import app.tekit.daemon.system.VpnSettings
 import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
@@ -131,6 +132,8 @@ internal class DaemonRuntime {
 
     lateinit var appOps: AppOps
         private set
+    lateinit var vpnSettings: VpnSettings
+        private set
 
     lateinit var display: DisplayDensity
         private set
@@ -190,6 +193,7 @@ internal class DaemonRuntime {
         helperPolicy = HelperPolicyStore(providers)
         usbDebugging = UsbDebugging(helperPolicy, settings)
         appOps = AppOps(system)
+        vpnSettings = VpnSettings(settings, appOps)
         display = DisplayDensity { session?.windowManager }
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
