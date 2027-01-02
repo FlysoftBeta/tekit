@@ -98,8 +98,8 @@ failure and exits 1.
 ## 6.2 遮罩
 
 全屏白遮罩挡住被驱动的界面；起 activity 放在遮罩首帧之后，用户看不到闪一下。
-`TekitAccessibilityService` 同时承载数字健康的前台观察；数字健康只处理窗口状态变化事件，
-窗口内容访问、手势注入和遮罩用于工程模式激活。
+`TekitAccessibilityService` also uses activity and window change events, window package identities,
+and a non-interactive accessibility overlay for Digital Wellbeing.
 
 ```xml
 <service android:name=".TekitAccessibilityService" android:exported="true"

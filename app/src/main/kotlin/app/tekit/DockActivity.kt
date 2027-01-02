@@ -220,10 +220,7 @@ open class DockActivity : ComponentActivity() {
 
     private fun openWithFocus(packageName: String, launch: () -> Unit) {
         val app = application as TekitApplication
-        val record = app.focus.records.value
-        if (record.enabled && packageName in record.selected &&
-            packageName in app.runtime.snapshot.state.managedApps && app.focus.active() == null
-        ) {
+        if (app.focus.requiresFocus(packageName, app.runtime.snapshot.state.managedApps)) {
             pendingLaunch = PendingLaunch(packageName, launch)
         } else {
             launch()

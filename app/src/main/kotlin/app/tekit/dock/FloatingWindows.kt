@@ -50,6 +50,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -131,6 +133,9 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private var settling: Job? = null
     private var refresh: Job? = null
     private var dockOwner: Any? = null
+    private var focusPromptOwner: Any? = null
+    private val foreground = MutableStateFlow<Set<String>>(emptySet())
+    val foregroundPackages = foreground.asStateFlow()
     private var keyboardTop: Int? = null
     private var lastTouch: EditorAnchor? = null
     private var imeEditor: EditorAnchor? = null
@@ -292,8 +297,17 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         syncVisibility()
     }
 
+    fun setFocusPromptVisible(owner: Any, visible: Boolean) {
+        if (visible) focusPromptOwner = owner
+        else if (focusPromptOwner === owner) focusPromptOwner = null
+        syncVisibility()
+    }
+
     private fun syncVisibility() {
-        val visible = dockOwner == null && service?.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+        foreground.value = drawingOrder.filterNot { it.minimized || it.returningFullscreen }
+            .mapTo(mutableSetOf()) { it.app.packageName }
+        val visible = dockOwner == null && focusPromptOwner == null &&
+            service?.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
         val host = overlay ?: return
         for (entry in entries.values) {
@@ -497,7 +511,11 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         windowsChanged()
     }
 
-    private suspend fun minimize(entry: Entry) {
+    suspend fun minimizeForFocus(packages: Set<String>) = operations.withLock {
+        drawingOrder.toList().filter { it.app.packageName in packages }.forEach { minimize(it, animate = false) }
+    }
+
+    private suspend fun minimize(entry: Entry, animate: Boolean = true) {
         val host = overlay ?: return
         if (entry !in drawingOrder) return
         entry.projectionRefresh?.cancel()
@@ -506,7 +524,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             shelf.fraction = ((entry.bounds.top + entry.bounds.height / 2f - area.top) / area.height).coerceIn(0f, 1f)
         }
         loadIcon(entry)
-        if (keyboardTop == null) {
+        if (animate && keyboardTop == null) {
             val target = shelfBounds(host, shelf.entries.size + 1)
             val side = host.dp(EDGE_TAB_SIZE_DP).coerceAtMost(target.height)
             val index = entries.values.takeWhile { it !== entry }.count { it.minimized }
@@ -1048,6 +1066,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         }
         drawingOrder.clear()
         entries.clear()
+        foreground.value = emptySet()
     }
 
     private companion object {

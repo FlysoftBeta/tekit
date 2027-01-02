@@ -605,22 +605,28 @@ class ProductRuntime(
      * Persists the suspension intent and submits the App-owned package plan to the attached
      * daemon. A receipt acknowledges the transition and carries any failed cleanup items.
      */
-    fun dehydrate() = dehydrate(expectedDaemon = null)
+    fun dehydrate() {
+        dehydrate(expectedDaemon = null)
+    }
 
-    internal fun dehydrateFromActionKey(daemon: IDaemonService) = dehydrate(expectedDaemon = daemon)
+    internal fun dehydrateFromActionKey(daemon: IDaemonService) {
+        dehydrate(expectedDaemon = daemon)
+    }
 
-    private fun dehydrate(expectedDaemon: IDaemonService?) {
+    internal fun dehydrateWhenIdle(eligible: () -> Boolean): Job? = dehydrate(expectedDaemon = null, eligible)
+
+    private fun dehydrate(expectedDaemon: IDaemonService?, eligible: (() -> Boolean)? = null): Job? {
         if (isBlockedForNormal()) {
-            reportError("tekit 已暂停，无法再次暂停")
-            return
+            if (eligible == null) reportError("tekit 已暂停，无法再次暂停")
+            return null
         }
         synchronized(dehydrateLock) {
-            if (dehydrateRequested) return
+            if (dehydrateRequested) return null
             dehydrateRequested = true
         }
-        scope.launch {
+        return scope.launch {
             try {
-                if (!PackageOperations.tryWithLock { dehydrateAttachedApp(expectedDaemon) }) {
+                if (!PackageOperations.tryWithLock { dehydrateAttachedApp(expectedDaemon, eligible) } && eligible == null) {
                     reportError("有进行中的操作，无法暂停 tekit")
                 }
             } finally {
@@ -630,21 +636,21 @@ class ProductRuntime(
     }
 
     /** Takes and persists the package snapshot under the process-wide package lock. */
-    private suspend fun dehydrateAttachedApp(expectedDaemon: IDaemonService?) {
+    private suspend fun dehydrateAttachedApp(expectedDaemon: IDaemonService?, eligible: (() -> Boolean)?) {
         if (isBlockedForNormal()) return
         if (snapshot.daemonStatus == null) {
-            reportError("daemon 尚未完成握手，无法暂停 tekit")
+            if (eligible == null) reportError("daemon 尚未完成握手，无法暂停 tekit")
             return
         }
         // Persist the suspension flag only when the peer can accept system.dehydrate.
         val daemon = expectedDaemon ?: DaemonRegistry.daemon()
         if (daemon == null) {
-            reportError("daemon 当前无法开始暂停，请稍后重试")
+            if (eligible == null) reportError("daemon 当前无法开始暂停，请稍后重试")
             return
         }
         val capability = readHydrationStatus(daemon)
         if (capability?.state != HydrationState.HYDRATED) {
-            reportError("daemon 当前无法开始暂停，请稍后重试")
+            if (eligible == null) reportError("daemon 当前无法开始暂停，请稍后重试")
             return
         }
         if (!isCurrent(daemon)) {
@@ -659,10 +665,11 @@ class ProductRuntime(
             pendingInstalls.isNotEmpty() ||
             ActivationController.isRunning()
         ) {
-            reportError("有进行中的操作，无法暂停 tekit")
+            if (eligible == null) reportError("有进行中的操作，无法暂停 tekit")
             return
         }
         val apps = lifecycleApps(current, pendingInstalls)
+        if (eligible != null && !withContext(Dispatchers.Main.immediate) { eligible() }) return
         try {
             persistState { state -> state.copy(notHydrated = true) }
         } catch (failure: RuntimeException) {

@@ -29,7 +29,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,6 +75,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
     val record by store.records.collectAsStateWithLifecycle()
+    val schedule by store.schedule.collectAsStateWithLifecycle()
     val observedConnected by TekitAccessibilityService.connected.collectAsStateWithLifecycle()
     val connected = observedConnected || TekitAccessibilityService.isConnected()
     var week by rememberSaveable { mutableStateOf(false) }
@@ -103,14 +103,8 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 FocusCard {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(stringResource(R.string.focus_enable), style = MaterialTheme.typography.titleMedium)
-                            QuietText(stringResource(R.string.focus_enable_summary))
-                        }
-                        Switch(checked = record.enabled, onCheckedChange = store::setEnabled)
-                    }
-                    if (record.enabled && !connected) {
+                    UsageScheduleEditor(schedule, Instant.ofEpochMilli(now).atZone(zone), store::editSchedule)
+                    if (!connected) {
                         Text(
                             stringResource(R.string.focus_service_off),
                             style = MaterialTheme.typography.bodySmall,
@@ -118,38 +112,36 @@ internal fun FocusDashboard(store: FocusStore, sites: FocusSiteStore) {
                         )
                     }
                 }
-                if (record.enabled || record.usage.isNotEmpty() || record.sessions.isNotEmpty()) {
-                    SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = !week,
-                            onClick = { week = false },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                        ) {
-                            Text(stringResource(R.string.focus_today))
-                        }
-                        SegmentedButton(
-                            selected = week,
-                            onClick = { week = true },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                        ) {
-                            Text(stringResource(R.string.focus_week))
-                        }
+                SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !week,
+                        onClick = { week = false },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) {
+                        Text(stringResource(R.string.focus_today))
                     }
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        if (maxWidth >= 640.dp) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                FocusCard(Modifier.weight(1.2f), emphasis = true) {
-                                    UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
-                                }
-                                FocusCard(Modifier.weight(1f)) { AppUsage(usage, from, now, sites) }
+                    SegmentedButton(
+                        selected = week,
+                        onClick = { week = true },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    ) {
+                        Text(stringResource(R.string.focus_week))
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth >= 640.dp) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            FocusCard(Modifier.weight(1.2f), emphasis = true) {
+                                UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
                             }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                FocusCard(emphasis = true) {
-                                    UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
-                                }
-                                FocusCard { AppUsage(usage, from, now, sites) }
+                            FocusCard(Modifier.weight(1f)) { AppUsage(usage, from, now, sites) }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            FocusCard(emphasis = true) {
+                                UsageChart(usage, record.sessions, now, today, zone, week, focusTime)
                             }
+                            FocusCard { AppUsage(usage, from, now, sites) }
                         }
                     }
                 }
@@ -395,6 +387,6 @@ private fun UsageIcon(icon: ImageBitmap?, fallback: ImageVector) {
 }
 
 @Composable
-private fun QuietText(text: String) {
+internal fun QuietText(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

@@ -1,5 +1,6 @@
 package app.tekit.focus
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -7,14 +8,41 @@ import org.junit.Test
 class FocusRecordTest {
     private val session = FocusSession(FocusIntent.Study, 1_000L, 20 * MINUTE_MS + 1_000L, 20)
     private val lease = FocusLease(session, 30 * MINUTE_MS, boot = 2)
-    private val record = FocusRecord(enabled = true, lease = lease, sessions = listOf(session))
+    private val record = FocusRecord(lease = lease, sessions = listOf(session))
 
     @Test
     fun leaseIsSharedUntilItsElapsedDeadline() {
         assertEquals(lease, record.active(lease.deadline - 1, boot = 2))
         assertNull(record.active(lease.deadline, boot = 2))
         assertNull(record.active(lease.deadline - 1, boot = 3))
-        assertNull(record.copy(enabled = false).active(lease.deadline - 1, boot = 2))
+    }
+
+    @Test
+    fun legacySettingsKeepAppSelections() {
+        val json = Json { ignoreUnknownKeys = true }
+        val legacy = json.decodeFromString<FocusRecord>("""{"enabled":false,"selected":["org.example.app"]}""")
+        assertEquals(setOf("org.example.app"), legacy.selected)
+    }
+
+    @Test
+    fun legacyLeasePromptsAtFutureExpiry() {
+        val migrated = record.withExpiryNotifications(lease.deadline - 1, boot = 2)
+        assertEquals(lease.copy(notifyOnExpiry = true), migrated.lease)
+        assertEquals(migrated, migrated.withExpiryNotifications(lease.deadline, boot = 2))
+        val expiredLegacy = record.withExpiryNotifications(lease.deadline, boot = 2)
+        assertNull(expiredLegacy.lease)
+        assertEquals(record.sessions, expiredLegacy.sessions)
+    }
+
+    @Test
+    fun extensionAddsToTheDeadlineAndUpdatesTheSameSession() {
+        val now = lease.deadline - MINUTE_MS
+        val extended = record.extend(now, boot = 2, expectedDeadline = lease.deadline, minutes = 10)
+        val longer = session.copy(end = session.end + 10 * MINUTE_MS, plannedMinutes = 30)
+        assertEquals(listOf(longer), extended.sessions)
+        assertEquals(lease.copy(session = longer, deadline = lease.deadline + 10 * MINUTE_MS), extended.lease)
+        assertEquals(record, record.extend(lease.deadline, boot = 2, expectedDeadline = lease.deadline, minutes = 10))
+        assertEquals(extended, extended.extend(now, boot = 2, expectedDeadline = lease.deadline, minutes = 10))
     }
 
     @Test

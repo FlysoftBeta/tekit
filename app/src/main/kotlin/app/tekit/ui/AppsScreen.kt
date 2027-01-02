@@ -148,7 +148,7 @@ private fun MineApps(
                         busy = busy,
                         connected = snapshot.daemonConnected,
                         focusSelected = (packageName in focusRecord.selected).takeIf {
-                            focusRecord.enabled && factsByPackage[packageName]?.installed == true
+                            factsByPackage[packageName]?.installed == true
                         },
                         onFocusSelect = { selected -> focus.select(packageName, selected) },
                         onAlwaysRun = { enabled ->
@@ -165,6 +165,10 @@ private fun MineApps(
             }
             Hint(
                 text = stringResource(R.string.apps_always_run_summary),
+                modifier = Modifier.padding(horizontal = Spacing.XSmall),
+            )
+            Hint(
+                text = stringResource(R.string.focus_app_setting_summary),
                 modifier = Modifier.padding(horizontal = Spacing.XSmall),
             )
         }

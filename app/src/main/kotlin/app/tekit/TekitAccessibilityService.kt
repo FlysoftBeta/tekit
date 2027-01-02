@@ -36,8 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /**
  * The App's single accessibility service.
  *
- * Digital Wellbeing observes foreground window changes through [FocusObserver] while its own
- * setting is on. Away from that, the service is the App's half of the engineering-mode activation:
+ * Digital Wellbeing observes foreground window changes through [FocusObserver].
+ * The service is also the App's half of the engineering-mode activation:
  * it covers the screen with a white accessibility overlay, starts the vendor activity, and drives
  * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
  * the App's bridge provider, not the other way around, so a daemon attach while the command runs is
@@ -107,10 +107,8 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         connected.value = true
         val info = serviceInfo
         if (info != null) {
-            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
-                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            }
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             serviceInfo = info
         }
         focus.start()

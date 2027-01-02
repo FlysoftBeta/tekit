@@ -20,6 +20,8 @@ import androidx.compose.material.icons.twotone.Bolt
 import androidx.compose.material.icons.twotone.Build
 import androidx.compose.material.icons.twotone.Check
 import androidx.compose.material.icons.twotone.Close
+import androidx.compose.material.icons.twotone.CallMerge
+import androidx.compose.material.icons.twotone.ContentCut
 import androidx.compose.material.icons.twotone.CreateNewFolder
 import androidx.compose.material.icons.twotone.Dashboard
 import androidx.compose.material.icons.twotone.DateRange
@@ -125,6 +127,8 @@ internal object TekitIcons {
     val FolderAdd: ImageVector get() = Icons.TwoTone.CreateNewFolder
     val Save: ImageVector get() = Icons.TwoTone.Save
     val Edit: ImageVector get() = Icons.TwoTone.Edit
+    val Cut: ImageVector get() = Icons.TwoTone.ContentCut
+    val Merge: ImageVector get() = Icons.TwoTone.CallMerge
     val Package: ImageVector get() = Icons.TwoTone.Android
 
     // Actions

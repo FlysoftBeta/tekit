@@ -719,7 +719,7 @@ and the in-memory hydration state are described in
 The optional Android content provider at `content://app.tekit.siteusage` accepts
 `ContentResolver.call(uri, "recordV1", null, extras)` from `org.chromium.chrome`
 in the Main App's Android user. The caller UID must belong solely to that package.
-Tekit accepts reports while Digital Wellbeing is enabled and the product is active.
+Tekit accepts reports while the product is active.
 
 | Extra | Type | Value |
 | --- | --- | --- |

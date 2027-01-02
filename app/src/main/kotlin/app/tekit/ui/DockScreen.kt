@@ -142,9 +142,7 @@ internal fun DockScreen(
     onSheetBounds: (FloatingBounds) -> Unit = {},
 ) {
     val focusRecord by focus.records.collectAsStateWithLifecycle()
-    val focusControl: (@Composable () -> Unit)? = if (focusRecord.enabled) {
-        { FocusDockControl(focusRecord, focus) }
-    } else null
+    val focusControl: @Composable () -> Unit = { FocusDockControl(focusRecord, focus) }
     var visible by remember { mutableStateOf(secondPanePicker) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -228,7 +226,7 @@ internal fun DockScreen(
             }
             val padding = if (floating) FLOATING_PADDING else NARROW_PADDING
             val board = (paneState.tasks as? DockTasks.Ready)?.board
-            val controlCount = listOf(board?.covered != null, focusControl != null, !splitPane).count { it }
+            val controlCount = 1 + listOf(board?.covered != null, !splitPane).count { it }
             val sideWidth = when {
                 controlCount >= 2 -> DockActionTargetSize * controlCount + DockActionSpacing * (controlCount - 1)
                 floating -> 88.dp
@@ -440,7 +438,7 @@ private fun CompactRecentPanel(
     state: DockUiState,
     actions: DockActions,
     layout: DockLayout?,
-    focusControl: (@Composable () -> Unit)?,
+    focusControl: @Composable () -> Unit,
     onAllApps: () -> Unit,
     splitDrag: DockSplitDrag?,
     canCloseAll: Boolean,
@@ -490,7 +488,7 @@ private fun RecentPanel(
     layout: DockLayout?,
     sideWidth: Dp,
     alignWithControls: Boolean,
-    focusControl: (@Composable () -> Unit)?,
+    focusControl: @Composable () -> Unit,
     onAllApps: () -> Unit,
     splitDrag: DockSplitDrag?,
     canCloseAll: Boolean,
@@ -519,7 +517,7 @@ private fun RecentPanel(
                 Modifier.weight(1f).then(
                     if (alignWithControls) Modifier.padding(horizontal = DockActionFaceInset) else Modifier,
                 ),
-                compact = preview == null && focusControl != null,
+                compact = preview == null,
                 onClick = onAllApps,
             )
             Spacer(Modifier.height(4.dp))
@@ -536,14 +534,14 @@ private fun DockTaskControls(
     now: Long,
     actions: DockActions,
     splitDrag: DockSplitDrag?,
-    focusControl: (@Composable () -> Unit)?,
+    focusControl: @Composable () -> Unit,
     canCloseAll: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val board = (state.tasks as? DockTasks.Ready)?.board
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(DockActionSpacing), verticalAlignment = Alignment.CenterVertically) {
         CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
-        focusControl?.invoke()
+        focusControl()
         if (canCloseAll) CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
     }
 }

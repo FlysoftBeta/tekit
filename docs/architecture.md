@@ -1109,29 +1109,44 @@ swipe closes a task.
 
 ### Digital Wellbeing
 
-The Main App stores the Digital Wellbeing opt-in, selected packages, focus sessions, and
-observed foreground use in credential-encrypted local storage. My Apps selects packages for
-prompts. Digital Wellbeing is a console navigation destination. The dashboard displays
-foreground use by app and as time bars stacked by focus intent and use outside a session.
-The prompt summarizes today's session time by intent.
+Digital Wellbeing runs while Tekit is active. The Main App stores the recurring daily usage
+schedule, app selections, focus sessions, and observed foreground use in credential-encrypted
+local storage. The dashboard displays app use as time bars by focus intent and use outside a
+session. My Apps selects the apps that require a focus session during periods with that rule.
 
-One elapsed-time lease covers all selected apps. The Dock can start or end the lease. A checked
-app opened from the Dock asks for intent when the lease is inactive. Outside the Dock, a
-single Android accessibility service, `TekitAccessibilityService`, observes activity window
-changes and shows the prompt over the selected app. Bootstrap enables its component at install
-and the daemon's `AccessibilityEnsurer` keeps it in the enabled list. Digital Wellbeing uses only
-window event metadata and subscribes according to its own opt-in; the same service's window
-content access, gesture injection and overlay belong to engineering-mode activation. Returning
-from the prompt outside the Dock opens Home. Expiry takes effect at the next app entry and lets
-the current activity continue. The service also records observed foreground intervals while the
-device is interactive. Android surfaces that do not report activity changes can affect the
-granularity of these intervals.
+A usage period starts at a local-time boundary and runs up to the next boundary or midnight.
+The midnight boundary and strictly ordered start times cover the full day. Slide the timeline
+cursor to split a period or select a boundary to merge adjacent periods. A merge keeps the
+left period's name and rules. A period can have a
+name, a focus requirement, and an auto-pause timeout of 10 to 20 minutes. By default, 00:00–07:20,
+12:00–14:30, 17:30–18:30, and 21:30–24:00 use a 15-minute auto-pause timeout. The other periods
+require a focus session for reminder apps.
+
+`TekitAccessibilityService` uses activity events to record foreground intervals and visible
+window package identities to check the schedule. Visible Dock floating windows count as
+foreground and minimized windows are held on the shelf. Auto-pause measures elapsed time
+while the screen is off or while no managed app is in the foreground. The timer runs across
+consecutive periods that enable auto-pause. It resets during managed foreground use or when
+auto-pause is disabled. A screen-off wakeup alarm rechecks eligibility, and the Main App uses
+the standard suspension flow. Android alarm delivery can defer a screen-off check.
+
+One elapsed-time lease covers all selected apps. The Dock can start, end, or extend the
+session. An extension adds time to the scheduled end of that session. When a period requires
+focus, the Dock asks before opening a reminder app and the accessibility service prompts over
+a reminder app that reaches the foreground through another entry point. The service shows a
+non-interactive countdown in the final three minutes and opens the start dialog when the lease
+expires. When the display is off or locked, the dialog opens on unlock. Leaving a prompt for
+a guarded app opens Home and minimizes guarded floating windows.
+
+Bootstrap enables the accessibility component at install and the daemon's
+`AccessibilityEnsurer` keeps it in the enabled list. Android surfaces that omit activity
+events can affect the granularity of usage intervals.
 
 The Chromium fork can report visible regular-tab time to the Main App through the local
 write-only site-usage provider. The dashboard intersects these intervals with measured Chromium
 foreground use. A hostname with at least five minutes in the selected range gets its own row
 and cached favicon when available. The rest of the measured browser time appears under Chromium.
-Site reports follow the Digital Wellbeing opt-in and are erased with its local history.
+Clearing Digital Wellbeing history also clears site reports.
 
 ### Log collection
 

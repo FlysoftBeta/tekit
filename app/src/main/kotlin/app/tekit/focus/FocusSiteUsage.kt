@@ -43,7 +43,7 @@ class FocusSiteUsageProvider : ContentProvider() {
         val now = System.currentTimeMillis()
         val accepted = runCatching {
             val snapshot = app.runtime.snapshot
-            if (!snapshot.stateLoaded || snapshot.state.notHydrated || !app.focus.records.value.enabled) {
+            if (!snapshot.stateLoaded || snapshot.state.notHydrated) {
                 return response(false)
             }
             val host = extras.getString("host") ?: return response(false)
