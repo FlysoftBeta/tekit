@@ -8,6 +8,7 @@ import android.os.ServiceManager
 import android.util.Log
 import app.tekit.daemon.mdm.SelfRow
 import app.tekit.daemon.system.NetworkKillLoop
+import app.tekit.daemon.system.Packages
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.HydrationState
@@ -233,11 +234,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             // The App may have completed hydration while this job waited for the gate, and a stop
             // may own the instance now.
             if (closing() || phase != Phase.NOT_HYDRATED) return
-            failure = if (runtime.hydrationPackages() == null) {
-                "there is no retained package service binder to hydrate tekit"
-            } else {
-                restoreTekit()
-            }
+            failure = restoreTekit()
             if (failure == null) {
                 synchronized(guard) {
                     if (!closed) {
@@ -366,7 +363,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
             return "could not restore tekit: ${failure.describe()}"
         }
         // The helper/full restore registered the row; mdmservice must be notified before unhide.
-        val refreshFailure = refreshMdm()
+        val refreshFailure = refreshMdm(packages)
         if (refreshFailure != null) {
             return refreshFailure
         }
@@ -386,8 +383,8 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         return null
     }
 
-    private fun refreshMdm(): String? = try {
-        runtime.mdmCatalog.refresh()
+    private fun refreshMdm(packages: Packages): String? = try {
+        runtime.mdmCatalog.refresh(packages)
         null
     } catch (failure: Exception) {
         "could not refresh the MDM catalogue: ${failure.describe()}"
@@ -397,6 +394,7 @@ internal class Hydration(private val runtime: DaemonRuntime) {
         lastError = message
         runtime.recordError("hydrate: $message")
         Log.e(TAG, message)
+        runtime.toast.show("恢复 tekit 失败：$message")
     }
 
     private companion object {

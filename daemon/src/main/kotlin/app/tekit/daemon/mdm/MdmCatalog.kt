@@ -84,9 +84,10 @@ internal class MdmCatalog(
      * Kills every process of mdmservice's UID so the service reloads the catalogue after a write.
      * An uninstalled mdmservice is a no-op. Callers read the provider to verify catalogue rows.
      */
-    fun refresh() {
-        val packages = packageService()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
+    fun refresh(
+        packages: Packages = packageService()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available"),
+    ) {
         providers.killPackageUid(
             packages,
             Endpoints.MDM_SERVICE_PACKAGE,
