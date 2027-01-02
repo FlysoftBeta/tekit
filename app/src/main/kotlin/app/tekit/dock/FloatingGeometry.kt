@@ -50,15 +50,17 @@ internal fun FloatingBounds.placeWithKeyboard(
 }
 
 internal fun FloatingPlacement.resizeRegions(
-    area: FloatingBounds, caption: Int, inset: Int,
+    area: FloatingBounds, caption: Int, inset: Int, cornerInset: Int,
 ): Map<FloatingResizeEdge, FloatingBounds> {
     val window = window
     val contentTop = window.top + caption
-    val inside = minOf(inset, window.width / 2, (window.bottom - contentTop).coerceAtLeast(0))
+    val availableInset = minOf(window.width / 2, window.bottom - contentTop)
+    val inside = minOf(inset, availableInset)
     if (inside <= 0) return emptyMap()
     val outside = inside * 2
     val hasBottom = window.bottom == viewport.bottom
-    val sideBottom = if (hasBottom) window.bottom - inside else window.bottom
+    val cornerInside = minOf(cornerInset, availableInset)
+    val sideBottom = if (hasBottom) window.bottom - cornerInside else window.bottom
     val limit = minOf(area.bottom, keyboardTop ?: area.bottom)
     val leftOuter = maxOf(area.left, window.left - outside)
     val rightOuter = minOf(area.right, window.right + outside)
@@ -70,12 +72,21 @@ internal fun FloatingPlacement.resizeRegions(
             put(FloatingResizeEdge.RIGHT, FloatingBounds(rightInner, contentTop, rightOuter, sideBottom))
         }
         if (hasBottom) {
-            val bottom = minOf(limit, window.bottom + outside)
-            put(FloatingResizeEdge.BOTTOM_LEFT, FloatingBounds(leftOuter, sideBottom, leftInner, bottom))
-            if (leftInner < rightInner) {
-                put(FloatingResizeEdge.BOTTOM, FloatingBounds(leftInner, sideBottom, rightInner, bottom))
+            val cornerOutside = cornerInside * 2
+            val cornerBottom = minOf(limit, window.bottom + cornerOutside)
+            val cornerLeft = window.left + cornerInside
+            val cornerRight = window.right - cornerInside
+            put(FloatingResizeEdge.BOTTOM_LEFT, FloatingBounds(
+                maxOf(area.left, window.left - cornerOutside), sideBottom, cornerLeft, cornerBottom,
+            ))
+            if (cornerLeft < cornerRight) {
+                put(FloatingResizeEdge.BOTTOM, FloatingBounds(
+                    cornerLeft, window.bottom - inside, cornerRight, minOf(limit, window.bottom + outside),
+                ))
             }
-            put(FloatingResizeEdge.BOTTOM_RIGHT, FloatingBounds(rightInner, sideBottom, rightOuter, bottom))
+            put(FloatingResizeEdge.BOTTOM_RIGHT, FloatingBounds(
+                cornerRight, sideBottom, minOf(area.right, window.right + cornerOutside), cornerBottom,
+            ))
         }
     }
 }

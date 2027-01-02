@@ -1051,7 +1051,8 @@ Moves and resizes track screen coordinates and update the live overlay during th
 Dock reserves the host bounds during a move and translates the live content, frame and shadow
 together. The resting window supplies a touch region for the visible content, caption, and resize
 bands. The bands run along the left, right, and bottom edges and both bottom corners, with one
-third inside the content and two thirds outside it. A touch inside the content starts in the app.
+third inside the content and two thirds outside it. The corner targets are wider for diagonal
+drags. A touch inside the content starts in the app.
 Once movement along a resize axis passes touch slop, Dock cancels the app's touch stream and
 resizes from the selected edge. Taps through the surrounding shadow reach the windows below.
 A non-touchable frame window supplies the resting shadow when the host cannot set its touch region.

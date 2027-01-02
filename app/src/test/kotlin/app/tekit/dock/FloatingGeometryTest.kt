@@ -37,19 +37,20 @@ class FloatingGeometryTest {
     fun fiveResizeRegionsCrossTheContentEdgeAndLeaveTheCaptionClear() {
         val viewport = FloatingBounds(300, 150, 1100, 650)
         val placement = FloatingPlacement(viewport, viewport.bottom, 0)
-        val regions = placement.resizeRegions(display, caption = 72, inset = 14)
+        val regions = placement.resizeRegions(display, caption = 72, inset = 14, cornerInset = 27)
         assertEquals(mapOf(
-            FloatingResizeEdge.LEFT to FloatingBounds(272, 222, 314, 636),
-            FloatingResizeEdge.RIGHT to FloatingBounds(1086, 222, 1128, 636),
-            FloatingResizeEdge.BOTTOM_LEFT to FloatingBounds(272, 636, 314, 678),
-            FloatingResizeEdge.BOTTOM to FloatingBounds(314, 636, 1086, 678),
-            FloatingResizeEdge.BOTTOM_RIGHT to FloatingBounds(1086, 636, 1128, 678),
+            FloatingResizeEdge.LEFT to FloatingBounds(272, 222, 314, 623),
+            FloatingResizeEdge.RIGHT to FloatingBounds(1086, 222, 1128, 623),
+            FloatingResizeEdge.BOTTOM_LEFT to FloatingBounds(246, 623, 327, 704),
+            FloatingResizeEdge.BOTTOM to FloatingBounds(327, 636, 1073, 678),
+            FloatingResizeEdge.BOTTOM_RIGHT to FloatingBounds(1073, 623, 1154, 704),
         ), regions)
-        val clipped = placement.copy(visibleBottom = 640, keyboardTop = 640).resizeRegions(display, 72, 14)
+        val clipped = placement.copy(visibleBottom = 640, keyboardTop = 640).resizeRegions(display, 72, 14, 27)
         assertEquals(FloatingBounds(272, 222, 314, 640), clipped[FloatingResizeEdge.LEFT])
         assertNull(clipped[FloatingResizeEdge.BOTTOM])
-        val keyboardBelow = placement.copy(keyboardTop = 658).resizeRegions(display, 72, 14)
+        val keyboardBelow = placement.copy(keyboardTop = 658).resizeRegions(display, 72, 14, 27)
         assertEquals(658, keyboardBelow.getValue(FloatingResizeEdge.BOTTOM).bottom)
+        assertEquals(658, keyboardBelow.getValue(FloatingResizeEdge.BOTTOM_RIGHT).bottom)
     }
 
     @Test

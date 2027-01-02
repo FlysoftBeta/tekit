@@ -298,7 +298,7 @@ internal class LiveFloatingWindow(
         current.moving = false
         current.transitioning = false
         val area = overlay.workArea()
-        current.resizeRegions = placement.resizeRegions(area, overlay.captionHeight(), overlay.dp(8))
+        current.resizeRegions = placement.resizeRegions(area, overlay.captionHeight(), overlay.dp(8), overlay.dp(16))
         current.touchBounds = placement.window
         val extra = if (current.integratedFrame) current.resizeRegions.values.toList() else emptyList()
         val padded = placement.viewport.outset(current.shadowInset)
