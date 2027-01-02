@@ -1075,7 +1075,9 @@ Close returns the task to the primary
 display in the background and preserves its Recents entry. The fullscreen caption action brings the
 task to the foreground.
 
-Returning to fullscreen reparents the same task to the primary display and removes the overlay.
+Returning to fullscreen hides the floating overlay before Android reparents the same task to the
+primary display. During a change of orientation, a fitted frame from the floating surface covers
+the intermediate layout while the primary display turns. A failed move restores the floating overlay.
 A side drop returns the task to the primary display before starting native split. The daemon
 keeps the emptied virtual display briefly available while Pie apps apply the migration, then
 releases it.

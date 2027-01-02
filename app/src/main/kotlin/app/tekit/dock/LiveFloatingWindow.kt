@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -257,6 +259,15 @@ internal class LiveFloatingWindow(
     suspend fun awaitFirstFrame(timeoutMillis: Long) {
         val current = mount ?: return
         withTimeoutOrNull(timeoutMillis) { current.firstFrame.await() }
+    }
+
+    fun captureFrame(): ImageBitmap? {
+        val texture = mount?.visible?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 } ?: return null
+        val scale = minOf(1f, PREVIEW_MAX_SIDE.toFloat() / maxOf(texture.width, texture.height))
+        return texture.getBitmap(
+            (texture.width * scale).roundToInt().coerceAtLeast(1),
+            (texture.height * scale).roundToInt().coerceAtLeast(1),
+        )?.asImageBitmap()
     }
 
     fun setVisible(visible: Boolean) {
@@ -505,5 +516,8 @@ internal class LiveFloatingWindow(
         }
     }
 
-    private companion object { const val TAG = "TekitLiveFloatingWindow" }
+    private companion object {
+        const val TAG = "TekitLiveFloatingWindow"
+        const val PREVIEW_MAX_SIDE = 960
+    }
 }

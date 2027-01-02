@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.drawable.toBitmap
@@ -47,11 +48,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlin.math.roundToInt
 
@@ -65,6 +68,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         var icon by mutableStateOf<EdgeIcon?>(null)
         var iconJob: Job? = null
         var minimized = false
+        var returningFullscreen = false
         var orientation: FloatingOrientation? = null
         var rotation: Int? = null
         var bufferSize = IntSize.Zero
@@ -292,9 +296,10 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
         val host = overlay ?: return
         for (entry in entries.values) {
+            val entryVisible = visible && !entry.returningFullscreen
             val moving = dragging?.let { it.entry === entry && it.gesture == Gesture.MOVE } == true
-            entry.live?.setVisible(visible && (moving || keyboardTop == null || placement(host, entry).exposed))
-            entry.frame?.view?.visibility = visibility
+            entry.live?.setVisible(entryVisible && (moving || keyboardTop == null || placement(host, entry).exposed))
+            entry.frame?.view?.visibility = if (entryVisible) View.VISIBLE else View.INVISIBLE
         }
         shelf.panel?.view?.visibility = visibility
     }
@@ -550,24 +555,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             }
             throw failure
         }
-        cover?.let { panel ->
-            scope.launch {
-                try {
-                    val started = SystemClock.uptimeMillis()
-                    entry.live?.awaitFirstFrame(HANDOFF_FRAME_TIMEOUT_MS)
-                    while (true) {
-                        val settledAt = maxOf(started, host.handoffViewportChangedAt) + HANDOFF_SETTLE_MS
-                        val remaining = minOf(settledAt, started + HANDOFF_MAX_HOLD_MS) - SystemClock.uptimeMillis()
-                        if (remaining <= 0) break
-                        delay(remaining)
-                    }
-                    panel.view.animate().alpha(0f).setDuration(PRESENCE_MS).start()
-                    delay(PRESENCE_MS)
-                } finally {
-                    host.remove(panel)
-                }
-            }
-        }
+        cover?.let { fadeHandoff(host, it, live = entry.live) }
         entry.minimized = false
         drawingOrder.add(entry)
         updateFrames(host)
@@ -598,6 +586,67 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private suspend fun maximize(entry: Entry) {
         val host = overlay ?: return
         host.hidePreview()
+        val orientation = entry.orientation?.takeUnless { host.display().matchesOrientation(it) }
+        var cover = orientation?.let {
+            runCatching {
+                entry.live?.captureFrame()?.let { frame -> host.showHandoff(FloatingHandoff(frame), ContentScale.Fit) }
+            }.onFailure { Log.w(TAG, "Could not show the fullscreen transition", it) }.getOrNull()
+        }
+        entry.returningFullscreen = true
+        try {
+            syncVisibility()
+            // Let the window traversal hide the overlay before Pie snapshots the screen for rotation.
+            withTimeoutOrNull(FULLSCREEN_HIDE_TIMEOUT_MS) {
+                cover?.awaitPreDraw()
+                awaitFrame()
+                awaitFrame()
+            }
+            if (entries[entry.key] !== entry) return
+            returnToMainDisplay(entry)
+            cover?.let { fadeHandoff(host, it, orientation = orientation) }
+            cover = null
+        } finally {
+            host.remove(cover)
+            entry.returningFullscreen = false
+            if (entries[entry.key] === entry) syncVisibility()
+        }
+    }
+
+    private fun FloatingBounds.matchesOrientation(orientation: FloatingOrientation) = when (orientation) {
+        FloatingOrientation.PORTRAIT -> height >= width
+        FloatingOrientation.LANDSCAPE -> width >= height
+    }
+
+    private fun fadeHandoff(
+        host: FloatingOverlay,
+        panel: FloatingOverlay.Panel,
+        live: LiveFloatingWindow? = null,
+        orientation: FloatingOrientation? = null,
+    ) {
+        scope.launch {
+            try {
+                val started = SystemClock.uptimeMillis()
+                val deadline = started + HANDOFF_MAX_HOLD_MS
+                live?.awaitFirstFrame(HANDOFF_FRAME_TIMEOUT_MS)
+                while (true) {
+                    val now = SystemClock.uptimeMillis()
+                    val settledAt = maxOf(started, host.handoffViewportChangedAt) + HANDOFF_SETTLE_MS
+                    if (now >= deadline) break
+                    if (now >= settledAt && (orientation == null || host.display().matchesOrientation(orientation))) break
+                    val nextCheck = if (now < settledAt) settledAt else now + HANDOFF_LAYOUT_CHECK_MS
+                    delay(minOf(nextCheck, deadline) - now)
+                }
+                panel.view.animate().alpha(0f).setDuration(PRESENCE_MS).start()
+                delay(PRESENCE_MS)
+            } finally {
+                host.remove(panel)
+            }
+        }
+    }
+
+    private suspend fun returnToMainDisplay(entry: Entry) {
+        val host = overlay ?: return
+        host.hidePreview()
         entry.live?.close()
         forget(host, entry)
         updateFrames(host)
@@ -606,7 +655,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
 
     private suspend fun split(entry: Entry, side: DockSplitSide) {
         val app = entry.app
-        maximize(entry)
+        returnToMainDisplay(entry)
         daemon.dockSplitStart(DockSplitStart(app, side))
     }
 
@@ -618,7 +667,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     suspend fun pickSplit(app: DockSplitApp, dockTaskId: Int) = operations.withLock {
         val entry = entries.values.firstOrNull { it.matches(app) }
         val target = entry?.app ?: app
-        if (entry != null) maximize(entry)
+        if (entry != null) returnToMainDisplay(entry)
         daemon.dockSplitPick(DockSplitPick(target, dockTaskId))
     }
 
@@ -1004,6 +1053,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         const val HANDOFF_SETTLE_MS = 320L
         const val HANDOFF_FRAME_TIMEOUT_MS = 650L
         const val HANDOFF_MAX_HOLD_MS = 1_000L
+        const val HANDOFF_LAYOUT_CHECK_MS = 32L
+        const val FULLSCREEN_HIDE_TIMEOUT_MS = 160L
         const val EDITOR_FOCUS_MS = 1_500L
         val PROJECTION_REFRESH_MS = longArrayOf(100, 160, 320, 600)
     }

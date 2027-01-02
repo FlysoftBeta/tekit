@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -85,6 +86,8 @@ import app.tekit.TekitAccessibilityService
 import app.tekit.protocol.FloatingBounds
 import app.tekit.ui.TekitIcons
 import app.tekit.ui.TekitTheme
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 private val FloatingWindowRadius = 14.dp
@@ -175,7 +178,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         }
     }
 
-    fun showHandoff(handoff: FloatingHandoff): Panel {
+    fun showHandoff(handoff: FloatingHandoff, contentScale: ContentScale = ContentScale.Crop): Panel {
         primaryDisplayChanged()
         // Keep the same buffer across a quarter-turn so either viewport is covered before relayout.
         val side = maxOf(handoffViewport.width, handoffViewport.height)
@@ -187,7 +190,7 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
                 handoff.backdrop?.let { image ->
                     val viewport = handoffViewport
                     val size = with(LocalDensity.current) { Modifier.size(viewport.width.toDp(), viewport.height.toDp()) }
-                    Image(image, null, size, contentScale = ContentScale.Crop)
+                    Image(image, null, size, contentScale = contentScale)
                 }
             }
         }
@@ -263,7 +266,12 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
 
     class Panel internal constructor(val view: ComposeView, val params: WindowManager.LayoutParams,
                                      val owner: OverlayOwner, val tapExclusion: PieTapExclusion?,
-                                     val touchRegion: PieTouchableRegion?)
+                                     val touchRegion: PieTouchableRegion?) {
+        suspend fun awaitPreDraw() = suspendCancellableCoroutine<Unit> { continuation ->
+            val listener = view.doOnPreDraw { continuation.resume(Unit) }
+            continuation.invokeOnCancellation { listener.removeListener() }
+        }
+    }
 
     class OverlayOwner : SavedStateRegistryOwner, LifecycleOwner {
         private val events = LifecycleRegistry(this)
