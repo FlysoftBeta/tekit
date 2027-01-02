@@ -51,6 +51,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /** A task keeps its display while the host surface is hidden or replaced. */
@@ -70,6 +71,7 @@ internal class LiveFloatingWindow(
         val onTouchFinished: () -> Unit,
     ) {
         val ready = CompletableDeferred<Output>()
+        val firstFrame = CompletableDeferred<Unit>()
         var viewport by mutableStateOf(IntSize.Zero)
         var viewportOffset by mutableStateOf(IntOffset(-shadowInset, -shadowInset))
         var bodyPan by mutableStateOf(0)
@@ -252,6 +254,11 @@ internal class LiveFloatingWindow(
         }
     }
 
+    suspend fun awaitFirstFrame(timeoutMillis: Long) {
+        val current = mount ?: return
+        withTimeoutOrNull(timeoutMillis) { current.firstFrame.await() }
+    }
+
     fun setVisible(visible: Boolean) {
         val panel = mount?.panel ?: return
         if (!visible && panel.view.visibility == View.VISIBLE) {
@@ -370,6 +377,7 @@ internal class LiveFloatingWindow(
                     current.visible = next
                     current.pending = null
                     if (previous != null) content.removeView(previous)
+                    current.firstFrame.complete(Unit)
                 }
             }
         }

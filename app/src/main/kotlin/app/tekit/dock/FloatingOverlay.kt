@@ -62,6 +62,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalView
@@ -85,6 +86,8 @@ import kotlin.math.roundToInt
 
 private val FloatingWindowRadius = 14.dp
 internal val FloatingWindowShape = RoundedCornerShape(FloatingWindowRadius)
+
+internal data class FloatingHandoff(val backdrop: ImageBitmap?)
 
 /** Separate windows keep the drag preview out of the application's crop and input region. */
 internal class FloatingOverlay(private val service: TekitAccessibilityService) {
@@ -158,9 +161,18 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
         preview = null
     }
 
+    fun showHandoff(handoff: FloatingHandoff): Panel = add(
+        display(), "Tekit floating handoff", touchable = false, fillScreen = true,
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            handoff.backdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        }
+    }
+
     fun add(bounds: FloatingBounds, title: String, touchable: Boolean = true,
             tapRegion: ((IBinder, IBinder, android.graphics.Rect) -> Boolean)? = null,
             clipTouch: Boolean = tapRegion != null,
+            fillScreen: Boolean = false,
             content: @Composable () -> Unit): Panel {
         val owner = OverlayOwner()
         val view = ComposeView(service).apply {
@@ -170,7 +182,9 @@ internal class FloatingOverlay(private val service: TekitAccessibilityService) {
             setContent { TekitTheme(content) }
         }
         val params = WindowManager.LayoutParams(
-            bounds.width, bounds.height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            if (fillScreen) WindowManager.LayoutParams.MATCH_PARENT else bounds.width,
+            if (fillScreen) WindowManager.LayoutParams.MATCH_PARENT else bounds.height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,

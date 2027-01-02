@@ -42,6 +42,7 @@ import androidx.compose.material.icons.twotone.PowerSettingsNew
 import androidx.compose.material.icons.twotone.Public
 import androidx.compose.material.icons.twotone.Refresh
 import androidx.compose.material.icons.twotone.Remove
+import androidx.compose.material.icons.twotone.RocketLaunch
 import androidx.compose.material.icons.twotone.Save
 import androidx.compose.material.icons.twotone.ScreenSearchDesktop
 import androidx.compose.material.icons.twotone.Search
@@ -140,6 +141,7 @@ internal object TekitIcons {
     val ChevronRight: ImageVector get() = Icons.AutoMirrored.TwoTone.KeyboardArrowRight
     val ChevronDown: ImageVector get() = Icons.TwoTone.KeyboardArrowDown
     val Drag: ImageVector get() = Icons.TwoTone.DragIndicator
+    val CloseAllTasks: ImageVector get() = Icons.TwoTone.RocketLaunch
     val Floating: ImageVector get() = Icons.TwoTone.PictureInPictureAlt
     val MaximizeWindow: ImageVector get() = Icons.TwoTone.OpenInFull
 }

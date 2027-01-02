@@ -31,6 +31,8 @@ class DockPresenterTest {
         tasks: List<RecentTask>,
         history: DockHistory = DockHistory(),
         installed: (String) -> Boolean = { true },
+        primaryAppPackage: String? = null,
+        floatingTaskIds: Set<Int> = emptySet(),
     ) = DockPresenter.present(
         DockInput(
             tasks = tasks,
@@ -39,6 +41,8 @@ class DockPresenterTest {
             hiddenActivities = setOf("app.tekit/app.tekit.DockActivity"),
             appLabel = { labels[it] ?: it },
             installed = installed,
+            primaryAppPackage = primaryAppPackage,
+            floatingTaskIds = floatingTaskIds,
         ),
     )
 
@@ -51,7 +55,7 @@ class DockPresenterTest {
     private val List<DockCard>.keys get() = map { it.key }
 
     @Test
-    fun `the covered task is left out, the one before it is previous and the rest follow their last use`() {
+    fun `the covered task has its own shortcut and the one before it is previous`() {
         val board = board(
             listOf(
                 task(3, "com.c", at = now - 3000),
@@ -61,20 +65,23 @@ class DockPresenterTest {
             ),
             DockHistory(foreground = "com.a", packages = listOf(use("com.d", 5.0), use("com.c", 1.0))),
         )
+        assertEquals("task-1", board.covered?.key)
+        assertEquals(DockCardState.Task(listOf(1), running = true), board.covered?.state)
         assertEquals("task-2", board.previous?.key)
         assertEquals(listOf("task-3", "task-4"), board.others.keys)
     }
 
     @Test
-    fun `a task covered by another app's activity is left out`() {
-        val cards = present(
+    fun `the shortcut identifies the covered task even when another app provides its top activity`() {
+        val board = board(
             listOf(
                 task(1, "com.a", at = now - 1000).copy(topActivity = "com.signin/com.signin.Page"),
                 task(2, "com.b", at = now - 2000),
             ),
             DockHistory(foreground = "com.signin"),
         )
-        assertEquals(listOf("task-2"), cards.keys)
+        assertEquals("task-1", board.covered?.key)
+        assertEquals(listOf("task-2"), board.cards.keys)
     }
 
     @Test
@@ -83,8 +90,25 @@ class DockPresenterTest {
             listOf(task(1, "com.a", at = now - 1000), task(2, "com.b", at = now - 2000)),
             DockHistory(foreground = "com.launcher"),
         )
+        assertNull(board.covered)
         assertEquals("task-1", board.previous?.key)
         assertEquals(listOf("task-2"), board.others.keys)
+    }
+
+    @Test
+    fun `the primary window takes precedence over the most recent floating task`() {
+        val board = board(
+            listOf(
+                task(1, "com.a", at = now),
+                task(2, "com.b", at = now - 1000),
+                task(3, "com.a", at = now - 2000),
+            ),
+            DockHistory(foreground = "com.a"),
+            primaryAppPackage = "com.a",
+            floatingTaskIds = setOf(1),
+        )
+        assertEquals("task-3", board.covered?.key)
+        assertEquals(listOf("task-1", "task-2"), board.cards.keys)
     }
 
     @Test

@@ -160,7 +160,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         service = null
     }
 
-    suspend fun open(app: DockSplitApp, label: String) = withContext(NonCancellable) {
+    suspend fun open(app: DockSplitApp, label: String, handoff: FloatingHandoff? = null) = withContext(NonCancellable) {
         operations.withLock {
             val host = checkNotNull(overlay) { runtime.appContext.getString(R.string.floating_overlay_off) }
             check(runtime.snapshot.floating == FloatingAvailability.READY && runtime.snapshot.daemonConnected) {
@@ -188,7 +188,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
             entry.bufferSize = bufferSize(host, entry)
             entries[entry.key] = entry
             try {
-                restore(entry, host)
+                restore(entry, host, handoff)
             } catch (failure: Exception) {
                 forget(host, entry)
                 throw failure
@@ -277,6 +277,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         dockOwner = owner
         syncVisibility()
     }
+
+    fun taskIds(): Set<Int> = entries.values.mapNotNullTo(mutableSetOf()) { it.app.taskId }
 
     fun clearDockSheet(owner: Any) {
         if (dockOwner !== owner) return
@@ -512,7 +514,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         layoutShelf(host)
     }
 
-    private suspend fun restore(entry: Entry, host: FloatingOverlay) {
+    private suspend fun restore(entry: Entry, host: FloatingOverlay, handoff: FloatingHandoff? = null) {
         if (entry in drawingOrder) {
             raise(host, entry)
             return
@@ -522,9 +524,14 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         if (existing == null) entry.live = LiveFloatingWindow(host, daemon, scope) {
             refreshProjection(entry)
         }
+        var cover: FloatingOverlay.Panel? = null
         try {
             mount(host, entry)
             if (existing == null) {
+                if (handoff != null) {
+                    cover = runCatching { host.showHandoff(handoff) }
+                        .onFailure { Log.w(TAG, "Could not show the floating transition", it) }.getOrNull()
+                }
                 val taskId = checkNotNull(entry.live).open(entry.app)
                 refreshProjection(entry)
                 entries.remove(entry.key)
@@ -533,6 +540,7 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
                 entries[taskId] = entry
             }
         } catch (failure: Exception) {
+            host.remove(cover)
             if (existing == null) {
                 entry.live?.dispose()
                 entry.live = null
@@ -546,6 +554,19 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
         updateFrames(host)
         animatePresence(entry, entering = true)
         layoutShelf(host)
+        cover?.let { panel ->
+            scope.launch {
+                try {
+                    val revealAt = SystemClock.uptimeMillis() + HANDOFF_SETTLE_MS
+                    entry.live?.awaitFirstFrame(HANDOFF_FRAME_TIMEOUT_MS)
+                    delay((revealAt - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                    panel.view.animate().alpha(0f).setDuration(PRESENCE_MS).start()
+                    delay(PRESENCE_MS)
+                } finally {
+                    host.remove(panel)
+                }
+            }
+        }
     }
 
     private suspend fun close(entry: Entry) {
@@ -974,6 +995,8 @@ internal class FloatingWindows(private val runtime: ProductRuntime, private val 
     private companion object {
         const val TAG = "TekitFloatingWindows"
         const val PRESENCE_MS = 150L
+        const val HANDOFF_SETTLE_MS = 320L
+        const val HANDOFF_FRAME_TIMEOUT_MS = 650L
         const val EDITOR_FOCUS_MS = 1_500L
         val PROJECTION_REFRESH_MS = longArrayOf(100, 160, 320, 600)
     }

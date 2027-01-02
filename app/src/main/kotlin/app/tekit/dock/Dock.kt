@@ -26,8 +26,8 @@ internal data class DockCard(
     val state: DockCardState,
 )
 
-/** The task to go back to, and every other card by last use. The covered task is not a card. */
-internal data class DockBoard(val previous: DockCard?, val others: List<DockCard>) {
+/** The task shortcuts on the board and the task underneath Dock. */
+internal data class DockBoard(val previous: DockCard?, val others: List<DockCard>, val covered: DockCard? = null) {
     val cards: List<DockCard> get() = listOfNotNull(previous) + others
 }
 
@@ -57,12 +57,14 @@ internal data class DockInput(
     val hiddenPackages: Set<String> = emptySet(),
     val appLabel: (String) -> String,
     val installed: (String) -> Boolean,
+    val primaryAppPackage: String? = null,
+    val floatingTaskIds: Set<Int> = emptySet(),
 )
 
 /**
- * Turns recent tasks and the use history into dock cards. The task the dock covers is left out;
- * the most recent of the others keeps a fixed place, so going back is always one tap in the same
- * spot, and the rest follow their last use.
+ * Turns recent tasks and the use history into dock cards. The covered task has its own shortcut.
+ * The most recent of the others keeps a fixed place for going back, and the rest follow their
+ * last use.
  *
  * Task presentation is split per package so an app adaptation (hiding an app's trivial
  * activities, merging its documents into one card) only has to replace [presentPackage].
@@ -81,15 +83,17 @@ internal object DockPresenter {
             .groupBy { it.packageName }
             .flatMap { (packageName, group) -> presentPackage(group, input.appLabel(packageName), scores[packageName] ?: 0.0) }
             .sortedByDescending { it.lastActiveAt }
-        val first = byRecency.firstOrNull()
-        // The foreground package is whoever resumed last, which may be another app's activity
-        // running inside the task (a sign-in page, a picker); the task's top activity names it.
-        val firstTask = first?.let { card ->
-            visible.first { it.taskId == (card.state as DockCardState.Task).taskIds.first() }
-        }
-        val firstTop = firstTask?.let { it.topActivity?.substringBefore('/') ?: it.packageName }
-        val covered = first != null && input.history.foreground.let { it == first.packageName || it == firstTop }
-        val shown = if (covered) byRecency.drop(1) else byRecency
+        val tasksById = visible.associateBy { it.taskId }
+        val primary = input.primaryAppPackage
+        val foreground = primary ?: input.history.foreground
+        val covered = byRecency.asSequence()
+            .filter { card -> (card.state as DockCardState.Task).taskIds.first() !in input.floatingTaskIds }
+            .let { if (primary == null) it.take(1) else it }
+            .firstOrNull { card ->
+                val task = tasksById.getValue((card.state as DockCardState.Task).taskIds.first())
+                foreground == card.packageName || foreground != null && foreground == task.topActivity?.substringBefore('/')
+            }
+        val shown = byRecency.filterNot { it == covered }
         val taskPackages = byRecency.map { it.packageName }.toSet()
         val recent = input.history.packages
             .filter {
@@ -113,7 +117,7 @@ internal object DockPresenter {
                 )
             }
         val others = (shown.drop(1) + recent).sortedByDescending { it.lastActiveAt }
-        return DockBoard(shown.firstOrNull(), others)
+        return DockBoard(shown.firstOrNull(), others, covered = covered)
     }
 
     /** The score written into a card; four decimals keep a quiet refresh from rebuilding the board. */

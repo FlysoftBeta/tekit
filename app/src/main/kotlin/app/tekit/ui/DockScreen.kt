@@ -57,11 +57,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,6 +90,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -221,12 +222,13 @@ internal fun DockScreen(
                 else -> minOf(maxWidth, MAX_PANEL_WIDTH)
             }
             val padding = if (floating) FLOATING_PADDING else NARROW_PADDING
-            val sideWidth = when {
+            val board = (paneState.tasks as? DockTasks.Ready)?.board
+            val baseSideWidth = when {
                 focusControl != null -> 112.dp
                 floating -> 88.dp
                 else -> 76.dp
             }
-            val board = (paneState.tasks as? DockTasks.Ready)?.board
+            val sideWidth = baseSideWidth + if (board?.covered != null) COMPACT_TOOLBAR_HEIGHT else 0.dp
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
             val compactChrome = chrome + COMPACT_TOOLBAR_HEIGHT + TILE_GAP
             val usableHeight = (maxHeight - inset).coerceAtLeast(0.dp)
@@ -437,7 +439,7 @@ private fun CompactRecentPanel(
     canCloseAll: Boolean,
     alignBottom: Boolean,
 ) {
-    val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
+    val board = (state.tasks as? DockTasks.Ready)?.board
     val now = remember(state.tasks) { System.currentTimeMillis() }
     Column(
         Modifier.fillMaxSize().padding(bottom = PANEL_BOTTOM),
@@ -459,6 +461,7 @@ private fun CompactRecentPanel(
             horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
             FilledTonalButton(
                 onClick = onAllApps,
                 modifier = Modifier.heightIn(min = COMPACT_TOOLBAR_HEIGHT),
@@ -471,11 +474,7 @@ private fun CompactRecentPanel(
             Spacer(Modifier.weight(1f))
             focusControl?.invoke()
             if (canCloseAll) {
-                CloseAllButton(
-                    cards = cards,
-                    onClick = actions::closeAll,
-                    modifier = Modifier.heightIn(min = COMPACT_TOOLBAR_HEIGHT),
-                )
+                CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
             }
         }
     }
@@ -492,7 +491,7 @@ private fun RecentPanel(
     splitDrag: DockSplitDrag?,
     canCloseAll: Boolean,
 ) {
-    val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
+    val board = (state.tasks as? DockTasks.Ready)?.board
     val now = remember(state.tasks) { System.currentTimeMillis() }
     Row(
         Modifier
@@ -520,12 +519,10 @@ private fun RecentPanel(
             )
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                CurrentTaskButton(board?.covered, state, now, actions, splitDrag)
+                Spacer(Modifier.weight(1f))
                 focusControl?.invoke()
-                if (canCloseAll) CloseAllButton(
-                    cards = cards,
-                    onClick = actions::closeAll,
-                    modifier = Modifier.weight(1f).height(if (focusControl == null) 32.dp else 48.dp),
-                )
+                if (canCloseAll) CloseAllButton(board?.cards.orEmpty(), actions::closeAll)
             }
         }
     }
@@ -547,14 +544,35 @@ private fun RecentTasksContent(tasks: DockTasks, content: @Composable () -> Unit
 }
 
 @Composable
-private fun CloseAllButton(cards: List<DockCard>, onClick: () -> Unit, modifier: Modifier) {
-    TextButton(
+private fun CloseAllButton(cards: List<DockCard>, onClick: () -> Unit) {
+    IconButton(
         onClick = onClick,
         enabled = cards.any { it.state is DockCardState.Task },
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
-        Text(stringResource(R.string.dock_close_all), style = MaterialTheme.typography.labelMedium)
+        Icon(TekitIcons.CloseAllTasks, contentDescription = stringResource(R.string.dock_close_all), modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun CurrentTaskButton(
+    card: DockCard?,
+    state: DockUiState,
+    now: Long,
+    actions: DockActions,
+    splitDrag: DockSplitDrag?,
+) {
+    if (card == null) return
+    key(card.key) {
+        TaskTile(
+            card = card,
+            form = TileForm.SMALL,
+            state = state,
+            now = now,
+            actions = actions,
+            splitDrag = splitDrag,
+            modifier = Modifier.size(COMPACT_TOOLBAR_HEIGHT),
+            menuOnClick = true,
+        )
     }
 }
 
@@ -684,6 +702,7 @@ private fun TaskTile(
     splitDrag: DockSplitDrag?,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    menuOnClick: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
@@ -731,8 +750,8 @@ private fun TaskTile(
                     scope.launch { offset.snapTo(next.coerceAtMost(dismissDistance)) }
                 }
             },
-        shape = RoundedCornerShape(if (form == TileForm.SMALL) 14.dp else 18.dp),
-        color = container,
+        shape = if (menuOnClick) CircleShape else RoundedCornerShape(if (form == TileForm.SMALL) 14.dp else 18.dp),
+        color = if (menuOnClick) Color.Transparent else container,
         contentColor = colors.content,
     ) {
         // One layer, so the rounded clip cannot let the screen bleed through the gradient at the edges.
@@ -742,7 +761,8 @@ private fun TaskTile(
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .then(splitGesture)
                 .combinedClickable(
-                    onClick = { actions.open(card) },
+                    role = Role.Button.takeIf { menuOnClick },
+                    onClick = { if (menuOnClick) menu = true else actions.open(card) },
                     onLongClick = if (split == null) ({ menu = true }) else null,
                 ),
         ) {
@@ -753,15 +773,24 @@ private fun TaskTile(
                         .semantics { contentDescription = card.title },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 4.dp)
-                            .background(container, CircleShape)
-                            .padding(1.dp),
-                    ) {
-                        RunningDot(running)
+                    if (menuOnClick) {
+                        Box(
+                            Modifier.size(34.dp).background(container, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AppIcon(icon?.image, card.title, size = 22)
+                        }
+                    } else {
+                        AppIcon(icon?.image, card.title, size = if (compact) 26 else 34)
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 4.dp)
+                                .background(container, CircleShape)
+                                .padding(1.dp),
+                        ) {
+                            RunningDot(running)
+                        }
                     }
                 }
             } else {

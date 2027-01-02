@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import app.tekit.DaemonRegistry
 import app.tekit.SettingsActivity
+import app.tekit.TekitAccessibilityService
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.Endpoints
@@ -430,6 +431,8 @@ internal object DockController {
             hiddenPackages = HIDDEN_PACKAGES,
             appLabel = ::label,
             installed = ::isInstalled,
+            primaryAppPackage = TekitAccessibilityService.lastPrimaryAppPackage(),
+            floatingTaskIds = runtime.floatingWindows.taskIds(),
         )
         val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
         if (blocked()) return
@@ -443,8 +446,8 @@ internal object DockController {
             }
         }
         loadThumbnails(board.cards)
-        loadIcons(board.cards)
-        pruneCache(board.cards)
+        loadIcons(board.cards + listOfNotNull(board.covered))
+        pruneCache(board)
     }
 
     /**
@@ -623,11 +626,12 @@ internal object DockController {
     }
 
     /** Drops cached screens and icons of cards that are no longer offered. */
-    private suspend fun pruneCache(cards: List<DockCard>) {
+    private suspend fun pruneCache(board: DockBoard) {
         val cache = cache ?: return
-        val thumbnails = cards.mapTo(HashSet()) { it.key }
+        val thumbnails = board.cards.mapTo(HashSet()) { it.key }
         history.packages.filter(history::offers).mapTo(thumbnails) { recentKey(it.packageName) }
-        val icons = cards.mapTo(HashSet()) { iconKey(it) }
+        val icons = board.cards.mapTo(HashSet()) { iconKey(it) }
+        board.covered?.let { icons.add(iconKey(it)) }
         withContext(Dispatchers.IO) {
             cache.pruneThumbnails(thumbnails)
             cache.pruneIcons(icons)

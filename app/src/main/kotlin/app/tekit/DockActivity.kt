@@ -20,6 +20,8 @@ import androidx.lifecycle.lifecycleScope
 import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
 import app.tekit.dock.DockCardState
+import app.tekit.dock.DockTasks
+import app.tekit.dock.FloatingHandoff
 import app.tekit.dock.BLUETOOTH_SHORTCUT
 import app.tekit.dock.launchPackage
 import app.tekit.focus.FocusPrompt
@@ -180,7 +182,20 @@ open class DockActivity : ComponentActivity() {
     private fun startFloating(app: DockSplitApp, label: String) {
         if (!actions.canFloat(app.packageName)) return
         openWithFocus(app.packageName) {
-            request(R.string.floating_failed) { runtime.floatingWindows.open(app, label) }
+            request(R.string.floating_failed) {
+                val state = DockController.state.value
+                val board = (state.tasks as? DockTasks.Ready)?.board
+                val floating = runtime.floatingWindows
+                val handoff = board?.covered?.takeIf { it.splitApp() == app }?.let {
+                    val detached = floating.taskIds()
+                    val previous = board.cards.firstOrNull { card ->
+                        val task = card.splitApp().taskId
+                        task != null && task !in detached
+                    }
+                    FloatingHandoff(previous?.let { card -> state.thumbnails[card.key]?.image })
+                }
+                floating.open(app, label, handoff)
+            }
         }
     }
 

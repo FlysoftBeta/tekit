@@ -1035,6 +1035,8 @@ initializes the display's parent surfaces at the primary display's extent before
 size and starting the task. The App's accessibility
 overlay displays the live surface above the primary display's apps and forwards touch through
 that display's input forwarder. The texture, caption, and frame share a rounded outline.
+When the primary app moves into a floating window, a transient backdrop covers the display while
+Android redraws the task and the app behind it.
 When a floating launch leaves the primary display on Home, the daemon restores the app that was
 behind Dock. If that task is the one moved to the virtual display, the daemon uses the next app
 task on the primary display. A launch from Home keeps Home visible.
@@ -1087,9 +1089,11 @@ the height limit. The edge-to-edge picker anchors the grid above its bottom cont
 its entire pane. The standalone compact Dock limits its height to the greater of 40 percent of
 the available height or three medium rows
 with the controls, up to the available height. The previous task leads the grid. Thumbnail tiles
-place the app icon above the title and use a gradient with abbreviated last-use labels. All Apps
-and the task controls sit below the grid. Labeled cards stack flush, and icons fill the exposed
-bottom and trailing edges. Columns follow recency when that layout fits as well as denser packing.
+place the app icon above the title and use a gradient with abbreviated last-use labels. The
+primary display's current app icon opens its task menu on tap and shares the tiles' drag gestures.
+The rocket closes the tasks shown in the grid. All Apps and the task controls sit below the compact
+grid. Labeled cards stack flush, and icons fill the exposed bottom and trailing edges. Columns
+follow recency when that layout fits as well as denser packing.
 Smaller cards separate neighboring tall tiles in portrait and wide tiles in landscape. An upward
 swipe closes a task.
 

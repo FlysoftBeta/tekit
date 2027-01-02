@@ -47,6 +47,8 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
     private val main = Handler(Looper.getMainLooper())
     private val focus = FocusObserver(this)
     private var lastPaneCenter: Point? = null
+    private var lastPrimaryAppWindowId = -1
+    private var lastPrimaryAppPackage: String? = null
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -139,9 +141,22 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         if (name == Endpoints.DOCK_ACTIVITY || name == Endpoints.SPLIT_DOCK_ACTIVITY ||
             name == Endpoints.PANE_DOCK_ACTIVITY
         ) return
-        val focused = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
-            ?: return
-        if (focused.title?.toString() == getString(R.string.dock_label)) return
+        val appWindows = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val dockTitle = getString(R.string.dock_label)
+        val focused = appWindows.firstOrNull { it.isFocused }
+        val primary = focused ?: appWindows.firstOrNull() ?: return
+        if (appWindows.none { it.title?.toString() == dockTitle } &&
+            (primary.id != lastPrimaryAppWindowId || lastPrimaryAppPackage == null)
+        ) {
+            lastPrimaryAppWindowId = primary.id
+            val root = primary.root
+            lastPrimaryAppPackage = try {
+                root?.packageName?.toString()
+            } finally {
+                root?.recycle()
+            }
+        }
+        if (focused == null || focused.title?.toString() == dockTitle) return
         val bounds = Rect().also(focused::getBoundsInScreen)
         val size = Point()
         getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(size)
@@ -466,6 +481,7 @@ class TekitAccessibilityService : android.accessibilityservice.AccessibilityServ
         fun current(): TekitAccessibilityService? = instance
 
         internal fun lastDockPaneCenter(): Point? = instance?.lastPaneCenter
+        internal fun lastPrimaryAppPackage(): String? = instance?.lastPrimaryAppPackage
 
         /** Whether the service is connected for the main user; Digital Wellbeing observes this. */
         internal val connected = MutableStateFlow(false)
