@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="guide_title">了解 tekit</string>
+    <string name="guide_overview_summary">更新日志、使用须知和功能介绍</string>
+    <string name="guide_release_notes">更新日志 · v4</string>
+    <string name="guide_v4_highlight">复水与脱水已稳定</string>
+    <string name="guide_v4_summary">暂时不用时，可以暂停 tekit（脱水）。需要时再恢复（复水），继续使用受管应用、VPN 和 Dock。</string>
+    <string name="guide_essentials">使用须知</string>
+    <string name="guide_pause">暂停与恢复</string>
+    <string name="guide_pause_steps">暂停：在「维护 → 停用 → 暂停 tekit」确认，或快速连按三次 Action Key。受管应用会隐藏，自动激活、VPN 和 Dock 会停用。\n\n恢复：快速连按三次 Action Key。如果看到「请触摸屏幕」，轻触一下，等待恢复完成。</string>
+    <string name="guide_recovery">重启后，或 Action Key 没反应</string>
+    <string name="guide_watch_recovery">观看复水教程</string>
+    <string name="guide_watch_update">观看分卷更新教程</string>
+    <string name="guide_watch_dock">观看 Dock、小窗与分屏教程</string>
+    <string name="guide_watch_install">观看安装应用教程</string>
+    <string name="guide_watch_wellbeing">观看数字健康与使用时段教程</string>
+    <string name="guide_watch_system">观看系统调整教程</string>
+    <string name="guide_recovery_path">1. 在桌面打开「设置 → 系统设置 → 存储空间」，点「tekit companion」，再点「文件」。\n\n2. 打开左上角的侧栏，点设备图标正下方的空白条目，再点「打开 Companion」。</string>
+    <string name="guide_recovery_image">文件侧栏中设备图标下方的空白条目，以及「打开 Companion」入口</string>
+    <string name="guide_resume_steps">看到「tekit 已暂停」时，点「恢复 tekit」。如果看到「请触摸屏幕」，轻触一下。</string>
+    <string name="guide_activation_steps">看到「未检测到 daemon」时，点「打开工程模式激活」。在「DEBUG&amp;LOG → Adb shell」粘贴剪贴板里的命令，点「START」。跳到主用户的工程模式后，在「Adb shell」再次粘贴，点「START」。回到 Companion 后点「恢复 tekit」。</string>
+    <string name="guide_video_error">无法播放视频，可以关闭播放器并查看图文步骤。</string>
+    <string name="guide_update_steps">1. 点「打开 Gitee 发布页」，在「发行版列表」里点要安装的版本。向下找到该版本的「下载」，逐个点 tekit 开头、以 .tar.zst.00、.tar.zst.01 等结尾的附件。「源代码」下面的 ZIP 和 TAR.GZ 是给开发者用的。\n\n2. 确认所有分卷来自同一版本，且都下载完成。回到 tekit，点「维护 → 更新 → 安装更新包」，在「下载」文件夹选 .00。每出现一次选卷提示，就按编号选下一卷。拿到完整 .tar.zst 时只需选一次。\n\n3. 等待安装完成，再打开 tekit。首次进入新版控制台时会显示这份指南。</string>
+    <string name="guide_open_releases">打开 Gitee 发布页</string>
+    <string name="guide_open_releases_error">无法打开 Gitee，请将下方地址复制到浏览器。</string>
+    <string name="guide_features">功能介绍</string>
+    <string name="guide_dock">Dock 与手势</string>
+    <string name="guide_dock_steps">短按一次 Action Key 打开 Dock，再短按一次收起。点最近任务卡片即可切回该应用；手指放在卡片上向上滑一段再松手，可以关闭该任务。\n\n长按应用后在原处松手，会打开菜单，可以固定应用或选择窗口方式。点 Dock 底部的「全部应用」可以查找已安装的应用。</string>
+    <string name="guide_install_steps">先把安装包下载到平板。在「应用 → 我的应用」点右上角「安装应用」，找到文件，点「选择」。核对应用名称和版本后，点「安装」并等待结果。请在下载页选择支持 Android 9 的版本。</string>
+    <string name="guide_windows">小窗与分屏</string>
+    <string name="guide_window_steps">在 Dock 按住一个应用，再保持手指贴着屏幕拖动。拖到高亮的中间区域再松手会打开浮窗；拖到屏幕左侧或右侧的高亮区域再松手，会把应用放到那一侧，随后在另一侧的 Dock 选择第二个应用。拖动中间分隔线可以调整两边的大小。\n\n也可长按后在原处松手，从菜单选择「浮窗」或「分屏」。如果看不到浮窗入口，可在「维护 → 诊断 → 运行状态」查看浮窗是否就绪。</string>
+    <string name="guide_focus">专注时段与使用时长</string>
+    <string name="guide_focus_steps">1. 打开「应用 → 我的应用」，找到要管理的应用，例如「计算器」。点同一行的「使用提醒」，出现勾号就表示这个应用已开启。要管理多个应用，分别点它们各自一行的「使用提醒」。\n\n2. 在「数字健康 → 使用时段」点当前时段，开启「需要专注时段」并保存。如果当前还没有专注时段，从 Dock 打开已开启提醒的应用，启动前会出现「这次打算做什么？」弹框。选用途和时长，再点「开始」。\n\n3. 剩余 3 分钟时，屏幕右下角会显示倒计时。到时如果还在使用这个应用，会再次询问是否开始专注。需要提前结束或延长时，打开 Dock，点底部专注按钮。\n\n4. 在「数字健康 → 使用时长」切换「今天」或「近 7 天」，可看各个应用用了多久。</string>
+    <string name="guide_schedule_steps">在「数字健康 → 使用时段」点当前时段可以直接编辑。点「管理时段」可查看全天：先把定位线拖到想分开的时间，再点「剪开」；把定位线对准已有分界线，点「合并」可把相邻两段合为一段。\n\n点某个时段可以改名字、开启「需要专注时段」，或指定空闲多久后自动暂停 tekit。点「保存」后，该规则每天在对应时间生效。</string>
+    <string name="guide_system">系统调整</string>
+    <string name="guide_system_steps">蓝牙：在「设备 → 系统功能」打开「蓝牙」，再从 Dock 的「全部应用 → 蓝牙」进入系统蓝牙设置，选择要配对的设备。\n\n显示密度：在「设备 → 显示」用减号或加号调整大小。点「应用」预览，在 10 秒内点「确认」保留；计时结束后会自动恢复。\n\n自动清理高占用组件：在「设备 → 系统功能」打开此项。桌面连续 1 分钟未打开时，会自动停止桌面和登录组件。</string>
+    <string name="guide_expand">展开</string>
+    <string name="guide_collapse">收起</string>
+</resources>

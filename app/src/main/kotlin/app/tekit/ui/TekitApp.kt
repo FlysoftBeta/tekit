@@ -50,10 +50,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.ActivationController
+import app.tekit.BuildConfig
 import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
 import app.tekit.ProductRuntime
@@ -119,6 +121,17 @@ internal fun TekitApp(runtime: ProductRuntime) {
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
+    val guidePreferences = remember(context) {
+        context.getSharedPreferences("guide", Context.MODE_PRIVATE)
+    }
+    LifecycleResumeEffect(navigator, guidePreferences) {
+        if (guidePreferences.getInt("shown_version_code", 0) < BuildConfig.VERSION_CODE) {
+            navigator.select(Destination.Overview)
+            navigator.open(Route.Guide)
+            guidePreferences.edit().putInt("shown_version_code", BuildConfig.VERSION_CODE).apply()
+        }
+        onPauseOrDispose {}
+    }
     val openStatus: () -> Unit = { navigator.open(Route.Status) }
     val logs by runtime.logs.state.collectAsStateWithLifecycle()
 
@@ -261,6 +274,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onRepair = ui::repairPermissions,
                     onOpenAccessibility = openAccessibilitySettings,
                     onOpenStatus = openStatus,
+                    onOpenGuide = { navigator.open(Route.Guide) },
                 )
             }
             Destination.Apps -> PageFrame(
@@ -365,6 +379,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
     fun RoutePage(route: Route) {
         val back = navigator::back
         when (route) {
+            Route.Guide -> PageFrame(title = R.string.guide_title, onBack = back) {
+                GuideScreen()
+            }
             Route.Status -> PageFrame(title = R.string.status_title, onBack = back) {
                 StatusScreen(
                     snapshot = snapshot,

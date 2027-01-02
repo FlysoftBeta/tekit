@@ -47,6 +47,7 @@ class NavigatorTest {
     @Test
     fun everyRouteSurvivesSaveAndRestore() {
         val routes = listOf(
+            Route.Guide,
             Route.Status,
             Route.LocalPolicy,
             Route.Logs,

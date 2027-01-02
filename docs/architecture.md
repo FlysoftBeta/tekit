@@ -985,8 +985,9 @@ Dock, and Install on the loaded hydration state. While suspended, these Activiti
 Destinations:
 
 - `Overview`: one state card with the first open issue (daemon, VPN, permissions, accessibility
-  service) and its action, the entry to `Status` while an issue is open, and the last errors when
-  there are any;
+  service) and its action, an entry to `Guide`, the entry to `Status` while an issue is open, and
+  the last errors when there are any. The console opens `Guide` on the first foreground visit for
+  a newer app version code and records the displayed version in Main's local preferences;
 - `Apps`: two mutually exclusive chip tabs. `我的应用` is the managed package list with the per-app
   always-run choice, APK install and uninstall. `系统应用` lists the `APP_INFO` catalogue rows that
   are available in the system-app store, with install status and actions to install, update,

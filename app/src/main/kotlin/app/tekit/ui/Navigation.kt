@@ -19,6 +19,7 @@ internal enum class Destination {
 
 /** A page opened on top of a destination; [key] is its saveable form. */
 internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
+    data object Guide : Route("guide")
     data object Status : Route("status")
     data object LocalPolicy : Route("local-policy")
     data object Logs : Route("logs")
@@ -32,6 +33,7 @@ internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
         /** The page of [key], or null for one this build does not have. */
         fun fromKey(key: String): Route? =
             when (key) {
+                "guide" -> Guide
                 "status" -> Status
                 "local-policy" -> LocalPolicy
                 "logs" -> Logs

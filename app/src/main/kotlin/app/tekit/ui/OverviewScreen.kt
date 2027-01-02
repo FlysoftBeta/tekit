@@ -24,6 +24,7 @@ internal fun OverviewScreen(
     onRepair: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenStatus: () -> Unit,
+    onOpenGuide: () -> Unit,
 ) {
     PageContent {
         OverviewHero(
@@ -33,8 +34,14 @@ internal fun OverviewScreen(
             onRepair = onRepair,
             onOpenAccessibility = onOpenAccessibility,
         )
-        if (issue != null) {
-            SettingsSection(title = null) { StatusLink(issue, onOpenStatus) }
+        SettingsSection(title = null) {
+            LinkItem(
+                title = stringResource(R.string.guide_title),
+                summary = stringResource(R.string.guide_overview_summary),
+                icon = TekitIcons.Info,
+                onClick = onOpenGuide,
+            )
+            if (issue != null) StatusLink(issue, onOpenStatus)
         }
         val errors = listOfNotNull(snapshot.lastError, snapshot.daemonStatus?.lastError).distinct()
         if (errors.isNotEmpty()) {
