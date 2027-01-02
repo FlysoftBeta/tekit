@@ -499,11 +499,11 @@ system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uni
 `mdm.appListApply` writes and deletes only the selected rows. Neither installs nor uninstalls a
 package.
 
-`AppListPayload` carries `dataList` and `keepPackages`; the App sends
-`managedApps + mdmScope + installClaims` package names as the keep set. `keepPackages` rows and
-`app.tekit` are outside the plan. Every other catalogue row absent from `dataList` is a deletion candidate;
-`mdm.appListApply` deletes only the selected ones. `mdm.reconcile` applies its own narrower scope
-rule for the startup cleanup.
+`AppListPayload` carries `dataList` and `keepPackages`. The App filters out blocked system apps
+from `dataList` and sends `managedApps + mdmScope + installClaims + blockedSystemApps` package names
+as the keep set. `keepPackages` rows and `app.tekit` are outside the plan. Every other catalogue row
+absent from `dataList` is a deletion candidate. `mdm.appListApply` deletes the selected candidates.
+`mdm.reconcile` applies its own narrower scope rule for the startup cleanup.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
@@ -544,7 +544,7 @@ afterwards.
 `ProductRuntime.applyInstallerConfig`, which decodes standard Base64
 ([`InstallerAppConfig`](../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt)) and then a
 strict [`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt) JSON document (the `config`
-object of [the state file](#state-file-app-statejson-version-5)). Unknown fields and malformed JSON
+object of [the state file](#state-file-app-statejson-version-6)). Unknown fields and malformed JSON
 are errors; absent fields keep their defaults; `logCollect.postTriggerSeconds` and
 `logCollect.retentionDays` are accepted and ignored. The decoded config is applied only when
 `app-state.json` did not exist when the App process started, and at most once per process; an
@@ -567,7 +567,7 @@ are 404 and other methods 405.
 network when the TLS connection pinned to the compiled `iflytek.pem` certificate returns HTTP 200
 and the body matches the three fields.
 
-## State file: `app-state.json` version 5
+## State file: `app-state.json` version 6
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
@@ -579,7 +579,7 @@ The default record:
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -612,7 +612,7 @@ The default record:
   "installClaims": [],
   "mdmDisguises": {},
   "mdmDisguisePending": [],
-  "appListBlocklist": [],
+  "blockedSystemApps": [],
   "display": {"baseDensity": null, "targetDensity": null, "trial": null},
   "update": {
     "phase": "IDLE",
@@ -627,7 +627,7 @@ The default record:
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `version` | `Int` | `5` | `AppStateCodec.CURRENT_VERSION` |
+| `version` | `Int` | `6` | `AppStateCodec.CURRENT_VERSION` |
 | `config.blockTelemetry` | `Boolean` | `true` | App-side |
 | `config.useLocalPolicy` | `Boolean` | `true` | App-side |
 | `config.localPolicy.{teaManage,userStrategy,devStrategy,wobSite,appSite}` | `Boolean` | `true` | App-side local-policy routes |
@@ -651,7 +651,7 @@ The default record:
 | `installClaims` | `List<{packageName: String, versionCode: Int, claimedAt: Long}>` | `[]` | Installs whose result is unknown |
 | `mdmDisguises` | `Map<String, {targetPackage: String, name: String, iconUrl: String?}>` | `{}` | Stable disguise targeting for tekit-owned rows |
 | `mdmDisguisePending` | `List<String>` | `[]` | Owned packages whose disguise still has to be written |
-| `appListBlocklist` | `List<String>` | `[]` | Application-list review blocklist |
+| `blockedSystemApps` | `List<String>` | `[]` | Package names excluded from the system-app store |
 | `display.baseDensity` | `Int?` | `null` | Panel baseline |
 | `display.targetDensity` | `Int?` | `null` | Chosen density |
 | `display.trial` | `{density: Int, startedAt: Long}?` | `null` | Unconfirmed density trial |
@@ -692,16 +692,16 @@ The default record:
   live trial returns `UNAVAILABLE`; a read or restore failure keeps the App's record for a retry.
   `DisplayRecoveryResult` reports the settled `density` and whether the daemon changed it
   (`restored`). The daemon owns the ten-second timer and the exit-hook rollback.
-- `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
-  change of a blocklisted package unselected and moves it to the end. It does not enter
-  `keepPackages` and does not change the catalogue directly.
+- `blockedSystemApps` is the App-owned desired blocklist. Addition persists the intent ahead of
+  catalogue removal and uninstall. Removal releases the exclusion for catalogue sync.
 
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) decodes strictly:
-malformed JSON, unknown fields, a missing or non-integer version, a version newer than 5, or a
+malformed JSON, unknown fields, a missing or non-integer version, a version newer than 6, or a
 version with no upgrade step are errors; absent fields take their defaults. The upgrades are
 version 1 → 2 (which drops `logCollect.postTriggerSeconds` and `logCollect.retentionDays`),
 version 2 → 3 (which adds the empty disguise maps; the App selects their first entries) and
-version 3 → 4 (which adds `notHydrated = false`), and version 4 → 5 (which removes `vpnWanted`).
+version 3 → 4 (which adds `notHydrated = false`), version 4 → 5 (which removes `vpnWanted`),
+and version 5 → 6 (which initializes the system-app blocklist empty).
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) copies the original to
 `files/backup/app-state.json.v<old>` before atomically replacing the active record with the
 upgraded state. An unreadable record moves to `files/backup/app-state.json.corrupt-<epochMs>`, and the App

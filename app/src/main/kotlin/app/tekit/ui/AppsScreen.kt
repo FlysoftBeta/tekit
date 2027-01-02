@@ -51,6 +51,7 @@ internal fun AppsScreen(
     systemError: String?,
     systemBusy: Set<String>,
     appListUpdate: AppListUpdateState,
+    blocklistError: String?,
     managedPackageMessage: String?,
     busy: Boolean,
     onSelectTab: (AppsTab) -> Unit,
@@ -60,8 +61,14 @@ internal fun AppsScreen(
     onInstallSystemApp: (SystemApp) -> Unit,
     onUpdateSystemApp: (SystemApp) -> Unit,
     onUninstallSystemApp: (SystemApp) -> Unit,
+    onBlockSystemApp: (String) -> Unit,
     onOpenStatus: () -> Unit,
 ) {
+    val blockedPackages = snapshot.state.blockedSystemApps
+    val visibleSystemApps = remember(systemApps, blockedPackages) {
+        val blocked = blockedPackages.toHashSet()
+        systemApps.filterNot { it.row.packageName in blocked }
+    }
     Column(Modifier.fillMaxSize()) {
         AppsTabRow(tab = tab, onSelect = onSelectTab)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -76,17 +83,19 @@ internal fun AppsScreen(
                 )
                 AppsTab.SYSTEM -> SystemAppsScreen(
                     connected = snapshot.daemonConnected,
-                    apps = systemApps,
+                    apps = visibleSystemApps,
                     loading = systemLoading,
                     error = systemError,
                     busyPackages = systemBusy,
                     pageBusy = busy,
                     update = appListUpdate,
+                    blocklistError = blocklistError,
                     onReload = onReloadSystemApps,
                     onOpenStatus = onOpenStatus,
                     onInstall = onInstallSystemApp,
                     onUpdate = onUpdateSystemApp,
                     onUninstall = onUninstallSystemApp,
+                    onBlock = onBlockSystemApp,
                 )
             }
         }
@@ -226,7 +235,6 @@ internal fun UpdateAppListAction(
             Text(stringResource(R.string.apps_update_list_action))
         }
     }
-    Spacer(Modifier.width(Spacing.Medium))
 }
 
 @Composable

@@ -436,7 +436,7 @@ MDM-policy and VPN restore primitives with dehydrate; dehydrate has no uninstall
 
 ## App state and daemon statelessness
 
-`app-state.json` version 5 is the App-owned product state record
+`app-state.json` version 6 is the App-owned product state record
 ([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
@@ -446,7 +446,7 @@ name, otherwise constructs one `ProductRuntime` with one store. Writes are `tmp 
 rename` under a store lock; the runtime publishes an immutable `Snapshot` after each write.
 
 The record carries `notHydrated`. The schema is in
-[contracts.md](contracts.md#state-file-app-statejson-version-5); the upgrade map is in the codec.
+[contracts.md](contracts.md#state-file-app-statejson-version-6); the upgrade map is in the codec.
 The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage.
 The App caches installed base APK digests in per-user device-protected preferences. Bridge attach,
@@ -661,8 +661,8 @@ update and teardown.
 
 The `系统应用` tab reads the catalogue with `mdm.apps`: the daemon folds `APP_INFO` to one row per
 package, pairs each row with the installed version PackageManager reports and skips `app.tekit`.
-[`SystemApps`](../app/src/main/kotlin/app/tekit/catalog/SystemApps.kt) drops packages in `managedApps` or
-`mdmScope`, so the tab and `我的应用` are disjoint.
+[`SystemApps`](../app/src/main/kotlin/app/tekit/catalog/SystemApps.kt) excludes packages in
+`managedApps`, `mdmScope` and `blockedSystemApps`.
 
 A system-app install downloads `DOWNLOAD_URL` through
 [`ApiClient`](../app/src/main/kotlin/app/tekit/network/ApiClient.kt), verifies size/md5 and the APK's package,
@@ -671,6 +671,14 @@ not write `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` or `Pendin
 package stays out of tekit's management and hidden-app sets. A system-app uninstall calls only
 `mdm.uninstall`; the catalogue row stays, the list then shows the app as not installed and it can be
 installed again. Catalogue rows are the store, not installation records.
+
+`屏蔽` and manual package entry in the System Apps toolbar both save the package to
+`blockedSystemApps`, delete its `APP_INFO` row with `mdm.rowDelete`, and uninstall it for the
+owner user with `mdm.uninstall`. Each cleanup operation can complete independently. The
+App retains the entry if cleanup fails and retries cleanup when applying an OEM catalogue
+update. The blocklist covers system-app store packages, with Tekit-owned packages and the
+OEM catalogue and login services protected. Removing an entry clears any stale catalogue row
+and makes the package eligible for the next `更新应用列表`. Installation uses the restored row.
 
 ### Self update
 
@@ -846,7 +854,8 @@ at most 32 MiB and its decoded body at most 16 MiB. Both upload one gzip payload
 against the current catalogue; apply recomputes it and executes only the selected
 `(package, change)` keys.
 
-The payload carries `dataList` and `keepPackages`; `keepPackages` is
+The payload carries `dataList` and `keepPackages`. The App filters `blockedSystemApps` out of
+`dataList` and puts their package names in `keepPackages` along with
 `managedApps + mdmScope + installClaims`. `keepPackages` rows and `app.tekit` are outside the plan.
 Every other current row absent from `dataList` is a `DELETE` candidate, including OEM rows: the update list is
 the catalogue sync, and the review decides which deletions are applied. The `Apps` page's system tab
@@ -956,10 +965,9 @@ Destinations:
   there are any;
 - `Apps`: two mutually exclusive chip tabs. `我的应用` is the managed package list with the per-app
   always-run choice, APK install and uninstall. `系统应用` lists the `APP_INFO` catalogue rows that
-  are not managed by tekit, with installed/not-installed/update status and install, update and
-  uninstall actions; its top-right action is `更新应用列表`, which fetches the OEM list, shows the
-  insert/update/delete review and the blocklist, then applies the selected rows. Uninstalling a
-  system app removes the package but keeps its catalogue row;
+  are available in the system-app store, with install status and actions to install, update,
+  uninstall or block each package. `更新应用列表` fetches and reviews the OEM catalogue changes.
+  The toolbar's `管理黑名单` action lists blocked package names and supports manual entry and removal.
 - `Network`: dashboard, config editor, process lookup, kernel reload, telemetry blocking,
   local policy, controller and secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm

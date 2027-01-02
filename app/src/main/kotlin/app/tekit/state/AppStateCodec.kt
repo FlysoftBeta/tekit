@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
  * is rejected instead of guessed.
  */
 object AppStateCodec {
-    const val CURRENT_VERSION: Int = 5
+    const val CURRENT_VERSION: Int = 6
 
     val json: Json = Json {
         encodeDefaults = true
@@ -29,6 +29,7 @@ object AppStateCodec {
      * record. Version 2 measures log windows in lines and bounds the log by size. Version 3 adds
      * the MDM disguise assignments; their first-run selection is done by the App. Version 4 adds
      * the dehydrated suspension flag. Version 5 stores the App configuration without VPN intent.
+     * Version 6 starts the system-app blocklist with its default empty list.
      */
     val upgrades: Map<Int, (JsonObject) -> JsonObject> = mapOf(
         1 to { record ->
@@ -41,6 +42,7 @@ object AppStateCodec {
             JsonObject(record + ("notHydrated" to JsonPrimitive(false)) + ("version" to JsonPrimitive(4)))
         },
         4 to { record -> JsonObject(record - "vpnWanted" + ("version" to JsonPrimitive(5))) },
+        5 to { record -> JsonObject(record - "appListBlocklist" + ("version" to JsonPrimitive(6))) },
     )
 
     /** Drops the `logCollect` fields of a version 1 config that have no counterpart. */

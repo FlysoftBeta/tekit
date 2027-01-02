@@ -54,7 +54,7 @@ import kotlinx.coroutines.withContext
  * The OEM application catalogue of the system tab.
  *
  * Rows come from `mdm.apps`; the list is a [LazyColumn] because the catalogue can hold hundreds of
- * entries and must not be composed at once. The status of a row decides its one action.
+ * entries. Each row offers blocking alongside the action for its installed status.
  */
 @Composable
 internal fun SystemAppsScreen(
@@ -65,13 +65,16 @@ internal fun SystemAppsScreen(
     busyPackages: Set<String>,
     pageBusy: Boolean,
     update: AppListUpdateState,
+    blocklistError: String?,
     onReload: () -> Unit,
     onOpenStatus: () -> Unit,
     onInstall: (SystemApp) -> Unit,
     onUpdate: (SystemApp) -> Unit,
     onUninstall: (SystemApp) -> Unit,
+    onBlock: (String) -> Unit,
 ) {
     var confirmUninstall by remember { mutableStateOf<SystemApp?>(null) }
+    var confirmBlock by remember { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = PageMaxWidth).fillMaxSize(),
@@ -94,6 +97,9 @@ internal fun SystemAppsScreen(
                             AppListOutcome(message = message, failed = failed)
                         }
                     }
+                }
+                blocklistError?.let { message ->
+                    item(key = "blocklist-error") { AppListOutcome(message = message, failed = true) }
                 }
                 error?.let { message ->
                     item(key = "error") {
@@ -126,11 +132,12 @@ internal fun SystemAppsScreen(
                             Box(Modifier.clip(rowShape)) {
                                 SystemAppRow(
                                     app = app,
-                                    enabled = !pageBusy && busyPackages.isEmpty(),
+                                    enabled = !pageBusy && busyPackages.isEmpty() && !update.active,
                                     busy = app.row.packageName in busyPackages,
                                     onInstall = { onInstall(app) },
                                     onUpdate = { onUpdate(app) },
                                     onUninstall = { confirmUninstall = app },
+                                    onBlock = { confirmBlock = app.row.packageName },
                                 )
                             }
                         }
@@ -156,6 +163,16 @@ internal fun SystemAppsScreen(
             onDismiss = { confirmUninstall = null },
         )
     }
+    confirmBlock?.let { packageName ->
+        ConfirmSystemAppBlock(
+            packageName = packageName,
+            onConfirm = {
+                confirmBlock = null
+                onBlock(packageName)
+            },
+            onDismiss = { confirmBlock = null },
+        )
+    }
 }
 
 /** The terminal outcome of the last list update; the two running states show in the top bar. */
@@ -165,7 +182,7 @@ private fun appListOutcome(update: AppListUpdateState): Pair<String, Boolean>? =
     else -> null
 }
 
-/** One catalogue row: name, package, catalogue and installed versions, status and its action. */
+/** The catalogue and installed versions, status and actions for one package. */
 @Composable
 private fun SystemAppRow(
     app: SystemApp,
@@ -174,6 +191,7 @@ private fun SystemAppRow(
     onInstall: () -> Unit,
     onUpdate: () -> Unit,
     onUninstall: () -> Unit,
+    onBlock: () -> Unit,
 ) {
     val row = app.row
     val catalogue = stringResource(
@@ -190,14 +208,23 @@ private fun SystemAppRow(
             if (busy) {
                 CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
             } else {
-                SystemAppAction(
-                    status = app.status,
-                    installed = app.installedVersionCode != null,
-                    enabled = enabled,
-                    onInstall = onInstall,
-                    onUpdate = onUpdate,
-                    onUninstall = onUninstall,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = onBlock,
+                        enabled = enabled,
+                        contentPadding = PaddingValues(horizontal = Spacing.Small),
+                    ) {
+                        Text(stringResource(R.string.apps_system_block))
+                    }
+                    SystemAppAction(
+                        status = app.status,
+                        installed = app.installedVersionCode != null,
+                        enabled = enabled,
+                        onInstall = onInstall,
+                        onUpdate = onUpdate,
+                        onUninstall = onUninstall,
+                    )
+                }
             }
         },
     )

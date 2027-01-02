@@ -44,19 +44,29 @@ class AppListSyncTest {
     }
 
     @Test
-    fun thePayloadDoesNotChangeTheStateAndIgnoresTheBlocklist() {
+    fun thePayloadExcludesBlockedPackagesFromBothIncomingChangesAndDeletions() {
+        val blocked = entry("com.example.blocked")
+        val available = entry("com.example.available")
         val state = AppState(
             managedApps = listOf("com.example.one"),
-            mdmScope = listOf("com.example.one"),
-            installClaims = emptyList(),
-            appListBlocklist = listOf("com.example.blocked"),
+            blockedSystemApps = listOf(blocked.packageName),
         )
 
-        val payload = appListPayload(state, emptyList())
+        val payload = appListPayload(state, listOf(blocked, available))
 
-        assertEquals(emptyList<AppListEntry>(), payload.dataList)
-        assertEquals(listOf("com.example.one"), payload.keepPackages)
-        assertEquals(listOf("com.example.blocked"), state.appListBlocklist)
+        assertEquals(listOf(available), payload.dataList)
+        assertEquals(listOf("com.example.one", blocked.packageName), payload.keepPackages)
+    }
+
+    @Test
+    fun aFreshPayloadIncludesAnUnblockedPackageAgain() {
+        val entry = entry("com.example.unblocked")
+        val state = AppState(blockedSystemApps = listOf(entry.packageName))
+
+        val payload = appListPayload(state.copy(blockedSystemApps = emptyList()), listOf(entry))
+
+        assertEquals(listOf(entry), payload.dataList)
+        assertEquals(emptyList<String>(), payload.keepPackages)
     }
 
     @Test

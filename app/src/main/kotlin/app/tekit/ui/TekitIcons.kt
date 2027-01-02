@@ -15,6 +15,7 @@ import androidx.compose.material.icons.twotone.Android
 import androidx.compose.material.icons.twotone.ArrowUpward
 import androidx.compose.material.icons.twotone.AspectRatio
 import androidx.compose.material.icons.twotone.BarChart
+import androidx.compose.material.icons.twotone.Block
 import androidx.compose.material.icons.twotone.Bluetooth
 import androidx.compose.material.icons.twotone.Bolt
 import androidx.compose.material.icons.twotone.Build
@@ -118,6 +119,7 @@ internal object TekitIcons {
     val History: ImageVector get() = Icons.TwoTone.DateRange
     val Update: ImageVector get() = Icons.TwoTone.SystemUpdate
     val Delete: ImageVector get() = Icons.TwoTone.Delete
+    val Block: ImageVector get() = Icons.TwoTone.Block
 
     // Files
     val File: ImageVector get() = Icons.AutoMirrored.TwoTone.InsertDriveFile

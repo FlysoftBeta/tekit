@@ -9,18 +9,20 @@ import org.junit.Test
 
 class SystemAppsTest {
     @Test
-    fun theListExcludesTekitsManagedAndScopedPackages() {
+    fun theListExcludesTekitsManagedScopedAndBlockedPackages() {
         val catalogue = MdmApps(
             apps = listOf(
                 app("app.tekit"),
                 app("com.example.managed"),
                 app("com.example.scoped"),
+                app("com.example.blocked"),
                 app("com.example.free"),
             ),
         )
         val state = AppState(
             managedApps = listOf("com.example.managed"),
             mdmScope = listOf("com.example.scoped"),
+            blockedSystemApps = listOf("com.example.blocked"),
         )
 
         val listed = systemAppsOf(catalogue, state)

@@ -128,7 +128,7 @@ helper row stays in effect for the next reconciliation pass.
 ## 5.7 谁负责什么
 
 - Main stores user intent and `notHydrated` in
-  [app-state.json](../contracts.md#state-file-app-statejson-version-5) and sends its settings through
+  [app-state.json](../contracts.md#state-file-app-statejson-version-6) and sends its settings through
   `system.policyV2`.
 - `system.permissions` reports accessibility, the VPN AppOp, always-on VPN and lockdown.
 - The teardown `SYSTEM` step clears lockdown before clearing the always-on package when it

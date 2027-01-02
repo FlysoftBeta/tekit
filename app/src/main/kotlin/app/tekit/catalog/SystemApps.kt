@@ -38,8 +38,8 @@ data class SystemApp(
  * The system-app tab: the MDM catalogue rows that are not managed by the App.
  *
  * The tab and "我的应用" are disjoint: [list] drops tekit's own package and every package in
- * `managedApps` or `mdmScope`. Installing a system app never writes tekit's managed-app state; the
- * catalogue row is the only record of the install.
+ * `managedApps`, `mdmScope` or the blocklist. Installing a system app records its catalogue row
+ * and package installation.
  */
 internal object SystemApps {
     private const val DOWNLOAD_DIRECTORY = "mdm-download"
@@ -73,6 +73,7 @@ internal object SystemApps {
             )
         }
         requireNotManaged(runtime, row.packageName)
+        SystemAppBlocklist.requireUnblocked(runtime.state, row.packageName)
         when (SystemAppStatus.classify(row, app.installedVersionCode)) {
             SystemAppStatus.NOT_INSTALLED, SystemAppStatus.UPDATE_AVAILABLE -> Unit
             SystemAppStatus.INVALID ->
@@ -104,6 +105,7 @@ internal object SystemApps {
             requireMatches(row, local)
             return runtime.withPackageMutation {
                 requireNotManaged(runtime, row.packageName)
+                SystemAppBlocklist.requireUnblocked(runtime.state, row.packageName)
                 installCatalogueRow(
                     row = row,
                     writeRow = { written ->
@@ -217,10 +219,10 @@ internal object SystemApps {
 
 /**
  * The rows of [catalogue] that belong to the system-app tab: everything except tekit's own package
- * and the packages in `managedApps` or `mdmScope`.
+ * and the packages in `managedApps`, `mdmScope` or the system-app blocklist.
  */
 internal fun systemAppsOf(catalogue: MdmApps, state: AppState): List<SystemApp> {
-    val excluded = (state.managedApps + state.mdmScope + Endpoints.APP_PACKAGE)
+    val excluded = (state.managedApps + state.mdmScope + state.blockedSystemApps + Endpoints.APP_PACKAGE)
         .map(String::trim)
         .filter(String::isNotEmpty)
         .toSet()

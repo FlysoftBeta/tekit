@@ -50,7 +50,7 @@ class AppStateCodecTest {
                             ),
                     ),
                 mdmDisguisePending = listOf("app.tekit"),
-                appListBlocklist = listOf("com.example.blocked"),
+                blockedSystemApps = listOf("com.example.blocked"),
                 display =
                     DisplayState(
                         baseDensity = 420,
@@ -69,7 +69,7 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":5"))
+        assertTrue(text.contains("\"version\":6"))
         assertTrue(text.contains("\"notHydrated\":false"))
         assertFalse(text.contains("\"vpnWanted\""))
         assertTrue(text.contains("\"blockTelemetry\":true"))
@@ -117,7 +117,7 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(6)).toString()
+        val text = record().with("version", JsonPrimitive(AppStateCodec.CURRENT_VERSION + 1)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 

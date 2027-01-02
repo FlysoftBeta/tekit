@@ -9,6 +9,7 @@ import app.tekit.R
 import app.tekit.bridge.IDaemonService
 import app.tekit.catalog.AppListSync
 import app.tekit.catalog.SystemApp
+import app.tekit.catalog.SystemAppBlocklist
 import app.tekit.catalog.SystemApps
 import app.tekit.install.PackageOperations
 import app.tekit.protocol.AppListChangeKey
@@ -30,16 +31,20 @@ import kotlinx.coroutines.withContext
 internal sealed interface AppListUpdateState {
     data object Idle : AppListUpdateState
     data object Planning : AppListUpdateState
-    data class Review(val plan: AppListPlan, val blocklistError: String? = null) : AppListUpdateState
+    data class Review(val plan: AppListPlan) : AppListUpdateState
     data object Applying : AppListUpdateState
     data class Done(val message: String) : AppListUpdateState
     data class Failed(val message: String) : AppListUpdateState
+
+    val active: Boolean
+        get() = this == Planning || this is Review || this == Applying
 }
 
 internal data class PackageMaintenanceState(
     val busy: Boolean = false,
     val systemBusy: Set<String> = emptySet(),
     val appListUpdate: AppListUpdateState = AppListUpdateState.Idle,
+    val blocklistError: String? = null,
     val catalogueRevision: Long = 0,
     val teardownFailures: TeardownResult? = null,
 )
@@ -107,11 +112,7 @@ internal class PackageMaintenance(
     }
 
     fun startAppListUpdate() {
-        if (runtime.consoleOperationBusy) return
-        when (state.value.appListUpdate) {
-            is AppListUpdateState.Review, AppListUpdateState.Planning, AppListUpdateState.Applying -> return
-            else -> Unit
-        }
+        if (runtime.consoleOperationBusy || state.value.appListUpdate.active) return
         if (!runtime.daemonConnected) {
             publishList(AppListUpdateState.Failed(context.getString(R.string.apps_update_list_daemon_required)))
             return
@@ -132,23 +133,35 @@ internal class PackageMaintenance(
         }
     }
 
-    fun saveAppListBlocklist(plan: AppListPlan, packages: Set<String>) {
-        val review = state.value.appListUpdate as? AppListUpdateState.Review ?: return
-        if (review.plan !== plan) return
-        scope.launch {
+    fun blockSystemApp(packageName: String) = changeBlocklist(packageName, R.string.apps_system_block_failed) {
+        SystemAppBlocklist.block(runtime, packageName)?.let {
+            context.getString(R.string.apps_system_blocklist_cleanup_failed, "$packageName：$it")
+        }
+    }
+
+    fun unblockSystemApp(packageName: String) = changeBlocklist(packageName, R.string.apps_system_unblock_failed) {
+        SystemAppBlocklist.unblock(runtime, packageName)
+        null
+    }
+
+    private fun changeBlocklist(
+        packageName: String,
+        @StringRes errorMessage: Int,
+        change: suspend () -> String?,
+    ) {
+        if (state.value.appListUpdate.active || !runtime.daemonConnected) return
+        runAction(setOf(packageName)) {
+            publishBlocklistError(null)
             val error = try {
-                withContext(Dispatchers.IO) {
-                    val normalized = packages.map(String::trim).filter(String::isNotEmpty).distinct().sorted()
-                    runtime.persistState { it.copy(appListBlocklist = normalized) }
-                }
-                null
+                withContext(Dispatchers.IO) { runtime.withPackageMutation { change() } }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                context.getString(R.string.apps_update_list_blocklist_failed, failure.describe())
+                context.getString(errorMessage, packageName, failure.describe())
+            } finally {
+                catalogueChanged()
             }
-            val current = state.value.appListUpdate as? AppListUpdateState.Review
-            if (current?.plan === review.plan) publishList(current.copy(blocklistError = error))
+            publishBlocklistError(error)
         }
     }
 
@@ -165,19 +178,26 @@ internal class PackageMaintenance(
         publishList(AppListUpdateState.Applying)
         runAction {
             try {
-                val result = withContext(Dispatchers.IO) {
+                val (result, cleanupErrors) = withContext(Dispatchers.IO) {
                     catalogueRequest("更新系统应用失败") {
-                        runtime.withPackageMutation { appListSync.apply(runtime, plan, selected) }
+                        runtime.withPackageMutation {
+                            val synced = appListSync.apply(runtime, plan, selected)
+                            synced to SystemAppBlocklist.enforce(runtime)
+                        }
                     }
                 }
                 publishList(AppListUpdateState.Done(context.getString(
                     R.string.apps_update_list_synced, result.inserted, result.updated, result.deleted,
                 )))
-                catalogueChanged()
+                publishBlocklistError(cleanupErrors.takeIf { it.isNotEmpty() }?.let {
+                    context.getString(R.string.apps_system_blocklist_cleanup_failed, it.joinToString("\n"))
+                })
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 failAppList(failure)
+            } finally {
+                catalogueChanged()
             }
         }
     }
@@ -298,6 +318,8 @@ internal class PackageMaintenance(
     }
 
     private fun publishList(update: AppListUpdateState) = mutableState.update { it.copy(appListUpdate = update) }
+
+    private fun publishBlocklistError(error: String?) = mutableState.update { it.copy(blocklistError = error) }
 
     private fun failAppList(failure: Exception) = publishList(
         AppListUpdateState.Failed(context.getString(R.string.apps_update_list_failed, failure.describe())),

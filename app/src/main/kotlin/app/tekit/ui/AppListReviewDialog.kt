@@ -16,7 +16,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,48 +34,16 @@ import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListPlanEntry
 import app.tekit.protocol.AppListVersion
 
-/**
- * Lets the user pick which planned changes to apply. Changes of packages on the blocklist start
- * unselected and come last; every other change starts selected. "管理黑名单" edits the blocklist,
- * which is saved at once and moves the affected changes between the two parts.
- */
+/** Lets the user pick which planned catalogue changes to apply. */
 @Composable
 internal fun AppListReviewDialog(
     plan: AppListPlan,
-    blocklist: List<String>,
-    blocklistError: String?,
-    onSaveBlocklist: (Set<String>) -> Unit,
     onApply: (Set<AppListChangeKey>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val entries = plan.entries
-    val blocked = blocklist.toSet()
     val allKeys = remember(plan) { entries.map { it.key() }.toSet() }
-    var selected by remember(plan) {
-        mutableStateOf(entries.filter { it.packageName !in blocked }.map { it.key() }.toSet())
-    }
-    var shownBlocklist by remember(plan) { mutableStateOf(blocked) }
-    LaunchedEffect(blocked) {
-        val added = blocked - shownBlocklist
-        val removed = shownBlocklist - blocked
-        selected = selected.filterNot { it.packageName in added }.toSet() +
-            entries.filter { it.packageName in removed }.map { it.key() }
-        shownBlocklist = blocked
-    }
-    var managing by remember { mutableStateOf(false) }
-    if (managing) {
-        BlocklistDialog(
-            packages = (entries.map { it.packageName } + blocklist).distinct().sorted(),
-            names = entries.associate { it.packageName to it.name },
-            blocklist = blocked,
-            onSave = {
-                managing = false
-                onSaveBlocklist(it)
-            },
-            onDismiss = { managing = false },
-        )
-    }
-    val (blockedEntries, openEntries) = entries.partition { it.packageName in blocked }
+    var selected by remember(plan) { mutableStateOf(allKeys) }
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -97,29 +64,12 @@ internal fun AppListReviewDialog(
                         Text(stringResource(R.string.apps_update_list_review_select_none))
                     }
                 }
-                blocklistError?.let {
-                    Text(
-                        text = it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
                 LazyColumn(Modifier.heightIn(max = 520.dp)) {
                     for (change in AppListChange.entries) {
-                        val group = openEntries.filter { it.change == change }
+                        val group = entries.filter { it.change == change }
                         if (group.isEmpty()) continue
                         item(key = "header-$change") { SectionHeader(change.title(group.size)) }
                         items(group, key = { "${it.change}-${it.packageName}" }) { entry ->
-                            EntryRow(entry, entry.key() in selected) {
-                                selected = selected.toggle(entry.key())
-                            }
-                        }
-                    }
-                    if (blockedEntries.isNotEmpty()) {
-                        item(key = "header-blocked") {
-                            SectionHeader(stringResource(R.string.apps_update_list_review_blocked))
-                        }
-                        items(blockedEntries, key = { "blocked-${it.change}-${it.packageName}" }) { entry ->
                             EntryRow(entry, entry.key() in selected) {
                                 selected = selected.toggle(entry.key())
                             }
@@ -131,57 +81,6 @@ internal fun AppListReviewDialog(
         confirmButton = {
             TextButton(onClick = { onApply(selected) }) {
                 Text(stringResource(R.string.apps_update_list_review_apply))
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { managing = true }) {
-                    Text(stringResource(R.string.apps_update_list_review_manage))
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.apps_update_list_review_cancel))
-                }
-            }
-        },
-    )
-}
-
-/** Picks the blocklisted packages among [packages]; nothing is saved until "保存". */
-@Composable
-private fun BlocklistDialog(
-    packages: List<String>,
-    names: Map<String, String>,
-    blocklist: Set<String>,
-    onSave: (Set<String>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var checked by remember { mutableStateOf(blocklist) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.fillMaxWidth(0.6f),
-        title = { Text(stringResource(R.string.apps_update_list_blocklist_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-                Text(
-                    text = stringResource(R.string.apps_update_list_blocklist_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    items(packages, key = { it }) { packageName ->
-                        CheckRow(
-                            checked = packageName in checked,
-                            onToggle = { checked = checked.toggle(packageName) },
-                        ) {
-                            PackageText(names[packageName], packageName)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(checked) }) {
-                Text(stringResource(R.string.apps_update_list_blocklist_save))
             }
         },
         dismissButton = {

@@ -32,17 +32,20 @@ import kotlinx.coroutines.withContext
 /**
  * The keep set of one application-list upload.
  *
- * The keep set is the packages the App installed, the packages in its MDM scope and the packages it
- * is still installing; the daemon never plans a deletion for them even when the OEM list no longer
- * contains them. A sync does not change the set.
+ * The keep set protects App-owned rows and gives blocklist enforcement sole control over blocked
+ * rows. Blocked packages are also filtered from the OEM entries sent for planning and applying.
  */
 internal fun appListPayload(state: AppState, dataList: List<AppListEntry>): AppListPayload {
     val keepPackages =
-        (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName })
+        (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName } + state.blockedSystemApps)
             .map(String::trim)
             .filter(String::isNotEmpty)
             .distinct()
-    return AppListPayload(dataList = dataList, keepPackages = keepPackages)
+    val blocked = state.blockedSystemApps.toHashSet()
+    return AppListPayload(
+        dataList = dataList.filterNot { it.packageName in blocked },
+        keepPackages = keepPackages,
+    )
 }
 
 /**
@@ -93,7 +96,7 @@ internal class AppListSync(
                         PLAN_TIMEOUT_MS,
                     )
                 }
-                plannedEntries = decoded.entries
+                plannedEntries = payload.dataList
                 plan
             } catch (failure: Throwable) {
                 plannedEntries = null
@@ -103,8 +106,8 @@ internal class AppListSync(
     }
 
     /**
-     * Applies [selected] changes of [plan]. The retained rows are uploaded again with the keep set
-     * of the current state, because an install may have started since [plan].
+     * Applies [selected] changes of [plan]. The App sends the retained rows using the current
+     * keep set and blocklist.
      */
     suspend fun apply(
         runtime: ProductRuntime,

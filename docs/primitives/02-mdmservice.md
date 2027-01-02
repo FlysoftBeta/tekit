@@ -138,9 +138,8 @@ withProvider(authority) { provider ->
 - 行按 `PACKAGE_NAME` 匹配；已有行原地 update（保留 `_id`），没有行 insert。
 - 两边都有时，只有 `NAME` 或 `VERSION_CODE` 不同才产生 UPDATE；UPDATE 写整行新值，包括 `APP_INFO`
   里的其它列。字段完全相同则不产生变更。
-- `keepPackages` 内和 `app.tekit` 的 tekit-owned 行不进入 plan：列表同步既不更新它们，也不删除
-  它们。当前行不在 `dataList`、不在 `keepPackages`、且不是 `app.tekit` → DELETE 候选；apply 只
-  删除 App review 选中的条目。
+- The plan excludes rows named in `keepPackages` and the `app.tekit` row. Any other current
+  row absent from `dataList` is a DELETE candidate. Apply uses the selected changes.
 - 一次 plan/apply 针对调用时的目录重新计算；批量不是事务，逐包写入；update 命中 0 行改走 insert，
   重复 apply 幂等。
 - `keepPackages` 的组成和启动 `mdm.reconcile` 的范围规则是业务状态，见

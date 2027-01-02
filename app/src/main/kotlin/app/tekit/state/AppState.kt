@@ -25,7 +25,7 @@ data class AppState(
     val mdmDisguises: Map<String, MdmDisguiseAssignment> = emptyMap(),
     /** Owned packages whose cached disguise still has to be applied to their catalogue row. */
     val mdmDisguisePending: List<String> = emptyList(),
-    val appListBlocklist: List<String> = emptyList(),
+    val blockedSystemApps: List<String> = emptyList(),
     val display: DisplayState = DisplayState(),
     val update: UpdateState = UpdateState(),
     /** The filter the log page was left with. */

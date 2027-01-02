@@ -93,6 +93,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val displayState by display.state.collectAsStateWithLifecycle()
     val manualUninstall by runtime.manualUninstall.state.collectAsStateWithLifecycle()
     var showUninstall by rememberSaveable { mutableStateOf(false) }
+    var showSystemAppBlocklist by rememberSaveable { mutableStateOf(false) }
     val notice by runtime.operationMessage.collectAsStateWithLifecycle()
     LaunchedEffect(notice) {
         notice?.let {
@@ -270,14 +271,22 @@ internal fun TekitApp(runtime: ProductRuntime) {
                             busy = pageBusy,
                             onInstall = { filePickerTarget = FilePickerTarget.Install },
                         )
-                        AppsTab.SYSTEM -> UpdateAppListAction(
-                            enabled = snapshot.daemonConnected &&
-                                !pageBusy &&
-                                maintenance.systemBusy.isEmpty() &&
-                                maintenance.appListUpdate !is AppListUpdateState.Review,
-                            update = maintenance.appListUpdate,
-                            onStart = packages::startAppListUpdate,
-                        )
+                        AppsTab.SYSTEM -> {
+                            UpdateAppListAction(
+                                enabled = snapshot.daemonConnected && !pageBusy && !maintenance.appListUpdate.active,
+                                update = maintenance.appListUpdate,
+                                onStart = packages::startAppListUpdate,
+                            )
+                            IconButton(
+                                onClick = { showSystemAppBlocklist = true },
+                                enabled = !maintenance.appListUpdate.active,
+                            ) {
+                                Icon(
+                                    imageVector = TekitIcons.Block,
+                                    contentDescription = stringResource(R.string.apps_system_blocklist_title),
+                                )
+                            }
+                        }
                     }
                 },
             ) {
@@ -290,6 +299,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     systemError = ui.systemError,
                     systemBusy = maintenance.systemBusy,
                     appListUpdate = maintenance.appListUpdate,
+                    blocklistError = maintenance.blocklistError,
                     busy = pageBusy,
                     onSelectTab = ui::selectAppsTab,
                     onReloadSystemApps = ui::loadSystemApps,
@@ -298,6 +308,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onInstallSystemApp = { packages.installSystemApp(it) },
                     onUpdateSystemApp = { packages.installSystemApp(it, update = true) },
                     onUninstallSystemApp = packages::uninstallSystemApp,
+                    onBlockSystemApp = packages::blockSystemApp,
                     onOpenStatus = openStatus,
                 )
             }
@@ -474,12 +485,19 @@ internal fun TekitApp(runtime: ProductRuntime) {
             onCancel = { display.finish(trial, confirm = false) },
         )
     }
+    if (showSystemAppBlocklist) {
+        SystemAppBlocklistDialog(
+            packages = snapshot.state.blockedSystemApps,
+            enabled = snapshot.daemonConnected && !pageBusy && !maintenance.appListUpdate.active,
+            error = maintenance.blocklistError,
+            onBlock = packages::blockSystemApp,
+            onUnblock = packages::unblockSystemApp,
+            onDismiss = { showSystemAppBlocklist = false },
+        )
+    }
     (maintenance.appListUpdate as? AppListUpdateState.Review)?.let { review ->
         AppListReviewDialog(
             plan = review.plan,
-            blocklist = snapshot.state.appListBlocklist,
-            blocklistError = review.blocklistError,
-            onSaveBlocklist = { packages.saveAppListBlocklist(review.plan, it) },
             onApply = { packages.applyAppList(review.plan, it) },
             onDismiss = { packages.dismissAppListUpdate(review.plan) },
         )

@@ -19,9 +19,9 @@ import kotlinx.coroutines.sync.withLock
  *
  * Both methods read the same gzipped upload and compute the plan against the catalogue as it is at
  * call time; the App's earlier plan is never trusted. Plan only reads. Apply writes only the
- * `(package, change)` pairs the App selected, refreshes mdmservice and returns the counts. tekit-owned
- * rows are outside the list plan and are never written here. A batch is not a transaction, but every write is per package and an update
- * that matched no row inserts instead, so repeating an apply is idempotent.
+ * `(package, change)` pairs the App selected, refreshes mdmservice and returns the counts.
+ * `keepPackages` and `app.tekit` are outside the plan. Each write is per package, and an update
+ * that matched zero rows inserts instead, so repeating an apply is idempotent.
  *
  * [mutex] serialises the read-plan-write sequence of concurrent applies; the catalogue itself has no
  * cross-call lock. Plan is read-only and is not serialised.

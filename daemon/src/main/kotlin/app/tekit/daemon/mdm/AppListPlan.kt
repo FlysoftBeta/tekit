@@ -21,9 +21,8 @@ import app.tekit.protocol.MdmRow
  * deletion is applied. The catalogue is the mdmservice application store, so a deletion removes the
  * store entry, not an installed package.
  *
- * Rows of tekit-owned packages (`keepPackages` and `app.tekit`) never appear in the plan, so a
- * catalogue list can neither overwrite nor delete them. Entries are sorted by package name; the
- * caller's choice of change per package is therefore stable too.
+ * Rows named in `keepPackages` and the `app.tekit` row are outside the plan. Entries are sorted by
+ * package name so the caller's choice of change per package is stable.
  */
 internal object AppListPlanner {
     fun compute(
