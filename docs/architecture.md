@@ -691,8 +691,9 @@ and directories are ignored, unsafe entry paths are rejected, and the APK is cap
 [`SelfUpdate`](../app/src/main/kotlin/app/tekit/update/SelfUpdate.kt) accepts only `app.tekit`, requires a
 version not lower than the installed one and the same signing certificate, copies the extracted APK
 to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
-read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. Before the
-call the App writes the target self row through the same owner path as every other owned row.
+read descriptor (600 s daemon timeout). The App deletes its temporary APKs when the operation ends
+and clears abandoned self-update APKs when the update owner starts, before staging another update.
+Before the call the App writes the target self row through the same owner path as every other owned row.
 The daemon requires that row and version and uses the shared install workflow. The daemon owns
 the staged install session and the system PackageManager binders, so it can finish the commit
 after the old Main process exits. It rewrites the row to the installed version and schedules a

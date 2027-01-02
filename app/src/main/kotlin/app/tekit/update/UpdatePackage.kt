@@ -1,6 +1,7 @@
 package app.tekit.update
 
 import android.content.Context
+import android.util.Log
 import com.github.luben.zstd.ZstdInputStream
 import java.io.File
 import java.io.IOException
@@ -27,10 +28,20 @@ object UpdatePackage {
     /** The largest accepted APK; the current release APK is about 293 MB. */
     const val MAX_APK_BYTES: Long = 512L * 1024 * 1024
 
-    private const val CACHE_DIRECTORY = "self-update"
-
     private val WHOLE_NAME = Regex(""".+\.tar\.zst""", RegexOption.IGNORE_CASE)
     private val VOLUME_NAME = Regex(""".+\.tar\.zst\.(\d{2,3})""", RegexOption.IGNORE_CASE)
+    private val CACHED_APK_NAME = Regex("""(?:package--?\d+|[0-9a-fA-F]{32})\.apk""")
+
+    internal fun cacheDirectory(context: Context): File = File(context.cacheDir, "self-update")
+
+    /** Runs before this process stages an update. Any matching file belongs to an exited process. */
+    internal fun clearAbandonedApks(directory: File) {
+        directory.listFiles()?.forEach { file ->
+            if (CACHED_APK_NAME.matches(file.name) && file.isFile && !file.delete()) {
+                Log.w("SelfUpdate", "could not delete abandoned update APK ${file.name}")
+            }
+        }
+    }
 
     /**
      * Whether [name] is a whole package (`*.tar.zst`) or one of its volumes
@@ -53,10 +64,7 @@ object UpdatePackage {
         context: Context,
         selected: File,
         nextVolume: (number: Int) -> File,
-    ): File {
-        val directory = File(context.cacheDir, CACHE_DIRECTORY)
-        return extractPackage(selected, directory, nextVolume)
-    }
+    ): File = extractPackage(selected, cacheDirectory(context), nextVolume)
 
     /** The directory-based form of [extractApk]; [maxApkBytes] keeps the size limit testable. */
     internal fun extractPackage(

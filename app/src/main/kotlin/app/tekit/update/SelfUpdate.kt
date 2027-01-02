@@ -145,8 +145,8 @@ internal object UpdateRecovery {
  * The candidate comes from the composite release package: [installPackage] extracts
  * `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected volumes, then [install]
  * validates that APK and copies it to a private cache file. The APK travels as one read descriptor
- * so the bytes that were validated are the bytes the daemon reads; the copies are removed in
- * `finally` (a process killed by the replacement leaves them to the system cache cleanup).
+ * so the bytes that were validated are the bytes the daemon reads. The update operation removes
+ * its copies in `finally`; the next Main process clears any copies left by process exit.
  */
 object SelfUpdate {
     const val DEFAULT_TIMEOUT_MS = 600_000L
@@ -254,14 +254,12 @@ object SelfUpdate {
         packageFile: File,
         nextVolume: suspend (number: Int) -> File,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): UpdateStatus {
-        val apk = withContext(Dispatchers.IO) {
-            val extraction = coroutineContext[Job] ?: error("Update extraction requires a coroutine job")
-            UpdatePackage.extractApk(context, packageFile) { number ->
-                runBlocking(extraction) { nextVolume(number) }
-            }
+    ): UpdateStatus = withContext(Dispatchers.IO) {
+        val extraction = coroutineContext[Job] ?: error("Update extraction requires a coroutine job")
+        val apk = UpdatePackage.extractApk(context, packageFile) { number ->
+            runBlocking(extraction) { nextVolume(number) }
         }
-        return try {
+        try {
             install(context, runtime, apk, timeoutMs)
         } finally {
             apk.delete()
@@ -367,7 +365,7 @@ object SelfUpdate {
     }
 
     private fun copyToCache(context: Context, apk: SelfApk): File {
-        val directory = File(context.cacheDir, "self-update")
+        val directory = UpdatePackage.cacheDirectory(context)
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw IOException("cannot create the self-update cache $directory")
         }
@@ -376,15 +374,14 @@ object SelfUpdate {
             apk.file.inputStream().use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
-        } catch (failure: IOException) {
+            if (target.length() != apk.size || apkMd5(target) != apk.md5) {
+                throw IllegalArgumentException("${apk.file.path} changed while it was copied")
+            }
+            return target
+        } catch (failure: Exception) {
             target.delete()
             throw failure
         }
-        if (target.length() != apk.size || apkMd5(target) != apk.md5) {
-            target.delete()
-            throw IllegalArgumentException("${apk.file.path} changed while it was copied")
-        }
-        return target
     }
 
     private fun versionCodeOf(info: PackageInfo): Int =

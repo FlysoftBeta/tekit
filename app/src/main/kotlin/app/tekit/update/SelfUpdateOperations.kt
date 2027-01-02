@@ -41,6 +41,9 @@ internal class SelfUpdateOperations(
     val message = mutableMessage.asStateFlow()
     private var volumeAnswer: CompletableDeferred<File?>? = null
     private val recoveryWake = Channel<Unit>(Channel.CONFLATED)
+    private val cacheCleanup = scope.launch(Dispatchers.IO) {
+        UpdatePackage.clearAbandonedApks(UpdatePackage.cacheDirectory(runtime.appContext))
+    }
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -69,6 +72,7 @@ internal class SelfUpdateOperations(
         scope.launch {
             var directory = file.parentFile
             val result = try {
+                cacheCleanup.join()
                 Result.success(withContext(Dispatchers.IO) {
                     install(file) { number ->
                         awaitVolume(number, directory).also { directory = it.parentFile }

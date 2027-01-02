@@ -50,6 +50,24 @@ class UpdatePackageTest {
     }
 
     @Test
+    fun clearsOnlyAbandonedSelfUpdateApks() {
+        val whole = whole("tekit-2.0.0-55.tar.zst")
+        val extracted = UpdatePackage.extractPackage(whole, cache, nextVolume = neverVolume)
+        val staged = File(cache, "0123456789abcdef0123456789abcdef.apk").apply { writeBytes(apk) }
+        val unrelated = File(cache, "other.apk").apply { writeBytes(apk) }
+        val directory = File(cache, "package-42.apk").apply { mkdir() }
+
+        UpdatePackage.clearAbandonedApks(cache)
+        UpdatePackage.clearAbandonedApks(cache)
+
+        assertFalse(extracted.exists())
+        assertFalse(staged.exists())
+        assertTrue(unrelated.isFile)
+        assertTrue(directory.isDirectory)
+        assertTrue(whole.isFile)
+    }
+
+    @Test
     fun extractsTheApkFromTheFirstVolumeWithUserPickedFollowingVolumes() {
         val volumes = split("tekit-2.0.0-55.tar.zst", 3, root)
         val requested = mutableListOf<Int>()
